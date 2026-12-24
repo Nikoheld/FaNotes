@@ -2683,7 +2683,10 @@ await test('a damaged note is named once, stays on every device, and does not st
 
 // Up to 2026.12.1 the desktop wrote the ink of a typed note beside its archive. What such a pair becomes on two devices.
 const TYPED = '# Bio\n\nZellen\n\n<!-- fanotes-ink:ink-bio -->\n'
-const drawn = (strokes, updatedAt) => famd.serializeFamd(TYPED, { updatedAt, ink: { id: 'ink-bio', updatedAt, strokes: strokes.map((id) => ({ id, tool: 'pen', points: [{ x: 0.1, y: 0.2 }, { x: 0.3, y: id.length / 10 }] })) } }, 'v2')
+const drawn = (strokes, updatedAt, text = TYPED) => famd.serializeFamd(text, { updatedAt, ink: { id: 'ink-bio', updatedAt, strokes: strokes.map((id) => {
+  const place = (id.charCodeAt(0) - 90) / 50
+  return { id, tool: 'pen', points: [{ x: 0.1, y: place, t: 1000 * place }, { x: 0.3, y: place, t: 1000 * place + 90 }] }
+}) } }, 'v2')
 const typedArchive = async (held) => Buffer.from((await core.writeFanote({
   kind: 'markdown', title: 'Bio', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-05T00:00:00.000Z', generator: { app: 'FaNotes', version: 'x', platform: 'linux' },
   entries: new Map([['note.md', Buffer.from(TYPED)], ...(held ? [['note.famd', Buffer.from(held)]] : []), ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
@@ -2714,8 +2717,9 @@ await test('ink beside the archive of a typed note: A puts it in, B gets the one
 for (const [label, held, left, kept, copied] of [
   ['the archive has no ink', null, drawn(['a'], EARLY), ['a'], null],
   ['drawn on from the archive', drawn(['a'], EARLY), drawn(['a', 'b'], LATE), ['a', 'b'], null],
-  ['two drawings, the loose one newer', drawn(['a'], EARLY), drawn(['b'], LATE), ['b'], ['a']],
-  ['two drawings, the archive newer', drawn(['a'], LATE), drawn(['b'], EARLY), ['a'], ['b']],
+  ['two drawings, the loose one newer', drawn(['a'], EARLY), drawn(['b'], LATE), ['a', 'b'], null],
+  ['two drawings, the archive newer', drawn(['a'], LATE), drawn(['b'], EARLY), ['a', 'b'], null],
+  ['a newer drawing with another text cannot be joined', drawn(['a'], EARLY), drawn(['b'], LATE, `${TYPED}\nAlt\n`), ['a'], ['b']],
 ]) {
   await test(`both devices repair the same pair before either syncs, in either order: ${label}`, async () => {
     for (const order of ['AB', 'BA']) {

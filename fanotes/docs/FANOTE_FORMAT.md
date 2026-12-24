@@ -1286,8 +1286,15 @@ its own ("Handschrift"); it goes into the archive (`electron/fanote-companion.cj
 - That side still has every stroke of the other (by stroke id), and no box or mark of both differs: one `note.famd` with
   the boxes, marks and links of both; a deleted box stays deleted. The paper is the one chosen last, also when the other
   side has more strokes; what says where a stroke lies (page size, PDF layout) stays with the strokes.
-- Anything else: the newer one is the note's handwriting and the older version stays beside it as
-  `X (Konflikt alte Datei <hash> <date>).fanote` (hash of its `.famd`). An unreadable `note.famd` counts as older.
+- Both have strokes of their own, and the text is the same: both go into the archive's page. A version that did not find the
+  ink in the archive showed an empty sheet, so what is newer is not all there is. Strokes are the same by place on the paper,
+  look and the pen's times (`inkStrokeMatch.mjs`), not only by id. A stroke that was erased in the loose file comes back. The
+  paper stays that of the archive when the loose sheet has none of its strokes.
+- It is not certain which strokes are the same (one was moved, sections or layers differ, only one page has a size), or the
+  text or the same box differs: the archive keeps its name and the loose file stays beside it as
+  `X (Konflikt alte Datei <hash> <date>).fanote` (hash of its `.famd`). Only a newer loose file that lacks nothing of the
+  archive (the same box edited) takes its place, and the archive is the copy. An unreadable `note.famd` counts as older.
+- Cases as data for every app: `scripts/fixtures/fanote-companion-cases.json`.
 - The loose file has another text and neither the drawing nor the text ties it to the note: it also stays as such a copy.
 
 **One way for all of this** (`carryOut`, `writeInto`): backup, conflict copy, archive (read again, compare-and-swap on its
@@ -1297,6 +1304,13 @@ that was there, or that it had already, is marked `companion` in the log and is 
 would take the whole note back, or bring back an old state of it. Beside a damaged archive, one of a newer version, or a shared
 one, the file stays; until it is in the archive the app shows and writes the loose file, and rename, move and delete
 take it along.
+
+**While the loose file waits.** The desktop shows and writes the handwriting in the archive of a typed note, not the loose
+`X.famd` beside it (`noteInkFile` in `main.cjs`); an archive without handwriting has nothing to hide, there the loose file is the
+note's until the importer took it in. Every ink save compares with the page the window had. When that page came from another file
+(a loose file beside a PDF, a renamed note), or is no longer known, strokes that are only in the file stay, strokes that are not in
+it were never
+erased, and what cannot be put together safely is kept once as a conflict copy (`ink-versions.cjs`, `ink-arrival.cjs`).
 
 **Not the typed note's.** That holds only for handwriting the importer takes for this note (`foreignCompanion`, the same
 rule). What it calls unclear, or a PDF's, the app neither shows nor writes with the typed note, and leaves it where it is

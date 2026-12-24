@@ -902,7 +902,7 @@ export function PdfNoteView({
   const scrollToPageRef = useRef<(page: number) => void>(() => {})
   const layoutTimerRef = useRef<number | null>(null)
   /** Document search asked for this page; the in-document search lands there instead of on the first hit. */
-  const revealRef = useRef<{ page: number; query: string } | null>(null)
+  const revealRef = useRef<{ page: number; query: string; onShown?: () => void } | null>(null)
   const [revealToken, setRevealToken] = useState(0)
   const pdfTaskRef = useRef<PDFDocumentLoadingTask | null>(null)
   const loadedPathRef = useRef('')
@@ -1350,11 +1350,11 @@ export function PdfNoteView({
     else if (mode === 'fit-page') applyCameraZoom(fit.page, 'fit-page', { hold: 'top' })
   }, [applyCameraZoom, cameraHosted, fit, pdf])
 
-  const scrollToPage = useCallback((page: number, options: { history?: boolean } = {}) => {
+  const scrollToPage = useCallback((page: number, options: { history?: boolean; jump?: boolean } = {}) => {
     const target = Math.max(1, Math.min(pageCount || 1, Math.round(page)))
     if (options.history !== false) jumpHistoryRef.current = recordPdfJump(jumpHistoryRef.current, currentPageRef.current, target)
     const node = pagesRef.current?.querySelector(`[data-pdf-page="${target}"]`)
-    node?.scrollIntoView({ block: pdfPageScrollIntoViewBlock('center'), behavior: 'smooth' })
+    node?.scrollIntoView({ block: pdfPageScrollIntoViewBlock('center'), behavior: options.jump ? 'instant' : 'smooth' })
     setCurrentPage(target)
     setPageDraft(String(target))
   }, [pageCount])
@@ -1471,7 +1471,7 @@ export function PdfNoteView({
   })
 
   useEffect(() => subscribePdfReveal(path, (request) => {
-    revealRef.current = { page: request.page, query: request.query }
+    revealRef.current = { page: request.page, query: request.query, onShown: request.onShown }
     setRevealToken(request.token)
   }), [path])
 
@@ -1501,7 +1501,8 @@ export function PdfNoteView({
       tries += 1
       if (stable < 3 && tries < 60) window.setTimeout(settle, 150)
     }
-    scrollToPage(target)
+    scrollToPage(target, { jump: Boolean(reveal.onShown) })
+    reveal.onShown?.()
     window.setTimeout(settle, 150)
     if (reveal.query.trim()) {
       // The vault search found the words on this page: the find bar opens there with the query typed in.

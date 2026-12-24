@@ -11,8 +11,30 @@ export type CarriedInk<S extends Stroke = Stroke> = Array<{ stroke: S; frame: In
 /** When the last pen stroke began (`event.timeStamp`), on whichever board. An undo pressed before it must not take it back. */
 export const lastPenStroke = { at: 0 }
 
-/** A step of an inserted note is being written and laid out: the sheet changes its height, once or more, under what is drawn. */
-export const insertStep = { running: false, lasso: false }
+/**
+ * A step of an inserted note is being written and laid out: the sheet changes its height, once or more, under what is drawn.
+ * `drawn`: the strokes made since it began, and until its page is measured. A page still too low for its sheet is shown
+ * stretched: these stand where they were seen, all others where they are stored.
+ */
+export const insertStep = { running: false, unmeasured: false, lasso: false, drawn: new Set<{ points: Array<{ t?: number; pressure?: number }> }>() }
+
+/** A pen or mouse stroke that no board can take yet, as it came: the board that takes it later replays it. */
+export type KeptGesture = { pointerId: number; events: Array<{ event: PointerEvent; coalesced: PointerEvent[] }>; stop: () => void; ended: boolean }
+
+/** Keeps the stroke that begins with `down`, until it is lifted or `stop` is called. */
+export const keepGesture = (down: PointerEvent): KeptGesture => {
+  // A browser empties an event's coalesced samples once it was dispatched.
+  const snapshot = (event: PointerEvent) => ({ event, coalesced: [...(event.getCoalescedEvents?.() ?? [])] })
+  const types = ['pointermove', 'pointerup', 'pointercancel'] as const
+  const keep = (event: PointerEvent) => {
+    if (gesture.ended || event.pointerId !== down.pointerId) return
+    gesture.events.push(snapshot(event))
+    if (event.type !== 'pointermove') gesture.ended = true
+  }
+  const gesture: KeptGesture = { pointerId: down.pointerId, events: [snapshot(down)], ended: false, stop: () => { for (const type of types) window.removeEventListener(type, keep, true) } }
+  for (const type of types) window.addEventListener(type, keep, true)
+  return gesture
+}
 
 /** The stroke as it stands now, with the sheet it stands on: both can change before the board goes. */
 export const carriedStroke = <S extends Stroke>(stroke: S, frame: InkFrame): CarriedInk<S>[number] => ({
