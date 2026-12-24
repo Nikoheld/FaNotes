@@ -20,6 +20,11 @@ import ch.fasrv.fanotes.input.tiltDegrees
 import ch.fasrv.fanotes.input.touchPalmState
 import kotlin.math.hypot
 
+/** The free paper a stroke beside a sheet may run on to below the page: the page grows there. */
+private const val PAPER_BELOW = 1e9
+/** A free page with a sheet: no pad at the top or the sides, whatever the pen does (see growDocument). */
+private val KEEP_THE_SHEET: (Double, Double) -> Boolean = { _, _ -> true }
+
 /** Native phone paper; all stored points use the shared 0–1 contract. */
 class CompanionInkView(context: Context, val session: InkSession, private val onChange: () -> Unit) : View(context) {
     var eraser = false
@@ -39,6 +44,13 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
      * started on: where the pen leaves the page the stroke ends on its border, and it goes on where the pen comes back.
      */
     var pageClip: List<PdfInkPage>? = null
+    /**
+     * True while a sheet lies on this free page (see [NoteEditorController.hasSheet]): the sheet cannot be moved along
+     * with the ink, so the page only grows at its bottom. Asked when the pen goes down.
+     */
+    var sheetBeneath: () -> Boolean = { false }
+    /** The stroke under the pen is written beside a sheet. */
+    private var sheetStroke = false
     /** The note's text boxes, drawn over the ink; null on a sheet without them. */
     var textHost: TextBoxHost?
         get() = textBoxes.host
@@ -641,6 +653,12 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                 clipBlocked = false
                 pieceOpen = false
                 val pages = pageClip
+                sheetStroke = pages == null && sheetBeneath()
+                // The stray rule for the top 5 % is for the desktop's pointer events. Here it lost real ink: on a long
+                // note or PDF that 5 % is screens of paper, and a stroke moving up into it lost its rest.
+                session.topIsPaper = true
+                // The paper beside a sheet does not move: a stroke ends on the edge it leaves, as on a PDF page.
+                if (!erasing && sheetStroke) clip = PdfPageStrokeClip(PdfInkPage(0, 0.0, session.document.sourceWidth, PAPER_BELOW))
                 if (!erasing && pages != null) {
                     val doc = session.document
                     val (nx, ny) = screenToNormalized(event.getX(index), event.getY(index), camera, width.toFloat(), doc.sourceWidth, doc.sourceHeight)
@@ -697,11 +715,16 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         )
         if (erasing) { if (session.eraseSamples(listOf(point), 22.0, isoNow())) onChange(); return }
         if (clipBlocked) return
-        val pageClip = clip ?: run { session.addSample(point); return }
-        val step = pageClip.add(point.x * doc.sourceWidth, point.y * doc.sourceHeight)
+        val onSheet = if (sheetStroke) KEEP_THE_SHEET else null
+        val pageClip = clip ?: run { session.addSample(point, onSheet); return }
+        // Beside a sheet the clip sees where the pen is, off the paper too ([point] is already pulled onto it).
+        val (px, py) = if (sheetStroke) sheetPoint(x, y) else point.x * doc.sourceWidth to point.y * doc.sourceHeight
+        val step = pageClip.add(px, py)
+        // An earlier sample may have made the page longer meanwhile: heights are read against the page as it is now.
+        fun add(sample: StrokePoint) = session.addSample(sample.copy(y = sample.y * (doc.sourceHeight / session.document.sourceHeight)), onSheet)
         val edge = step.edge?.let { (ex, ey) -> point.copy(x = ex / doc.sourceWidth, y = ey / doc.sourceHeight) }
         if (step.end) {
-            if (edge != null) session.addSample(edge)
+            if (edge != null) add(edge)
             val finished = session.endStroke(strokeStyle(penPointer >= 0), isoNow())
             pieceOpen = false
             live.clear()
@@ -711,9 +734,9 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         if (step.start) {
             session.beginStroke()
             pieceOpen = true
-            if (edge != null) session.addSample(edge)
+            if (edge != null) add(edge)
         }
-        if (step.append) session.addSample(point)
+        if (step.append) add(point)
     }
 
     /** The stroke the pen draws now: the pen, or the desktop's Textmarker (an `art` stroke, as the desktop writes it). */
