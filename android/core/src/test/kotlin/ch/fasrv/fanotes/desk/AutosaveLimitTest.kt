@@ -1,9 +1,9 @@
-package ch.fasrv.fanotes
+package ch.fasrv.fanotes.desk
 
-import org.junit.Assert.assertEquals
-import org.junit.Test
+import kotlin.test.Test
+import kotlin.test.assertEquals
 
-class AutosaveLimitUnitTest {
+class AutosaveLimitTest {
     private var clock = 0L
     private val limit = AutosaveLimit { clock }
 

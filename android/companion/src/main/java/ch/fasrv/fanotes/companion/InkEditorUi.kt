@@ -368,7 +368,8 @@ fun MarkdownInkPane(editor: NoteEditorController, tools: InkTools, modifier: Mod
     Box(modifier.fillMaxWidth().clipToBounds()) {
         SectionOverlays(editor)
         key(editor.path, session) {
-            AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor; it.sectionHost = editor; it.onPenStroke = editor::penStrokeDone } },
+            AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor; it.sectionHost = editor; it.onPenStroke = editor::penStrokeDone; it.onPenDown = editor::penDown } },
+                onRelease = { editor.sheetGone() },
                 update = { view ->
                     view.applyTools(tools)
                     view.sectionPlacing = placing
@@ -422,6 +423,7 @@ fun PdfInkPane(editor: NoteEditorController, source: PdfPageSource, tools: InkTo
                     view.backdrop = PdfSheetBackdrop(source, setup.pages, setup.turns, onReady = { view.invalidate() })
                     view.pageClip = setup.pages
                     view.textHost = editor
+                    view.onPenDown = editor::penDown
                     val page = setup.pages[startPage.coerceIn(0, setup.pages.lastIndex)]
                     val margin = 8f
                     view.focusSheet((page.left - margin).toFloat(), (page.top - margin).toFloat(), (page.width + 2 * margin).toFloat())
@@ -433,7 +435,7 @@ fun PdfInkPane(editor: NoteEditorController, source: PdfPageSource, tools: InkTo
                 view.accentColor = accent
                 view.syncFromSession()
                 if (fields.isNotEmpty() || selected != null) view.invalidate()
-            }, modifier = Modifier.fillMaxSize().testTag("pdf-ink-sheet"))
+            }, onRelease = { editor.sheetGone() }, modifier = Modifier.fillMaxSize().testTag("pdf-ink-sheet"))
         }
     }
 }
