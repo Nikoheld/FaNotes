@@ -308,6 +308,41 @@ class UnloadedInkTest {
     @Test fun anUnsavableNoteIsLeftInTheMainView() = aNoteThatCannotBeSavedDoesNotHoldTheUser(split = false)
     @Test fun anUnsavableNoteIsLeftInTheSplit() = aNoteThatCannotBeSavedDoesNotHoldTheUser(split = true)
 
+    /** The way back: the copy opens as a new note beside the old one, and goes only when the user says so. */
+    @Test
+    fun theWorkInACopyComesBackAsANewNote() {
+        unsavable(split = false)
+        show("A.md", split = false)
+        locked = false
+        val old = file("B.famd").readBytes()
+        model.openRecoveryCopies()
+        settle("the list") { model.recoveryCopies.value != null }
+        val copy = model.recoveryCopies.value!!.single()
+        assertEquals("B.md", copy.path)
+        assertTrue(copy.complete)
+        model.restoreRecoveryCopy(copy)
+        settle("the new note") { shown() == "B (wiederhergestellt).md" && opened() && model.message.value == RECOVERY_RESTORED_NOTICE }
+        assertEquals(21, strokes(false))
+        assertTrue("neu" in text(false))
+        assertEquals(listOf("Feld"), model.noteTextFields.value.map { it.text })
+        assertArrayEquals(old, file("B.famd").readBytes())
+        assertEquals(null, model.recoveryCopies.value)
+        assertTrue("the copy stays", copy.file.exists())
+
+        model.openRecoveryCopies()
+        settle("the list") { model.recoveryCopies.value != null }
+        model.askDeleteRecoveryCopy(model.recoveryCopies.value!!.single())
+        quiet()
+        assertTrue("nothing goes before the answer", copy.file.exists())
+        model.dismissConfirm()
+        quiet()
+        assertTrue(copy.file.exists())
+        model.askDeleteRecoveryCopy(model.recoveryCopies.value!!.single())
+        model.acceptConfirm()
+        settle("the deletion") { model.recoveryCopies.value?.isEmpty() == true }
+        assertFalse(copy.file.exists())
+    }
+
     @Test
     fun laterWorkNeverReplacesAnEarlierCopy() {
         unsavable(false)

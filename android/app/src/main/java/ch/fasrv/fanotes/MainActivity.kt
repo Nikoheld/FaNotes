@@ -1600,6 +1600,7 @@ fun FaNotesScreen(
         model,
         themeId = ch.fasrv.fanotes.desk.themePalette(desk["theme"], androidx.compose.foundation.isSystemInDarkTheme()).id,
     )
+    RecoveryCopiesHost(model)
     if (trashOpen) {
         TrashDialog(
             trashItems,
@@ -4602,7 +4603,7 @@ private fun TrashDialog(
     }
 }
 
-private fun trashWhen(iso: String): String {
+internal fun trashWhen(iso: String): String {
     val instant = runCatching { java.time.Instant.parse(iso) }.getOrNull() ?: return iso
     val local = instant.atZone(java.time.ZoneId.systemDefault())
     return "%02d.%02d.%04d %02d:%02d".format(local.dayOfMonth, local.monthValue, local.year, local.hour, local.minute)
@@ -4706,7 +4707,7 @@ private fun PromptChoice(label: String, verbatim: Boolean = false, onClick: () -
 }
 
 @Composable
-private fun PromptButton(label: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun PromptButton(label: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PROMPT_BUTTON_RADIUS_DP).dp)
     val fill = if (primary) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.panelStrong
     val ink = if (primary) MaterialTheme.colorScheme.background else LocalStatusInk.current.soft

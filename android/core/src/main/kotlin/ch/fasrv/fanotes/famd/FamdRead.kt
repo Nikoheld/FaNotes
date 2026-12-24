@@ -83,6 +83,20 @@ fun readFamdForEdit(bytes: ByteArray, title: String, sha256: String?, limits: Js
     return readFamdOldWay(bytes.decodeToString(), title, limits)
 }
 
+/** The work in a recovery copy. [markdown] is null when the file is damaged before it; [complete] is false when the file is cut off or damaged. */
+class RecoveredWork(
+    val path: String?,
+    val savedAt: String?,
+    val markdown: String?,
+    val document: InkDocument,
+    /** The note's other data without its ink; null in copies of older versions. */
+    val payload: JsonValue.Obj?,
+    val complete: Boolean,
+)
+
+/** Reads a recovery copy stroke by stroke, without a JSON tree of its ink. A damaged one gives what stands before the fault. */
+internal fun readRecoveredWork(bytes: ByteArray, title: String): RecoveredWork = FastFamdReader(bytes, title, null, JsonLimits()).readCopy()
+
 /** `parseFamd` and `parseInkDocument`, then the payload's ink replaced by its shell. */
 internal fun readFamdOldWay(text: String, title: String, limits: JsonLimits = JsonLimits()): EditableFamd {
     val parsed = parseFamd(text, limits = limits)
@@ -270,11 +284,36 @@ private class FastFamdReader(
         return EditableFamd(markdown, payload, finishInk(payload, ink, paper, now))
     }
 
-    private fun readInk(reader: ByteJsonReader): InkParts {
+    /** The JSON of a recovery copy (`NoteRecovery`): what stands before the first fault is kept. */
+    fun readCopy(): RecoveredWork {
+        val fields = JsonValue.Obj()
+        val parts = InkParts(JsonValue.Obj(), ArrayList(), ArrayList())
+        var whole = false
+        try {
+            val reader = ByteJsonReader(bytes, 0, bytes.size, limits)
+            reader.skip()
+            reader.expect('{')
+            var first = true
+            while (reader.nextMember(first)) {
+                first = false
+                val key = reader.readKey()
+                if (key == "ink" && reader.peek() == '{'.code) readInk(reader, parts) else fields.fields[key] = reader.readValue(2)
+            }
+            reader.skip()
+            whole = reader.atEnd()
+        } catch (_: Exception) {
+            // Cut off or damaged here: everything read so far counts.
+        }
+        val savedAt = fields.string("savedAt")
+        val document = finishInk(JsonValue.Obj(), parts, "dots", savedAt ?: isoNow())
+        return RecoveredWork(fields.string("path"), savedAt, fields.string("markdown"), document, fields.obj("payload"), whole)
+    }
+
+    private fun readInk(reader: ByteJsonReader, into: InkParts = InkParts(JsonValue.Obj(), ArrayList(), ArrayList())): InkParts {
         reader.index++
-        val shell = JsonValue.Obj()
-        val items = ArrayList<Any>()
-        val ranges = ArrayList<IntArray>()
+        val shell = into.shell
+        val items = into.items
+        val ranges = into.ranges
         var strokesSeen = false
         var first = true
         while (reader.nextMember(first)) {
@@ -290,7 +329,7 @@ private class FastFamdReader(
                 shell.fields[key] = reader.readValue(3)
             }
         }
-        return InkParts(shell, items, ranges)
+        return into
     }
 
     private fun readStrokes(reader: ByteJsonReader, items: ArrayList<Any>, ranges: ArrayList<IntArray>) {
