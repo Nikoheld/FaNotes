@@ -93,20 +93,36 @@ function companionInkNeedsRecord(loaded) {
 }
 
 /**
+ * The page a note has only in its drawing record: `ink` (the note's own file, null without a page) holds none, or an
+ * unexplained empty one, and the record has strokes. Null when the note's own file decides or there is no record.
+ * Throws when the record is there and cannot be read: nobody knows then what the note has.
+ */
+function pageOnlyInRecord(ink, recordText) {
+  if (ink && typeof ink === 'object' && !isUnexplainedEmptyPage(ink)) return null
+  const document = readRecord(recordText)
+  return document && pageHasStrokes(document) ? document : null
+}
+
+/** The record as a drawing, null without one (`recordText` null). Throws when it is damaged. */
+function readRecord(recordText) {
+  if (recordText === null) return null
+  const document = JSON.parse(recordText)
+  if (!document || typeof document !== 'object' || !Array.isArray(document.strokes)) throw new Error('drawing record damaged')
+  return document
+}
+
+/**
  * The parsed drawing record a note opens instead of its companion ink, or
  * null to open the companion as before. `loaded` is the opened companion
  * (`openFamdFile`), `recordText` the record's text (null when missing).
  */
 function recordDocumentForEmptyCompanion(loaded, recordText) {
   if (!companionInkNeedsRecord(loaded) || typeof recordText !== 'string' || !recordText) return null
-  let document
   try {
-    document = JSON.parse(recordText)
+    return pageOnlyInRecord(loaded.ink, recordText)
   } catch {
     return null
   }
-  if (!document || typeof document !== 'object' || Array.isArray(document)) return null
-  return pageHasStrokes(document) ? document : null
 }
 
 module.exports = {
@@ -115,6 +131,8 @@ module.exports = {
   inkHistoryHasSteps,
   isUnexplainedEmptyPage,
   pageHasStrokes,
+  pageOnlyInRecord,
+  readRecord,
   recordDocumentForEmptyCompanion,
   recordTextHasInk,
   refusesEmptyInkSave,
