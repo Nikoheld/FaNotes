@@ -277,7 +277,8 @@ try {
   // 7. Wiring: runs after pen-up, one undo step, never from the pointer-move hot path.
   const board = readFileSync(new URL('../src/components/DrawingBoard.tsx', import.meta.url), 'utf8')
   const flush = board.slice(board.indexOf('const flushBeautify'), board.indexOf('const queueBeautify'))
-  assert.ok(/pushInkUndoStep\(undoRef\.current, before\)/.test(flush) && /redoRef\.current = \[\]/.test(flush), 'one undo step')
+  assert.ok(/pushInkUndoStep\(undoRef\.current, before\)/.test(flush) && /endInkRedo\(\)/.test(flush), 'one undo step')
+  assert.match(board, /const endInkRedo = useCallback\(\(\) => \{\s*redoRef\.current = \[\]\s/u, 'that step empties the redo')
   assert.ok(/BEAUTIFY|600\)/.test(board) && board.includes('queueBeautify(activeStroke)'), 'queued at pen-up')
   const move = board.slice(board.indexOf('const appendPointerEvent'), board.indexOf('const commitPendingSolverTap'))
   assert.ok(!/Beautify/.test(move), 'no beautify work while the pen is down')
