@@ -33,7 +33,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], application = Application::class)
 class DisconnectWaitingTest {
     private val app: Application get() = ApplicationProvider.getApplicationContext()
-    private val school = "https://www.schulnetz-ag.ch/aksa"
+    // Not a website-session school: a sign-in reads no school page here (the WebView of a unit test never loads one).
+    private val school = "https://bbbb.schulnetz.ch"
     private val account = SchoolAuth(token = "account-token-never-stored", accountId = "a".repeat(32), guest = false)
     private val guestId = "f".repeat(32)
     private val guestToken = "g".repeat(43)
