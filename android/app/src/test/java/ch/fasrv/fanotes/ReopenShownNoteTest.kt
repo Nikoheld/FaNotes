@@ -174,12 +174,17 @@ class ReopenShownNoteTest {
         assertEquals(emptyList<Double>(), ys(model.session.document.strokes))
     }
 
+    /** The file changed and its reload is under way: a very quick reload can be over at once, then it is tried again. */
     private fun changedElsewhere() {
-        File(graph.defaultRoot, "A.md").writeText("# A\n\nVon anderswo\n")
-        val listeners = synchronized(graph.remoteListeners) { graph.remoteListeners.toList() }
-        for (listener in listeners) listener(listOf("A.md"), emptyList())
-        // The reload is under way, the file not shown yet.
-        settle("the reload") { !opened() || "anderswo" in model.markdown.value }
+        repeat(50) { round ->
+            File(graph.defaultRoot, "A.md").writeText("# A\n\nVon anderswo $round\n")
+            val listeners = synchronized(graph.remoteListeners) { graph.remoteListeners.toList() }
+            for (listener in listeners) listener(listOf("A.md"), emptyList())
+            settle("the reload") { !opened() || "anderswo $round" in model.markdown.value }
+            if ("anderswo $round" !in model.markdown.value) return
+            settle("the end of the reload") { opened() }
+        }
+        error("the reload was always over at once")
     }
 
     /** Another device really changed the note: nothing of it is hidden, and this tablet's stroke is in a copy. */
