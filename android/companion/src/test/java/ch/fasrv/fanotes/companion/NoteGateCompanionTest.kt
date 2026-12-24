@@ -27,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
@@ -80,6 +81,9 @@ class NoteGateCompanionTest {
         conversion!!.join(20_000)
         assertTrue("the conversion ended", !conversion!!.isAlive)
     }
+
+    /** The model's messages are translated; this test runs without the app that sets that up. */
+    @Before fun language() = AppLanguage.install(fixture.app)
 
     @After fun end() { release.countDown() }
 
