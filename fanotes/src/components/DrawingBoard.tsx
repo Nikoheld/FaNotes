@@ -4887,9 +4887,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * higher or lower without a rescale. What is drawn meanwhile belongs where the pen was. True when a stroke was moved.
    */
   const keepStepInk = useCallback(() => {
+    if (!stepInkRef.current.size) return false
     const paper = resolvePaperElement()
     let moved = false
-    if (!stepInkRef.current.size || !paper?.offsetHeight || paper.classList.contains('is-pdf-note')) return false
+    if (!paper?.offsetHeight || paper.classList.contains('is-pdf-note')) return false
     const [w, h] = [paper.offsetWidth, paper.offsetHeight]
     for (const [stroke, box] of stepInkRef.current) {
       const [scaleX, scaleY] = [box.w / w, box.h / h]
@@ -4903,11 +4904,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** A pen stroke joined the page while the app writes it: kept for the next board, where it stands now. */
   const carryStroke = useCallback((stroke: InkStroke) => {
+    if (!heldRef.current) return
     const now = inkFrame()
     // Its points are fractions of the sheet they were last put on. That one can have changed its height since the last sample.
     const box = resolvePaperElement()?.classList.contains('is-pdf-note') ? null : stepInkRef.current.get(stroke)
     const frame = box ? { w: box.w, h: box.h, ox: now.ox * box.w / now.w, oy: now.oy * box.h / now.h } : now
-    heldRef.current?.carried.push(carriedStroke(stroke, frame))
+    heldRef.current.carried.push(carriedStroke(stroke, frame))
   }, [inkFrame, resolvePaperElement])
 
   /**

@@ -1762,7 +1762,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const handOverBoard = useCallback(async (path: string) => {
     await penLifted()
     // Read anew after the wait: a board gives out another handle whenever something on it changed, as by that stroke.
-    if (activePathRef.current === path) drawingBoardRef.current?.handOver((ink) => { carriedInkRef.current = { path, ink } })
+    if (activePathRef.current === path) drawingBoardRef.current?.handOver((ink) => {
+      const earlier = carriedInkRef.current
+      carriedInkRef.current = { path, ink: earlier?.path === path ? [...earlier.ink, ...ink] : ink }
+    })
   }, [penLifted])
   const boardInUse = useCallback(() => drawingDirtyRef.current || handOnSheet() || Boolean(drawingBoardRef.current?.inUse()), [])
   /**

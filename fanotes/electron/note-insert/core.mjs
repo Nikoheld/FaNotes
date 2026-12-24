@@ -766,7 +766,38 @@ const uniqueName = (name, used) => {
   }
 }
 
-/** The note with the placed part in it. `now` stamps the boxes, so a sync keeps them over an older delete (a redo). */
+/** First point of a stroke in the px its ink page is stored in. */
+const storedPoint = (stroke, sheet) => [stroke.points[0].x * sheet.width - sheet.originX, stroke.points[0].y * sheet.height - sheet.originY]
+const ownInkKey = (signature, x, y) => `${signature}@${Math.round(x)}:${Math.round(y)}`
+/**
+ * The note's own strokes as an insertion stores them. A sheet with a placed picture may turn out higher than planned (its
+ * text is laid out late), and is then drawn stretched, the ink with it: that is no place anybody gave these strokes.
+ */
+const ownInkOf = (ink, placed) => {
+  const own = usableStrokes(ink?.strokes)
+  const sheet = sheetOf(ink)
+  return own.slice(0, own.length - placed.strokes.length).map((stroke) => ownInkKey(strokeSignature(stroke), ...storedPoint(stroke, sheet)))
+}
+/**
+ * The note measured in drawn px, for taking the part out. What was written or moved since stands where the sheet showed
+ * it; the strokes that stand as the insertion stored them go back to where they were before it.
+ */
+const drawnInkPage = (payload, placed, shown) => {
+  const factor = drawnPart(placed.column, placed.kindAfter, payload?.ink, shown)
+  const scaled = scaleInkPage(payload, factor)
+  const back = drawnPart(placed.column, placed.kindAfter) / factor
+  if (!placed.ownInk?.length || !isRecord(payload?.ink) || Math.abs(back - 1) < 1e-9) return scaled
+  const own = new Set(placed.ownInk)
+  const sheet = sheetOf(payload.ink)
+  const untouched = (stroke) => {
+    const signature = strokeSignature(stroke)
+    const [x, y] = storedPoint(stroke, sheet)
+    return [0, -0.1, 0.1].some((dx) => [0, -0.1, 0.1].some((dy) => own.has(ownInkKey(signature, x + dx, y + dy))))
+  }
+  return { ...scaled, ink: { ...scaled.ink, strokes: usableStrokes(scaled.ink.strokes).map((stroke) => (untouched(stroke) ? mapStroke(stroke, (point) => ({ ...point, y: point.y * back })) : stroke)) } }
+}
+
+/** The note with the placed part in it; `placed` keeps how its own ink is stored now (ownInkOf). `now` stamps the boxes, so a sync keeps them over an older delete (a redo). */
 export const applyPlaced = (state, placed, now = Date.now(), shown = 0) => {
   const body = insertBody(state.body, placed)
   let payload = { ...scaleInkPage(state.payload, drawnPart(placed.column, placed.kindBefore, state.payload?.ink, shown)) }
@@ -814,7 +845,9 @@ export const applyPlaced = (state, placed, now = Date.now(), shown = 0) => {
     }
   }
   if (isRecord(payload.ink) && worksheetIdsIn(body).length && placed.needed / drawnAs > LIMITS.sheetHeight) throw new NoteInsertError('sheet-too-long')
-  return { body, payload: storeInkPage(payload, placed.kindAfter, placed, placed.needed, had ? 0 : placed.sheetHeight) }
+  const stored = storeInkPage(payload, placed.kindAfter, placed, placed.needed, had ? 0 : placed.sheetHeight)
+  placed.ownInk = had && placed.kindAfter === 'placed' ? ownInkOf(stored.ink, placed) : []
+  return { body, payload: stored }
 }
 
 export const joinAnnotations = (own, added) => {
@@ -934,7 +967,7 @@ export const inkAfterRemove = (ink, placed, apart) => {
 export const removePlaced = (state, placed, now = Date.now(), sheet = {}) => {
   if (placedTextEdited(state.payload, placed)) throw new NoteInsertError('changed')
   const body = removeBody(state.body, placed)
-  let payload = { ...scaleInkPage(state.payload, drawnPart(placed.column, placed.kindAfter, state.payload?.ink, sheet.shown)) }
+  let payload = { ...drawnInkPage(state.payload, placed, sheet.shown) }
   const boxes = new Set(placed.boxes.map((box) => box.id))
   if (boxes.size) {
     const gone = boxesOf(payload).filter((box) => boxes.has(box.id))

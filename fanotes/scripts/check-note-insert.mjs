@@ -222,6 +222,34 @@ await check('a sheet with a picture is drawn in the width of its text column: in
   near(drawn(applyPlaced(after, third), 3)[0][1], 100 + third.dy, 'a source without a picture is shown in full height')
 })
 
+await check('a sheet that got higher than planned stretches the ink with it: an undo puts the own strokes back, and what was drawn on it stays where it was drawn', () => {
+  const column = 820
+  const target = targetNote()
+  target.payload.ink = ink([{ px: [[100, 200], [300, 420]] }, { px: [[90, 1000], [200, 1011]] }, { px: [[90, 600], [200, 610]] }])
+  const part = partFromNote({ ...sourceNote(), column })
+  const placed = planNoteInsert({ target: { worksheets: [], ...target }, part, geometry: geometry({ column, contentBottom: 1040 }), worksheetIds: new Map(part.worksheets.map((item) => [item.document.id, `new-${item.document.id}`])) })
+  let state = target
+  let added = 0
+  for (let step = 0; step < 4; step += 1) {
+    state = applyPlaced(clone(state), placed)
+    const { sourceHeight } = state.payload.ink
+    const shown = sourceHeight * column / 900 * 1.02
+    if (!step) {
+      // Drawn at 700 px of the sheet as it is shown; the third own stroke is dragged to 650 there.
+      state.payload.ink.strokes.push({ ...clone(state.payload.ink.strokes[0]), points: [{ x: 0.2, y: 700 / shown, t: 1 }, { x: 0.3, y: 710 / shown, t: 9 }] })
+      state.payload.ink.strokes[2].points.forEach((point) => { point.y += 650 / shown - 600 * 900 / column / sourceHeight })
+      added = 1
+    }
+    state = removePlaced(clone(state), placed, Date.now(), { shown, height: shown })
+    const at = (index) => pxOf(state.payload.ink, index).map(([, y]) => y)
+    assert.equal(state.payload.ink.strokes.length, 3 + added)
+    near(at(0)[0], 200, 'first own stroke'); near(at(0)[1], 420, 'first own stroke, end')
+    near(at(1)[0], 1000, 'last own stroke'); near(at(1)[1], 1011, 'last own stroke, end')
+    near(at(2)[0], 650, 'dragged stroke')
+    near(at(3)[0], 700, 'drawn stroke'); near(at(3)[1], 710, 'drawn stroke, end')
+  }
+})
+
 await check('a note with PDF pages that the app saved: its ink is taken in the px it is shown in, and the result shows the same whatever loads first', () => {
   // The pages made the sheet 3570 px high and the app stored it like that: nothing of it is shown smaller.
   const column = 820

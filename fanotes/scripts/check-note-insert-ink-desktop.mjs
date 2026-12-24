@@ -15,6 +15,9 @@
 //                     (NOTE_INSERT_INK_CPU): each is in the file once, whole, and where the sheet was under it at the press
 //   press-ready       (full, no PDF) one stroke while the new page still loads, which is kept, and the next in the very moment
 //                     the page is ready, before the kept one is on it: both are there, whole and in their place
+//   place, place-text (no PDF) every own stroke against its place before the insertion, after one and after four times
+//                     Ctrl+Z and its redo; the inserted note has a placed picture, or only text and ink
+//   place-drawn       the same with a stroke drawn on the inserted part, which stays when the message's button takes that out
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
 //   typing            keyboard mode, undo and redo in quick succession with typing in between, then the pen
@@ -43,7 +46,8 @@ const inkOf = (strokes, height = 1273, paperStyle = 'lines') => ({ schemaVersion
 const own = (size) => Array.from({ length: size }, (_u, k) => wave(80 + (k % 5) * 150, 300 + Math.floor(k / 5) * 9, 120, OWN))
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready']
+const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn']
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES)
 const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
@@ -52,13 +56,14 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(name === 'draw-waiting' && format === 'pdf') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !((name === 'draw-waiting' || name.startsWith('place')) && format === 'pdf') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
     fs.writeFileSync(at(`${name}.famd`), serializeFamd(body, { ...emptyFamdPayload(AT), ...(format === 'pdf' && name !== 'Quelle' ? { pdfFrame: 2 } : {}), textFields, ...(name === 'Quelle' ? { worksheets: ['pic-1'] } : {}), ink: strokes.length ? inkOf(strokes) : null }, 'v1'))
   }
   write('Quelle', SOURCE, [wave(75, 178, 250, PUT), wave(75, 500, 160, PUT)], format !== 'famd')
+  write('Worte', WORDS, [wave(75, 178, 250, PUT), wave(75, 500, 160, PUT)], format !== 'famd')
   fs.mkdirSync(at('.fanotes/worksheets'), { recursive: true })
   fs.writeFileSync(at('.fanotes/worksheets/pic-1.png'), PNG)
   fs.writeFileSync(at('.fanotes/worksheets/pic-1.json'), JSON.stringify({ schemaVersion: 1, id: 'pic-1', title: 'Bild', kind: 'image', mimeType: 'image/png', sourceRelativePath: '.fanotes/worksheets/pic-1.png', dataRelativePath: '.fanotes/worksheets/pic-1.json', createdAt: AT, updatedAt: AT, textBoxes: [], highlights: [], placement: { x: 0.6, y: 0.35, width: 0.2 }, aspect: 1 }))
@@ -184,7 +189,38 @@ const run = async (format, size) => {
         // The first own stroke on the sheet, in px from its corner.
         const { left, top, width, height } = await sheet()
         const target = [left + 80 / 900 * width, top + (await strokes(note))[0]?.points[0].y * height, 120 / 900 * width]
-        await insert()
+        /** Every own stroke in px from the corner of the sheet, and the size of the stored page. */
+        const ownPlaces = async () => {
+          const ink = await inkFile(note)
+          return { page: [ink.sourceWidth, ink.sourceHeight], shown: (await sheet()).height, at: ink.strokes.filter(({ color }) => color === OWN).map(({ points }) => points.map((point) => [point.x * ink.sourceWidth - (ink.sourceOriginX ?? 0), point.y * ink.sourceHeight - (ink.sourceOriginY ?? 0)])) }
+        }
+        const placesBefore = name.startsWith('place') ? await ownPlaces() : null
+        await insert(name === 'place-text' ? 'worte' : 'quelle')
+        if (name.startsWith('place')) {
+          // Not waiting for the file with a stroke: a `.fanote` is written later than the message with the button stays.
+          if (name === 'place-drawn') await until(() => page.locator('[class*="toast"] button:has-text("Rückgängig")').count(), 'the message')
+          else { await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1500) }
+          const drawnAt = name === 'place-drawn' ? await draw() : null
+          const put = drawnAt ? 1 : 0
+          const same = async (what) => {
+            const now = await ownPlaces()
+            const off = now.at.map((points, k) => Math.max(...points.map(([x, y], n) => Math.hypot(x - placesBefore.at[k]?.[n]?.[0], y - placesBefore.at[k]?.[n]?.[1]))))
+            const edge = ({ at }) => [at[0], at.at(-1)].map((points) => points?.[0][1].toFixed(1)).join(' / ')
+            ok(say(`${what}, every own stroke stands where it stood before the insertion`), now.at.length === mine && off.every((value) => value < 0.5), `first / last ${edge(placesBefore)} -> ${edge(now)}; most off ${Math.max(...off).toFixed(1)}; page ${placesBefore.page} -> ${now.page}; sheet ${placesBefore.shown} -> ${now.shown}`)
+            if (put) await place(note, drawnAt)
+          }
+          if (put) { await sleep(600); await undoByButton() } else await history('Control+z')
+          await holds('undone', `${mine}/0/${put}`); await same('undone once')
+          for (let step = 1; step < 4; step += 1) {
+            await history('Control+Shift+Z'); await until(async () => await tally(note).catch(() => '') === `${mine}/2/${put}`, 'redone'); await sleep(1500)
+            if (process.env.NOTE_INSERT_INK_TRACE) { const now = await ownPlaces(); console.log(`     redone ${step}: ${now.at[0][0][1].toFixed(1)} / ${now.at.at(-1)[0][1].toFixed(1)}; page ${now.page}; sheet ${now.shown}`) }
+            await history('Control+z'); await until(async () => await tally(note).catch(() => '') === `${mine}/0/${put}`, 'undone'); await sleep(1500)
+          }
+          await holds('undone four times', `${mine}/0/${put}`); await same('undone four times')
+          await openFile('Start'); await openFile(note); await sleep(1500); await same('opened again')
+          if (process.env.NOTE_INSERT_INK_TRACE) console.log(app.output().slice(seenLines).split('\n').filter((line) => /TRACE/u.test(line)).join('\n'))
+          continue
+        }
         if (name === 'erase' || name === 'lasso') {
           await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1200)
           const [x, y, w] = target
