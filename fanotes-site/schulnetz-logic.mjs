@@ -1054,14 +1054,47 @@ const trimHistory = (tracks) => {
   return tracks.filter((_, index) => !drop.has(index))
 }
 
+/** From this many missing grades on, "nearly all" of a course or of the list can be the end of a period. */
+export const GRADE_PERIOD_MIN_GONE = 3
+
+/** Nearly all of what was listed is gone: at least GRADE_PERIOD_MIN_GONE grades and three quarters of them. */
+const nearlyAllGone = (gone, known) => gone >= GRADE_PERIOD_MIN_GONE && gone * 4 >= known * 3
+
+const trackCourseIs = (track, grade) => {
+  const course = normalizeGradeText(track.course)
+  return normalizeGradeText(track.courseId || track.course) === normalizeGradeText(courseKeyOf(grade))
+    || (Boolean(course) && course === normalizeGradeText(grade.course || grade.subject))
+}
+
+// How a row under a new id can still be the grade of a track. The website read's row ids hold the mark,
+// so a changed mark is a new id that no matcher of the notification diff knows.
+const lastOf = (track) => track.versions[track.versions.length - 1]
+const sameDayAs = (track, grade) => Boolean(normalizeGradeDate(grade.date)) && normalizeGradeDate(lastOf(track).date) === normalizeGradeDate(grade.date)
+const sameNameAs = (track, grade) => Boolean(normalizeGradeText(grade.title)) && normalizeGradeText(lastOf(track).title) === normalizeGradeText(grade.title)
+const sameValueAs = (track, grade) => grade.mark != null && numKey(lastOf(track).mark) === numKey(grade.mark)
+  && numKey(lastOf(track).weight ?? 1) === numKey(grade.weight ?? 1)
+/** Same day and title: the mark or weight changed. */
+const newValueOf = (track, grade) => sameDayAs(track, grade) && sameNameAs(track, grade)
+/** Same day, mark and weight: the title changed. */
+const newNameOf = (track, grade) => sameDayAs(track, grade) && sameValueAs(track, grade)
+/** Same title, and the day changed or there never was one. Only for courses that go on: titles repeat every period. */
+const newDayOf = (track, grade) => sameNameAs(track, grade)
+  && (sameValueAs(track, grade) || (!normalizeGradeDate(grade.date) && !normalizeGradeDate(lastOf(track).date)))
+
 /**
  * The version history of every grade. [history] is a list of tracks, one per grade:
  * { id, gradeId, courseId, course, title, date, firstSeenAt, versions: [{ mark, weight, title, date, seenAt }], removedAt? }.
  * Grade rows are matched with matchGradeLists, the matcher of the notification diff, so history and
  * notifications agree. A changed mark, weight, title or day appends a version; a row still waiting for
- * its mark makes none. A grade that no longer comes back gets `removedAt`, but only when [trusted]
- * (a complete grade read that was taken over); it loses `removedAt` again when it reappears. The
- * first call (no tracks yet) seeds one version per grade with the current time and removes nothing.
+ * its mark makes none. The first call (no tracks yet) seeds one version per grade with the current
+ * time and removes nothing.
+ *
+ * `removedAt` says a grade was deleted, so it is only set when that is the likely reason (a missed
+ * deletion is better than an invented one): the read is [trusted] (complete and taken over), the
+ * previous list held the grade, its course still lists another grade it held before, and neither the
+ * course nor the whole list lost nearly all of them (nearlyAllGone). Else the school started a new
+ * period (or the read is not what it looks like), and the track stays as it is: not listed, not
+ * deleted. A grade that reappears is its old track again and loses `removedAt`.
  * [previousGrades] should be the list the notification diff compared against, so a parser upgrade
  * (previous = next) makes no versions. Returns a new list.
  */
@@ -1115,6 +1148,42 @@ export const updateGradeHistory = (history, previousGrades, nextGrades, { at, tr
     }
   })
 
+  // What the previous list held, with the course it was listed under: only these can be missing now.
+  const listed = new Map()
+  prevToLive.forEach((at, prevIndex) => { if (at != null) listed.set(live[at], normalizeGradeText(courseKeyOf(prev[prevIndex]))) })
+  const unmatchedRows = () => next.map((grade, position) => position).filter((position) => !found[position] && nextToPrev[position] == null)
+  /** Joins unmatched rows to tracks where [same] holds for exactly one of each within a course. */
+  const join = (pool, same) => {
+    const rows = unmatchedRows().filter((position) => next[position].mark != null)
+    const open = pool.filter((track) => !claimed.has(track))
+    const fits = (track, position) => trackCourseIs(track, next[position]) && same(track, next[position])
+    const pairs = rows.flatMap((position) => {
+      const candidates = open.filter((track) => fits(track, position))
+      return candidates.length === 1 && rows.filter((other) => fits(candidates[0], other)).length === 1 ? [[position, candidates[0]]] : []
+    })
+    for (const [position, track] of pairs) {
+      found[position] = track
+      claimed.add(track)
+    }
+  }
+  join(live, newValueOf)
+  join(live, newNameOf)
+
+  const courses = new Map()
+  for (const [track, course] of listed) {
+    const count = courses.get(course) || { known: 0, gone: 0 }
+    count.known += 1
+    if (!claimed.has(track)) count.gone += 1
+    courses.set(course, count)
+  }
+  const allGone = [...courses.values()].reduce((sum, count) => sum + count.gone, 0)
+  const listEnded = nearlyAllGone(allGone, listed.size)
+  const ended = (course) => {
+    const { known, gone } = courses.get(course)
+    return listEnded || gone === known || nearlyAllGone(gone, known)
+  }
+  join([...listed.keys()].filter((track) => !ended(listed.get(track))), newDayOf)
+
   next.forEach((grade, position) => {
     const track = found[position]
     if (!track) {
@@ -1136,7 +1205,13 @@ export const updateGradeHistory = (history, previousGrades, nextGrades, { at, tr
   })
 
   if (trusted && next.length > 0) {
-    for (const track of live) if (!claimed.has(track)) track.removedAt = stamp
+    // A row that could be this grade but could not be joined to it leaves the reason open.
+    const doubtful = unmatchedRows().map((position) => next[position])
+    for (const [track, course] of listed) {
+      if (claimed.has(track) || ended(course)) continue
+      if (doubtful.some((grade) => trackCourseIs(track, grade) && (newValueOf(track, grade) || newNameOf(track, grade)))) continue
+      track.removedAt = stamp
+    }
   }
   return trimHistory(tracks)
 }

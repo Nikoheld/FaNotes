@@ -45,6 +45,12 @@ class GradeHistoryTest {
                 )
             }
             (case.fields["expect"] as? JsonValue.Arr)?.let { assertEquals(parseGradeTracks(it), history, name) }
+            (case.fields["expectState"] as? JsonValue.Arr)?.let { wanted ->
+                val state = wanted.items.map { it as JsonValue.Obj }.map { want ->
+                    Triple(want.string("title"), want.array("marks")!!.items.map { (it as JsonValue.Num).value.toDouble() }, want.bool("removed"))
+                }
+                assertEquals(state, history.map { track -> Triple<String?, List<Double?>, Boolean?>(track.title, track.versions.map { it.mark }, track.removedAt != null) }, name)
+            }
             case.obj("expectVersions")?.fields?.forEach { (id, want) ->
                 want as JsonValue.Obj
                 val versions = history.first { it.id == id }.versions

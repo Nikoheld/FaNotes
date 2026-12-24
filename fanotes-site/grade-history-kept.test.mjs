@@ -1016,3 +1016,17 @@ test('two same-named grades are not joined by name alone', () => {
   assert.equal(merged.unmatched.length, 1)
   assert.deepEqual(merged.tracks.map((item) => item.versions.length), [1, 1])
 })
+
+test('a new semester: nothing is called deleted or announced as gone, and only changed and deleted grades outlive a disconnect', async () => {
+  const who = await account()
+  await connected(who)
+  const before = (await school(who, 'GET', '/changes?since=0')).body.changes
+  // Schulnetz empties the list, then the first grade of the new semester arrives.
+  await upload(who, [])
+  await upload(who, [grade('n', 'Neustart', 5, '2027-02-22')])
+  assert.deepEqual(summary(await liveHistory(who)), ['Kurztest 3 deleted', 'Neustart 5', 'Probe 5>5.5', 'Vortrag 4'])
+  const added = (await school(who, 'GET', '/changes?since=0')).body.changes.filter((change) => !before.some((old) => old.id === change.id))
+  assert.deepEqual(added.map((change) => [change.title, change.body.includes('Neustart')]), [['Neue Note', true]])
+  await disconnect(who)
+  assert.deepEqual(summary(await keptGrades(who)), ['Kurztest 3 deleted', 'Probe 5>5.5'])
+})
