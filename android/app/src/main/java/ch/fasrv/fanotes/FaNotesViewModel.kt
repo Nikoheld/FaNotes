@@ -2854,7 +2854,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 // Not cut short when this screen goes away: the new note is whole or not there.
                 withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                     val ui = ch.fasrv.fanotes.desk.ChromeText::ui
-                    ch.fasrv.fanotes.vault.restoreRecoveredWork(graph.store, graph.vault, graph.noteRecovery.read(copy), ui("(wiederhergestellt)"), ui("Unbekannte Notiz"))
+                    val work = graph.noteRecovery.read(copy)
+                    // The new note is written in several steps: no conversion of it in between.
+                    graph.noteGate.holdingAll {
+                        ch.fasrv.fanotes.vault.restoreRecoveredWork(graph.store, graph.vault, work, ui("(wiederhergestellt)"), ui("Unbekannte Notiz"))
+                    }
                 }
             } catch (_: ch.fasrv.fanotes.vault.NothingToRestoreException) {
                 message.value = RECOVERY_NOTHING_NOTICE
