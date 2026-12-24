@@ -66,7 +66,9 @@ class SheetStaysUnderInkTest {
         val model = FaNotesViewModel(ApplicationProvider.getApplicationContext()).also { shown = it }
         shadowOf(Looper.getMainLooper()).idle()
         model.openPath(path)
-        settle("$path open") { model.open.value?.path == path && model.backdrop.value.size == model.open.value!!.worksheets.size }
+        settle("$path open") { model.open.value?.path == path && model.backdrop.value.size == model.open.value!!.worksheets.size &&
+            // The start may show the note first: its second reading takes the sheets away for a moment.
+            model.openJob?.isCompleted != false }
         return model
     }
 
