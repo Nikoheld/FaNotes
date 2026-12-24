@@ -21,10 +21,12 @@ const val INK_JUMP_DY = 0.08
 const val INK_JUMP_HYPOT = 0.12
 const val INK_FIRST_POINT_RESTART_Y = 0.05
 
-fun isInkCorridorLeap(previous: StrokePoint?, next: StrokePoint): Boolean {
+fun isInkCorridorLeap(previous: StrokePoint?, next: StrokePoint, topIsPaper: Boolean = false): Boolean {
     if (previous == null) return false
-    if (previous.y >= INK_FIRST_POINT_RESTART_Y && next.y < INK_FIRST_POINT_RESTART_Y) return true
-    if (previous.x >= 0.5 && next.x >= 0.45 && next.y < INK_FIRST_POINT_RESTART_Y && previous.y >= 0.08) return true
+    if (!topIsPaper) {
+        if (previous.y >= INK_FIRST_POINT_RESTART_Y && next.y < INK_FIRST_POINT_RESTART_Y) return true
+        if (previous.x >= 0.5 && next.x >= 0.45 && next.y < INK_FIRST_POINT_RESTART_Y && previous.y >= 0.08) return true
+    }
     val dy = abs(next.y - previous.y)
     return dy > INK_JUMP_DY || hypot(next.x - previous.x, next.y - previous.y) > INK_JUMP_HYPOT
 }
@@ -111,6 +113,11 @@ class InkSession(document: InkDocument) {
      * ink, and a grow below them would hide the column width the sheet height records.
      */
     var fixedSheet: Boolean = false
+    /**
+     * True when the top of the page is ordinary paper for this pen (Kanti+): only a jump counts as a stray sample
+     * there, as everywhere else.
+     */
+    var topIsPaper: Boolean = false
 
     fun replace(next: InkDocument) {
         document = next
@@ -784,7 +791,7 @@ class InkSession(document: InkDocument) {
 
     private fun classify(points: List<StrokePoint>, next: StrokePoint): String {
         val previous = points.lastOrNull() ?: return "start"
-        if (!isInkCorridorLeap(previous, next)) return "append"
+        if (!isInkCorridorLeap(previous, next, topIsPaper)) return "append"
         if (points.size == 1 && previous.y < INK_FIRST_POINT_RESTART_Y) return "restart"
         return "skip"
     }

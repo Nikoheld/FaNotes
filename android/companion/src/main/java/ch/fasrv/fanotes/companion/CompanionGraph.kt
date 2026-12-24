@@ -141,6 +141,7 @@ import ch.fasrv.fanotes.sync.SyncApi
 import ch.fasrv.fanotes.sync.SyncEngine
 import ch.fasrv.fanotes.sync.SyncEngineOptions
 import ch.fasrv.fanotes.schulnetz.trustedGradeRead
+import ch.fasrv.fanotes.schulnetz.changedGradeTracks
 import ch.fasrv.fanotes.schulnetz.prepareAgendaRead
 import ch.fasrv.fanotes.schulnetz.parseAgendaBaseline
 import ch.fasrv.fanotes.schulnetz.agendaBaselineJson
@@ -751,6 +752,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     /** Tests only: the account's sign-in without AndroidKeyStore, which Robolectric does not have. */
     @Volatile internal var accountAuthOverride: SchoolAuth? = null
+
+    /** The intranet a TAM read talks to (by connection slot); tests put an invented one in its place. */
+    @Volatile internal var tamTransport: (String) -> TamTransport = ::OkHttpTamTransport
 
     /** Lists a connection after its first successful sign-in, and shows it. */
     internal fun registerConnection(session: SchoolSession) {
@@ -3058,8 +3062,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     signedInAgain()
                     CompanionAlerts.forget(alerts, context, "schulnetz-login-required")
                     link.value = SchulnetzLinkState(linked = true, baseUrl = baseUrl(), displayName = connection.label, lastPollAt = read.snapshot.fetchedAt, settings = notifySettings())
-                    // A new semester: the old one's grades are not "removed" grades.
-                    val basis = if (read.periodChanged) previous.copy(grades = emptyList(), gradeHistory = emptyList()) else previous
+                    // A new semester: the old one's grades are not "removed" grades. What a teacher changed or deleted stays.
+                    val basis = if (read.periodChanged) previous.copy(grades = emptyList(), gradeHistory = changedGradeTracks(previous.gradeHistory)) else previous
                     publishSnapshot(basis, read.snapshot, notifySettings())
                     shareTamRead()
                 }
@@ -3071,7 +3075,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private suspend fun readTamOnce(previous: SchulnetzSnapshot, light: Boolean): TamClient.Read {
             val root = baseUrl()
             return withContext(Dispatchers.IO) {
-                TamClient(OkHttpTamTransport(slot), pace = { Thread.sleep(120) }).fetch(
+                TamClient(tamTransport(slot), pace = { Thread.sleep(120) }).fetch(
                     root = root,
                     previous = previous,
                     stored = parseTamSetup(prefs.getString(TAM_SETUP_PREF, null)),

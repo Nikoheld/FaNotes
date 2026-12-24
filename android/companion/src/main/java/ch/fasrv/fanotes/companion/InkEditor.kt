@@ -20,6 +20,11 @@ import ch.fasrv.fanotes.input.tiltDegrees
 import ch.fasrv.fanotes.input.touchPalmState
 import kotlin.math.hypot
 
+/** The free paper a stroke beside a sheet may run on to below the page: the page grows there. */
+private const val PAPER_BELOW = 1e9
+/** A free page with a sheet: no pad at the top or the sides, whatever the pen does (see growDocument). */
+private val KEEP_THE_SHEET: (Double, Double) -> Boolean = { _, _ -> true }
+
 /** Native phone paper; all stored points use the shared 0–1 contract. */
 class CompanionInkView(context: Context, val session: InkSession, private val onChange: () -> Unit) : View(context) {
     var eraser = false
@@ -39,6 +44,13 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
      * started on: where the pen leaves the page the stroke ends on its border, and it goes on where the pen comes back.
      */
     var pageClip: List<PdfInkPage>? = null
+    /**
+     * True while a sheet lies on this free page (see [NoteEditorController.hasSheet]): the sheet cannot be moved along
+     * with the ink, so the page only grows at its bottom. Asked when the pen goes down.
+     */
+    var sheetBeneath: () -> Boolean = { false }
+    /** The stroke under the pen is written beside a sheet. */
+    private var sheetStroke = false
     /** The note's text boxes, drawn over the ink; null on a sheet without them. */
     var textHost: TextBoxHost?
         get() = textBoxes.host
@@ -86,6 +98,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     /** A piece of the clipped stroke is under the pen (begun and not yet ended). */
     private var pieceOpen = false
     private var liveHighlighter = false
+    /** The zoom before the stroke under the pen made the page grow; null while it has not. */
+    private var zoomBeforeGrow: Float? = null
     private var textGesture: TextGesture? = null
     private var pendingFocus: FloatArray? = null
     private var camera = InkCamera()
@@ -510,6 +524,13 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val handled = touch(event)
+        // A text box or a section being dragged holds the page still like the pen does (nothing may move it meanwhile).
+        onPenDown?.invoke(drawing || textGesture != null || sectionGesture != null)
+        return handled
+    }
+
+    private fun touch(event: MotionEvent): Boolean {
         detector.onTouchEvent(event)
         val stylusIndex = stylusIndex(event)
         val stylus = stylusIndex != null
@@ -641,6 +662,12 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                 clipBlocked = false
                 pieceOpen = false
                 val pages = pageClip
+                sheetStroke = pages == null && sheetBeneath()
+                // The stray rule for the top 5 % is for the desktop's pointer events. Here it lost real ink: on a long
+                // note or PDF that 5 % is screens of paper, and a stroke moving up into it lost its rest.
+                session.topIsPaper = true
+                // The paper beside a sheet does not move: a stroke ends on the edge it leaves, as on a PDF page.
+                if (!erasing && sheetStroke) clip = PdfPageStrokeClip(PdfInkPage(0, 0.0, session.document.sourceWidth, PAPER_BELOW))
                 if (!erasing && pages != null) {
                     val doc = session.document
                     val (nx, ny) = screenToNormalized(event.getX(index), event.getY(index), camera, width.toFloat(), doc.sourceWidth, doc.sourceHeight)
@@ -648,32 +675,16 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                     if (at < 0) clipBlocked = true else clip = PdfPageStrokeClip(pages[at])
                 }
                 if (erasing) session.beginErase() else if (clip == null && !clipBlocked) session.beginStroke()
-                sample(event, index)
+                drawSample(event, index)
             }
             MotionEvent.ACTION_MOVE -> if (drawing) {
                 val drawIndex = if (penPointer >= 0) event.findPointerIndex(penPointer).takeIf { it >= 0 } ?: index else index
-                for (history in 0 until event.historySize) sample(event, drawIndex, history)
-                sample(event, drawIndex)
+                for (history in 0 until event.historySize) drawSample(event, drawIndex, history)
+                drawSample(event, drawIndex)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (drawing && (penPointer < 0 || event.getPointerId(event.actionIndex) == penPointer || event.actionIndex == index)) {
-                sample(event, index)
-                var finished: InkStroke? = null
-                when {
-                    erasing -> session.endErase()
-                    clipBlocked -> session.cancelStroke()
-                    clip != null -> if (pieceOpen) finished = session.endStroke(strokeStyle(stylus), isoNow()) else session.cancelStroke()
-                    else -> finished = session.endStroke(strokeStyle(stylus), isoNow())
-                }
-                drawing = false
-                erasing = false
-                clip = null
-                clipBlocked = false
-                pieceOpen = false
-                live.clear()
-                onChange()
-                // Only a finished pen stroke can make room in a section body (an erase may split strokes too).
-                finished?.let { onPenStroke?.invoke(it) }
-                onPenDown?.invoke(false)
+                drawSample(event, index)
+                endInk(stylus)
                 performClick()
             }
             MotionEvent.ACTION_CANCEL -> cancelInk()
@@ -697,11 +708,16 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         )
         if (erasing) { if (session.eraseSamples(listOf(point), 22.0, isoNow())) onChange(); return }
         if (clipBlocked) return
-        val pageClip = clip ?: run { session.addSample(point); return }
-        val step = pageClip.add(point.x * doc.sourceWidth, point.y * doc.sourceHeight)
+        val onSheet = if (sheetStroke) KEEP_THE_SHEET else null
+        val pageClip = clip ?: run { session.addSample(point, onSheet); return }
+        // Beside a sheet the clip sees where the pen is, off the paper too ([point] is already pulled onto it).
+        val (px, py) = if (sheetStroke) sheetPoint(x, y) else point.x * doc.sourceWidth to point.y * doc.sourceHeight
+        val step = pageClip.add(px, py)
+        // An earlier sample may have made the page longer meanwhile: heights are read against the page as it is now.
+        fun add(sample: StrokePoint) = session.addSample(sample.copy(y = sample.y * (doc.sourceHeight / session.document.sourceHeight)), onSheet)
         val edge = step.edge?.let { (ex, ey) -> point.copy(x = ex / doc.sourceWidth, y = ey / doc.sourceHeight) }
         if (step.end) {
-            if (edge != null) session.addSample(edge)
+            if (edge != null) add(edge)
             val finished = session.endStroke(strokeStyle(penPointer >= 0), isoNow())
             pieceOpen = false
             live.clear()
@@ -711,9 +727,9 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         if (step.start) {
             session.beginStroke()
             pieceOpen = true
-            if (edge != null) session.addSample(edge)
+            if (edge != null) add(edge)
         }
-        if (step.append) session.addSample(point)
+        if (step.append) add(point)
     }
 
     /** The stroke the pen draws now: the pen, or the desktop's Textmarker (an `art` stroke, as the desktop writes it). */
@@ -875,6 +891,62 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         if (!scroller.isFinished) scroller.abortAnimation()
     }
 
+    /** Puts what the pen or eraser has done so far into the note. */
+    private fun endInk(stylus: Boolean) {
+        var finished: InkStroke? = null
+        when {
+            erasing -> session.endErase()
+            clipBlocked -> session.cancelStroke()
+            clip != null -> if (pieceOpen) finished = session.endStroke(strokeStyle(stylus), isoNow()) else session.cancelStroke()
+            else -> finished = session.endStroke(strokeStyle(stylus), isoNow())
+        }
+        drawing = false
+        erasing = false
+        clip = null
+        clipBlocked = false
+        pieceOpen = false
+        live.clear()
+        onChange()
+        // Only a finished pen stroke can make room in a section body (an erase may split strokes too).
+        finished?.let { onPenStroke?.invoke(it) }
+        onPenDown?.invoke(false)
+        showWholeWidthAgain()
+    }
+
+    /**
+     * A sample that makes the page grow left, right or up must not move the paper under the pen: the view keeps its
+     * scale and follows the paper put in. Without that the rest of the stroke landed elsewhere and was dropped as stray.
+     */
+    private fun drawSample(event: MotionEvent, index: Int, history: Int = -1) {
+        val before = session.document
+        sample(event, index, history)
+        val after = session.document
+        if (after.sourceWidth == before.sourceWidth && after.originX == before.originX && after.originY == before.originY) return
+        if (zoomBeforeGrow == null) zoomBeforeGrow = camera.zoom
+        camera = InkCamera(
+            (camera.zoom.coerceIn(INK_ZOOM_MIN, INK_ZOOM_MAX) * (after.sourceWidth / before.sourceWidth)).toFloat(),
+            camera.pageX + (after.originX - before.originX).toFloat(),
+            camera.pageY + (after.originY - before.originY).toFloat(),
+        )
+        // The text boxes move with the paper at once, not only when the pen lifts.
+        onChange()
+    }
+
+    /** After a stroke that grew the page: a view that showed the whole width before shows all of the wider page. */
+    private fun showWholeWidthAgain() {
+        val zoom = zoomBeforeGrow ?: return
+        zoomBeforeGrow = null
+        if (zoom > INK_ZOOM_MIN) return
+        camera = clampInkCamera(InkCamera(INK_ZOOM_MIN, 0f, camera.pageY), width.toFloat().coerceAtLeast(1f), height.toFloat().coerceAtLeast(1f), session.document.sourceWidth, session.document.sourceHeight)
+    }
+
+    /** The note is being left while the pen is still down: the stroke ends where the pen is now, so that it is saved. */
+    fun finishStroke() {
+        if (!drawing) return
+        endInk(penPointer >= 0)
+        invalidate()
+    }
+
     private fun velocity(): VelocityTracker? {
         if (velocity == null) velocity = VelocityTracker.obtain()
         return velocity
@@ -896,6 +968,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         pieceOpen = false
         live.clear()
         onPenDown?.invoke(false)
+        showWholeWidthAgain()
     }
 
     private fun scheduleSettle() {

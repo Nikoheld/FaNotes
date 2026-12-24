@@ -34,7 +34,7 @@ data class GradeVersion(
     val seenAt: String,
 )
 
-/** The history of one grade; [removedAt] is set when Schulnetz no longer lists it. */
+/** The history of one grade; [removedAt] is set when it was deleted from Schulnetz (see [updateGradeHistory]). */
 data class GradeTrack(
     val id: String,
     val gradeId: String,
@@ -117,12 +117,52 @@ private fun trimHistory(tracks: MutableList<MutableTrack>): List<GradeTrack> {
     return tracks.filterIndexed { index, _ -> index !in drop }.map { it.freeze() }
 }
 
+/** From this many missing grades on, "nearly all" of a course or of the list can be the end of a period. */
+const val GRADE_PERIOD_MIN_GONE = 3
+
+/** Nearly all of what was listed is gone: at least [GRADE_PERIOD_MIN_GONE] grades and three quarters of them. */
+private fun nearlyAllGone(gone: Int, known: Int): Boolean = gone >= GRADE_PERIOD_MIN_GONE && gone * 4 >= known * 3
+
+private fun trackCourseIs(track: MutableTrack, grade: SchoolGrade): Boolean {
+    val course = normalizeGradeText(track.course)
+    return normalizeGradeText(track.courseId.ifBlank { track.course }) == normalizeGradeText(grade.courseKey) ||
+        (course.isNotEmpty() && course == normalizeGradeText(grade.course.ifBlank { grade.subject }))
+}
+
+// How a row under a new id can still be the grade of a track. The website read's row ids hold the mark,
+// so a changed mark is a new id that no matcher of the notification diff knows.
+private fun sameDayAs(track: MutableTrack, grade: SchoolGrade): Boolean =
+    normalizeGradeDate(grade.date).let { it.isNotEmpty() && normalizeGradeDate(track.versions.last().date) == it }
+
+private fun sameNameAs(track: MutableTrack, grade: SchoolGrade): Boolean =
+    normalizeGradeText(grade.title).let { it.isNotEmpty() && normalizeGradeText(track.versions.last().title) == it }
+
+private fun sameValueAs(track: MutableTrack, grade: SchoolGrade): Boolean {
+    val last = track.versions.last()
+    return grade.mark != null && numKey(last.mark) == numKey(grade.mark) && numKey(last.weight) == numKey(grade.weight)
+}
+
+/** Same day and title: the mark or weight changed. */
+private fun newValueOf(track: MutableTrack, grade: SchoolGrade): Boolean = sameDayAs(track, grade) && sameNameAs(track, grade)
+
+/** Same day, mark and weight: the title changed. */
+private fun newNameOf(track: MutableTrack, grade: SchoolGrade): Boolean = sameDayAs(track, grade) && sameValueAs(track, grade)
+
+/** Same title, and the day changed or there never was one. Only for courses that go on: titles repeat every period. */
+private fun newDayOf(track: MutableTrack, grade: SchoolGrade): Boolean = sameNameAs(track, grade) &&
+    (sameValueAs(track, grade) || (normalizeGradeDate(grade.date).isEmpty() && normalizeGradeDate(track.versions.last().date).isEmpty()))
+
 /**
- * Same rules as the server: a changed mark, weight, title or day appends a version, a row waiting for
- * its mark makes none, a grade that no longer comes back gets `removedAt` only when [trusted] (a complete
- * read that was taken over), and a removed grade that returns loses it again. The first call (no tracks)
- * seeds one version per grade and removes nothing. [previousGrades] is the list the notification diff
- * compared against.
+ * Same rules as the server (updateGradeHistory there): a changed mark, weight, title or day appends a
+ * version, a row waiting for its mark makes none. The first call (no tracks) seeds one version per grade
+ * and removes nothing. [previousGrades] is the list the notification diff compared against.
+ *
+ * `removedAt` says a grade was deleted, so it is only set when that is the likely reason (a missed
+ * deletion is better than an invented one): the read is [trusted] (complete and taken over), the
+ * previous list held the grade, its course still lists another grade it held before, and neither the
+ * course nor the whole list lost nearly all of them (nearlyAllGone). Else the school started a new
+ * period (or the read is not what it looks like), and the track stays as it is: not listed, not
+ * deleted. A grade that reappears is its old track again and loses `removedAt`.
  */
 fun updateGradeHistory(
     history: List<GradeTrack>,
@@ -179,6 +219,37 @@ fun updateGradeHistory(
         }
     }
 
+    // What the previous list held, with the course it was listed under: only these can be missing now.
+    val listed = LinkedHashMap<MutableTrack, String>()
+    prevToLive.forEachIndexed { prevIndex, at -> if (at != null) listed[live[at]] = normalizeGradeText(prev[prevIndex].courseKey) }
+    fun unmatchedRows() = next.indices.filter { found[it] == null && nextToPrev[it] == null }
+    // Joins unmatched rows to tracks where [same] holds for exactly one of each within a course.
+    fun join(pool: Collection<MutableTrack>, same: (MutableTrack, SchoolGrade) -> Boolean) {
+        val rows = unmatchedRows().filter { next[it].mark != null }
+        val open = pool.filter { it !in claimed }
+        fun fits(track: MutableTrack, position: Int) = trackCourseIs(track, next[position]) && same(track, next[position])
+        val pairs = rows.mapNotNull { position ->
+            val track = open.filter { fits(it, position) }.singleOrNull() ?: return@mapNotNull null
+            if (rows.count { fits(track, it) } == 1) position to track else null
+        }
+        for ((position, track) in pairs) {
+            found[position] = track
+            claimed += track
+        }
+    }
+    join(live, ::newValueOf)
+    join(live, ::newNameOf)
+
+    val known = listed.values.groupingBy { it }.eachCount()
+    val gone = listed.filterKeys { it !in claimed }.values.groupingBy { it }.eachCount()
+    val listEnded = nearlyAllGone(gone.values.sum(), listed.size)
+    fun ended(course: String): Boolean {
+        val missing = gone[course] ?: 0
+        val all = known.getValue(course)
+        return listEnded || missing == all || nearlyAllGone(missing, all)
+    }
+    join(listed.filterValues { !ended(it) }.keys, ::newDayOf)
+
     next.forEachIndexed { position, grade ->
         val track = found[position]
         if (track == null) {
@@ -199,10 +270,19 @@ fun updateGradeHistory(
     }
 
     if (trusted && next.isNotEmpty()) {
-        for (track in live) if (track !in claimed) track.removedAt = at
+        // A row that could be this grade but could not be joined to it leaves the reason open.
+        val doubtful = unmatchedRows().map { next[it] }
+        for ((track, course) in listed) {
+            if (track in claimed || ended(course)) continue
+            if (doubtful.any { trackCourseIs(track, it) && (newValueOf(track, it) || newNameOf(track, it)) }) continue
+            track.removedAt = at
+        }
     }
     return trimHistory(tracks)
 }
+
+/** The grades a teacher changed or deleted (changedGradeTracks in schulnetz-logic.mjs). */
+fun changedGradeTracks(history: List<GradeTrack>): List<GradeTrack> = history.filter { it.removedAt != null || it.changed }
 
 // JSON as the server sends it (gradeHistory) and as the app stores it per connection.
 
