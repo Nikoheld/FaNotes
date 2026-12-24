@@ -26,10 +26,27 @@ class NoteRecovery(private val dir: File) {
 
     /**
      * Writes the edit of [path] to [target]; returns the file. Throws when the device cannot store it. [payload] is the
-     * note's payload; the ink in it is left out, [document] holds the current one.
+     * note's payload; the ink in it is left out, [document] holds the current one. What of it cannot be written (too
+     * large, no memory) never costs the strokes and the text: the copy then holds only the text boxes, or none of it,
+     * and [onPartial] hears that something is missing.
      */
-    fun write(path: String, markdown: String, document: InkDocument, savedAt: String, payload: JsonValue.Obj? = null, target: File = fileFor(path)): File {
+    fun write(
+        path: String,
+        markdown: String,
+        document: InkDocument,
+        savedAt: String,
+        payload: JsonValue.Obj? = null,
+        target: File = fileFor(path),
+        onPartial: () -> Unit = {},
+    ): File {
         dir.mkdirs()
+        // Made before the file is opened: from here on only the text and the strokes can fail.
+        val rest = payload?.let { all ->
+            jsonOrNull(all) { it != "ink" } ?: run {
+                onPartial()
+                jsonOrNull(all) { it == "textFields" || it == "textFieldTombstones" }
+            }
+        }
         val temp = File(dir, target.name + ".tmp")
         // A full disk leaves no half copy behind to take more of it.
         try {
@@ -59,11 +76,9 @@ class NoteRecovery(private val dir: File) {
                     writer.write(opaque.raw.stringify())
                 }
                 writer.write("]}")
-                if (payload != null) {
+                if (rest != null) {
                     writer.write(",\"payload\":")
-                    val rest = JsonValue.Obj()
-                    for ((key, value) in payload.fields) if (key != "ink") rest.fields[key] = value
-                    writer.write(rest.stringify())
+                    writer.write(rest)
                 }
                 writer.write("}\n")
                 writer.flush()
@@ -78,6 +93,16 @@ class NoteRecovery(private val dir: File) {
             throw java.io.IOException("Could not store the recovery copy")
         }
         return target
+    }
+
+    private fun jsonOrNull(payload: JsonValue.Obj, keep: (String) -> Boolean): String? = try {
+        val part = JsonValue.Obj()
+        for ((key, value) in payload.fields) if (keep(key)) part.fields[key] = value
+        part.stringify()
+    } catch (_: Exception) {
+        null
+    } catch (_: OutOfMemoryError) {
+        null
     }
 
     fun exists(path: String): Boolean = fileFor(path).isFile

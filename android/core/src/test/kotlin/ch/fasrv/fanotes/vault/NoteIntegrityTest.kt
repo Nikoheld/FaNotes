@@ -312,6 +312,35 @@ class NoteIntegrityTest {
     }
 
     @Test
+    fun aPayloadThatCannotBeWrittenNeverCostsTheStrokes() {
+        val dir = Files.createTempDirectory("fanotes-recovery").toFile()
+        val recovery = NoteRecovery(dir)
+        val session = InkSession(newInkDocument("Notiz", "dots", now))
+        for (i in 1..5) stroke(session, i * 0.1, 0.2)
+        // Nested deeper than any JSON this app writes: stringify refuses it.
+        fun deep(): JsonValue { var value: JsonValue = JsonValue.Arr(); repeat(100) { value = JsonValue.Arr(mutableListOf(value)) }; return value }
+        val payload = JsonValue.Obj()
+        payload.fields["textFields"] = parseJson("""[{"id":"tf-1","text":"Feld"}]""")
+        payload.fields["textFieldTombstones"] = parseJson("""[{"id":"tf-0"}]""")
+        payload.fields["studyPages"] = deep()
+        var partial = 0
+        val first = recovery.write("Notiz.md", "Text", session.document, now, payload, recovery.newFile("Notiz.md")) { partial += 1 }
+        val kept = parseJson(first.readText()) as JsonValue.Obj
+        assertEquals(5, kept.obj("ink")!!.array("strokes")!!.items.size)
+        assertEquals("Text", kept.string("markdown"))
+        assertEquals(setOf("textFields", "textFieldTombstones"), kept.obj("payload")!!.fields.keys.toSet())
+        assertEquals(1, partial)
+        // Not even the boxes: the strokes and the text are still there.
+        payload.fields["textFields"] = deep()
+        val second = recovery.write("Notiz.md", "Text", session.document, now, payload, recovery.newFile("Notiz.md")) { partial += 1 }
+        val bare = parseJson(second.readText()) as JsonValue.Obj
+        assertEquals(5, bare.obj("ink")!!.array("strokes")!!.items.size)
+        assertEquals(null, bare.fields["payload"])
+        assertEquals(2, partial)
+        assertEquals(2, dir.listFiles()!!.size)
+    }
+
+    @Test
     fun anInkAssetTheDesktopWouldRefuseIsNotWrittenButTheNoteIs() {
         val root = Files.createTempDirectory("fanotes-asset")
         val store = NoteStore(DirectoryVault(root))

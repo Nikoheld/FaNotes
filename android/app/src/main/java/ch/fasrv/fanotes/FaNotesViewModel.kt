@@ -2192,14 +2192,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private inner class WorkCopy {
         private var file: File? = null
 
+        /** The last copy holds the strokes and the text, but not all of the note's other data. */
+        var partial = false
+            private set
+
         fun olderThan(ms: Long): Boolean = file.let { it == null || !it.isFile || System.currentTimeMillis() - it.lastModified() > ms }
 
-        /** False when the copy could not be stored (a full disk): then this work is nowhere but on the page. */
+        /** False when the copy could not be stored, or not with all of the note: then the note may not be left for it. */
         suspend fun write(note: OpenNote, text: String, document: ch.fasrv.fanotes.ink.InkDocument): Boolean =
             withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 val target = file ?: graph.noteRecovery.newFile(note.path)
-                runCatching { graph.noteRecovery.write(note.path, text, document, isoNow(), note.payload, target) }
-                    .onSuccess { file = target }.isSuccess
+                partial = false
+                runCatching { graph.noteRecovery.write(note.path, text, document, isoNow(), note.payload, target) { partial = true } }
+                    .onSuccess { file = target }.isSuccess && !partial
             }
 
         /** All of the work is in the note: only the copy written for this opening goes. */
@@ -2231,7 +2236,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             while (true) {
                 val note = open.value ?: throw error
                 val revision = editRevision
-                if (!workCopy.write(note, markdown.value, session.document)) throw IllegalStateException(WORK_NOT_KEPT_NOTICE)
+                if (!workCopy.write(note, markdown.value, session.document)) throw if (workCopy.partial) error else IllegalStateException(WORK_NOT_KEPT_NOTICE)
                 if (open.value?.path != note.path) throw error
                 if (revision != editRevision) continue
                 saveJob?.cancel()
@@ -2265,7 +2270,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val note = splitNote ?: return true
                 val generation = splitSaveGeneration
                 if (!splitWorkCopy.write(note, splitMarkdown.value, splitSession.document)) {
-                    message.value = WORK_NOT_KEPT_NOTICE
+                    message.value = if (splitWorkCopy.partial) SAVE_FAILED_NOTICE else WORK_NOT_KEPT_NOTICE
                     scheduleSplitSave()
                     return false
                 }
@@ -6865,7 +6870,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     if (!splitWorkCopy.write(leaving, text, splitSession.document)) {
                         // Neither the note nor app storage took the work: the split keeps it, and tries again.
-                        message.value = WORK_NOT_KEPT_NOTICE
+                        message.value = if (splitWorkCopy.partial) SAVE_FAILED_NOTICE else WORK_NOT_KEPT_NOTICE
                         scheduleSplitSave()
                         return@launch
                     }
