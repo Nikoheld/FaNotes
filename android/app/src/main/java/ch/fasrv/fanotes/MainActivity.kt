@@ -1811,7 +1811,7 @@ private fun shareLatex(context: android.content.Context, export: ch.fasrv.fanote
     runCatching { context.startActivity(Intent.createChooser(send, export.name)) }
 }
 
-private fun openFollowedLink(
+internal fun openFollowedLink(
     context: android.content.Context,
     model: FaNotesViewModel,
     target: String,

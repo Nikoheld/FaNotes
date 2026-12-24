@@ -171,48 +171,50 @@ class UnloadedInkTest {
         vault()
         val asked = AtomicInteger()
         start()
-        graph.store = NoteStore(graph.vault, noteReadLimit = { if (asked.incrementAndGet() == 1) 600 else Long.MAX_VALUE })
+        graph.store = NoteStore(graph.vault, noteReadLimit = {
+            // The search index and the note list read in the background too: only the pane's own readings count.
+            val pane = Throwable().stackTrace.any { "readForPane" in it.methodName }
+            if (pane && asked.incrementAndGet() == 1) 600 else Long.MAX_VALUE
+        })
         show("B.md", split = true)
         assertEquals(null, missing(true))
         assertEquals(20, strokes(true))
         assertEquals("one more read, not more", 2, asked.get())
     }
 
-    @Test
-    fun missingHandwritingAppearsWhenTheSyncBringsIt() {
-        for (split in listOf(false, true)) {
-            vault()
-            val famd = file("B.famd").readBytes()
-            file("B.famd").delete()
-            start()
-            show("B.md", split)
-            assertEquals("PENDING", missing(split))
-            file("B.famd").writeBytes(famd)
-            for (listener in synchronized(graph.remoteListeners) { graph.remoteListeners.toList() }) listener(listOf("B.famd"), emptyList())
-            settle("the handwriting, split $split") { strokes(split) == 20 && missing(split) == null }
-        }
+    private fun missingHandwritingAppearsWhenTheSyncBringsIt(split: Boolean) {
+        vault()
+        val famd = file("B.famd").readBytes()
+        file("B.famd").delete()
+        start()
+        show("B.md", split)
+        assertEquals("PENDING", missing(split))
+        file("B.famd").writeBytes(famd)
+        for (listener in synchronized(graph.remoteListeners) { graph.remoteListeners.toList() }) listener(listOf("B.famd"), emptyList())
+        settle("the handwriting, split $split") { strokes(split) == 20 && missing(split) == null }
     }
+    @Test fun theSyncBringsTheHandwritingInTheMainView() = missingHandwritingAppearsWhenTheSyncBringsIt(split = false)
+    @Test fun theSyncBringsTheHandwritingInTheSplit() = missingHandwritingAppearsWhenTheSyncBringsIt(split = true)
 
-    @Test
-    fun aLaterReloadThatFailsLocksThePageAndKeepsTheWork() {
-        for (split in listOf(false, true)) {
-            limit = Long.MAX_VALUE
-            vault()
-            start()
-            show("B.md", split)
-            work(split)
-            model.saveInBackground()
-            settle("the save") { !model.unsaved.value && !model.splitUnsaved.value }
-            limit = 600
-            for (listener in synchronized(graph.remoteListeners) { graph.remoteListeners.toList() }) listener(listOf("B.famd"), emptyList())
-            settle("the lock, split $split") { missing(split) == "TOO_LARGE" }
-            line(if (split) model.splitSession else model.session, 0.95)
-            if (split) model.splitChanged() else model.inkEdited()
-            quiet()
-            assertEquals(0, strokes(split))
-            assertEquals(21, NoteStore(graph.vault).peekNote("B.md").document.strokes.size)
-        }
+    private fun aLaterReloadThatFailsLocksThePageAndKeepsTheWork(split: Boolean) {
+        limit = Long.MAX_VALUE
+        vault()
+        start()
+        show("B.md", split)
+        work(split)
+        model.saveInBackground()
+        settle("the save") { !model.unsaved.value && !model.splitUnsaved.value }
+        limit = 600
+        for (listener in synchronized(graph.remoteListeners) { graph.remoteListeners.toList() }) listener(listOf("B.famd"), emptyList())
+        settle("the lock, split $split") { missing(split) == "TOO_LARGE" }
+        line(if (split) model.splitSession else model.session, 0.95)
+        if (split) model.splitChanged() else model.inkEdited()
+        quiet()
+        assertEquals(0, strokes(split))
+        assertEquals(21, NoteStore(graph.vault).peekNote("B.md").document.strokes.size)
     }
+    @Test fun aLaterReloadFailsInTheMainView() = aLaterReloadThatFailsLocksThePageAndKeepsTheWork(split = false)
+    @Test fun aLaterReloadFailsInTheSplit() = aLaterReloadThatFailsLocksThePageAndKeepsTheWork(split = true)
 
     /** A page that is shown is worth more than storage that does not answer right now. */
     @Test
@@ -281,24 +283,23 @@ class UnloadedInkTest {
     }
 
     /** Leaving a note that cannot be saved: allowed, with all of the work in a copy of its own. */
-    @Test
-    fun aNoteThatCannotBeSavedDoesNotHoldTheUser() {
-        for (split in listOf(false, true)) {
-            unsavable(split)
-            val before = copies().size
-            show("A.md", split)
-            assertEquals(20, strokes(split))
-            assertEquals(WORK_KEPT_NOTICE, model.message.value)
-            assertEquals(before + 1, copies().size)
-            val newest = copies().maxByOrNull { it.lastModified() }!!.readText()
-            assertTrue(newest.startsWith("{\"format\":\"fanotes-recovery-v1\",\"path\":\"B.md\",\"savedAt\":\""))
-            val ink = (ch.fasrv.fanotes.json.parseJson(newest) as ch.fasrv.fanotes.json.JsonValue.Obj).obj("ink")!!
-            assertEquals(21, ink.array("strokes")!!.items.size)
-            assertTrue("neu" in newest)
-            if (!split) assertTrue("the text box is in the copy", "Feld" in newest)
-            locked = false
-        }
+    private fun aNoteThatCannotBeSavedDoesNotHoldTheUser(split: Boolean) {
+        unsavable(split)
+        val before = copies().size
+        show("A.md", split)
+        assertEquals(20, strokes(split))
+        assertEquals(WORK_KEPT_NOTICE, model.message.value)
+        assertEquals(before + 1, copies().size)
+        val newest = copies().maxByOrNull { it.lastModified() }!!.readText()
+        assertTrue(newest.startsWith("{\"format\":\"fanotes-recovery-v1\",\"path\":\"B.md\",\"savedAt\":\""))
+        val ink = (ch.fasrv.fanotes.json.parseJson(newest) as ch.fasrv.fanotes.json.JsonValue.Obj).obj("ink")!!
+        assertEquals(21, ink.array("strokes")!!.items.size)
+        assertTrue("neu" in newest)
+        if (!split) assertTrue("the text box is in the copy", "Feld" in newest)
+        locked = false
     }
+    @Test fun anUnsavableNoteIsLeftInTheMainView() = aNoteThatCannotBeSavedDoesNotHoldTheUser(split = false)
+    @Test fun anUnsavableNoteIsLeftInTheSplit() = aNoteThatCannotBeSavedDoesNotHoldTheUser(split = true)
 
     @Test
     fun laterWorkNeverReplacesAnEarlierCopy() {
@@ -322,31 +323,30 @@ class UnloadedInkTest {
     }
 
     /** No room for a copy either: the note stays, and says why. */
-    @Test
-    fun withoutACopyTheNoteIsNotLeft() {
-        for (split in listOf(false, true)) {
-            File(graph.defaultRoot.parentFile, "note-recovery").writeText("no folder can be made here")
-            unsavable(split)
-            if (split) model.loadSplit("A.md") else model.openPath("A.md")
-            settle("the answer") { model.message.value == WORK_NOT_KEPT_NOTICE }
-            quiet()
-            assertEquals("B.md", if (split) model.splitPath.value else model.open.value?.path)
-            assertEquals(21, strokes(split))
-            assertTrue(if (split) model.splitUnsaved.value else model.unsaved.value)
-            if (split) { model.closeSplit(); quiet(); assertEquals("B.md", model.splitPath.value) }
-            else { model.closeTab("B.md"); quiet(); assertEquals("B.md", model.open.value?.path) }
-            locked = false
-            model.saveInBackground()
-            settle("the save") { !model.unsaved.value && !model.splitUnsaved.value }
-            assertEquals(21, NoteStore(graph.vault).peekNote("B.md").document.strokes.size)
-        }
+    private fun withoutACopyTheNoteIsNotLeft(split: Boolean) {
+        File(graph.defaultRoot.parentFile, "note-recovery").writeText("no folder can be made here")
+        unsavable(split)
+        if (split) model.loadSplit("A.md") else model.openPath("A.md")
+        settle("the answer") { model.message.value == WORK_NOT_KEPT_NOTICE }
+        quiet()
+        assertEquals("B.md", if (split) model.splitPath.value else model.open.value?.path)
+        assertEquals(21, strokes(split))
+        assertTrue(if (split) model.splitUnsaved.value else model.unsaved.value)
+        if (split) { model.closeSplit(); quiet(); assertEquals("B.md", model.splitPath.value) }
+        else { model.closeTab("B.md"); quiet(); assertEquals("B.md", model.open.value?.path) }
+        locked = false
+        model.saveInBackground()
+        settle("the save") { !model.unsaved.value && !model.splitUnsaved.value }
+        assertEquals(21, NoteStore(graph.vault).peekNote("B.md").document.strokes.size)
     }
+    @Test fun withoutACopyTheMainNoteStays() = withoutACopyTheNoteIsNotLeft(split = false)
+    @Test fun withoutACopyTheSplitNoteStays() = withoutACopyTheNoteIsNotLeft(split = true)
 
     /** The other note does not open: the one that was given up to its copy is still shown, and still unsaved. */
     @Test
     fun aNoteGivenUpToItsCopyStaysUnsavedWhenTheOtherOneDoesNotOpen() {
         unsavable(false)
-        model.openPath("Gibt es nicht.md")
+        model.openPath("Gibt es nicht.png")
         settle("the answer") { opened() && model.message.value != null }
         assertEquals("B.md", model.open.value?.path)
         assertEquals(21, strokes(false))
