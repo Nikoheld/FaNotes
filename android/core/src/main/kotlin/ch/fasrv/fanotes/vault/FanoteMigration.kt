@@ -1065,7 +1065,10 @@ class FanoteMigration(
                 }
                 shownBy.remove(file)
                 // Whoever follows the file is told of the archive only while it is the one made from it.
-                if (stillHeld) hooks.legacyGone(file, item.target)
+                if (stillHeld) {
+                    if (!file.startsWith(".fanotes/")) archiveIdentity(io, item.target)?.let { gate.replaced(file, item.target, it) }
+                    hooks.legacyGone(file, item.target)
+                }
             }
             // Saved while the files went (no lock holds the sync or another app): the note comes back from the backup
             // and takes it in.

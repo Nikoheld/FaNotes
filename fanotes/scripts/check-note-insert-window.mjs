@@ -10,7 +10,7 @@ let count = 0
 const check = async (name, run) => { await run(); count += 1; console.log(`ok - ${name}`) }
 
 try {
-  const { nextInsertStep, withNewStep } = await server.ssrLoadModule('/src/lib/noteInsert/steps.ts')
+  const { endRedo, nextInsertStep, setStepState, withNewStep } = await server.ssrLoadModule('/src/lib/noteInsert/steps.ts')
   const { linksFromOtherFolder } = await server.ssrLoadModule('/src/lib/noteInsert/links.ts')
   const { splitTextBlocks, textBoxBlocks } = await server.ssrLoadModule('/src/lib/noteInsert/measure.ts')
   const { noteInsertMessage } = await server.ssrLoadModule('/src/lib/noteInsert/messages.ts')
@@ -39,6 +39,28 @@ try {
     assert.equal(nextInsertStep([step], 'N.pdf', 'undo', { text: null, ink: null })?.id, 'a')
     assert.equal(nextInsertStep([step], 'N.pdf', 'undo', { text: null, ink: d(0) })?.id, 'a')
     assert.equal(nextInsertStep([step], 'N.pdf', 'undo', { text: null, ink: d(1) }), null)
+  })
+
+  await check('new writing ends the redo of an insertion that was taken back, whatever the depths say', () => {
+    const step = (id, ink, path = 'N.md') => ({ id, path, state: 'out', depths: { text: d(3), ink } })
+    const next = (steps, ink, direction = 'redo') => nextInsertStep(steps, 'N.md', direction, { text: d(3), ink })?.id ?? null
+    // An older stroke could be redone when the insertion was taken back (5/1); a new one is drawn and undone: 5/1 again.
+    // The other two: an older stroke undone, then a new one drawn; no pen layer yet, then a first stroke drawn and undone.
+    for (const [known, now] of [[d(5, 1), d(5, 1)], [d(5), d(5)], [null, d(0, 1)]]) {
+      const steps = [step('a', known), step('b', known), step('c', known, 'Andere.md')]
+      assert.equal(next(steps, now), 'a', 'nothing new was written')
+      endRedo(steps, 'N.md')
+      assert.equal(next(steps, now), null, 'the pen or the editor redoes its own step')
+      assert.ok(!steps[2].ended, 'another note keeps its redo')
+    }
+    // Written on while the redo was still running: it is in all the same and can be taken back, and brought back after that.
+    const steps = [step('a', d(5))]
+    endRedo(steps, 'N.md')
+    setStepState(steps[0], 'in')
+    endRedo(steps, 'N.md')
+    assert.equal(next(steps, d(5), 'undo'), 'a')
+    setStepState(steps[0], 'out')
+    assert.equal(next(steps, d(5)), 'a')
   })
 
   await check('two insertions go back newest first; a new one ends the redo of the old one', () => {

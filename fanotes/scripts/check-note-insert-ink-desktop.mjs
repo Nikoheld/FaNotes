@@ -35,6 +35,9 @@
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
 //   typing            keyboard mode, undo and redo in quick succession with typing in between, then the pen
+//   redo-stroke       the insertion is taken back, a stroke drawn and undone: the redo brings the stroke, never the insertion
+//   redo-older        (no PDF) the same with an older stroke that could still be redone when the insertion was taken back
+//   redo-typed        (no PDF) the same with a typed word in place of the stroke, and an older one before it
 //   boxes             (.md, small) a PDF with a text box goes in while the boxes come to the window 1.5 s late
 // NOTE_INSERT_INK=md,pdf  NOTE_INSERT_INK_CASES=key,slow  NOTE_INSERT_INK_ROUNDS=2 narrow or repeat it.
 // NOTE_INSERT_INK_PART=2/4 runs the second of four parts of the cases: desktop-flows.json has every part of every format (check-note-insert.mjs
@@ -67,7 +70,7 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
@@ -79,7 +82,7 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -481,6 +484,33 @@ const run = async (format, size) => {
           const last = own ? `${own}/0/0` : '0/0/1'
           await openFile('Start'); await openFile(note); await pen(); await sleep(1500)
           await both('left and opened again it is the same', last)
+          continue
+        }
+        if (name === 'redo-stroke' || name === 'redo-older') {
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          if (name === 'redo-older') { await draw(); await holds('a stroke on the insertion', `${mine}/2/1`); await history('Control+z'); await holds('it is undone', `${mine}/2/0`) }
+          await history('Control+z'); await holds('the insertion is taken back', `${mine}/0/0`); await sleep(1200)
+          const drawnAt = await draw(); await holds('a stroke after that', `${mine}/0/1`)
+          await history('Control+z'); await holds('the stroke is undone', `${mine}/0/0`)
+          await history('Control+Shift+Z'); await holds('the redo brings the stroke, not the insertion', `${mine}/0/1`)
+          await place(note, drawnAt)
+          await history('Control+Shift+Z'); await holds('one more redo changes nothing', `${mine}/0/1`)
+          continue
+        }
+        if (name === 'redo-typed') {
+          const content = page.locator('.unified-paper .cm-content').first()
+          const shows = (word, there, what) => until(() => content.innerText().then((shown) => shown.includes(word) === there), what, 8000, 20)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          const type = async (word) => { await page.locator('.cm-line', { hasText: 'Eigener Text.' }).first().click(); await page.keyboard.press('End'); await page.keyboard.type(word); await shows(word, true, `${word} is typed`) }
+          await page.locator('button[aria-label="Tastatur"]').first().click().catch(() => {})
+          await type(' Vorher'); await history('Control+z'); await shows('Vorher', false, 'the older word is undone')
+          await history('Control+z'); await shows('Zeile 1 der', false, 'the insertion is taken back'); await holds('its ink too', `${mine}/0/0`); await sleep(1200)
+          await type(' Nachher'); await history('Control+z'); await shows('Nachher', false, 'the new word is undone')
+          await history('Control+Shift+Z'); await sleep(2500)
+          const shown = await content.innerText()
+          ok(say('the redo brings the typed word, not the insertion'), shown.includes('Eigener Text. Nachher') && !shown.includes('Zeile 1 der'), JSON.stringify(shown.slice(0, 120)))
+          await holds('the ink is as it was', `${mine}/0/0`)
+          await pen()
           continue
         }
         if (name === 'draw-insert') {
