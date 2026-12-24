@@ -487,14 +487,34 @@ await test('sync off, but the vault synced before (once, with another account, o
   }
 })
 
+await test('killed in the very first sync, right after the first note reached the server: the vault has synced', async () => {
+  const device = createDevice('erster-Sync')
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  device.settings.vaultSync = false
+  put(device.root, 'Alt.md', '# Alt\n')
+  const file = path.join(temporary, 'userdata-erster-Sync', 'sync', `state-${device.engine.getState().vaultId}.json`)
+  assert.deepEqual([await device.engine.vaultHasSyncHistory(), storedStateShowsSync(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)], [false, false], 'signed in, never synced')
+  const api = device.engine.api
+  const upload = api.upload
+  const onDisk = []
+  api.upload = async (...args) => { const revision = await upload.apply(api, args); onDisk.push(storedStateShowsSync(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null)); return revision }
+  device.settings.vaultSync = true
+  device.engine.vaultSyncChanged()
+  await syncOk(device, 'first sync')
+  assert.ok(onDisk.length > 0)
+  assert.ok(onDisk.every(Boolean), 'what a kill would leave on disk after each upload')
+})
+
 await test('the stored sync state: only one that surely never synced says so', () => {
   const state = { version: 1, accountId: 'a', cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: ['Alt.md'], skipped: [] }
   assert.equal(storedStateShowsSync(null), false)
   assert.equal(storedStateShowsSync(JSON.stringify(state)), false)
+  assert.equal(storedStateShowsSync(JSON.stringify({ ...state, uploads: {}, pendingRenames: [] })), false)
   const { files: _files, ...withoutFiles } = state
   const { cursor: _cursor, ...withoutCursor } = state
   for (const shown of [{ ...state, cursor: 3 }, { ...state, cursor: '0' }, { ...state, lastSyncAt: '2026-12-01T10:00:00.000Z' }, { ...state, files: { 'A.md': {} } }, { ...state, files: [] }, { ...state, signedOutFrom: { accountId: 'b', label: '' } },
-    { ...state, foreignVault: '' }, { ...state, syncedBefore: true }, withoutFiles, withoutCursor, null, [], 'x']) assert.equal(storedStateShowsSync(JSON.stringify(shown)), true, JSON.stringify(shown))
+    { ...state, foreignVault: '' }, { ...state, syncedBefore: true }, { ...state, uploads: { 'Heft.pdf': { uploadId: 'u' } } }, { ...state, uploads: null }, { ...state, pendingRenames: [{ from: 'A.md', to: 'B.md' }] }, withoutFiles, withoutCursor, null, [], 'x']) assert.equal(storedStateShowsSync(JSON.stringify(shown)), true, JSON.stringify(shown))
   for (const text of ['', '{', '{"version":1']) assert.equal(storedStateShowsSync(text), true, text)
 })
 

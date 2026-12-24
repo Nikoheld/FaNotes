@@ -8,6 +8,9 @@
  */
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** Absent and empty say nothing; anything that is no list counts. */
+const holdsAny = (value) => value !== undefined && (typeof value !== 'object' || value === null || Object.keys(value).length > 0)
+
 export const stateShowsSync = (state) => !isObject(state)
   || Boolean(state.signedOutFrom || state.syncedBefore)
   // Notes that synced with another account than the one signed in now.
@@ -15,6 +18,8 @@ export const stateShowsSync = (state) => !isObject(state)
   || Boolean(state.lastSyncAt)
   || state.cursor !== 0
   || !isObject(state.files) || Object.keys(state.files).length > 0
+  // Left by a first sync that was cut off: an upload still open (or finished) on the server, a rename it was settling.
+  || holdsAny(state.uploads) || holdsAny(state.pendingRenames)
 
 /** `raw`: the stored state as text; null when there is none. */
 export const storedStateShowsSync = (raw) => {

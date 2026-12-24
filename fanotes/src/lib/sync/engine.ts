@@ -155,7 +155,7 @@ type LocalBase = { id: string; revision: number; sha256: string; size: number; m
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** This state replaced one of a vault that had synced, or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -1517,8 +1517,7 @@ export class SyncEngine {
    *  - a state that did not change is not written again. `lastSyncAt` (a display) and `cursor` (how far the change
    *    list was read; a pull from an older cursor finds the same changes again and applies none of them twice) alone
    *    do not count as a change: they are written when something else changed and at most every LAST_SYNC_WRITE_MS
-   *    otherwise (a crash loses at most that, and the next pull repeats a few already-applied changes). The first sync of
-   *    a vault is written at once: the main process reads from the file whether the vault ever synced;
+   *    otherwise (a crash loses at most that, and the next pull repeats a few already-applied changes).;
    *  - writes go through one chain, so an older state can never land after a newer one.
    */
   private async persistState() {
@@ -1527,7 +1526,7 @@ export class SyncEngine {
     const state = this.state
     const vaultId = this.vaultId
     const { cursor: _cursor, lastSyncAt: _lastSyncAt, ...rest } = state
-    const body = `${stateShowsSync(state)}${JSON.stringify(rest)}`
+    const body = JSON.stringify(rest)
     const last = this.persisted
     const unchanged = last !== null && last.state === state && last.vaultId === vaultId && last.body === body && Date.now() - last.at < LAST_SYNC_WRITE_MS
     if (!unchanged) {
@@ -2703,6 +2702,12 @@ export class SyncEngine {
     }
     this.expressSince = since
     this.expressWanted = false
+    if (!stateShowsSync(this.state)) {
+      // The first sync of this vault reached the server. Saved before a file comes or goes: a stop or crash from here on,
+      // also between a finished upload and its entry in `files`, must not leave a vault that looks as if it never synced.
+      this.state.syncedBefore = true
+      await this.persistState()
+    }
     if (!pending.length) return 0
     // Small files first: a note or a sheet does not wait behind a video. The order does not matter to the cursor (it
     // stops before the first entry that is still open) nor to renames (both halves ran side by side before, too).
