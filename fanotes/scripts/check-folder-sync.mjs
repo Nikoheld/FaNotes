@@ -900,26 +900,33 @@ await check('loose handwriting beside a typed note that is an archive goes into 
   await convertAccount(account)
   const nas = await folderOf(account, { importer: sync.bundledImporter })
   const at = Date.now() - 60_000
-  const ink = (id) => ({ version: 1, id: 'ink-t', strokes: [{ id, points: [{ x: 0.1, y: 0.2 }] }] })
-  const texts = { plain: '# plain\n', drawn: '# drawn\n', '.markdown': '# long\n' }
+  const ink = (id, x = 0.1) => ({ version: 1, id: 'ink-t', strokes: [{ id, points: [{ x, y: 0.2 }, { x: x + 0.05, y: 0.25 }, ...(id === 'three' ? [{ x: x + 0.1, y: 0.2 }] : [])] }] })
+  const texts = { plain: '# plain\n', drawn: '# drawn\n', moved: '# moved\n', '.markdown': '# long\n' }
   nas.write('plain.md', texts.plain, at)
   nas.write('long.markdown', texts['.markdown'], at)
   nas.write('drawn.md', texts.drawn, at)
   nas.write('drawn.famd', serializeFamd(texts.drawn, { updatedAt: '2026-01-01T00:00:00.000Z', ink: ink('one') }), at)
-  const notes = ['plain', 'long', 'drawn']
+  // A stroke of the same shape somewhere else on the paper: moved, or another one? Nobody can say.
+  nas.write('moved.md', texts.moved, at)
+  nas.write('moved.famd', serializeFamd(texts.moved, { updatedAt: '2026-01-01T00:00:00.000Z', ink: ink('one') }), at)
+  const notes = ['plain', 'long', 'drawn', 'moved']
   await until(nas, async () => notes.every((name) => nas.has(`${name}.fanote`)), 'converted')
   for (const name of notes) fs.utimesSync(nas.at(`${name}.fanote`), new Date(at), new Date(at))
   nas.write('plain.famd', serializeFamd(texts.plain, { ink: ink('two') }), at)
   nas.write('long.famd', serializeFamd(texts['.markdown'], { ink: ink('two') }), at)
-  nas.write('drawn.famd', serializeFamd(texts.drawn, { updatedAt: '2026-01-02T00:00:00.000Z', ink: ink('three') }), at)
+  nas.write('drawn.famd', serializeFamd(texts.drawn, { updatedAt: '2026-01-02T00:00:00.000Z', ink: ink('three', 0.5) }), at)
+  nas.write('moved.famd', serializeFamd(texts.moved, { updatedAt: '2026-01-02T00:00:00.000Z', ink: ink('four', 0.7) }), at)
   const inside = async (name) => Buffer.from(await (await fanoteStore.readFanoteFile(nas.at(name))).archive.read('note.famd')).toString('utf8')
   await until(nas, async () => notes.every((name) => !nas.has(`${name}.famd`)), 'the loose handwriting is in its notes')
   assert.match(await inside('plain.fanote'), /two/u)
   assert.match(await inside('long.fanote'), /two/u)
-  assert.match(await inside('drawn.fanote'), /three/u)
-  await until(nas, async () => (await inAccount(account)).every((name) => name.endsWith('.fanote')) && (await inAccount(account)).length === 4, 'the account has the same notes')
+  assert.match(await inside('drawn.fanote'), /"one"/u)
+  assert.match(await inside('drawn.fanote'), /"three"/u)
+  await until(nas, async () => (await inAccount(account)).every((name) => name.endsWith('.fanote')) && (await inAccount(account)).length === 5, 'the account has the same notes')
   const [copy] = (await inAccount(account)).filter((name) => name.includes('(Konflikt'))
-  assert.match(await inside(copy), /one/u)
+  assert.match(copy, /^moved/u)
+  const places = await Promise.all(['moved.fanote', copy].map(async (name) => /"x":(0\.\d)/u.exec(await inside(name))?.[1]))
+  assert.deepEqual(places.sort(), ['0.1', '0.7'], 'both places are kept')
 })
 
 await check('another account on the same folder is refused', async () => {

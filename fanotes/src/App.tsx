@@ -1020,6 +1020,9 @@ const collectFolderPaths = (entries: VaultEntry[], out: string[] = []): string[]
   return out
 }
 
+/** Shared by a link for editing or with a person: there can be a live document of the note, whoever has it open now. */
+const isSharedNote = (path: string) => publicShareLive.isBound(path) || publicShareLive.isPaused(path) || userShares.isShared(path)
+
 export default function App({ startupBootstrap }: AppProps) {
   const isWeb = window.fanotes?.platform === 'web'
   /** The real desktop shell (not the web build or the browser preview): sidebar quick access and multi-select live here. */
@@ -2282,6 +2285,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (activePathRef.current === joinPath) editorRef.current?.flushChanges()
     return latestNoteContent(joinPath)
   } })
+  /** How the open note is open together with others, for steps that wait for it. */
+  const liveStateRef = useRef(live)
+  liveStateRef.current = live
   const textFieldsReadOnly = live.canWrite === false
   const textFieldsReadOnlyRef = useRef(false)
   /** The note one was last known to have the right to edit. */
@@ -5337,18 +5343,22 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [])
 
-  /** Puts an automatic version's text (and handwriting) into the note's tab. Returns the restored text; saving is the caller's job. */
-  const applyHistoryVersion = useCallback(async (path: string, snapshotId: string): Promise<string> => {
+  /** An automatic version of the note: its text, and its handwriting when it has any. */
+  const readHistoryVersion = useCallback(async (path: string, snapshotId: string): Promise<{ text: string; ink: Record<string, unknown> | null }> => {
     if (!window.fanotes.readNoteHistory) throw new Error('Der Verlauf ist hier nicht verfügbar.')
     const snapshot = await window.fanotes.readNoteHistory(historyPathFor(path), snapshotId)
     const raw = typeof snapshot.content === 'string' ? snapshot.content : ''
     const companion = typeof snapshot.companion === 'string' ? snapshot.companion : ''
     // A markdown snapshot stores the text. Its .famd companion, or a PDF
     // snapshot that is the .famd file itself, carries the handwriting.
-    const restored = stripFamdPayload(raw)
-    const inkSource = companion || raw
-    const ink = parseFamd(inkSource).payload?.ink
-    if (ink && typeof ink === 'object' && !Array.isArray(ink)) {
+    const ink = parseFamd(companion || raw).payload?.ink
+    return { text: stripFamdPayload(raw), ink: ink && typeof ink === 'object' && !Array.isArray(ink) ? ink as Record<string, unknown> : null }
+  }, [])
+
+  /** Puts an automatic version's text (and handwriting) into the note's tab. Returns the restored text; saving is the caller's job. */
+  const applyHistoryVersion = useCallback(async (path: string, snapshotId: string): Promise<string> => {
+    const { text: restored, ink } = await readHistoryVersion(path, snapshotId)
+    if (ink) {
       pendingHistoryInkRef.current.set(path, ink)
       const markerId = noteInkId(restored)
       const id = markerId || (typeof ink.id === 'string' ? ink.id : 'famd-ink')
@@ -5370,7 +5380,47 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     updateContentFor(path, restored)
     return restored
-  }, [updateContentFor])
+  }, [readHistoryVersion, updateContentFor])
+
+  /** The note is open together and everything of it is in the shared document: its text, and its ink when a board shows it. */
+  const liveSettled = useCallback((path: string) => {
+    const { note, status, kind, mayWrite } = liveStateRef.current
+    if (activePathRef.current !== path || !note || note.path !== path || kind !== 'user' || !mayWrite || status !== 'live') return false
+    editorRef.current?.flushChanges()
+    return latestNoteContent(path) === note.ytext.toString()
+  }, [latestNoteContent])
+
+  /**
+   * How an older version of this note is restored. 'live': it is open together, so the version goes into the shared document as
+   * a change of one's own. A new board behind that document (the way of a note that is not shared, 'alone') would bring back what
+   * was drawn since and add strokes it cannot find again a second time, also where nobody else may write. Throws when neither is
+   * possible: without a connection the version would be gone as soon as the note is joined.
+   */
+  const restoreWay = useCallback(async (path: string): Promise<'alone' | 'live'> => {
+    const offered = () => userShares.isShared(path) && !userShares.isAccepted(path)
+    const alone = () => !publicShareLive.isBound(path) && !publicShareLive.isPaused(path) && !liveStateRef.current.connecting && !liveStateRef.current.note && (!userShares.isShared(path) || offered())
+    if (alone()) return 'alone'
+    if (publicShareLive.isBound(path) || publicShareLive.isPaused(path) || isPdfNotePath(path)) throw new Error('Diese Notiz ist geteilt. Beende zuerst die Freigabe. Es wurde nichts überschrieben.')
+    // A note opened for this is joined first.
+    for (let waited = 0; waited < 20_000; waited += 100) {
+      if (userShares.canWriteAt(path) === false) throw new Error('Diese geteilte Notiz kannst du nur lesen. Es wurde nichts überschrieben.')
+      if (liveSettled(path)) return 'live'
+      if (alone()) return 'alone'
+      await new Promise((resolve) => { window.setTimeout(resolve, 100) })
+    }
+    throw new Error('Diese Notiz ist geteilt und gerade nicht verbunden. Versuche es noch einmal, wenn die Verbindung steht. Es wurde nichts überschrieben.')
+  }, [liveSettled])
+
+  /** The board of a note that is open together, once its strokes are in the shared document. */
+  const liveBoardStrokes = useCallback(async (path: string) => {
+    if (drawingSessionRef.current.path !== path || !drawingSessionRef.current.key) setDrawingSession({ key: (drawingSessionKeyRef.current += 1), document: null, path })
+    for (let waited = 0; waited < 20_000 && activePathRef.current === path; waited += 40) {
+      const strokes = drawingBoardRef.current?.liveStrokes()
+      if (strokes) return strokes
+      await new Promise((resolve) => { window.setTimeout(resolve, 40) })
+    }
+    throw new Error('Die Handschrift ist gerade in Gebrauch. Versuche es gleich noch einmal. Es wurde nichts überschrieben.')
+  }, [])
 
   /** The note's text as it is on disk right now (a PDF note's text lives in its `.famd` companion). */
   const readDiskNoteText = useCallback(async (path: string): Promise<string> => {
@@ -5396,6 +5446,19 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!await openNote(path)) throw new Error('Die Notiz konnte nicht geöffnet werden.')
       // Let the opened tab settle before its text is replaced.
       await new Promise<void>((resolve) => { window.setTimeout(resolve, 60) })
+    }
+    const way = kind === 'version' ? await restoreWay(path) : 'alone'
+    // Asked again before anything is replaced: the note can be shared, opened by others or lose its connection meanwhile.
+    const sameWay = async () => {
+      if (kind === 'version' && await restoreWay(path) !== way) throw new Error('Die Freigabe dieser Notiz hat sich gerade geändert. Versuche es noch einmal. Es wurde nichts überschrieben.')
+    }
+    const version = way === 'live' ? await readHistoryVersion(path, id) : null
+    let seen: ReadonlySet<string> = new Set()
+    if (version?.ink) {
+      // What is on the page now is written first, so the entry kept below holds it. Whatever is drawn after that stays.
+      await liveBoardStrokes(path)
+      await drawingBoardRef.current?.flush()
+      seen = await liveBoardStrokes(path)
     }
     editorRef.current?.flushChanges()
     const disk = await readDiskNoteText(path)
@@ -5440,6 +5503,7 @@ export default function App({ startupBootstrap }: AppProps) {
         throw new Error('Handschrift lässt sich hier nicht aus dem Verlauf wiederherstellen, weil der aktuelle Stand nicht gesichert werden kann. Es wurde nichts überschrieben.')
       }
     }
+    await sameWay()
     // The states being replaced are stored first; if that fails nothing is replaced.
     let { list } = createNoteBackup(stored, { notePath: path, content: disk, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
     if (tabDiffers && tabText !== '') {
@@ -5450,12 +5514,50 @@ export default function App({ startupBootstrap }: AppProps) {
     const fresh = (await readStoredBackups(path)).filter((item) => !known.has(item.id) && !list.some((item2) => item2.id === item.id))
     if (fresh.length) list = capNoteBackups([...list, ...fresh].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)))
     await writeStoredBackups(path, list)
+    await sameWay()
+    if (version) {
+      // What was typed since, here or by somebody else, is kept as well before the text is replaced.
+      const kept = [disk, tabText]
+      for (let round = 0; ; round += 1) {
+        await restoreWay(path)
+        if (version.ink) await liveBoardStrokes(path)
+        // No wait from here to the end of the replacing, so nothing can come in between.
+        if (!liveSettled(path) || (version.ink && !drawingBoardRef.current?.liveStrokes())) {
+          if (round >= 20) throw new Error('Die Notiz wird gerade bearbeitet. Versuche es gleich noch einmal. Es wurde nichts überschrieben.')
+          continue
+        }
+        const now = latestNoteContent(path) ?? ''
+        if (now !== '' && !kept.some((text) => sameText(text, now))) {
+          if (round >= 20) throw new Error('Die Notiz wird gerade bearbeitet. Versuche es gleich noch einmal. Es wurde nichts überschrieben.')
+          list = createNoteBackup(await readStoredBackups(path), { notePath: path, content: now, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL, id: `nb-${Date.now().toString(36)}-live${round}` }).list
+          await writeStoredBackups(path, list)
+          kept.push(now)
+          continue
+        }
+        if (version.ink) {
+          const done = drawingBoardRef.current?.replaceLiveInk(version.ink, seen) ?? 'busy'
+          if (done === 'sections') throw new Error('Klappe zuerst alle Abschnitte der Handschrift auf. In einer geteilten Notiz lässt sich eine Version mit zugeklappten Abschnitten nicht wiederherstellen. Es wurde nichts überschrieben.')
+          if (done !== 'done') throw new Error('Die Handschrift dieser Version lässt sich hier nicht einsetzen. Es wurde nichts überschrieben.')
+        }
+        // The ink stays the one of the open page, so the text keeps naming that.
+        const inkId = noteInkId(now)
+        const text = inkId ? attachNoteInk(version.text.replace(NOTE_INK_MARKER, `<!-- fanotes-ink:${inkId} -->`), inkId) : version.text
+        // At once, so what somebody types in the next moment joins the restored text.
+        flushSync(() => updateContentFor(path, text))
+        break
+      }
+      editorRef.current?.flushChanges()
+      if (!await saveContent(path, latestNoteContent(path) ?? version.text)) throw new Error('Der wiederhergestellte Stand konnte nicht gespeichert werden.')
+      if (version.ink) await drawingBoardRef.current?.flush()
+      toast('Wiederhergestellt. Der vorherige Stand liegt als Backup „Vor Wiederherstellung“ bereit.', 'success')
+      return
+    }
     let restored = backupText
     if (kind === 'backup') updateContentFor(path, backupText)
     else restored = await applyHistoryVersion(path, id)
     if (!await saveContent(path, restored)) throw new Error('Der wiederhergestellte Stand konnte nicht gespeichert werden.')
     toast('Wiederhergestellt. Der vorherige Stand liegt als Backup „Vor Wiederherstellung“ bereit.', 'success')
-  }, [applyHistoryVersion, openNote, readDiskNoteText, readStoredBackups, requestConfirm, saveContent, toast, updateContentFor, writeStoredBackups])
+  }, [applyHistoryVersion, latestNoteContent, liveBoardStrokes, liveSettled, openNote, readDiskNoteText, readHistoryVersion, restoreWay, readStoredBackups, requestConfirm, saveContent, toast, updateContentFor, writeStoredBackups])
 
   const deleteBackupEntry = useCallback(async (path: string, id: string) => {
     const stored = await readStoredBackups(path)
@@ -9414,7 +9516,7 @@ export default function App({ startupBootstrap }: AppProps) {
     locked: activeEntryMutating || activeHeld ? 'held' : live.connecting || live.note ? 'live' : null,
     joined: Boolean(live.note),
     isLive: (path) => publicShareLive.isLive(path) || userShares.isLive(path),
-    isShared: (path) => publicShareLive.isBound(path) || publicShareLive.isPaused(path) || userShares.isShared(path),
+    isShared: isSharedNote,
     tree, settings, toast,
     square: clampPaperSquareMm(settings.paperSquareMm) > 0 ? paperSquarePx(900, clampPaperSquareMm(settings.paperSquareMm)) : 0,
     maxBytes: syncState.info?.usage?.maxFileBytes,
@@ -11461,6 +11563,7 @@ export default function App({ startupBootstrap }: AppProps) {
               onClose={() => setBackupBrowser(null)}
               readCurrent={readLiveNoteText}
               onSnapshotActive={snapshotActiveNote}
+              isShared={(path) => userShares.isAccepted(path)}
               onRestore={restoreBackupEntry}
               onDeleteBackup={deleteBackupEntry}
               onCopyAsNote={copyBackupAsNote}
