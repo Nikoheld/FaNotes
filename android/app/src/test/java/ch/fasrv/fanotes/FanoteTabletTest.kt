@@ -335,6 +335,74 @@ class FanoteTabletTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    /**
+     * A note opened just as the conversion reaches it: its files are read, but the editor does not show it yet. The
+     * conversion took them then, and all further writing went into conflict copies beside an archive with the old note.
+     */
+    @Test
+    fun aNoteBeingOpenedIsNotConvertedBeforeTheEditorShowsIt() {
+        val model = convertWhileRead("Editor/Zelle.md") { it.openPath("Editor/Zelle.md") }
+        settle("open", 30_000) { model.open.value?.path == "Editor/Zelle.md" }
+        model.updateMarkdown("# Zelle\n\nneu vom Tablet\n")
+        model.saveInBackground()
+        settle("saved", 30_000) { model.savePhase.value == "saved" && !model.unsaved.value }
+        assertEquals(listOf("Zelle.md"), file("Editor").list()!!.sorted())
+        assertTrue(file("Editor/Zelle.md").readText().contains("neu vom Tablet"))
+        convert()
+        assertEquals("the editor holds it on", listOf("Zelle.md"), file("Editor").list()!!.sorted())
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun aNoteBeingOpenedInTheSplitIsNotConvertedBeforeItIsShown() {
+        val model = convertWhileRead("Spalte/Zelle.md") { it.loadSplit("Spalte/Zelle.md") }
+        settle("open", 30_000) { model.splitPath.value == "Spalte/Zelle.md" }
+        model.updateSplitMarkdown("# Zelle\n\nneu vom Tablet\n")
+        settle("saved", 30_000) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100)); !model.splitUnsaved.value }
+        assertEquals(listOf("Zelle.md"), file("Spalte").list()!!.sorted())
+        assertTrue(file("Spalte/Zelle.md").readText().contains("neu vom Tablet"))
+    }
+
+    /** The sidebar still names the old file: renaming takes the archive the note is in now. */
+    @Test
+    fun aNoteConvertedSinceTheListWasReadIsRenamedAndTrashed() {
+        val model = closedNotes("Liste/Zelle.md", "Liste/Andere.md")
+        convert()
+        assertEquals(listOf("Andere.fanote", "Zelle.fanote"), file("Liste").list()!!.sorted())
+        model.rename("Liste/Zelle.md", "Neu")
+        settle("renamed", 30_000) { file("Liste/Neu.fanote").exists() }
+        assertFalse(file("Liste/Zelle.fanote").exists())
+        model.delete("Liste/Andere.md")
+        settle("trashed", 30_000) { !file("Liste/Andere.fanote").exists() }
+    }
+
+    private fun closedNotes(vararg paths: String): FaNotesViewModel {
+        graph.fanoteBusyWaitMs = 0
+        graph.fanoteQuietMs = 0
+        flag(true)
+        put("Offen.md", "# Offen\n".toByteArray())
+        // Folders of their own: the screen of an earlier test may still hold its notes.
+        for (path in paths) put(path, "# Zelle\n\nalt\n".toByteArray())
+        val model = FaNotesViewModel(app)
+        settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
+        // The start shows a note by itself: another one than those of the test.
+        model.openPath("Offen.md")
+        settle("another note open", 30_000) { "Offen.md" in graph.openNotes && paths.none { it in graph.openNotes } && model.openJob?.isCompleted == true }
+        return model
+    }
+
+    /** Runs the conversion after [open] has read the note, and before the main thread goes on with what was read. */
+    private fun convertWhileRead(path: String, open: (FaNotesViewModel) -> Unit): FaNotesViewModel {
+        val model = closedNotes(path)
+        idle()
+        open(model)
+        val end = System.currentTimeMillis() + 10_000
+        while (shadowOf(Looper.getMainLooper()).isIdle && System.currentTimeMillis() < end) Thread.sleep(5)
+        assertFalse("the note was read", shadowOf(Looper.getMainLooper()).isIdle)
+        convert()
+        return model
+    }
+
     /** One conversion round, run here; nothing else runs one in a test, so it must have run (not skipped by the lock). */
     private fun convert(): ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran {
         graph.fanoteRolloutStatus.value = null

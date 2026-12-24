@@ -251,8 +251,9 @@ class FanoteMigrationLooksTest {
             assertTrue(report.finished)
             return before
         }
-        assertEquals(1, looksBeforeTheArchive(noTime = false))
-        assertEquals(2, looksBeforeTheArchive(noTime = true))
+        // Asked once in every pass, and once more right before the archive is put in place.
+        assertEquals(1 + 1, looksBeforeTheArchive(noTime = false))
+        assertEquals(2 + 1, looksBeforeTheArchive(noTime = true))
     }
 
     @Test

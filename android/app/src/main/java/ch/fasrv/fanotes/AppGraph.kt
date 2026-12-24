@@ -313,6 +313,9 @@ class AppGraph(context: Context) {
      * note converted under its editor would turn the next stroke's save into a conflict copy.
      */
     val openNotes = ch.fasrv.fanotes.sync.BusyPaths()
+
+    /** Taken before a note is read to be shown or changed, and before it is moved: the conversion never replaces it then. */
+    val noteGate = ch.fasrv.fanotes.vault.NoteGate()
     /** Edits the vault refused (a note past what a note file holds), kept in app storage (see NoteRecovery). */
     val noteRecovery = ch.fasrv.fanotes.vault.NoteRecovery(File(context.filesDir, "note-recovery"))
     /** Stories open in the writing mode: sync waits for their files as the gate says (OpenStoryGate). */
@@ -465,6 +468,7 @@ class AppGraph(context: Context) {
                         inUse = { path -> path in openNotes || path in busy },
                         busyWaitMs = fanoteBusyWaitMs,
                         quietMs = fanoteQuietMs,
+                        gate = noteGate,
                     )
                 },
                 syncCycle = {

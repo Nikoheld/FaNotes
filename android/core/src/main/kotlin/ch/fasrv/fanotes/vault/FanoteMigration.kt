@@ -215,6 +215,8 @@ class FanoteMigration(
     private val busyWaitMs: Long = 10_000,
     /** A note whose files changed less than this ago waits like one that is open (the apps pass [MIGRATION_QUIET_MS]). */
     private val quietMs: Long = 0,
+    /** Shared with everything that opens, moves or changes notes: [inUse] is asked and the note taken in one step. */
+    private val gate: NoteGate = NoteGate(),
     /** Test seam: called after each item state change; throwing simulates a kill at that point. */
     internal var checkpoint: (MigrationItem) -> Unit = {},
 ) {
@@ -642,7 +644,11 @@ class FanoteMigration(
                 }
                 try {
                     val others = items.filterIndexed { other, _ -> other != index && other !in dropped }
-                    val converted = convertItem(journal.id, item, others, ::save) { next -> items[index] = next; checkpoint(next) }
+                    val converted = try {
+                        convertItem(journal.id, item, others, ::save) { next -> items[index] = next; checkpoint(next) }
+                    } finally {
+                        gate.converted()
+                    }
                     if (converted == null) dropped.add(index) else item = converted
                 } catch (error: MigrationKilled) {
                     throw error
@@ -742,6 +748,14 @@ class FanoteMigration(
     private fun namesOf(item: MigrationItem): Set<String> {
         val stem = item.main.substringBeforeLast('.')
         return NOTE_EXTENSIONS.mapTo(HashSet()) { stem + it } + pdfSidePagesPath(item.main) + item.main + item.target + item.legacy.keys
+    }
+
+    /**
+     * Takes the note for good, right before its archive is put in place or its old files go. The check before
+     * [convertItem] is long ago by then (a note is packed in the meantime): one opened since waits for a later pass.
+     */
+    private fun claim(item: MigrationItem) {
+        if (!gate.convert(namesOf(item), inUse)) throw NoteInUse()
     }
 
     /** True while the archive of [item] is not written and its files are no longer the ones it was planned with. */
@@ -917,6 +931,7 @@ class FanoteMigration(
                 }
                 step(item.copy(state = MigrationItemState.VERIFIED))
             }
+            claim(item)
             replan(migrationId, item, others)?.let { startOver(it); return@repeat }
             val stillHeld = !resumed || holdsNote(item)
             // An old file only goes while an archive holds it. Without one the old files are the note: it is written again.
@@ -1097,6 +1112,9 @@ class FanoteMigration(
             if (hashes.any { (name, hash) -> manifest.entries[name]?.sha256 != hash }) throw NoteInUse()
             verifyArchiveFile(temp, manifest.contentHash)
             val sha = FileInputStream(temp).use { streamSha256(it).first }
+            claim(item)
+            // Opened, changed or moved away and closed again while it was packed: no archive with the old content appears.
+            if (item.legacy.any { (file, hash) -> hashOf(file) != hash }) throw NoteInUse()
             val there = exists(item.target)
             if (there) {
                 // A rerun, or another device took over the lease: an archive with the same bytes is accepted as written.
@@ -1304,6 +1322,8 @@ class FanoteMigration(
             var item = items[index]
             if (state == RevertState.SKIP) continue
             try {
+                // Its archive goes at the end: not under an editor, and nobody opens it until its old files are back.
+                if (!gate.convert(namesOf(item) + listOfNotNull(item.revertTo), inUse)) throw NoteInUse()
                 // It may have been edited, or replaced by the sync, while the notes before it were put back. What the storage
                 // did not say it is asked again, and the note's failure then names the file.
                 val seen = if (state == RevertState.GONE) null else hashOf(item.target)
@@ -1371,6 +1391,8 @@ class FanoteMigration(
                 throw error
             } catch (error: Exception) {
                 failed.add(item.main to (error.message ?: error.javaClass.simpleName))
+            } finally {
+                gate.converted()
             }
         }
         rewriteMetadata(moves)

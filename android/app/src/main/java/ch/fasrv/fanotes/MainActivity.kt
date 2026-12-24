@@ -3205,6 +3205,8 @@ private fun SplitPane(
     var splitEditor by remember(path) { mutableStateOf<SplitEditorView?>(null) }
     val splitImages by model.splitPaperImages.collectAsStateWithLifecycle()
     val splitBackdrop by model.splitBackdrop.collectAsStateWithLifecycle()
+    val inkToken by model.splitCanvasToken.collectAsStateWithLifecycle()
+    val drawnInk = remember { intArrayOf(inkToken) }
     val isPdf = path?.endsWith(".pdf", ignoreCase = true) == true
     Column(modifier) {
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -3241,6 +3243,11 @@ private fun SplitPane(
             },
             update = { view ->
                 view.session = model.splitSession
+                // The pane may have drawn itself before its note was read (a restored split): its picture of the page is old then.
+                if (drawnInk[0] != inkToken) {
+                    drawnInk[0] = inkToken
+                    view.refresh()
+                }
                 val metrics = ch.fasrv.fanotes.desk.editorMetrics(model.effectiveDesk())
                 view.editorFontPx = metrics.fontSizePx * view.resources.configuration.fontScale
                 view.editorLineHeight = metrics.lineHeight.toFloat()
