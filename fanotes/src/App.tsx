@@ -9414,7 +9414,7 @@ export default function App({ startupBootstrap }: AppProps) {
     locked: activeEntryMutating || activeHeld ? 'held' : live.connecting || live.note ? 'live' : null,
     joined: Boolean(live.note),
     isLive: (path) => publicShareLive.isLive(path) || userShares.isLive(path),
-    isShared: (path) => publicShareLive.isBound(path) || userShares.isShared(path),
+    isShared: (path) => publicShareLive.isBound(path) || publicShareLive.isPaused(path) || userShares.isShared(path),
     tree, settings, toast,
     square: clampPaperSquareMm(settings.paperSquareMm) > 0 ? paperSquarePx(900, clampPaperSquareMm(settings.paperSquareMm)) : 0,
     maxBytes: syncState.info?.usage?.maxFileBytes,
