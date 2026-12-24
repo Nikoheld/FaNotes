@@ -753,10 +753,57 @@ class CrossClientSyncTest {
             fun inkOf(bytes: ByteArray?) = readFamdForEdit(bytes!!, "Alt", null).document.toJson().stringify()
             assertEquals(inkOf(tablet.bytes("Alt.famd")), inkOf(laptop.bytes("Alt.famd")))
             assertTrue(laptop.text("Alt.md")!!.contains("Vom Tablet"))
+            // Both open the note again: what was erased is not back, and the page says so to the desktop (ink-save-guard.cjs).
+            assertEquals(if (erase) 0 else 3, ch.fasrv.fanotes.vault.NoteStore(tablet.vault).readNote("Alt.md").document.strokes.size)
+            assertEquals(erase, inkOf(laptop.bytes("Alt.famd")).contains("\"inkHistory\":{\"extras\":[],\"undo\":[[]],\"redo\":[]}"))
             // The stroke the laptop's record got meanwhile is still there on both, in the record or in a visible copy beside it.
             for ((name, files) in listOf("laptop" to laptop.files().associateWith { laptop.bytes(it) }, "tablet" to tablet.vault.walkFiles().associate { it.path to tablet.bytes(it.path) })) {
                 assertTrue(files.any { (path, bytes) -> path.startsWith(".fanotes/assets/") && path.endsWith(".json") && hasFourth(bytes) }, "$name, erase $erase: ${files.keys}")
             }
+        }
+    }
+
+    /** Two devices save such a note for the first time before they hear of each other, or the desktop changes its text meanwhile. */
+    @Test
+    fun theFirstSaveOfAnOldNoteOnTwoDevicesLosesNothing() {
+        val body = "# Alt\n\nText\n\n<!-- fanotes-ink:alt-1 -->\n"
+        val now = "2026-12-24T10:00:00.000Z"
+        val session = { document: ch.fasrv.fanotes.ink.InkDocument, at: Double ->
+            ch.fasrv.fanotes.ink.InkSession(document).also { s ->
+                s.beginStroke()
+                for (step in 0..2) s.addSample(ch.fasrv.fanotes.ink.StrokePoint(0.2 + step * 0.05, at, at * 10_000 + step * 20, 0.5, 0.0, 0.0, "pen"))
+                s.endStroke(ch.fasrv.fanotes.ink.StrokeStyle(color = "#2457d6"), now)
+            }.document
+        }
+        for (other in listOf("Kanti+", "desktop text")) {
+            // As in the app: it keeps the last synced version to merge with.
+            val laptop = Desktop(d(), unique("Laptop"), mergeBases = true)
+            val username = desktopAccount(laptop)
+            laptop.put("Alt.md", body)
+            laptop.put(".fanotes/assets/alt-1.json", ch.fasrv.fanotes.famd.inkJsonBytes(readFamdForEdit(famdWithStrokes(body, 3), "Alt", null).document))
+            laptop.sync()
+            val tablet = tablet().also { it.login(username, password); it.sync() }
+            val phone = kantiPlus().also { it.login(username, password); it.sync() }
+            fun first(device: AndroidDevice, at: Double) {
+                val store = ch.fasrv.fanotes.vault.NoteStore(device.vault)
+                val note = store.readNote("Alt.md")
+                assertEquals(3, note.document.strokes.size)
+                store.save(note, session(note.document, at), note.markdown, now, guardDisk = true)
+            }
+            first(tablet, 0.3)
+            if (other == "Kanti+") first(phone, 0.6) else laptop.put("Alt.md", body.replace("Text", "Text vom Laptop"))
+            repeat(3) { tablet.sync(); phone.sync(); laptop.sync() }
+            val files = laptop.files().filter { !it.startsWith(".fanotes/") }
+            println("first save, $other: $files")
+            assertEquals(files.toSet(), tablet.vault.walkFiles().map { it.path }.filter { !it.startsWith(".fanotes/") }.toSet(), other)
+            val texts = files.filter { it.endsWith(".md") }.associateWith { laptop.text(it)!! }
+            assertEquals(setOf("Alt.md"), texts.keys, "$other: the text has no conflict copy")
+            assertEquals(1, Regex("fanotes-ink:").findAll(texts.getValue("Alt.md")).count(), other)
+            if (other != "Kanti+") assertTrue(texts.getValue("Alt.md").contains("Text vom Laptop"))
+            val pages = files.filter { it.endsWith(".famd") }.map { readFamdForEdit(laptop.bytes(it)!!, "Alt", null).document.strokes }
+            for (page in pages) assertEquals(page.size, page.map { "${it.pointCount} ${it.t(0)} ${it.y(0)}" }.toSet().size, "$other: nothing twice")
+            for (time in if (other == "Kanti+") listOf(3_000.0, 6_000.0) else listOf(3_000.0)) assertTrue(pages.any { page -> page.any { it.t(0) == time } }, "$other: stroke $time of $pages")
+            assertTrue(pages.all { it.size >= 4 }, other)
         }
     }
 

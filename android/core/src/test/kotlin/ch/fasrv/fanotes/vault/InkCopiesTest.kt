@@ -258,7 +258,117 @@ class InkCopiesTest {
         f.save(note, page(1, 2))
         assertEquals(listOf(1, 7), namesOf(f.library()))
         assertEquals(listOf(1, 2), namesOf(f.own()!!))
-        assertEquals(listOf(1, 2), namesOf(f.again().document), "the note's own page counts")
+        // Later saves of the same page keep to their own record.
+        f.io.write(record, inkJsonBytes(page(1, 2)))
+        f.save(f.again(), page(1, 2, 3))
+        assertEquals(listOf(1, 2, 3), namesOf(f.library()))
+    }
+
+    /**
+     * The web client reads the record its ink line names and nothing else: it has every change of the note, also after a
+     * restart, and with the text of an editor that still has the old line. The record it was found in stays as it is.
+     */
+    @Test
+    fun theRecordTheNoteNamesFollowsItsPage() = forms(page(1, 2, 3)) { form, f ->
+        if (f.archive) return@forms
+        fun named() = Regex("fanotes-ink:([\\w-]+)").find(f.io.read(f.path)!!.decodeToString())!!.groupValues[1]
+        fun web() = parseInkDocument(parseJson(f.io.read(".fanotes/assets/${named()}.json")!!.decodeToString()) as JsonValue.Obj, "Heft", "dots", now)
+        val note = f.store.readNote(f.path)
+        val editor = note.markdown
+        var open = f.save(note, note.document, editor + "\nMehr")
+        assertEquals(listOf(1, 2, 3), namesOf(web()), form)
+        val own = named()
+        assertTrue(own != "heft-1", form)
+        open = f.save(open, page(1, 2, 3, 4), editor + "\nMehr")
+        assertEquals(own, named(), form)
+        assertEquals(listOf(1, 2, 3, 4), namesOf(web()), form)
+        open = f.again()
+        assertEquals(own, open.inkId, form)
+        open = f.save(open, page(2, 4))
+        assertEquals(listOf(2, 4), namesOf(web()), form)
+        // Erased, and not back after a restart, with the full old record still beside it.
+        f.save(f.again(), page())
+        assertEquals(emptyList(), namesOf(web()), form)
+        assertTrue(emptiedOnPurpose(web()), form)
+        assertEquals(emptyList(), namesOf(f.again().document), form)
+        assertTrue(emptiedOnPurpose(f.own()!!), form)
+        assertEquals(listOf(1, 2, 3), namesOf(f.library()), form)
+    }
+
+    /** The first save writes the page, the text and the new record one after the other; the app may end at any of them. */
+    @Test
+    fun anEndDuringTheFirstSaveLeavesAReadableNoteWithAllStrokes() {
+        var landed = 0
+        var step = 0
+        while (landed < 5 && step < 40) {
+            landed = 0
+            forms(page(1, 2, 3)) { form, f ->
+                if (f.archive) return@forms
+                var left = step
+                val ending = object : VaultIo by f.io {
+                    override fun write(path: String, bytes: ByteArray) { if (left-- <= 0) throw java.io.IOException("ended"); f.io.write(path, bytes) }
+                }
+                val store = NoteStore(ending, deviceName = { "Tablet" })
+                val note = store.readNote(f.path)
+                val session = InkSession(note.document).also { draw(it, 4) }
+                runCatching { store.save(note, session.document, note.markdown + "\nMehr", now, guardDisk = true) }
+                if (left >= 0) landed++
+                val open = f.again()
+                assertTrue(namesOf(open.document) in listOf(listOf(1, 2, 3), listOf(1, 2, 3, 4)), "$form, ended at $step: ${namesOf(open.document)}")
+                assertFalse(open.inkPending, form)
+                // And the note goes on from there.
+                val more = InkSession(open.document).also { draw(it, 5) }
+                f.save(open, more.document)
+                assertEquals(namesOf(more.document), namesOf(f.again().document), "$form, ended at $step")
+                assertTrue(namesOf(f.library()).containsAll(listOf(1, 2, 3)), form)
+            }
+            step++
+        }
+        assertTrue(landed > 0, "a save without an end was reached")
+    }
+
+    @Test
+    fun undoAndTypingRightAfterTheFirstSaveKeepOneInkLine() = forms(page(1, 2, 3)) { form, f ->
+        val note = f.store.readNote(f.path)
+        val session = InkSession(note.document).also { draw(it, 4) }
+        val saved = f.save(note, session.document, note.markdown)
+        session.undo()
+        // The editor still has the text it opened, and it typed on while the save ran: only the disk stamp is new to it.
+        f.save(note.copy(diskStamp = saved.diskStamp), session.document, note.markdown.replace("Text", "Text getippt"))
+        val open = f.again()
+        assertEquals(listOf(1, 2, 3), namesOf(open.document), form)
+        assertTrue(open.markdown.contains("Text getippt"), form)
+        assertEquals(1, Regex("fanotes-ink:").findAll(open.markdown).count(), form)
+        assertEquals(saved.inkId, open.inkId, form)
+        assertTrue(f.io.walkFiles().none { it.path.contains("Konflikt", ignoreCase = true) || it.path.contains("conflict", ignoreCase = true) }, form)
+    }
+
+    /** A copied note with a page of its own that still shares the record: what is erased there can be brought back. */
+    @Test
+    fun strokesTakenFromARecordOfAnotherRunAreInTheHistoryFirst() {
+        for (path in listOf("Heft.md", "Heft.famd")) for (fails in listOf(false, true)) {
+            val own = mapOf("Heft.famd" to famd(page(1, 2, 3))) + if (path == "Heft.md") mapOf("Heft.md" to "$body\n".encodeToByteArray()) else emptyMap()
+            val f = Fixture(path, own, inkJsonBytes(page(1, 2, 3)))
+            // An entry from just now: the usual pace would leave the next one out.
+            recordNoteHistoryBytes(f.io, path, "vorher".encodeToByteArray())
+            val io = object : VaultIo by f.io {
+                override fun write(path: String, bytes: ByteArray) { if (fails && path.startsWith(".fanotes/history/")) throw java.io.IOException("full"); f.io.write(path, bytes) }
+            }
+            val store = NoteStore(io, deviceName = { "Tablet" })
+            val before = listNoteHistory(f.io, path).size
+            val saved = store.save(store.readNote(path), page(1), body, now, guardDisk = true)
+            assertEquals(listOf(1), namesOf(f.own()!!), path)
+            if (fails) { assertEquals(listOf(1, 2, 3), namesOf(f.library()), path); continue }
+            assertEquals(listOf(1), namesOf(f.library()), path)
+            val entries = listNoteHistory(f.io, path)
+            assertEquals(before + 1, entries.size, path)
+            val file = f.io.walkFiles().map { it.path }.single { it.contains(entries.first().id) && it.endsWith(".famd") }
+            assertEquals(listOf(1, 2, 3), namesOf(ch.fasrv.fanotes.famd.readFamdForEdit(f.io.read(file)!!, "Heft", null).document), path)
+            // Once: from here on the record is this app's own.
+            store.save(saved, page(), body, now, guardDisk = true)
+            assertEquals(before + 1, listNoteHistory(f.io, path).size, path)
+            assertEquals(emptyList(), namesOf(f.library()), path)
+        }
     }
 
     /** A record this note made is its own mirror, and every save keeps it in line, without a look at any other note. */

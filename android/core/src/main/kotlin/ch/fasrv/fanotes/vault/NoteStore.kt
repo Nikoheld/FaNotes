@@ -676,9 +676,9 @@ class NoteStore(
 
     /** [before] hears of the files right before the first one is replaced, with the working copy they are in. */
     private fun saveFiles(
-        note: OpenNote,
+        opened: OpenNote,
         document: InkDocument,
-        markdown: String,
+        text: String,
         now: String,
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
         guardDisk: Boolean,
@@ -686,7 +686,11 @@ class NoteStore(
         own: (String, String?) -> Boolean = { _, _ -> false },
         before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
-        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, own, before)
+        if (isFanotePath(opened.path)) return saveFanoteNote(opened, document, text, now, textFieldBase, guardDisk, payloadPatch, own, before)
+        // The editor's text may still have the line it was opened with: there is one line, and it names this note's record.
+        val inkId = if (opened.inkFromCopy) inkCopies.ownId(opened.path, opened.inkId) else opened.inkId
+        val note = if (inkId == opened.inkId) opened else opened.copy(inkId = inkId)
+        val markdown = noteInkId(text)?.takeIf { it != inkId }?.let { withFreshInkId(text, inkId) } ?: text
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
         if (note.inkPending && (!io.exists(famdPath) || note.diskStamp?.famd != null)) throw IllegalStateException(INK_PENDING_MESSAGE)
@@ -748,15 +752,19 @@ class NoteStore(
         requireIntact(famdPath, famdBytes)
         val mdBytes = if (markdownNote) markdownFileText(mdOnDisk, fileBody).encodeToByteArray() else null
         val assetPath = inkCopyPath(note.inkId)
-        val assetBytes = if (inkCopies.mayReplace(note.inkId, note.title, ink, note.document)) inkAssetBytes(ink) else null
         val previous = if (historyPath == famdPath) famdOnDisk else mdOnDisk
         // A page that was only in the record goes into the history before a save that has less of it.
-        val found = if (note.inkFromCopy && !inkCopies.hasWritten(assetPath) && !sameStrokes(note.document, document)) note.document else null
+        val found = if (note.inkFromCopy && !sameStrokes(note.document, document)) note.document else null
         val foundBytes = found?.let { writeFamdFile(withMarker, payload, it, "v2").bytes }
         val historyCompanion = if (historyPath == famdPath) null else foundBytes ?: famdOnDisk
         if (previous != null || (historyCompanion != null && !blankBytes(historyCompanion))) {
             runCatching { recordNoteHistoryBytes(io, historyPath, foundBytes.takeIf { historyPath == famdPath } ?: previous ?: ByteArray(0), companion = historyCompanion) }
         }
+        val assetBytes = if (inkCopies.mayReplace(note.inkId, note.title, ink, note.document) { old ->
+                val page = writeFamdFile(withMarker, payload, old, "v2").bytes
+                if (historyPath == famdPath) recordNoteHistoryBytes(io, historyPath, page, must = true)
+                else recordNoteHistoryBytes(io, historyPath, mdOnDisk ?: ByteArray(0), companion = page, must = true)
+            }) inkAssetBytes(ink) else null
         if (before != null) {
             before(null, listOfNotNull(
                 NoteFileChange(famdPath, famdOnDisk, famdBytes),

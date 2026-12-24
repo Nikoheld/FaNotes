@@ -9,6 +9,8 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.sync.sha256Hex
+import java.text.Normalizer
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /*
@@ -91,13 +93,13 @@ internal fun inkRecordHoldsAll(io: VaultIo, path: String, older: String): Boolea
 
 /** The records of one store: [io] is its vault or the working copy of an archive, [vault] the vault around that archive. */
 internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
-    /** Record path to the SHA-256 this store wrote there last, for records it made itself: those are this note's own. */
+    /** Record path to the SHA-256 this store wrote there last: that one is this device's own page, and may be replaced. */
     private val written = ConcurrentHashMap<String, String>()
 
     /**
      * The page a note without one of its own has in the record [id]. [limit]: the largest record read. A copied file still
      * names the record of its original, and nothing tells which of the two it belongs to: both show it, as on the desktop,
-     * and no save of either changes it ([mayReplace]).
+     * and no save of either changes it ([ownId]).
      */
     fun pageFor(id: String, title: String, limit: Long): InkCopy {
         val file = inkCopyPath(id)
@@ -115,23 +117,30 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
     }
 
     /**
-     * Whether a save may write [next] over the record [id]. One in the vault only when this store made it: a copied file names
-     * the record of its original, which may have its strokes nowhere else, and to find out would take a look into every note.
-     * One left as it is does no harm, the note has a page of its own from this save on. The one inside an archive belongs to that
-     * note alone: written when its strokes are all in [next] or were on the page the note was read with ([loaded]: the person
-     * erased them).
+     * The ink id of the note [path], which found its page in the record [id], from its next save on. One of its own: the old one
+     * may be that of the note it was copied from, whose strokes may be nowhere else, and to find out would take a look into every
+     * note. So the old record stays as it is and the new one is surely this note's: the web client, which reads nothing else,
+     * sees every later change there. The same on every device, or two of them would disagree about the note's text. An archive
+     * has its own copy and keeps its id.
      */
-    fun mayReplace(id: String, title: String, next: InkDocument, loaded: InkDocument): Boolean {
+    fun ownId(path: String, id: String): String =
+        if (vault != null) id else UUID.nameUUIDFromBytes("${Normalizer.normalize(path, Normalizer.Form.NFC)}\n$id".encodeToByteArray()).toString()
+
+    /**
+     * Whether a save may write [next] over the record [id]. Only when the record's strokes are all in it, were on the page the
+     * note was read with ([loaded]: the person erased them), or this store wrote the record itself. A copied note may share the
+     * record with its original, so before strokes go from one this store did not write, its page is put aside; it stays when
+     * that fails. The record in an archive belongs to that note alone.
+     */
+    fun mayReplace(id: String, title: String, next: InkDocument, loaded: InkDocument, putAside: (InkDocument) -> Unit): Boolean {
         val file = inkCopyPath(id)
         if (!io.exists(file)) return true
-        val own = written[file]
-        if (vault == null && own == null) return false
         val bytes = try { io.read(file) } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null } ?: return false
-        if (own == sha256Hex(bytes)) return true
-        return vault != null && holdsAll(parsed(bytes, title) ?: return false, next, loaded)
+        if (written[file] == sha256Hex(bytes)) return true
+        val copy = parsed(bytes, title) ?: return false
+        if (holdsAll(copy, next)) return true
+        return holdsAll(copy, next, loaded) && (vault != null || runCatching { putAside(copy) }.isSuccess)
     }
-
-    fun hasWritten(file: String) = written.containsKey(file)
 
     fun wrote(file: String, bytes: ByteArray) { written[file] = sha256Hex(bytes) }
 }
