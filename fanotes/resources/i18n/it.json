@@ -1938,6 +1938,7 @@
   "Der eingefügte Text wurde inzwischen geändert und bleibt stehen.": "Il testo inserito è stato modificato nel frattempo e rimane.",
   "Der Eintrag existiert bereits oder konnte nicht wiederhergestellt werden.": "La voce esiste già o non è stato possibile ripristinarla.",
   "Der Eintrag ist nicht mehr im Papierkorb.": "La voce non è più nel cestino.",
+  "Der Eintrag ist nicht mehr so da, wie er angezeigt wurde. Die Liste ist neu geladen, bitte versuche es noch einmal.": "La voce non è più dove era mostrata. L’elenco è stato ricaricato, riprova.",
   "Der Eintrag konnte nicht in den Papierkorb verschoben werden.": "Non è stato possibile spostare la voce nel cestino.",
   "Der Eintrag wurde nicht gefunden.": "La voce non è stata trovata.",
   "der Electron-Build enthält nur noch die tatsächlich unterstützten deutschen und englischen Chromium-Sprachpakete; 53 ungenutzte Locale-Dateien entfallen und ihr entpackter Speicherbedarf sinkt von rund 46 auf 1,2 MB": "la build Electron include ora solo i pacchetti linguistici Chromium tedesco e inglese effettivamente supportati; 53 file di locale inutilizzati vengono rimossi e il loro spazio decompresso scende da circa 46 a 1,2 MB",

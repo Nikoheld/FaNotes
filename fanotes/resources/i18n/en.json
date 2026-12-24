@@ -1938,6 +1938,7 @@
   "Der eingefügte Text wurde inzwischen geändert und bleibt stehen.": "The inserted text was changed since then and stays.",
   "Der Eintrag existiert bereits oder konnte nicht wiederhergestellt werden.": "The entry already exists or could not be restored.",
   "Der Eintrag ist nicht mehr im Papierkorb.": "The entry is no longer in the trash.",
+  "Der Eintrag ist nicht mehr so da, wie er angezeigt wurde. Die Liste ist neu geladen, bitte versuche es noch einmal.": "The entry is no longer where it was shown. The list has been reloaded, please try again.",
   "Der Eintrag konnte nicht in den Papierkorb verschoben werden.": "The entry could not be moved to the trash.",
   "Der Eintrag wurde nicht gefunden.": "The entry was not found.",
   "der Electron-Build enthält nur noch die tatsächlich unterstützten deutschen und englischen Chromium-Sprachpakete; 53 ungenutzte Locale-Dateien entfallen und ihr entpackter Speicherbedarf sinkt von rund 46 auf 1,2 MB": "the Electron build now includes only the supported German and English Chromium language packs; 53 unused locale files are removed and their unpacked size drops from about 46 to 1.2 MB",
