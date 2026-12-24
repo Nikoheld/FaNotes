@@ -323,7 +323,10 @@ export function useNoteInsert(app: NoteInsertApp): {
       return true
     }
     if (!path || !stepsRef.current.length) return false
-    const step = nextInsertStep(stepsRef.current, path, direction, depths())
+    const now = depths()
+    const step = nextInsertStep(stepsRef.current, path, direction, now)
+    const log = (window as unknown as { __noteInsertTrace?: unknown }).__noteInsertTrace // test-only
+    if (Array.isArray(log)) log.push(`${direction}: ${step ? 'taken' : 'not next'}; now ${JSON.stringify(now)}; steps ${JSON.stringify(stepsRef.current.map(({ path: of, state, depths: known }) => [of, state, known]))}`)
     if (!step) return false
     void change(step, direction)
     return true
