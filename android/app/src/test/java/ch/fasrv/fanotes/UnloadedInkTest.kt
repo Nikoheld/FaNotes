@@ -4,6 +4,13 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.desk.NoteTextField
@@ -382,4 +389,42 @@ class UnloadedInkTest {
         view.readOnly = false
         assertEquals("the same gesture writes on a normal page", 1, draw(MotionEvent.TOOL_TYPE_STYLUS))
     }
+
+    private fun page(root: View): InkSurfaceView? =
+        root as? InkSurfaceView ?: (root as? ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { page(group.getChildAt(it)) } }
+
+    /** A page moved aside does not move the next note aside; a note that was moved itself keeps its place in the split. */
+    private fun anotherNoteStartsAtItsOwnPlace(split: Boolean) {
+        vault()
+        file("A.famd").delete()
+        file("B.famd").delete()
+        start()
+        show("A.md", split)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).create().start().resume().visible()
+        controller.get().setContent {
+            if (split) SplitPane(model, ch.fasrv.fanotes.ink.InkTool.PEN, StrokeStyle(), false, Modifier.fillMaxSize())
+            else {
+                val note by model.unloaded.collectAsStateWithLifecycle()
+                note?.let { UnloadedPage(model, it, "# A", emptyList(), 0, Modifier.fillMaxSize()) }
+            }
+        }
+        fun view() = page(controller.get().window.decorView)
+        settle("the page") { (view()?.width ?: 0) > 0 }
+        quiet()
+        val rest = view()!!.cameraSample()!!
+        // To the left: the sample counts a page moved to the right as resting.
+        view()!!.panBy(-120f, 0f)
+        val moved = view()!!.cameraSample()!!
+        assertTrue("the page moved", kotlin.math.abs(moved.centreX - rest.centreX) > 1)
+        show("B.md", split)
+        quiet()
+        assertEquals("the next note is at its start", rest.centreX, view()!!.cameraSample()!!.centreX, 0.5)
+        if (!split) return
+        assertEquals("the start is no place to remember", null, model.recallPaperCamera("B.md"))
+        show("A.md", true)
+        quiet()
+        assertEquals("the moved note keeps its place", moved.centreX, view()!!.cameraSample()!!.centreX, 0.5)
+    }
+    @Test fun anotherNoteStartsAtItsOwnPlaceInTheMainView() = anotherNoteStartsAtItsOwnPlace(split = false)
+    @Test fun anotherNoteStartsAtItsOwnPlaceInTheSplit() = anotherNoteStartsAtItsOwnPlace(split = true)
 }

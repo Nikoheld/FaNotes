@@ -3185,7 +3185,7 @@ private fun SplitDivider(
 }
 
 @Composable
-private fun SplitPane(
+internal fun SplitPane(
     model: FaNotesViewModel,
     tool: InkTool,
     style: ch.fasrv.fanotes.ink.StrokeStyle,
@@ -3325,6 +3325,11 @@ private fun SplitPane(
                 if (view.tag != path) {
                     view.tag = path
                     val entry = path?.let { model.recallPaperCamera(it) }
+                    // Another note starts at its own place, not where the last one was moved to. The start is no place to remember.
+                    val remember = view.onCamera
+                    view.onCamera = { _, _, _ -> }
+                    view.reload()
+                    view.onCamera = remember
                     if (entry != null) {
                         view.restoreCamera(
                             entry.zoom,

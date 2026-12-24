@@ -80,6 +80,8 @@ internal fun UnloadedPage(model: FaNotesViewModel, note: UnloadedNote, markdown:
                 if (view.markdown != markdown) { view.markdown = markdown; view.invalidate() }
                 if (view.backdropSource !== backdrop) { view.backdrop = backdrop; view.pageFrames = pdfPageFrames(backdrop); view.invalidate() }
                 if (drawn[0] != token) { drawn[0] = token; view.refresh() }
+                // Another note starts at its own place, not where the last one was moved to.
+                if (view.tag != note.path) { view.tag = note.path; view.reload() }
             },
         )
     }
