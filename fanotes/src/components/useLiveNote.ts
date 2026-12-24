@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { userShares } from '../lib/sync/userShares'
 import { publicShareLive } from '../lib/collab/publicShareLive'
+import { liveMayJoin } from '../lib/noteInsert/liveGate'
 import type { LiveNote, LivePerson } from '../lib/collab/liveNotes'
 import type { LiveStatus } from '../lib/collab/liveChannel'
 
@@ -79,6 +80,8 @@ export function useLiveNote(path: string | null, onDiverged?: (copyPath: string)
     }
     const attemptOnce = async () => {
       let outcome: Awaited<ReturnType<typeof userShares.openLive>>
+      await liveMayJoin(path)
+      if (cancelled) return
       // A getter for this note's path, not a snapshot: the join waits for the file to be saved and packed, and typing goes on meanwhile.
       const latest = (joinPath: string) => (readRef.current ? readRef.current(joinPath) : null)
       try {

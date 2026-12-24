@@ -6,8 +6,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import {
-  LIMITS, NoteInsertError, applyPlaced, isFlowWorksheet, linkTargetsIn, movePlacedPart, partFromNote, partIsEmpty, placedWorksheets, planNoteInsert, removePlaced,
-  retargetLinks, sheetOf, worksheetIdsIn,
+  LIMITS, NoteInsertError, applyPlaced, beforeAgain, fitOf, fitPlaced, isFlowWorksheet, linkTargetsIn, movePlacedPart, partFromNote, partIsEmpty, placedWorksheets, planNoteInsert, removePlaced,
+  retargetLinks, sheetOf, withoutOther, worksheetIdsIn,
 } from './core.mjs'
 import { applyPages, notePartFromPages, pagesFromNote, partFromPdf, placedPageWorksheets, planPagesInsert, removePages } from './pages.mjs'
 
@@ -261,6 +261,13 @@ const blankPagesOf = ({ options }) => {
 const encodeStep = (placed) => Buffer.from(JSON.stringify(placed), 'utf8')
 const decodeStep = (bytes) => JSON.parse(Buffer.from(bytes).toString('utf8'))
 
+/** What the window needs to put the sheet right after an undo or redo, and the steps that were put on the sheet after this one. */
+const afterStep = (message, placed, payload, back) => {
+  if (placed.kind === 'pages') return {}
+  const fit = fitOf(payload, placed)
+  return { sheet: sheetStored(payload), fit: fit && encodeStep(fit), later: (message.later ?? []).map(({ id, step }) => ({ id, step: encodeStep(withoutOther(decodeStep(step), placed, back)) })) }
+}
+
 const run = async (message) => {
   switch (message.op) {
     case 'load':
@@ -278,8 +285,9 @@ const run = async (message) => {
     }
     case 'redo': {
       const placed = decodeStep(message.step)
-      const { payload: _payload, ...files } = insertInto(message.target, placed, message.sheet?.shown)
-      return { files, step: encodeStep(placed) }
+      const again = placed.kind === 'pages' ? placed : beforeAgain(readTarget(message.target), placed, message.sheet)
+      const { payload, ...files } = insertInto(message.target, again, message.sheet?.shown)
+      return { files, step: encodeStep(again), ...afterStep(message, again, payload, true) }
     }
     case 'undo': {
       const placed = decodeStep(message.step)
@@ -290,7 +298,19 @@ const run = async (message) => {
       const files = writeTarget(message.target, next)
       const own = new Set(placed.worksheetIds)
       const moved = pages ? state.worksheets.filter((item) => !own.has(item.id)).map((item) => [item, next.moveWorksheet(item)]).filter(([old, item]) => old.placement?.page !== item.placement?.page).map(([, item]) => item) : []
-      return { files: { ...files, side: pages && message.target.side ? sideText(next.side ?? { ink: [] }, message.target.side) : null, moved }, worksheetIds: placed.worksheetIds }
+      return { files: { ...files, side: pages && message.target.side ? sideText(next.side ?? { ink: [] }, message.target.side) : null, moved }, worksheetIds: placed.worksheetIds, ...afterStep(message, placed, next.payload, false) }
+    }
+    case 'fit': {
+      const next = fitPlaced(readTarget(message.target), decodeStep(message.fit), message.sheet)
+      if (!next) throw new NoteInsertError('changed')
+      const placed = message.step ? decodeStep(message.step) : null
+      if (placed) {
+        // Known from now on: the next redo needs no correction.
+        placed.needed = Math.max(placed.needed, message.sheet.height)
+        if (placed.after) placed.after.height = Math.max(placed.after.height, message.sheet.height)
+      }
+      const { drawing, ...files } = writeTarget(message.target, next)
+      return { files: { ...files, drawing }, sheet: sheetStored(next.payload), fit: encodeStep(fitOf(next.payload, decodeStep(message.fit))), step: placed && encodeStep(placed) }
     }
     case 'adjust': {
       // The sheet laid the part out `dy` paper px away from the plan: the same insertion, moved, in one go.

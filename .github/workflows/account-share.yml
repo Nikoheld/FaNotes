@@ -10,6 +10,10 @@ on:
       - 'fanotes/src/lib/collab/**'
       - 'fanotes/electron/inkStrokeMatch.mjs'
       - 'fanotes/scripts/check-share-ink-restart-e2e.mjs'
+      - 'fanotes/scripts/check-note-insert-live-e2e.mjs'
+      - 'fanotes/scripts/lib/share-device.mjs'
+      - 'fanotes/src/components/useLiveNote.ts'
+      - 'fanotes/src/components/useNoteInsert.tsx'
       - 'fanotes/src/components/ShareWithUserDialog.tsx'
       - 'fanotes/src/components/SharedWithMePanel.tsx'
       - 'fanotes/src/components/SyncSettingsSection.tsx'
@@ -73,5 +77,7 @@ jobs:
         run: npm run check:desktop-flows:share
       - name: Handwriting in a shared note after the owner started again (both note formats)
         run: npm run check:share-ink-restart
+      - name: Undo of an inserted note while the note is open together (both note formats)
+        run: npm run check:note-insert-live
       - name: Account with a password on two profiles, "Sync attachments"
         run: npm run check:desktop-flows:account

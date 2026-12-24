@@ -1977,6 +1977,14 @@ export class UserShareManager {
     }
   }
 
+  /** Whether the note is in a share that is open, or offered: the other person can have accepted before this device hears of it. */
+  isShared(path: string) {
+    return this.canWriteAt(path) !== null || [...this.opened.values()].some((entry) => entry.view.role === 'owner' && entry.view.status === 'pending' && this.noteRootFor(entry, path) !== null)
+  }
+
+  /** Whether the note is open together in any share, being joined, or not yet closed again. */
+  isLive(path: string) { return [...this.opened.keys()].some((shareId) => this.isLiveOrJoining(shareId, path)) }
+
   private isLiveOrJoining(shareId: string, path: string) {
     const key = `${shareId}\n${path}`
     return this.livePaths.has(key) || this.joiningPaths.has(key)

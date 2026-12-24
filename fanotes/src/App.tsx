@@ -396,7 +396,7 @@ import {
 import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
-import type { CarriedInk } from './lib/carriedInk'
+import { keepGesture, type CarriedInk, type KeptGesture } from './lib/carriedInk'
 import { externalInkRetryDelay } from './lib/inkExternalReload'
 import { handOnSheet, watchSheetHands } from './lib/sheetHands'
 import { syncPrefixesFromSetting, toggleSyncPrefix, RECOGNITION_MODEL_SYNC_PATH } from './lib/sync/folderSync'
@@ -1762,7 +1762,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const handOverBoard = useCallback(async (path: string) => {
     await penLifted()
     // Read anew after the wait: a board gives out another handle whenever something on it changed, as by that stroke.
-    if (activePathRef.current === path) drawingBoardRef.current?.handOver((ink) => { carriedInkRef.current = { path, ink } })
+    if (activePathRef.current === path) drawingBoardRef.current?.handOver((ink) => {
+      const earlier = carriedInkRef.current
+      carriedInkRef.current = { path, ink: earlier?.path === path ? [...earlier.ink, ...ink] : ink }
+    })
   }, [penLifted])
   const boardInUse = useCallback(() => drawingDirtyRef.current || handOnSheet() || Boolean(drawingBoardRef.current?.inUse()), [])
   /**
@@ -9323,7 +9326,16 @@ export default function App({ startupBootstrap }: AppProps) {
       return
     }
     await openNoteUntracked(path)
-    requestPdfReveal(path, page, '')
+    // Until the page is there and stands still: a stroke begun before would lose its start, or lie where the page was.
+    let shown = false
+    requestPdfReveal(path, page, '', () => { shown = true })
+    const end = performance.now() + 5000
+    for (let last = NaN, calm = 0; calm < 4 && performance.now() < end && activePathRef.current === path;) {
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+      const top = unifiedPaperRef.current?.getBoundingClientRect().top ?? NaN
+      calm = shown && top === last ? calm + 1 : 0
+      last = top
+    }
   }, [closeTabNow, openNoteUntracked, penLifted, toast])
 
   /**
@@ -9400,6 +9412,9 @@ export default function App({ startupBootstrap }: AppProps) {
     path: activePath && activeTab ? activePath : null,
     title: activeTab?.title ?? '',
     locked: activeEntryMutating || activeHeld ? 'held' : live.connecting || live.note ? 'live' : null,
+    joined: Boolean(live.note),
+    isLive: (path) => publicShareLive.isLive(path) || userShares.isLive(path),
+    isShared: (path) => publicShareLive.isBound(path) || publicShareLive.isPaused(path) || userShares.isShared(path),
     tree, settings, toast,
     square: clampPaperSquareMm(settings.paperSquareMm) > 0 ? paperSquarePx(900, clampPaperSquareMm(settings.paperSquareMm)) : 0,
     maxBytes: syncState.info?.usage?.maxFileBytes,
@@ -9442,17 +9457,31 @@ export default function App({ startupBootstrap }: AppProps) {
       noteLinksPathRef.current = path
       setNoteLinks(links)
     },
+    refreshTab: (path, text) => reloadCleanTab(path, true, text, true),
     reopenPdf: async (path, page) => {
       await handOverBoard(path)
       // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
+      // It is kept and drawn on the reopened note, where the pen was on the screen.
+      const kept: KeptGesture[] = []
+      const view = drawingOpenRef.current ? unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() : null
       const keepOff = (event: PointerEvent) => {
-        if (event.target instanceof Element && event.target.closest('.unified-paper')) event.stopImmediatePropagation()
+        if (!(event.target instanceof Element)) return
+        const stroke = Boolean(view) && (event.pointerType === 'pen' || (event.pointerType === 'mouse' && event.button === 0)) && kept.length < 500 && kept.every((gesture) => gesture.ended)
+          && event.clientX >= view!.left && event.clientX <= view!.right && event.clientY >= view!.top && event.clientY <= view!.bottom && !event.target.closest('button, a, input, select, textarea, [role="button"], [role="dialog"], [role="menu"]')
+        if (stroke || event.target.closest('.unified-paper')) event.stopImmediatePropagation()
+        if (!stroke) return
+        event.preventDefault()
+        kept.push(keepGesture(event))
       }
       window.addEventListener('pointerdown', keepOff, true)
       try {
         await reopenPdfNote(path, page)
-        await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
-      } finally { window.removeEventListener('pointerdown', keepOff, true) }
+        for (const end = performance.now() + 5000; kept.length && !drawingBoardRef.current && activePathRef.current === path && performance.now() < end;) await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
+      } finally {
+        window.removeEventListener('pointerdown', keepOff, true)
+        if (kept.length && activePathRef.current === path && drawingBoardRef.current) drawingBoardRef.current.replay(kept)
+        else for (const gesture of kept) gesture.stop()
+      }
     },
     joinCarried: () => drawingBoardRef.current?.joinCarried(),
     worksheetsRead: () => worksheetsReadRef.current === worksheetLoadRequestRef.current,

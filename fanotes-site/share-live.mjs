@@ -444,8 +444,158 @@ const inkView = (entry, wide = false) => {
 }
 
 /** Puts a record stroke into the document (an older client drew it, or it was only in the record). */
-const putRecordStroke = (doc, stroke, order) => {
-  const raw = { points: stroke.points.map((point) => ({ x: point.x, y: point.y })), color: stroke.color, baseWidth: stroke.width, width: stroke.width, opacity: stroke.opacity }
+/** The page the record's strokes are fractions of. */
+const recordPage = (note) => ({
+  w: finite(note?.ink?.width) || 900,
+  h: finite(note?.ink?.height) || 1273,
+  ox: finite(note?.textColumn?.originX) ?? 0,
+  oy: finite(note?.textColumn?.originY) ?? 0,
+})
+
+/** The page a stroke of the document is a fraction of: what it says itself (`liveSheet`, inkStrokeMatch.mjs), or `page`. */
+const strokePage = (raw, page) => {
+  const tag = raw.liveSheet
+  const [first, last] = [raw.points[0], raw.points[raw.points.length - 1]]
+  if (!Array.isArray(tag) || !tag.every((value) => finite(value) !== null) || !(tag[0] > 0) || !(tag[1] > 0)
+    || first?.x !== tag[4] || first?.y !== tag[5] || last?.x !== tag[6] || last?.y !== tag[7]) return page
+  return { w: tag[0], h: tag[1], ox: tag[2], oy: tag[3] }
+}
+
+/** Which points of a stroke with `length` points a thinned copy with `kept` points can hold (share.ts thinPoints). */
+const thinnings = (length, kept) => {
+  if (length === kept) return [1]
+  const steps = []
+  if (kept < 2 || kept > length) return steps
+  for (let step = 2; step <= Math.ceil(length / (kept - 1)); step += 1) {
+    const taken = Math.ceil(length / step)
+    if (taken === kept || (taken + 1 === kept && (length - 1) % step)) steps.push(step)
+  }
+  return steps
+}
+
+/** A stroke below this size looks like any other: it is only the same one at the same place. */
+const PLAIN_PX = 8
+/** How many strokes that begin alike are compared with one of the record: the server never compares all with all. */
+const TRIES = 64
+
+const paperPoint = (point, page) => [point.x * page.w - page.ox, point.y * page.h - page.oy]
+/** From the first point to the last: a thinned copy keeps both. */
+const strokeReach = (stroke, page) => {
+  const [first, last] = [paperPoint(stroke.points[0], page), paperPoint(stroke.points[stroke.points.length - 1], page)]
+  return [last[0] - first[0], last[1] - first[1]]
+}
+
+/** Whether the shapes agree, in pixels: the size of the stroke, or -1. */
+const sameShape = (stroke, page, own, ownPage, near) => {
+  const kept = stroke.points.length
+  const end = own.points.length - 1
+  const [start, ownStart] = [paperPoint(stroke.points[0], page), paperPoint(own.points[0], ownPage)]
+  for (const step of thinnings(own.points.length, kept)) {
+    let span = 0
+    const same = stroke.points.every((point, index) => {
+      const [x, y] = paperPoint(point, page)
+      const [ownX, ownY] = paperPoint(own.points[index === kept - 1 ? end : Math.min(index * step, end)], ownPage)
+      span = Math.max(span, Math.abs(x - start[0]), Math.abs(y - start[1]))
+      return Math.abs(x - start[0] - ownX + ownStart[0]) <= near[0] && Math.abs(y - start[1] - ownY + ownStart[1]) <= near[1]
+    })
+    if (same) return span
+  }
+  return -1
+}
+
+/** Strokes by colour and a place on a grid; `near` finds those at most one cell away. */
+const strokeGrid = (cell) => {
+  const cells = new Map()
+  const key = (color, x, y) => `${color}|${x}|${y}`
+  const at = ([x, y]) => [Math.floor(x / cell[0]), Math.floor(y / cell[1])]
+  return {
+    add(item, place) {
+      const id = key(item.stroke.color, ...at(place))
+      const list = cells.get(id)
+      if (list) list.push(item)
+      else cells.set(id, [item])
+    },
+    * near(color, place) {
+      const [x, y] = at(place)
+      for (let step = 0; step < 9; step += 1) yield* cells.get(key(color, x + (step % 3) - 1, y + Math.floor(step / 3) - 1)) ?? []
+    },
+  }
+}
+
+/**
+ * The strokes of the record that the document has no copy of. The record's page is often another one (longer when the text
+ * needs it, with closed sections opened), and a full page has fewer points per stroke there. So what counts is the stroke on
+ * the paper in pixels: first at its place, then its shape alone (not for one without a shape, like a dot). Each has one partner,
+ * so a copy put elsewhere is another stroke; one at the place of a stroke that is there never comes in.
+ */
+const recordOnly = (strokes, page, doc) => {
+  const meta = doc.getMap('meta')
+  const docPage = { ...page, w: finite(meta.get('w')) || page.w, h: finite(meta.get('h')) || page.h }
+  const own = []
+  for (const { raw } of docStrokes(doc)) {
+    const stroke = recordStroke(raw, Infinity)
+    if (stroke) own.push({ stroke, page: strokePage(raw, docPage), used: false })
+  }
+  const widest = own.reduce((most, item) => [Math.max(most[0], item.page.w), Math.max(most[1], item.page.h)], [page.w, page.h])
+  // Both are rounded to a ten-thousandth of their page.
+  const near = [1.5 + (page.w + widest[0]) * 1e-4, 1.5 + (page.h + widest[1]) * 1e-4]
+  const byPlace = strokeGrid(near)
+  // The same fractions are the same stroke as well: an older app can say another page size than the record.
+  const byFraction = strokeGrid(near)
+  for (const item of own) {
+    byPlace.add(item, paperPoint(item.stroke.points[0], item.page))
+    byFraction.add(item, paperPoint(item.stroke.points[0], page))
+  }
+  const moved = []
+  for (const stroke of strokes) {
+    const place = paperPoint(stroke.points[0], page)
+    let there = null
+    for (const [grid, pageOf] of [[byFraction, () => page], [byPlace, (item) => item.page]]) {
+      let tries = 0
+      for (const item of grid.near(stroke.color, place)) {
+        if (there && item.used) continue
+        if ((tries += 1) > TRIES) break
+        if (sameShape(stroke, page, item.stroke, pageOf(item), near) < 0) continue
+        there = item
+        if (!item.used) break
+      }
+      if (there && !there.used) break
+    }
+    if (there) there.used = true
+    else moved.push(stroke)
+  }
+  if (!moved.length) return []
+  const byShape = strokeGrid(near)
+  for (const item of own) if (!item.used) byShape.add(item, strokeReach(item.stroke, item.page))
+  return moved.filter((stroke) => {
+    let tries = 0
+    for (const item of byShape.near(stroke.color, strokeReach(stroke, page))) {
+      if (item.used) continue
+      if ((tries += 1) > TRIES) break
+      if (sameShape(stroke, page, item.stroke, item.page, near) <= PLAIN_PX + 2 * Math.max(...near)) continue
+      item.used = true
+      return false
+    }
+    return true
+  })
+}
+
+/** The points of a record stroke on the page the document names, for the browser and older apps, which read them there. As they are when it reaches past that. */
+const onDocPage = (stroke, page, doc) => {
+  const meta = doc.getMap('meta')
+  const own = { ...page, w: finite(meta.get('w')) || page.w, h: finite(meta.get('h')) || page.h }
+  const points = stroke.points.map(({ x, y }) => ({ x: x * page.w / own.w, y: y * page.h / own.h }))
+  return points.every(({ x, y }) => x >= 0 && x <= 1 && y >= 0 && y <= 1) ? { points, page: own } : { points: stroke.points.map(({ x, y }) => ({ x, y })), page }
+}
+
+/** `on`: the page the stroke is a fraction of, for the devices to put it on theirs. */
+const putRecordStroke = (doc, stroke, order, on = null) => {
+  const { points, page } = on ? onDocPage(stroke, on, doc) : { points: stroke.points.map(({ x, y }) => ({ x, y })), page: null }
+  const [first, last] = [points[0], points[points.length - 1]]
+  const raw = {
+    points, color: stroke.color, baseWidth: stroke.width, width: stroke.width, opacity: stroke.opacity,
+    ...(page ? { liveSheet: [page.w, page.h, page.ox, page.oy, first.x, first.y, last.x, last.y] } : {}),
+  }
   const id = `r${fnv(exactSignature(stroke))}`
   if (doc.getMap('strokes').has(id) || doc.getMap('dead').has(id)) return false
   const item = new Y.Map()
@@ -671,16 +821,15 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     const fields = Array.isArray(note?.textFields) ? note.textFields : []
     if (!strokes.length && !fields.length) return false
     const view = inkView(entry)
-    const have = new Set(view.strokes.map(looseSignature))
+    const page = recordPage(note)
+    // Where PDF pages sit is not in the record: only a note without them says where its strokes lie.
+    const said = note?.type === 'pdf' || entry.doc.getMap('meta').get('pages') ? null : page
+    const missing = recordOnly(strokes.map((raw) => recordStroke(raw)).filter(Boolean), page, entry.doc)
     const haveFields = new Set(view.fields.map(fieldSignature))
     let order = 1
     return serverChange(state, entry, (doc) => {
       let changed = false
-      for (const raw of strokes) {
-        const stroke = recordStroke(raw)
-        if (!stroke || have.has(looseSignature(stroke))) continue
-        changed = putRecordStroke(doc, stroke, order++) || changed
-      }
+      for (const stroke of missing) changed = putRecordStroke(doc, stroke, order++, said) || changed
       for (const raw of fields) {
         const field = recordField(raw)
         if (!field || haveFields.has(fieldSignature(field))) continue

@@ -502,8 +502,21 @@ function createNoteInsert(host) {
     return true
   }
 
-  /** What the window says about the open sheet: px the stored ink page covers, px the sheet is high. */
-  const sheetOf = (value) => ({ shown: Math.max(0, Number(value?.shown) || 0), height: Math.min(200_000, Math.max(0, Number(value?.height) || 0)) })
+  /**
+   * What the window says about the open sheet: px the stored ink page covers, px the sheet is high and its column wide; for
+   * a correction also which strokes were drawn on it since the step (strokeRhythm), all others stand where they are stored.
+   */
+  const sheetOf = (value) => ({
+    shown: Math.max(0, Number(value?.shown) || 0), height: Math.min(200_000, Math.max(0, Number(value?.height) || 0)), column: Math.max(0, Number(value?.column) || 0),
+    ...(Array.isArray(value?.drawn) ? { drawn: value.drawn.slice(0, 5000).map(String) } : {}),
+  })
+
+  /** The steps put on the same note after this one that are still there. */
+  const laterSteps = (stepId) => {
+    const all = [...steps]
+    const { notePath } = steps.get(stepId)
+    return all.slice(all.findIndex(([id]) => id === stepId) + 1).filter(([, step]) => step.notePath === notePath && step.state === 'in' && !step.pdf).map(([id, { step }]) => ({ id, step }))
+  }
 
   const change = async (stepId, op, sheet) => {
     const step = stepOf(stepId, op === 'undo' ? 'in' : 'out')
@@ -519,7 +532,7 @@ function createNoteInsert(host) {
         }
         let result
         try {
-          result = await thread.ask(op, { target: forWorker(target), step: step.step, sheet: sheetOf(sheet) })
+          result = await thread.ask(op, { target: forWorker(target), step: step.step, sheet: sheetOf(sheet), later: laterSteps(stepId) })
         } catch (error) {
           if (error?.insertCode === 'changed') throw problem(op === 'undo' ? 'undo-changed' : 'redo-changed')
           throw error
@@ -537,12 +550,31 @@ function createNoteInsert(host) {
         written(target)
         step.state = op === 'undo' ? 'out' : 'in'
         if (result.step) step.step = result.step
-        return { stepId, text: result.files.text }
+        step.fit = result.fit ?? null
+        for (const { id, step: changed } of result.later ?? []) if (steps.has(id)) steps.get(id).step = changed
+        return { stepId, text: result.files.text, sheet: result.sheet ?? null }
+      })
+    } finally { thread.end() }
+  }
+
+  /** The sheet came out higher than its page after an undo or redo (`fitPlaced`). */
+  const fit = async (stepId, sheet) => {
+    const step = steps.get(stepId)
+    const thread = new InsertThread()
+    try {
+      return await withNote(step.notePath, async (target) => {
+        const result = await thread.ask('fit', { target: forWorker(target), fit: step.fit, step: step.state === 'in' ? step.step : null, sheet: sheetOf(sheet) })
+        await writeAll({ target, op: 'adjust', files: await filesToWrite(target, result.files) })
+        written(target)
+        step.fit = result.fit
+        if (result.step) step.step = result.step
+        return { stepId, text: result.files.text, sheet: result.sheet }
       })
     } finally { thread.end() }
   }
 
   const adjust = async (stepId, dy, sheet) => {
+    if (typeof stepId === 'string' && steps.get(stepId)?.fit) return fit(stepId, sheet)
     const step = stepOf(stepId, 'in')
     if (!Number.isFinite(dy) || Math.abs(dy) > 20_000 || step.pdf) throw problem('failed')
     const thread = new InsertThread()
