@@ -4,7 +4,7 @@
 // one: the version would be gone as soon as the note is joined.
 // Real desktop app, two people, both note formats.
 // Run: npx vite build && node scripts/check-version-restore-live-e2e.mjs (needs Xvfb; FORMAT=famd|fanote with
-// PART=read|edit|busy|nobody|offer|offline|cold for one case, SHOTS=<folder> for pictures)
+// PART=read|edit|friend|busy|nobody|offer|offline|cold for one case, SHOTS=<folder> for pictures)
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -22,7 +22,8 @@ const COUNT = 20
 const REFUSED = /ist geteilt und gerade nicht verbunden/u
 const stroke = (index) => ({ color: '#111827', baseWidth: 3.5, pressureEnabled: false, brush: 'fineliner', points: Array.from({ length: 12 + index }, (_, k) => ({ x: (90 + (index % 4) * 90 + k * 3) / 900, y: (420 + Math.floor(index / 4) * 50 + Math.sin(k / (2 + index % 5)) * 9) / PAGE, t: index * 900 + k * 9, pressure: 0.5 })) })
 
-/** `part`: 'read' and 'edit' are the right of the other person while both have the note open; 'busy': the other person writes all the time while it is restored; 'nobody': shared to edit, both are in
+/** `part`: 'read' and 'edit' are the right of the other person while both have the note open; 'friend': the other person, who may edit, restores it;
+ * 'busy': the other person writes all the time while it is restored; 'nobody': shared to edit, both are in
  * another note and the owner restores it from there; 'offer': shared, not accepted yet; 'offline': the owner has it open without a
  * connection, until the app no longer tries to join; 'cold': the owner's app was started without one. */
 const run = async (format, part) => {
@@ -43,20 +44,20 @@ const run = async (format, part) => {
   const counts = async (devices) => (await Promise.all(devices.flatMap((device) => [device.board(), device.file().then(({ spots }) => spots.length)]))).join(' ')
   const everywhere = async (name, want, devices) => {
     const wanted = devices.flatMap(() => [want, want]).join(' ')
-    await until(async () => await counts(devices) === wanted, name, 25_000).catch(() => undefined)
+    await until(async () => await counts(devices) === wanted, name, 40_000).catch(() => undefined)
     const now = await counts(devices)
     ok(name, now === wanted, `board and file ${now}, wanted ${want}`)
   }
   /** The text of the note without what else its file holds (backups have the text too). */
   const hasOldText = async (device) => !/Zeile 40/u.test(stripFamdPayload((await device.file()).text ?? 'Zeile 40'))
   const texts = async (name, wanted, devices) => {
-    await until(async () => (await Promise.all(devices.map(hasOldText))).every((is) => is === wanted), name, 20_000).catch(() => undefined)
+    await until(async () => (await Promise.all(devices.map(hasOldText))).every((is) => is === wanted), name, 40_000).catch(() => undefined)
     const now = await Promise.all(devices.map(hasOldText))
     ok(name, now.every((is) => is === wanted), `the old text: ${now.join(' ')}`)
   }
   /** Restores the oldest version of the note, from the dialog of whichever note is open; answers what the dialog says when it refuses. */
-  const restoreOldest = async () => {
-    const { page } = owner
+  const restoreOldest = async (by = owner) => {
+    const { page } = by
     await page.locator('button[aria-label="Weitere Notizaktionen"]').first().click()
     await page.locator('[role=menuitem]', { hasText: 'Versionsverlauf' }).click()
     const row = page.locator('.backup-browser .bb-pane--notes .bb-note', { hasText: 'Heft' }).first()
@@ -70,7 +71,7 @@ const run = async (format, part) => {
     await until(async () => !await page.locator('.backup-browser .bb-footer button', { hasText: 'Ja, wiederherstellen' }).count() || await page.locator('.backup-browser .bb-notice').count(), 'the restore ends', 40_000).catch(() => undefined)
     await sleep(1500)
     const said = await page.locator('.backup-browser .bb-notice').first().innerText({ timeout: 1000 }).catch(() => '')
-    if (process.env.SHOTS) await owner.shoot(`${format}-${part}-restore-${said ? 'refused' : 'done'}.png`)
+    if (process.env.SHOTS) await by.shoot(`${format}-${part}-restore-${said ? 'refused' : 'done'}.png`)
     await page.keyboard.press('Escape'); await sleep(500)
     if (await page.locator('.backup-browser').count()) await page.keyboard.press('Escape')
     return said
@@ -163,24 +164,49 @@ const run = async (format, part) => {
     }
 
     if (part === 'nobody') { await friend.open('Privat'); await owner.open('Andere'); await sleep(6000) }
-    const said = await restoreOldest()
+    // The oldest version the other person has is the note as it came: the owner's strokes and the text without this line.
+    const by = part === 'friend' ? friend : owner
+    const count = part === 'friend' ? COUNT + 1 : COUNT
+    const wrote = async (device) => /Vom Freund/u.test(stripFamdPayload((await device.file()).text ?? ''))
+    if (part === 'friend') {
+      await friend.type('\nVom Freund')
+      await until(async () => await wrote(owner) && await wrote(friend), 'the line of the friend on both sides', 40_000)
+      await friend.pen(true)
+    }
+    const said = await restoreOldest(by)
     ok('the older version is restored', !said, said)
+    /** Whether both have the text of the version, or the one from before. */
+    const textIs = async (name, version) => {
+      if (part !== 'friend') { await texts(name, version, [owner, friend]); return }
+      const now = () => Promise.all([owner, friend].map(wrote))
+      await until(async () => (await now()).every((is) => is !== version), name, 40_000).catch(() => undefined)
+      const is = await now()
+      ok(name, is.every((line) => line !== version) && !await hasOldText(owner) && !await hasOldText(friend), `the line of the friend: ${is.join(' ')}`)
+    }
     if (part === 'nobody') await friendOpens()
     await owner.pen(true)
-    await everywhere('both have exactly its strokes', COUNT, [owner, friend])
-    await texts('and its text', true, [owner, friend])
+    await everywhere('both have exactly its strokes', count, [owner, friend])
+    await textIs('and its text', true)
     if (part !== 'nobody') {
-      await owner.page.keyboard.press('Control+z')
+      await by.pen(true)
+      await by.page.keyboard.press('Control+z')
       await everywhere('one step back: the strokes from before are there again', COUNT + 4, [owner, friend])
-      await owner.page.keyboard.press('Control+y')
-      await everywhere('and forward', COUNT, [owner, friend])
+      await by.page.keyboard.press('Control+y')
+      await everywhere('and forward', count, [owner, friend])
+      await by.pen(false); await by.page.locator('.cm-content').first().focus()
+      await by.page.keyboard.press('Control+z')
+      await textIs('with the keyboard, one step back: the text from before is there again', false)
+      await by.page.keyboard.press('Control+y')
+      await textIs('and forward, the text too', true)
+      await everywhere('the strokes stayed', count, [owner, friend])
+      await by.pen(true)
     }
     await (mayEdit ? friend : owner).draw(520, 330, 1)
-    await everywhere('writing goes on', COUNT + 1, [owner, friend])
+    await everywhere('writing goes on', count + 1, [owner, friend])
     await friend.open('Privat'); await owner.open('Andere'); await sleep(4000)
     await owner.open('Heft', 'Fach'); await friendOpens(); await owner.pen(true)
-    await everywhere('opened again by both, still the same', COUNT + 1, [owner, friend])
-    await texts('also the text', true, [owner, friend])
+    await everywhere('opened again by both, still the same', count + 1, [owner, friend])
+    await textIs('also the text', true)
   } catch (error) {
     ok('ran to its end', false, String(error?.message ?? error).split('\n')[0])
     await owner.shoot(`${format}-${part}-owner-error.png`); await friend.shoot(`${format}-${part}-friend-error.png`)

@@ -10576,7 +10576,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       closeMathSolverSelection()
       closeMathCorrectionSession()
       pushInkUndoStep(undoRef.current, snapshotStrokes(now))
-      redoRef.current = []
+      endInkRedo()
       // A stroke that is on both pages stays the same one, so nothing is sent for it.
       strokesRef.current = [
         ...old.map((stroke, index) => (pairs[index] >= 0 ? now[pairs[index]] : placeStroke(stroke, from, to))),
@@ -10615,7 +10615,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // An insertion holds the board until its text is saved and its ink is off the page; an undo or redo of one, until ink and text are in place.
     inUse: () => Boolean(heldRef.current || insertingRef.current > 0 || textFirstRef.current || textAfterRef.current.length || activePointerRef.current !== null || activeStrokeRef.current || inkDragRef.current || pendingSolverTapRef.current
       || pendingInkPointerRef.current.length || exportingCanvasRef.current || restoringCanvasRef.current),
-  }), [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, drawingPayload, liveStrokes, updateHistoryState, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, handAtWork, inkFrame, inkLoadBlocksSave, inkMode, inkRecordExists, keepStepInk, mayWriteInk, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, takeTextOut, tool, waitForCanvasExport, writeInkPage])
+  }), [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, drawingPayload, endInkRedo, liveStrokes, updateHistoryState, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, handAtWork, inkFrame, inkLoadBlocksSave, inkMode, inkRecordExists, keepStepInk, mayWriteInk, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, takeTextOut, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
   // would change the strokes of a gone board and mark its note dirty again.
