@@ -59,7 +59,7 @@ const heldCompose = `${profile.dialogs}.held-compose`
 const onDisk = (file) => path.join(profile.vault, file)
 //   INK_PEN_NOTES=pdf | handwritten  only that note
 const NOTES = [
-  { file: 'Handschrift/Heft gross.fanote', name: 'Heft', label: 'handwritten note' },
+  { file: 'Handschrift/Heft gross.fanote', name: 'Heft gross', label: 'handwritten note' },
   { file: 'Handschrift/Skript.fanote', name: 'Skript', label: 'PDF note', pdf: true },
 ]
 const chosen = NOTES.filter((note) => !process.env.INK_PEN_NOTES || note.label.toLowerCase().startsWith(process.env.INK_PEN_NOTES))
