@@ -438,6 +438,26 @@ await test('signed in with the sync off, and a note was renamed or deleted: the 
   assert.deepEqual(notes(device.root), ['Neu.fanote', 'Später.fanote'])
 })
 
+/** The state a renamed or deleted note leaves in a vault that never synced. */
+const NEVER = { version: 1, accountId: 'a', cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: ['Alt.md'], skipped: [] }
+const without = (field) => { const { [field]: _gone, ...rest } = NEVER; return rest }
+const BASE = { id: 'i', revision: 1, sha256: 'x', size: 1, mtimeMs: 1 }
+const ONLY_RENAMED = [NEVER, { ...NEVER, pendingDeletes: [] }, { ...NEVER, ctimes: {}, pendingRenames: [], uploads: {}, unsupported: [], excluded: ['Privat'], withoutAttachments: true }]
+const SHOWS_SYNC = {
+  'synced: cursor': { ...NEVER, cursor: 3 }, 'synced: time': { ...NEVER, lastSyncAt: '2026-12-01T10:00:00.000Z' }, 'synced: files': { ...NEVER, files: { 'A.md': BASE } },
+  'syncedBefore': { ...NEVER, syncedBefore: true }, 'syncedBefore not true': { ...NEVER, syncedBefore: 1 }, 'syncedBefore false': { ...NEVER, syncedBefore: false },
+  'signed out from another account': { ...NEVER, signedOutFrom: { accountId: 'b', label: '' } }, 'signedOutFrom without an account': { ...NEVER, signedOutFrom: {} }, 'signedOutFrom null': { ...NEVER, signedOutFrom: null },
+  'foreignVault': { ...NEVER, foreignVault: 'b' }, 'foreignVault empty': { ...NEVER, foreignVault: '' }, 'foreignVault null': { ...NEVER, foreignVault: null },
+  'cursor missing': without('cursor'), 'cursor null': { ...NEVER, cursor: null }, 'cursor text': { ...NEVER, cursor: '0' }, 'cursor -1': { ...NEVER, cursor: -1 },
+  'time a number': { ...NEVER, lastSyncAt: 1 }, 'time missing': without('lastSyncAt'),
+  'files a list': { ...NEVER, files: [] }, 'files missing': without('files'), 'only damaged files': { ...NEVER, files: { 'A.md': null, 'B.md': { id: 1 } } }, 'only files that do not sync': { ...NEVER, files: { '.fanotes/cache/x': BASE } },
+  'upload open': { ...NEVER, uploads: { 'Heft.pdf': { uploadId: 'u' } } }, 'uploads null': { ...NEVER, uploads: null }, 'rename open': { ...NEVER, pendingRenames: [{ from: 'A.md', to: 'B.md' }] }, 'rename damaged': { ...NEVER, pendingRenames: [null] },
+  'only skipped': { ...NEVER, skipped: [{ id: 'i', revision: 1 }] }, 'only unsupported': { ...NEVER, unsupported: [{ id: 'i', path: 'a:b' }] }, 'only conflicts': { ...NEVER, conflicts: [{ path: 'A.md', copyPath: 'B.md' }] },
+  'unknown version': { ...NEVER, version: 2 }, 'unknown version and field': { ...NEVER, version: 2, neu: 1 }, 'unknown field': { ...NEVER, neu: 1 }, 'version missing': without('version'),
+  'deletes damaged': { ...NEVER, pendingDeletes: [1] }, 'null': null, 'a list': [], 'a text': 'x',
+}
+const UNREADABLE = { 'empty file': '', 'half written': '{"version":1,"files":{', 'rubbish at the end': `${JSON.stringify(NEVER)}{` }
+
 await test('sync off, but the vault synced before (once, with another account, or nobody can tell): window and main refuse, not a byte changes', async () => {
   const files = { 'Alt.md': '# Alt\n', 'Heft.pdf': PDF }
   const stateOf = (device) => path.join(temporary, `userdata-${device.name}`, 'sync', `state-${device.engine.getState().vaultId}.json`)
@@ -472,19 +492,104 @@ await test('sync off, but the vault synced before (once, with another account, o
   await until(() => fs.readFileSync(stateOf(once), 'utf8').includes('Weg.md'), 'the mark is on disk')
   await refused(once, 'another account, and its state was written')
 
-  const torn = createDevice('halb-geschrieben')
-  await torn.engine.start()
-  await signIn(torn, `import-${accounts += 1}@example.com`)
-  for (const [name, bytes] of Object.entries(files)) put(torn.root, name, bytes)
-  for (const text of ['{"version":1,"files":{', '', 'null', '[]', '{"version":2,"files":{},"cursor":0}{']) {
-    fs.mkdirSync(path.dirname(stateOf(torn)), { recursive: true })
-    fs.writeFileSync(stateOf(torn), text)
-    await torn.engine.switchVault() // reads the state again, as a start does
-    await refused(torn, `state ${JSON.stringify(text)}`)
-    torn.engine.markDeleted('Weg.md')
-    await until(() => fs.readFileSync(stateOf(torn), 'utf8').includes('Weg.md'), 'a new state is on disk')
-    await refused(torn, `state ${JSON.stringify(text)}, written again`)
+  // Only `foreignVault` names the sync (an older app); cloud sync is switched on without reaching the server, then off.
+  const foreign = createDevice('fremder-Tresor')
+  await foreign.engine.start()
+  await signIn(foreign, `import-${accounts += 1}@example.com`)
+  for (const [name, bytes] of Object.entries(files)) put(foreign.root, name, bytes)
+  fs.mkdirSync(path.dirname(stateOf(foreign)), { recursive: true })
+  fs.writeFileSync(stateOf(foreign), JSON.stringify({ ...NEVER, accountId: foreign.engine.getSession().accountId, foreignVault: 'a', foreignAccountId: 'x' }))
+  await foreign.engine.switchVault()
+  const changes = foreign.engine.api.changes
+  foreign.engine.api.changes = async () => { throw new Error('offline') }
+  foreign.settings.vaultSync = true
+  foreign.engine.vaultSyncChanged()
+  await until(() => !fs.readFileSync(stateOf(foreign), 'utf8').includes('foreignVault'), 'the notes belong to this account now')
+  foreign.settings.vaultSync = false
+  foreign.engine.vaultSyncChanged()
+  await refused(foreign, 'foreignVault taken away')
+  foreign.engine.api.changes = changes
+})
+
+await test('the stored sync state: only the one a rename or delete leaves says "never synced"; any other stays "synced" when it is loaded and written again', async () => {
+  const { loadPersistedSyncState } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+  assert.equal(storedStateShowsSync(null), false)
+  const again = (raw, account = 'a') => JSON.stringify(loadPersistedSyncState(raw, account))
+  for (const state of ONLY_RENAMED) for (const raw of [JSON.stringify(state)]) assert.deepEqual([raw, again(raw), again(again(raw)), again(raw, 'b')].map(storedStateShowsSync), [false, false, false, false], raw)
+  const cases = { ...Object.fromEntries(Object.entries(SHOWS_SYNC).map(([label, state]) => [label, JSON.stringify(state)])), ...UNREADABLE }
+  for (const [label, raw] of Object.entries(cases)) assert.deepEqual([raw, again(raw), again(again(raw)), again(raw, 'b')].map(storedStateShowsSync), [true, true, true, true], label)
+  // The sign-out mark of the account that signs in again is no sync; with anything else in the state it is one.
+  const out = { signedOutFrom: { accountId: 'a', label: '' } }
+  assert.equal(storedStateShowsSync(again(JSON.stringify({ ...NEVER, ...out }))), false)
+  for (const [label, state] of Object.entries(SHOWS_SYNC)) if (state && typeof state === 'object' && !Array.isArray(state) && !('signedOutFrom' in state)) assert.equal(storedStateShowsSync(again(JSON.stringify({ ...state, ...out }))), true, `${label}, signed out`)
+})
+
+await test('each of these states in the app: window and main refuse, also after a rename wrote it again', async () => {
+  const device = createDevice('Zustaende')
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  device.settings.vaultSync = false
+  device.engine.vaultSyncChanged()
+  put(device.root, 'Alt.md', '# Alt\n')
+  const before = bytesOf(device.root)
+  const file = path.join(temporary, 'userdata-Zustaende', 'sync', `state-${device.engine.getState().vaultId}.json`)
+  const accountId = device.engine.getSession().accountId
+  const refused = async (label) => {
+    assert.equal((await oldNotesMayBeImported(device.engine)).allowed, false, `${label}: the window`)
+    assert.equal((await device.ipc.run({ exclude: [], synced: false, vault: device.engine.getState().vaultId })).error?.code, 'sync-history', `${label}: main`)
+    assert.deepEqual(bytesOf(device.root), before, label)
   }
+  const cases = Object.entries({ ...Object.fromEntries(Object.entries(SHOWS_SYNC).map(([label, state]) => [label, JSON.stringify(state?.accountId ? { ...state, accountId } : state)])), ...UNREADABLE })
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  for (const [label, put] of [...cases.map(([label, raw]) => [label, () => fs.writeFileSync(file, raw)]), ['over the size limit', () => { fs.writeFileSync(file, ''); fs.truncateSync(file, 64 * 1024 * 1024 + 1) }]]) {
+    put()
+    await device.engine.switchVault() // reads the state again, as a start does
+    await refused(label)
+    device.engine.markDeleted('Weg.md')
+    await until(() => fs.statSync(file).size < 1_000_000 && fs.readFileSync(file, 'utf8').includes('Weg.md'), `${label}: written again`)
+    await refused(`${label}, written again`)
+  }
+  fs.rmSync(file)
+  fs.mkdirSync(file)
+  await device.engine.switchVault()
+  await refused('a folder in its place')
+})
+
+await test('never synced, signed out and in again with the same account: the notes are converted', async () => {
+  const device = createDevice('nur-abgemeldet')
+  const email = `import-${accounts += 1}@example.com`
+  await device.engine.start()
+  await device.engine.register(email, PASSWORD)
+  device.settings.vaultSync = false
+  device.engine.vaultSyncChanged()
+  device.engine.markDeleted('Weg.md')
+  await device.engine.logout()
+  await device.engine.login(email, PASSWORD)
+  device.settings.vaultSync = false
+  device.engine.vaultSyncChanged()
+  put(device.root, 'Alt.md', '# Alt\n')
+  await runImport(device, 'signed in again')
+  assert.deepEqual(notes(device.root), ['Alt.fanote'])
+})
+
+await test('the disk is full in the first sync: nothing is sent before the vault is marked', async () => {
+  const device = createDevice('Platte-voll')
+  await device.engine.start()
+  await device.engine.register(`import-${accounts += 1}@example.com`, PASSWORD)
+  put(device.root, 'Alt.md', '# Alt\n')
+  const { host, api } = device.engine
+  const { writeState } = host
+  const upload = api.upload
+  let sent = 0
+  api.upload = async (...args) => { sent += 1; return upload.apply(api, args) }
+  host.writeState = async () => { throw new Error('ENOSPC') }
+  device.settings.vaultSync = true
+  device.engine.vaultSyncChanged()
+  for (let attempt = 0; attempt < 3; attempt += 1) await device.engine.syncNow('manual').catch(() => undefined)
+  assert.deepEqual([sent, device.engine.getState().status], [0, 'error'])
+  host.writeState = writeState
+  await syncOk(device, 'there is room again')
+  assert.ok(sent > 0)
 })
 
 await test('killed in the very first sync, right after the first note reached the server: the vault has synced', async () => {
@@ -504,18 +609,6 @@ await test('killed in the very first sync, right after the first note reached th
   await syncOk(device, 'first sync')
   assert.ok(onDisk.length > 0)
   assert.ok(onDisk.every(Boolean), 'what a kill would leave on disk after each upload')
-})
-
-await test('the stored sync state: only one that surely never synced says so', () => {
-  const state = { version: 1, accountId: 'a', cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: ['Alt.md'], skipped: [] }
-  assert.equal(storedStateShowsSync(null), false)
-  assert.equal(storedStateShowsSync(JSON.stringify(state)), false)
-  assert.equal(storedStateShowsSync(JSON.stringify({ ...state, uploads: {}, pendingRenames: [] })), false)
-  const { files: _files, ...withoutFiles } = state
-  const { cursor: _cursor, ...withoutCursor } = state
-  for (const shown of [{ ...state, cursor: 3 }, { ...state, cursor: '0' }, { ...state, lastSyncAt: '2026-12-01T10:00:00.000Z' }, { ...state, files: { 'A.md': {} } }, { ...state, files: [] }, { ...state, signedOutFrom: { accountId: 'b', label: '' } },
-    { ...state, foreignVault: '' }, { ...state, syncedBefore: true }, { ...state, uploads: { 'Heft.pdf': { uploadId: 'u' } } }, { ...state, uploads: null }, { ...state, pendingRenames: [{ from: 'A.md', to: 'B.md' }] }, withoutFiles, withoutCursor, null, [], 'x']) assert.equal(storedStateShowsSync(JSON.stringify(shown)), true, JSON.stringify(shown))
-  for (const text of ['', '{', '{"version":1']) assert.equal(storedStateShowsSync(text), true, text)
 })
 
 await test('Settings: refused or waiting old notes are not called converted, and once they are the sentence is right', async () => {

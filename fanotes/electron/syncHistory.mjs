@@ -3,25 +3,42 @@
  * (src/lib/sync/engine.ts) and the main process (sync.cjs). Old notes of such a vault are only converted once its account
  * is ready for the new format.
  *
- * A state alone says nothing: a renamed or deleted note leaves one that holds only the delete mark, also when nothing ever
- * synced. Everything this does not know for sure counts as synced.
+ * A vault that never synced can have a state too: a renamed or deleted note leaves one that holds the delete mark. Only
+ * exactly such a state says "never". Any other value, a field this does not know and a missing one count as synced.
  */
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
+const emptyObject = (value) => isObject(value) && Object.keys(value).length === 0
+const emptyList = (value) => Array.isArray(value) && value.length === 0
+const texts = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string')
 
-/** Absent and empty say nothing; anything that is no list counts. */
-const holdsAny = (value) => value !== undefined && (typeof value !== 'object' || value === null || Object.keys(value).length > 0)
+const NEVER_SYNCED = {
+  version: (value) => value === 1,
+  accountId: (value) => typeof value === 'string',
+  cursor: (value) => value === 0,
+  lastSyncAt: (value) => value === null,
+  files: emptyObject,
+  conflicts: emptyList,
+  pendingDeletes: texts,
+  skipped: emptyList,
+}
+/** Fields such a state may also have. */
+const NEVER_SYNCED_OPTIONAL = {
+  ctimes: emptyObject,
+  pendingRenames: emptyList,
+  unsupported: emptyList,
+  uploads: emptyObject,
+  excluded: texts,
+  withoutAttachments: (value) => typeof value === 'boolean',
+}
 
-export const stateShowsSync = (state) => !isObject(state)
-  || Boolean(state.signedOutFrom || state.syncedBefore)
-  // Notes that synced with another account than the one signed in now.
-  || state.foreignVault !== undefined
-  || Boolean(state.lastSyncAt)
-  || state.cursor !== 0
-  || !isObject(state.files) || Object.keys(state.files).length > 0
-  // Left by a first sync that was cut off: an upload still open (or finished) on the server, a rename it was settling.
-  || holdsAny(state.uploads) || holdsAny(state.pendingRenames)
+export const stateShowsSync = (state) => {
+  if (!isObject(state)) return true
+  const rules = { ...NEVER_SYNCED, ...NEVER_SYNCED_OPTIONAL }
+  return Object.entries(NEVER_SYNCED).some(([field, holds]) => !holds(state[field]))
+    || Object.entries(state).some(([field, value]) => value !== undefined && !(Object.hasOwn(rules, field) && rules[field](value)))
+}
 
-/** `raw`: the stored state as text; null when there is none. */
+/** `raw`: the stored state as text; null when there is none, '' when there is one that cannot be read. */
 export const storedStateShowsSync = (raw) => {
   if (raw === null || raw === undefined) return false
   try { return stateShowsSync(JSON.parse(raw)) } catch { return true }

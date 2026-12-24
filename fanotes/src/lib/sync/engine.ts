@@ -454,10 +454,15 @@ const WINDOWS_NAME_REASON = 'Der Name ist unter Windows nicht erlaubt; die Datei
 const PERSISTED_SYNC_PATHS: SyncPathOptions = { includeRecognitionModel: true, includeHistory: true, includeAttachments: true }
 
 export const loadPersistedSyncState = (raw: string | null, accountId: string): PersistedState => {
-  if (raw === null) return emptyState(accountId)
-  const startAgain = () => ({ ...emptyState(accountId), ...(storedStateShowsSync(raw) ? { syncedBefore: true as const } : {}) })
+  if (raw === null || raw === undefined) return emptyState(accountId)
+  // What is loaded is repaired or started again, and written back clean: that the stored one showed a sync stays known.
+  let synced: { syncedBefore?: true } = { syncedBefore: true }
+  const startAgain = () => ({ ...emptyState(accountId), ...synced })
   try {
     const parsed = JSON.parse(raw) as Partial<PersistedState>
+    // Signed out and in again with the same account: the sign-out mark alone is no sync.
+    const { signedOutFrom, ...rest } = parsed
+    if (!stateShowsSync(parsed.accountId === accountId && signedOutFrom?.accountId === accountId ? rest : parsed)) synced = {}
     if (parsed.version !== 1 || parsed.accountId !== accountId || typeof parsed.files !== 'object' || !parsed.files) return startAgain()
     const files: Record<string, LocalBase> = {}
     for (const [path, base] of Object.entries(parsed.files)) {
@@ -493,8 +498,8 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       ...(Array.isArray(parsed.unsupported) ? { unsupported: parsed.unsupported.filter((item): item is UnsupportedRemote => Boolean(item) && typeof item.id === 'string' && typeof item.path === 'string' && item.path.length > 0 && item.path.length <= 1024).map(({ id, path }) => ({ id, path })).slice(-MAX_UNSUPPORTED) } : {}),
       ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
       ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
-      ...(parsed.syncedBefore === true ? { syncedBefore: true as const } : {}),
       ...parsePendingUploads(parsed.uploads),
+      ...synced,
     }
   } catch {
     return startAgain()
@@ -1579,6 +1584,7 @@ export class SyncEngine {
     this.newAccountHold = false
     if ((this.options?.vaultSync?.() ?? true) && this.state?.foreignVault !== undefined) {
       // Turned on by the user: the notes here belong to this account now.
+      this.state.syncedBefore = true
       delete this.state.foreignVault
       delete this.state.foreignAccountId
       void this.persistState().catch((error) => this.reportStateFailure(error))
@@ -1918,21 +1924,20 @@ export class SyncEngine {
     try {
       await this.stopAndWait()
       this.vaultId ??= this.host ? await this.host.vaultId() : null
-      const former = this.host && this.vaultId ? formerAccountOf(await this.host.readState(this.vaultId).catch(() => null)) : null
-      const rawState = this.host && this.vaultId ? await this.host.readState(this.vaultId).catch(() => null) : null
+      // '': a state that cannot be read (electron/syncHistory.mjs).
+      const rawState = this.host && this.vaultId ? await this.host.readState(this.vaultId).catch(() => '') : null
+      const former = formerAccountOf(rawState)
       // A sign-out keeps the sync state of its account (see `forgetSession`): the same account resumes from it, so
       // edits and deletes made while signed out go up as what they are. Another account starts clean.
       const resume = Boolean(former && former.accountId === secrets.accountId && keptSyncState(rawState, secrets.accountId))
       if (!resume && this.host && this.vaultId) {
         await this.removeBaseSlots(await this.baseSlotsOfStored(rawState, this.vaultId))
-        await this.host.writeState(this.vaultId, null)
+        await this.host.writeState(this.vaultId, storedStateShowsSync(rawState) ? JSON.stringify({ ...emptyState(secrets.accountId), syncedBefore: true }) : null)
       }
       await this.persistSecrets(secrets)
       await this.adoptSecrets(secrets)
-      if (!resume && this.state && storedStateShowsSync(rawState)) {
-        this.state.syncedBefore = true
-        await this.persistState()
-      }
+      // Signed in again: the sign-out mark leaves the disk, or a vault that never synced would look like one that did.
+      if (resume) await this.persistState().catch((error) => this.reportStateFailure(error))
       if (former && former.accountId !== secrets.accountId && await this.vaultHoldsFiles()) {
         // Notes that synced with another account: nothing goes up (and nothing comes down into them) until the user
         // says they belong to this account. Same hold as for a new account, plus the reason.
@@ -2705,8 +2710,15 @@ export class SyncEngine {
     if (!stateShowsSync(this.state)) {
       // The first sync of this vault reached the server. Saved before a file comes or goes: a stop or crash from here on,
       // also between a finished upload and its entry in `files`, must not leave a vault that looks as if it never synced.
-      this.state.syncedBefore = true
-      await this.persistState()
+      const state = this.state
+      state.syncedBefore = true
+      try {
+        await this.persistState()
+      } catch (error) {
+        // Not on disk: the next try has to save it before anything is sent.
+        delete state.syncedBefore
+        throw error
+      }
     }
     if (!pending.length) return 0
     // Small files first: a note or a sheet does not wait behind a video. The order does not matter to the cursor (it

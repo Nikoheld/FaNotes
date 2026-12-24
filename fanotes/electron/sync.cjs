@@ -563,7 +563,8 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
     async readState(vaultId) {
       try {
         const info = await fsp.lstat(statePath(vaultId))
-        if (!info.isFile() || info.size > MAX_STATE_BYTES) return null
+        // Something is there that is no state: '' (unreadable), not null (none). See syncHistory.mjs.
+        if (!info.isFile() || info.size > MAX_STATE_BYTES) return ''
         return await fsp.readFile(statePath(vaultId), 'utf8')
       } catch (error) {
         if (error?.code === 'ENOENT') return null
