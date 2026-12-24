@@ -47,13 +47,14 @@ class LooseInkBesideArchiveTest {
     }
 
     /** Writes `<stem>.md` and `<stem>.famd` as an old app did. */
-    private fun oldNote(stem: String, document: InkDocument) {
+    private fun oldNote(stem: String, document: InkDocument, id: String = inkId) {
         val plain = NoteStore(io, deviceName = { "Old" })
-        plain.save(OpenNote("$stem.md", NoteKind.MARKDOWN, stem, "# Heft\n", document, emptyFamdPayload(now), emptyList(), inkId), document, "# Heft\n", now)
+        plain.save(OpenNote("$stem.md", NoteKind.MARKDOWN, stem, "# Heft\n", document, emptyFamdPayload(now), emptyList(), id), document, "# Heft\n", now)
     }
 
-    private fun convert(): MigrationReport =
-        FanoteMigration(io, Files.createTempDirectory("mig").toFile(), FanoteTestVault.generator, now = { clock }, busyWaitMs = 0).run()
+    private fun migration(open: String? = null) =
+        FanoteMigration(io, Files.createTempDirectory("mig").toFile(), FanoteTestVault.generator, now = { clock }, busyWaitMs = 0, inUse = { it == open })
+    private fun convert(open: String? = null): MigrationReport = migration(open).run()
 
     private fun strokes(path: String) = store.readNote(path).document.strokes.size
     private fun notes() = root.toFile().walkTopDown().filter { it.isFile && !it.relativeTo(root.toFile()).path.startsWith(".") }
@@ -68,8 +69,8 @@ class LooseInkBesideArchiveTest {
     }
 
     /** A loose file as the old desktop left it: made in another place, moved beside the archive. */
-    private fun loose(document: InkDocument, text: Boolean = false) {
-        oldNote("tmp", document)
+    private fun loose(document: InkDocument, text: Boolean = false, id: String = inkId) {
+        oldNote("tmp", document, id)
         Files.move(root.resolve("tmp.famd"), root.resolve("Heft.famd"))
         if (text) Files.move(root.resolve("tmp.md"), root.resolve("Heft.md")) else Files.delete(root.resolve("tmp.md"))
     }
@@ -146,5 +147,54 @@ class LooseInkBesideArchiveTest {
         assertTrue(convert().finished)
         assertEquals(listOf("Heft.fanote"), notes())
         assertFalse(io.exists("Heft.famd"))
+    }
+
+    /** The handwriting inside the archive, put beside it once more. */
+    private fun sameInkAgain(): ByteArray =
+        openFanote(Files.readAllBytes(root.resolve("Heft.fanote"))).read(ENTRY_NOTE_FAMD).also { Files.write(root.resolve("Heft.famd"), it) }
+
+    @Test
+    fun theOldNameGoesWithAnotherNoteThatHadIt() {
+        archiveOf(written)
+        Files.deleteIfExists(root.resolve(FANOTE_ALIASES_PATH))
+        loose(with(newInkDocument("Heft", "dots", now), 400, 1), text = true, id = "1f9a1c2e-1111-4222-8333-944455556666")
+        assertTrue(convert().finished)
+        assertEquals("Heft (2).fanote", store.readNote("Heft.md").path)
+        assertEquals(400, strokes("Heft.fanote"))
+    }
+
+    @Test
+    fun aRemovedLeftoverIsInTheBackupAndConvertBackGivesOneNote() {
+        val archive = archiveOf(written)
+        val ink = sameInkAgain()
+        assertTrue(convert().finished)
+        assertContentEquals(archive, Files.readAllBytes(root.resolve("Heft.fanote")))
+        // The first conversion backed its own files up, this run the leftover.
+        val backups = root.resolve(FANOTE_LEGACY_BACKUP_DIR).toFile().walkTopDown().filter { it.name == "Heft.famd" }.toList()
+        assertEquals(2, backups.size)
+        for (backup in backups) assertContentEquals(ink, backup.readBytes())
+        startsAgain(listOf("Heft.fanote"))
+        assertTrue(migration().revert().failed.isEmpty())
+        assertEquals(listOf("Heft.famd", "Heft.md"), notes())
+        assertContentEquals(ink, Files.readAllBytes(root.resolve("Heft.famd")))
+    }
+
+    @Test
+    fun anOpenLeftoverStaysUntilItIsClosed() {
+        archiveOf(written)
+        sameInkAgain()
+        convert(open = "Heft.famd")
+        assertEquals(listOf("Heft.famd", "Heft.fanote"), notes())
+        convert()
+        assertEquals(listOf("Heft.fanote"), notes())
+    }
+
+    @Test
+    fun theSamePdfPutThereAgainIsANoteOfItsOwn() {
+        Files.write(root.resolve("Skript.pdf"), FanoteTestVault.pdfBytes)
+        assertTrue(convert().finished)
+        Files.write(root.resolve("Skript.pdf"), FanoteTestVault.pdfBytes)
+        assertTrue(convert().finished)
+        assertEquals(listOf("Skript (2).fanote", "Skript.fanote"), notes())
     }
 }

@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
+import ch.fasrv.fanotes.famd.noteInkId
 import ch.fasrv.fanotes.famd.parseFamd
 import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
@@ -413,12 +414,16 @@ class FanoteMigration(
     /** Notes the plan left out because the storage did not answer, and why: the run reports them. */
     private val unplanned = LinkedHashMap<String, String>()
 
+    /** Loose text or handwriting the plan found byte for byte in the archive of its name: it goes, it is no second note. */
+    private val alreadyHeld = ArrayList<MigrationItem>()
+
     /** Groups the vault's legacy files into families and picks a free `.fanote` name for each (11.3 step 2). */
     fun plan(): List<MigrationItem> = plan(emptyList())
 
     /** The plan without the files and names of the notes in [begun]. */
     private fun plan(begun: List<MigrationItem>): List<MigrationItem> {
         unplanned.clear()
+        alreadyHeld.clear()
         val excluded = excludedRoots().map { it.trim('/') }.filter { it.isNotEmpty() }
         var listed = io.walkFiles().mapTo(HashSet()) { it.path }
         var again = io.walkFiles().mapTo(HashSet()) { it.path }
@@ -477,6 +482,8 @@ class FanoteMigration(
                     if (familyEntryProblem(family) != null) continue
                     val legacy = LinkedHashMap<String, String>()
                     for (file in family.files()) legacy[file] = hashOf(file) ?: throw NoAnswer(file)
+                    val held = heldByTwin(family, legacy, taken)
+                    if (held != null) { alreadyHeld.add(held); continue }
                     items.add(
                         MigrationItem(
                             legacy = legacy,
@@ -503,6 +510,74 @@ class FanoteMigration(
         return items.map { item ->
             item.copy(moved = item.moved.filter { (shown[it] ?: 0) <= 1 && !shownOutside(outside, it, item.legacy.keys) })
         }
+    }
+
+    /**
+     * [family] as an item of the archive of its own name when that holds all of it already (FANOTE_FORMAT.md 11.4). Not
+     * for a PDF: the same document put there again may be meant for new notes. Its pictures stay, others may show them.
+     */
+    private fun heldByTwin(family: LegacyFamily, legacy: Map<String, String>, taken: Set<String>): MigrationItem? {
+        val twin = fanoteTwinOf(family.main)
+        if (family.kind == FanoteKind.PDF || twin.lowercase() !in taken || !exists(twin)) return null
+        val item = MigrationItem(
+            legacy = LinkedHashMap(legacy), main = family.main, kind = family.kind.id, target = twin,
+            state = MigrationItemState.PLANNED, moved = listOfNotNull(family.markdown, family.famd),
+        )
+        return item.takeIf { heldFiles(it).containsAll(item.moved + family.worksheets) }
+    }
+
+    /**
+     * Removes what [alreadyHeld] lists, each file with its backup first. No journal item: "convert back" writes the note
+     * from its archive, and a second item for that archive would bring it back twice. What is open, was just written or
+     * cannot be read stays for the next run.
+     */
+    private fun removeAlreadyHeld(migrationId: String) {
+        for (item in alreadyHeld) {
+            try {
+                claim(item)
+                waitUnlessSettled(item.legacy.filterKeys { it in item.moved })
+                for (file in item.moved) {
+                    if (hashOf(file) != item.legacy[file]) break
+                    backup(migrationId, item, listOf(file))
+                    if (file == item.main) writeAliases(mapOf(file to item.target))
+                    hooks.legacyRemoved(file, item.target)
+                    // Looked at last, right before the delete: a save or a sync in between would be lost.
+                    val problem = try {
+                        if (file in heldFiles(item) && hashOf(file) == item.legacy[file]) deleteProblem(file) else NoAnswer(file)
+                    } catch (error: NoAnswer) {
+                        error
+                    }
+                    if (problem != null) {
+                        hooks.legacyRestored(file)
+                        throw problem
+                    }
+                    shownBy.remove(file)
+                }
+            } catch (error: Exception) {
+                // Nothing is lost while the file stays, and the other notes must not wait for it.
+                if (error is MigrationKilled) throw error
+            } finally {
+                gate.converted()
+            }
+        }
+        alreadyHeld.clear()
+    }
+
+    /**
+     * Where the old name of [item] leads. An older app wrote the text of a converted note a second time beside its
+     * archive: the name stays with the archive then, or links and reminders would open the leftover. The same ink id
+     * says that both are one note; without one they are two notes, and the name belongs to the file that had it.
+     */
+    private fun oldNameTarget(item: MigrationItem): String {
+        val twin = fanoteTwinOf(item.main)
+        val ending = extensionOf(item.main)
+        if (item.target == twin || item.kind != FanoteKind.MARKDOWN.id || !exists(twin)) return item.target
+        val id = textOf(item.main)?.let(::noteInkId) ?: return item.target
+        val same = ofArchive(twin) { archive ->
+            archive.kind == FanoteKind.MARKDOWN && (archive.manifest.legacyExtension ?: ".md") == ending &&
+                noteInkId(archive.read(ENTRY_NOTE_MD).decodeToString()) == id
+        }
+        return if (same == true) twin else item.target
     }
 
     /** What a note showed, for as long as its files keep their size and time: every note with a picture asks for all the others. */
@@ -599,6 +674,7 @@ class FanoteMigration(
             return MigrationReport(0, 0, emptyList(), finished = false, aliases = emptyMap(), aliasListUnreadable = true)
         }
         var journal = prepare()
+        removeAlreadyHeld(journal.id)
         if (journal.items.isEmpty()) return MigrationReport(0, 0, unplanned.toList(), finished = true, aliases = emptyMap())
         val items = journal.items.toMutableList()
         // Notes a killed run wrote without saving that in the journal, all of them before the first one goes on: whose
@@ -720,7 +796,8 @@ class FanoteMigration(
             }
         }
         if (done) {
-            rewriteMetadata(items.filter { it.state == MigrationItemState.REMOVED }.associate { it.main to it.target })
+            val names = noteAliases(io)
+            rewriteMetadata(items.filter { it.state == MigrationItemState.REMOVED }.associate { it.main to (names[it.main] ?: it.target) })
         }
         journal = journal.copy(items = items.toList(), finishedAt = if (done) isoMillis(now()) else null)
         writeJournal(journal)
@@ -964,7 +1041,7 @@ class FanoteMigration(
                 if (!stillHeld) backup(migrationId, item, listOf(file))
                 // The old name points to its archive before the old file goes: no crash and no upload in between
                 // ever finds the file gone without knowing where the note went.
-                if (file == item.main) writeAliases(mapOf(file to item.target))
+                if (file == item.main) writeAliases(mapOf(file to oldNameTarget(item)))
                 // The sync learns first: a removed legacy file is a delete of the conversion, never a file to bring back.
                 hooks.legacyRemoved(file, item.target)
                 // Both take time: the file goes only if its archive is still there and it is still the converted one. The
