@@ -12,6 +12,12 @@
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
 //   write-on, write-redo  24 strokes in a row right after Ctrl+Z (or its redo), the processor four times slower
 //                     (NOTE_INSERT_INK_CPU): each is in the file once, whole, and where the sheet was under it at the press
+//   library           (no PDF) the own strokes are only in the drawing library, as the app shows them: an insertion, its undo and
+//                     redo and a second insertion keep them, and the note opened again too
+//   library-outside, library-newer  (small, .fanote) the same for an archive without any copy of them, and with an older one inside
+//   library-draw      (small, no PDF) a stroke drawn on such a note: the file of the note has all of it afterwards
+//   nothing-left      (small) a note without own handwriting: a stroke on the insertion, both undone, a new stroke: the inserted
+//                     ones do not come back, not in the open note and not in the note opened again
 //   press-ready       (full, no PDF) one stroke while the new page still loads, which is kept, and the next in the very moment
 //                     the page is ready, before the kept one is on it: both are there, whole and in their place
 //   place, place-text (no PDF) every own stroke against its place before the insertion, after one and after four times
@@ -61,7 +67,7 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
@@ -73,7 +79,7 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -90,10 +96,22 @@ const run = async (format, size) => {
   for (const { note } of names) {
     if (format === 'pdf') { fs.writeFileSync(at(`${note}.pdf`), makePdf(['[0 0 595 842]', '[0 0 595 842]'], 'Skript')); write(note, '', []) } else write(note, '# Ziel\n\nEigener Text.\n\n<!-- fanotes-ink:'.concat(note.replace(/ /gu, '-').toLowerCase(), ' -->\n'), own(size, CHANGED.some((name) => note.startsWith(`Ziel ${name} `))), format === 'md')
   }
+  const recordFile = (note) => at(`.fanotes/assets/${note.replace(/ /gu, '-').toLowerCase()}.json`)
+  for (const { name, note } of names) {
+    const body = `# Ziel\n\nEigener Text.\n${name.startsWith('library') || name === 'nothing-left' ? `\n<!-- fanotes-ink:${note.replace(/ /gu, '-').toLowerCase()} -->\n` : ''}`
+    if (name.startsWith('library')) {
+      fs.mkdirSync(path.dirname(recordFile(note)), { recursive: true })
+      if (name !== 'library-outside') fs.writeFileSync(recordFile(note), JSON.stringify(inkOf(name === 'library-newer' ? own(size).slice(0, 1) : own(size))))
+      write(note, body, [], format === 'md')
+      if (format === 'md') fs.rmSync(at(`${note}.famd`))
+    } else if (name === 'nothing-left' && format !== 'pdf') write(note, body, [], format === 'md')
+  }
   if (format === 'fanote') await convertFixtureVault(profile.vault)
+  for (const { name, note } of names) if (['library-outside', 'library-newer'].includes(name)) fs.writeFileSync(recordFile(note), JSON.stringify(inkOf(own(size))))
   const file = (note) => at(`${note}.${format === 'fanote' ? 'fanote' : 'famd'}`)
   const inkFile = async (note) => {
-    const text = format === 'fanote' ? Buffer.from(await (await store.readFanoteFile(file(note))).archive.read('note.famd')).toString('utf8') : fs.readFileSync(file(note), 'utf8')
+    if (!fs.existsSync(file(note))) return null
+    const text = format === 'fanote' ? Buffer.from(await (await store.readFanoteFile(file(note))).archive.read('note.famd').catch(() => '')).toString('utf8') : fs.readFileSync(file(note), 'utf8')
     return parseFamd(text).payload?.ink ?? null
   }
   const strokes = async (note) => (await inkFile(note))?.strokes ?? []
@@ -304,6 +322,12 @@ const run = async (format, size) => {
         const placesBefore = name.startsWith('place') ? await ownPlaces() : null
         // As on a busy machine: Ctrl+Z comes before the first frame after the dialog.
         if (name === 'draw-slow-frames') await page.evaluate(() => { const frame = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (done) => setTimeout(() => frame(done), document.querySelector('.insert-note-dialog') ? 0 : 300) })
+        if (name === 'library-draw') {
+          await draw(); await holds('drawn: the own ink and the stroke are in the file of the note', `${size}/0/1`)
+          await openFile('Start'); await openFile(note); await sleep(500)
+          await holds('left and opened again it is the same', `${size}/0/1`)
+          continue
+        }
         await insert(name === 'place-text' ? 'worte' : 'quelle')
         if (CHANGED.includes(name)) {
           await changed({ name, note, say, before: placesBefore })
@@ -432,6 +456,31 @@ const run = async (format, size) => {
           await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); await cdp.detach()
           await compare(put, (line) => 40 + 8 * (line.x - x))
           await pen()
+          continue
+        }
+        if (name.startsWith('library') || name === 'nothing-left') {
+          const board = () => page.evaluate(([mineIs, putIs]) => { window.__beautifyTest = true; const list = window.__beautifyStrokes?.() ?? []; const n = (color) => list.filter((stroke) => stroke.color === color).length; return `${n(mineIs)}/${n(putIs)}/${list.length - n(mineIs) - n(putIs)}` }, [OWN, PUT])
+          const both = async (what, want) => { await holds(what, want); const shown = await board(); ok(say(`${what}, on the screen too`), shown === want, `board ${shown}; want ${want}`) }
+          const own = name.startsWith('library') ? size : 0
+          if (own) {
+            await both('inserted, the own ink is there', `${own}/2/0`)
+            const copy = JSON.parse(fs.readFileSync(recordFile(note), 'utf8')).strokes.filter(({ color }) => color === OWN).length
+            ok(say('the drawing library has it too'), copy === own, `${copy} of ${own}`)
+            await history('Control+z'); await both('undone, the own ink is there', `${own}/0/0`)
+            await history('Control+Shift+Z'); await both('redone', `${own}/2/0`)
+            await sleep(1500); await insert(); await both('inserted twice', `${own}/4/0`)
+            await history('Control+z'); await both('the second is out', `${own}/2/0`); await sleep(1500)
+            await history('Control+z'); await both('both are out', `${own}/0/0`)
+          } else {
+            await holds('inserted', '0/2/0'); await sleep(1200)
+            await draw(); await holds('a stroke on the insertion', '0/2/1')
+            await history('Control+z'); await holds('it is undone', '0/2/0')
+            await history('Control+z'); await until(async () => /^0\/0\/0$/u.test(await tally(note)), 'the insertion is taken back', 40_000); await sleep(1500)
+            await draw(); await both('a new stroke, and nothing of the insertion', '0/0/1')
+          }
+          const last = own ? `${own}/0/0` : '0/0/1'
+          await openFile('Start'); await openFile(note); await pen(); await sleep(1500)
+          await both('left and opened again it is the same', last)
           continue
         }
         if (name === 'draw-insert') {
