@@ -4903,8 +4903,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** A pen stroke joined the page while the app writes it: kept for the next board, where it stands now. */
   const carryStroke = useCallback((stroke: InkStroke) => {
-    heldRef.current?.carried.push(carriedStroke(stroke, inkFrame()))
-  }, [inkFrame])
+    const now = inkFrame()
+    // Its points are fractions of the sheet they were last put on. That one can have changed its height since the last sample.
+    const box = resolvePaperElement()?.classList.contains('is-pdf-note') ? null : stepInkRef.current.get(stroke)
+    const frame = box ? { w: box.w, h: box.h, ox: now.ox * box.w / now.w, oy: now.oy * box.h / now.h } : now
+    heldRef.current?.carried.push(carriedStroke(stroke, frame))
+  }, [inkFrame, resolvePaperElement])
 
   /**
    * Plan the ink slice for the current camera without painting. Returns true
@@ -5269,6 +5273,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return true
   }, [forEachTrackedPoint, forEachTrackedStroke, inline, resolvePaperElement])
   reanchorPdfInkRef.current = reanchorPdfInk
+
+  /**
+   * The loaded page of a PDF note goes to where the pages lie now before anything new is on it. Moved later, it took a stroke
+   * drawn meanwhile along: half the difference of the two sheet widths to the side.
+   */
+  const settleLoadedPdfInkRef = useRef(() => {})
+  settleLoadedPdfInkRef.current = () => {
+    if (!pdfSavedInkRef.current || activeStrokeRef.current) return
+    catchUpPaintedLayoutRef.current()
+    if (reanchorPdfInk()) scheduleRedraw()
+  }
 
   /** Strokes of another save of this PDF page (a sync pull), moved from that save's page layout onto this board's. */
   movePdfInkIntoFrameRef.current = (documentJson, strokes) => {
@@ -7846,6 +7861,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // The page just became ready and the strokes kept meanwhile wait for the next task: they go first. Replayed later, they
     // would meet this stroke under way: lost, or their points joined to it.
     if (pendingInkPointerRef.current.length) flushPendingInkRef.current()
+    settleLoadedPdfInkRef.current()
     // The arrow of a collapsible block under the sheet opens or closes it, with a mouse press or a finger tap (never
     // the stylus, which inks). A mouse press starts no stroke; a finger keeps its pan and toggles on a short, still lift.
     if (event.pointerType !== 'pen') {
@@ -9795,6 +9811,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   joinCarriedInkRef.current = () => {
     const carried = takeCarriedInkRef.current?.()
     if (!carried) return
+    settleLoadedPdfInkRef.current()
     const { strokes, steps } = withCarriedInk(strokesRef.current, carried, inkFrame(), Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')))
     for (const step of steps) pushInkUndoStep(undoRef.current, step)
     redoRef.current = []

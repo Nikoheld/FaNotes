@@ -3890,7 +3890,8 @@ export default function App({ startupBootstrap }: AppProps) {
     write: (path, content) => updateContentForRef.current(path, content),
   }), [latestNoteContent])
 
-  const closeTabNow = useCallback(async (path: string) => {
+  /** `atLast` is awaited right before the note goes off the screen, after everything that takes time. */
+  const closeTabNow = useCallback(async (path: string, atLast?: () => Promise<void>) => {
     const session = pageStatsRef.current.get(path)
     let statsNeedWrite = false
     if (session) {
@@ -3933,6 +3934,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const next = tabsRef.current.find((tab) => tab.path === successor.active)
       if (next) await prepareDocumentOpen(next.path, next.content)
     }
+    await atLast?.()
     // Typed while the tab was being saved: it stays open, like after any newer edit.
     const savedPending = pendingWrites.current.get(path)
     if (activePathRef.current === path) editorRef.current?.settleHeldTyping()
@@ -9309,7 +9311,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const reopenPdfNote = useCallback(async (path: string, page: number) => {
     const prepare = await import('./lib/pdfPrepare')
     const { requestPdfReveal } = await import('./lib/docSearch/reveal')
-    await closeTabNow(path)
+    // A stroke that began while the tab was being closed is let finish: the board that goes would cut it off.
+    await closeTabNow(path, () => penLifted())
     // The closed view hands its document back to the prepared slot while it unmounts: let that happen, then drop it, so
     // the reopened note reads the file as it is now.
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
@@ -9321,7 +9324,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     await openNoteUntracked(path)
     requestPdfReveal(path, page, '')
-  }, [closeTabNow, openNoteUntracked, toast])
+  }, [closeTabNow, openNoteUntracked, penLifted, toast])
 
   /**
    * A PDF note: the pages go behind its last page. The note's PDF is read, extended in a worker and written back only

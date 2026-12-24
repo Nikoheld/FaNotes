@@ -216,14 +216,14 @@ const run = async (format, size) => {
           const wrong = lines.flatMap((line) => {
             const long = longOf(line)
             const at = found.findIndex((stroke) => Math.abs(stroke.long - long) < 3)
-            if (at < 0) return [`${long} px: missing or not whole (sheet ${line.width} x ${line.high} at ${line.edge})`]
+            if (at < 0) return [`${long} px at ${line.left.toFixed(0)}: missing or not whole (sheet ${line.width} x ${line.high} at ${line.edge})`]
             const [stroke] = found.splice(at, 1)
             const off = [stroke.left - line.left, stroke.top - line.top]
             // Drawn on an inserted PDF page that is gone: it stands at the end of what is left.
             if (format === 'pdf' && line.top > end && stroke.top <= end) off[1] = 0
             return off.some((value) => Math.abs(value) > 1.5) ? [`${long} px: drawn at ${line.top.toFixed(0)}, off by ${off.map((value) => value.toFixed(1))} (sheet ${line.width} x ${line.high} at ${line.edge})`] : []
           })
-          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, top }) => [Math.round(long), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).width.toFixed(0)} x ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
+          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, left, top }) => [Math.round(long), Math.round(left), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).width.toFixed(0)} x ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
         }
         const watchLines = () => page.evaluate(() => {
           window.__inkDropTrace = []; window.__lines = []
