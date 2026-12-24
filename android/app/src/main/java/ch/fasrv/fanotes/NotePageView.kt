@@ -3530,6 +3530,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 if (sheet != null) return true
             }
         }
+        // Text fields keep their own undo. The study tools have a history of their own, as their buttons do.
+        if (event.action == KeyEvent.ACTION_DOWN && !textMode && findFocus() !is EditText) {
+            val taken = if (studyOpen) ink.historyKey(event) { redo -> if (redo) onStudyRedo() else onStudyUndo() } else ink.historyKey(event)
+            if (taken) return true
+        }
         if (pdfNote && !editor.hasFocus() && !boxField.hasFocus() && !noteHost.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
             val name = when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_DOWN -> "down"

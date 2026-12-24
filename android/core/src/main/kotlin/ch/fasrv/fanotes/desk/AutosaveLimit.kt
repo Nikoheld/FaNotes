@@ -1,15 +1,13 @@
-package ch.fasrv.fanotes
-
-import android.os.SystemClock
+package ch.fasrv.fanotes.desk
 
 /**
- * When the next autosave runs. A change restarts the short pause, so someone who never rests for that long (hatching,
- * fast writing) used to keep the note unsaved until they stopped; the wait ends at the latest [LIMIT_MS] after the first
- * change that no save has taken yet. The desktop has the same rule (autosaveDelayMs in inkAutosave.ts).
+ * When the next autosave runs, in both apps. A change restarts the short pause, so someone who never rests for that long
+ * (hatching, fast writing) used to keep the note unsaved until they stopped; the wait ends at the latest [LIMIT_MS] after
+ * the first change that no save has taken yet. The desktop has the same rule (autosaveDelayMs in inkAutosave.ts).
  *
- * One of these belongs to one editor and is used on the main thread only.
+ * One of these belongs to one editor and is used on the main thread only. [now] counts milliseconds and never goes back.
  */
-internal class AutosaveLimit(private val now: () -> Long = SystemClock::elapsedRealtime) {
+class AutosaveLimit(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
     /** The first change no save has taken yet. */
     private var waitingSince: Long? = null
     private var limitMs = LIMIT_MS

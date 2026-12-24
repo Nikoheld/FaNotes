@@ -47,7 +47,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
     private var meta: TextFileContent? = null
     private var revision = 0L
     private var savedRevision = 0L
-    private val debounce = DebouncedSave(scope) { save() }
+    private val debounce = DebouncedSave(scope, now = android.os.SystemClock::elapsedRealtime) { save() }
     private val mutex = Mutex()
     /** This editor's own entry in the busy paths: other owners never clear it. */
     private val busyOwner = "text:" + java.util.UUID.randomUUID()
@@ -95,7 +95,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
         val next = original.copy(text = text)
         saving = true
         try {
-            meta = withContext(Dispatchers.IO) { writeTextFile(graph.vault, path, next).also { graph.engine.notifyLocalChange() } }
+            meta = debounce.write { withContext(Dispatchers.IO) { writeTextFile(graph.vault, path, next).also { graph.engine.notifyLocalChange() } } }
             savedRevision = target
             dirty = revision != target
             error = null
