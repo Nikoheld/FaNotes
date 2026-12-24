@@ -217,4 +217,33 @@ class LooseInkBesideArchiveTest {
         assertEquals(listOf("Heft (2).fanote", "Heft (3).fanote", "Heft.fanote"), notes())
         assertEquals(2, strokes("Heft (3).fanote"))
     }
+
+    /**
+     * The desktop's cases for a loose `.famd` beside an archive (`planCompanion`). The tablet joins nothing: whatever the
+     * loose file says, the archive stays as it is, and the loose file is whole in a copy, a second look adds nothing.
+     */
+    @Test
+    fun noCaseOfTheDesktopChangesTheArchiveHere() {
+        val fixture = java.io.File("../../fanotes/scripts/fixtures/fanote-companion-cases.json")
+        val data = ch.fasrv.fanotes.json.parseJson(fixture.readText()) as ch.fasrv.fanotes.json.JsonValue.Obj
+        val markdown = data.string("markdown")!!
+        val cases = data.array("cases")!!.items.map { it as ch.fasrv.fanotes.json.JsonValue.Obj }
+        assertEquals(20, cases.size)
+        for ((index, case) in cases.withIndex()) {
+            val stem = "Fall$index"
+            fun put(ending: String, text: String) = Files.write(root.resolve(stem + ending), text.encodeToByteArray())
+            put(".md", markdown)
+            put(".famd", ch.fasrv.fanotes.famd.serializeFamd(markdown, case.obj("held")!!))
+            assertTrue(convert().finished)
+            val archive = Files.readAllBytes(root.resolve("$stem.fanote"))
+            val loose = ch.fasrv.fanotes.famd.serializeFamd(case.string("looseText") ?: markdown, case.obj("loose")!!).encodeToByteArray()
+            repeat(2) {
+                Files.write(root.resolve("$stem.famd"), loose)
+                assertTrue(convert().finished)
+                assertEquals(listOf("$stem (2).fanote", "$stem.fanote"), notes().filter { it.startsWith("$stem.") || it.startsWith("$stem ") }, case.string("name"))
+                assertContentEquals(archive, Files.readAllBytes(root.resolve("$stem.fanote")), case.string("name"))
+                assertContentEquals(loose, openFanote(Files.readAllBytes(root.resolve("$stem (2).fanote"))).read(ENTRY_NOTE_FAMD), case.string("name"))
+            }
+        }
+    }
 }
