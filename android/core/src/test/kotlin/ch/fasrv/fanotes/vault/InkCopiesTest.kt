@@ -258,10 +258,22 @@ class InkCopiesTest {
         f.save(note, page(1, 2))
         assertEquals(listOf(1, 7), namesOf(f.library()))
         assertEquals(listOf(1, 2), namesOf(f.own()!!))
-        // Later saves of the same page keep to their own record.
-        f.io.write(record, inkJsonBytes(page(1, 2)))
-        val open = f.again()
-        f.save(open, page(1, 2, 3))
-        assertEquals(listOf(1, 2, 3), namesOf(f.library()))
+        assertEquals(listOf(1, 2), namesOf(f.again().document), "the note's own page counts")
+    }
+
+    /** A record this note made is its own mirror, and every save keeps it in line, without a look at any other note. */
+    @Test
+    fun theRecordOfANewNoteFollowsItsPage() {
+        val io = DirectoryVault(Files.createTempDirectory("ink-copies-new"))
+        var walks = 0
+        val counted = object : VaultIo by io { override fun walkFiles() = io.walkFiles().also { walks++ } }
+        val store = NoteStore(counted)
+        var note = store.readNote(store.createMarkdown("", "Neu"))
+        walks = 0
+        for (names in listOf(intArrayOf(1), intArrayOf(1, 2), intArrayOf(2))) {
+            note = store.save(note, page(*names), "Neu\n", now, guardDisk = true)
+            assertEquals(names.toList(), namesOf(io.read(".fanotes/assets/${note.inkId}.json")!!))
+        }
+        assertEquals(0, walks)
     }
 }

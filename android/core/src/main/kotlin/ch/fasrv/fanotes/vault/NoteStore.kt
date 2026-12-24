@@ -748,7 +748,7 @@ class NoteStore(
         requireIntact(famdPath, famdBytes)
         val mdBytes = if (markdownNote) markdownFileText(mdOnDisk, fileBody).encodeToByteArray() else null
         val assetPath = inkCopyPath(note.inkId)
-        val assetBytes = if (inkCopies.mayReplace(note.path, note.inkId, note.title, ink, note.document)) inkAssetBytes(ink) else null
+        val assetBytes = if (inkCopies.mayReplace(note.inkId, note.title, ink, note.document)) inkAssetBytes(ink) else null
         val previous = if (historyPath == famdPath) famdOnDisk else mdOnDisk
         // A page that was only in the record goes into the history before a save that has less of it.
         val found = if (note.inkFromCopy && !inkCopies.hasWritten(assetPath) && !sameStrokes(note.document, document)) note.document else null

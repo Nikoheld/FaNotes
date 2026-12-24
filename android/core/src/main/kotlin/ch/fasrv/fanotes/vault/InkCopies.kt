@@ -1,9 +1,7 @@
 package ch.fasrv.fanotes.vault
 
-import ch.fasrv.fanotes.famd.FAMD_EXTENSION
 import ch.fasrv.fanotes.famd.documentHasMarks
 import ch.fasrv.fanotes.famd.isoNow
-import ch.fasrv.fanotes.famd.noteInkId
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.parseInkDocument
@@ -52,8 +50,6 @@ internal fun withoutEmptiedSign(document: InkDocument): InkDocument {
 }
 private const val EMPTIED = "{\"extras\":[],\"undo\":[[]],\"redo\":[]}"
 
-private const val NAMING_HEAD = 1024 * 1024
-
 /** A stroke whatever its place on the sheet: a page that grew stores other coordinates for it. */
 private fun nameOf(stroke: InkStroke): String {
     var hash = 17L
@@ -95,9 +91,8 @@ internal fun inkRecordHoldsAll(io: VaultIo, path: String, older: String): Boolea
 
 /** The records of one store: [io] is its vault or the working copy of an archive, [vault] the vault around that archive. */
 internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
-    /** Record path to the SHA-256 this store wrote there last: that one is this device's own page, and may be replaced. */
+    /** Record path to the SHA-256 this store wrote there last, for records it made itself: those are this note's own. */
     private val written = ConcurrentHashMap<String, String>()
-    private val shared = ConcurrentHashMap<String, Boolean>()
 
     /**
      * The page a note without one of its own has in the record [id]. [limit]: the largest record read. A copied file still
@@ -119,36 +114,21 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
         return InkCopy.Page(page)
     }
 
-    /** The other notes that name the record [id]: a copied file still names the one of its original. */
-    private fun othersNaming(path: String, id: String): Sequence<String> {
-        val all = vault ?: io
-        val own = path.substringBeforeLast('.')
-        return all.walkFiles().asSequence().map { it.path }.filter { other ->
-            val ending = other.substringAfterLast('.', "").lowercase()
-            if (other.startsWith(".fanotes/") || ending !in setOf("md", "markdown", "famd", "fanote") || other.substringBeforeLast('.') == own) return@filter false
-            val text = if (ending == "fanote") fanoteNoteText(all, other) else all.readHead(other, NAMING_HEAD)?.bytes?.decodeToString()
-            // One that cannot be read, or is longer than what was read, may name it as well.
-            text == null || noteInkId(text) == id || ending != "fanote" && ending != "famd" && noteInkId(text) == null && all.size(other) > NAMING_HEAD
-        }
-    }
-
-    /** The record may be the only copy another note has. Looked up once a note, and only for the vault's records: an archive has its own. */
-    private fun isShared(path: String, id: String): Boolean =
-        vault == null && shared.getOrPut("$id $path") { runCatching { othersNaming(path, id).any() }.getOrDefault(true) }
-
     /**
-     * Whether a save of the note [path] may write [next] over the record [id]. Only when the record's strokes are all in it,
-     * were on the page this note was read with ([loaded]: the person erased them), or this store wrote the record itself.
-     * A record another note names keeps its strokes, no more and no fewer.
+     * Whether a save may write [next] over the record [id]. One in the vault only when this store made it: a copied file names
+     * the record of its original, which may have its strokes nowhere else, and to find out would take a look into every note.
+     * One left as it is does no harm, the note has a page of its own from this save on. The one inside an archive belongs to that
+     * note alone: written when its strokes are all in [next] or were on the page the note was read with ([loaded]: the person
+     * erased them).
      */
-    fun mayReplace(path: String, id: String, title: String, next: InkDocument, loaded: InkDocument): Boolean {
+    fun mayReplace(id: String, title: String, next: InkDocument, loaded: InkDocument): Boolean {
         val file = inkCopyPath(id)
         if (!io.exists(file)) return true
+        val own = written[file]
+        if (vault == null && own == null) return false
         val bytes = try { io.read(file) } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null } ?: return false
-        val copy = parsed(bytes, title) ?: return false
-        if (countOf(copy) == countOf(next)) return true
-        if (written[file] != sha256Hex(bytes) && !holdsAll(copy, next, loaded)) return false
-        return !isShared(path, id)
+        if (own == sha256Hex(bytes)) return true
+        return vault != null && holdsAll(parsed(bytes, title) ?: return false, next, loaded)
     }
 
     fun hasWritten(file: String) = written.containsKey(file)
