@@ -28,6 +28,7 @@ import ch.fasrv.fanotes.json.JsonLimitException
 import ch.fasrv.fanotes.vault.NoteChangedOnDiskException
 import ch.fasrv.fanotes.vault.NoteKind
 import ch.fasrv.fanotes.vault.OpenNote
+import ch.fasrv.fanotes.vault.inkRecordPaths
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -168,7 +169,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 selectedTextField = null
                 rememberSheet(loaded.document)
                 loadSectionSheets(loaded)
-                protected = protected + ".fanotes/assets/${loaded.inkId}.json"
+                protected = protected + loaded.inkRecordPaths()
                 // The note's picture records are protected from the start: a section edit may move them at the next save.
                 if (loaded.kind != NoteKind.PDF) protected = protected + loaded.worksheets.map { ".fanotes/worksheets/$it.json" }
                 // Nothing is edited while the handwriting is missing or too large, so sync may replace the files meanwhile.

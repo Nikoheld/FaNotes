@@ -760,11 +760,13 @@ class NoteStore(
         if (previous != null || (historyCompanion != null && !blankBytes(historyCompanion))) {
             runCatching { recordNoteHistoryBytes(io, historyPath, foundBytes.takeIf { historyPath == famdPath } ?: previous ?: ByteArray(0), companion = historyCompanion) }
         }
-        val assetBytes = if (inkCopies.mayReplace(note.inkId, note.title, ink, note.document) { old ->
+        val assetBytes = inkAssetBytes(ink)?.takeIf {
+            inkCopies.mayReplace(note.inkId, note.title, ink, note.document, noteReadLimit()) { old ->
                 val page = writeFamdFile(withMarker, payload, old, "v2").bytes
                 if (historyPath == famdPath) recordNoteHistoryBytes(io, historyPath, page, must = true)
                 else recordNoteHistoryBytes(io, historyPath, mdOnDisk ?: ByteArray(0), companion = page, must = true)
-            }) inkAssetBytes(ink) else null
+            }
+        }
         if (before != null) {
             before(null, listOfNotNull(
                 NoteFileChange(famdPath, famdOnDisk, famdBytes),

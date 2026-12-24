@@ -154,6 +154,7 @@ import ch.fasrv.fanotes.vault.listNoteHistory
 import ch.fasrv.fanotes.vault.readNoteHistory
 import ch.fasrv.fanotes.vault.OpenNote
 import ch.fasrv.fanotes.vault.VaultNode
+import ch.fasrv.fanotes.vault.inkRecordPaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -4353,8 +4354,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun publishBusy() {
         val note = open.value ?: return
         val famd = if (note.path.endsWith(".famd")) note.path else companionPath(note.path, ".famd")
-        val asset = ".fanotes/assets/${note.inkId}.json"
-        graph.busy.set(EDITOR_BUSY_OWNER, setOf(note.path, famd, asset))
+        graph.busy.set(EDITOR_BUSY_OWNER, setOf(note.path, famd) + note.inkRecordPaths())
     }
 
     private var backdropGeneration = 0
@@ -6727,7 +6727,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitNote?.let { note ->
             // Sync leaves the split note alone while it holds an unsaved edit (A-12).
             val famd = if (note.path.endsWith(".famd")) note.path else companionPath(note.path, ".famd")
-            graph.busy.set(SPLIT_BUSY_OWNER, setOf(note.path, famd, ".fanotes/assets/${note.inkId}.json"))
+            graph.busy.set(SPLIT_BUSY_OWNER, setOf(note.path, famd) + note.inkRecordPaths())
         }
         val generation = ++splitSaveGeneration
         splitSaveJob?.cancel()

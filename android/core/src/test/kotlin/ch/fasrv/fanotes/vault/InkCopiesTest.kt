@@ -15,6 +15,7 @@ import ch.fasrv.fanotes.ink.newInkDocument
 import ch.fasrv.fanotes.ink.parseInkDocument
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -369,6 +370,90 @@ class InkCopiesTest {
             assertEquals(before + 1, listNoteHistory(f.io, path).size, path)
             assertEquals(emptyList(), namesOf(f.library()), path)
         }
+    }
+
+    /** Every save asks about the record, also for a page of many thousand strokes: it is read once per run, and as a rule not parsed. */
+    @Test
+    fun theRecordIsReadOncePerRunAndTheUsualOneIsNotParsed() {
+        val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(page(1))), null)
+        f.save(f.store.readNote(f.path), page(1, 2, 3))
+        var reads = 0
+        val io = object : VaultIo by f.io {
+            override fun read(path: String): ByteArray? { if (path == record) reads++; return f.io.read(path) }
+        }
+        // The app started again, with memory for the comparison and not for parsing the record.
+        val store = NoteStore(io, deviceName = { "Tablet" }, noteReadLimit = { f.library().size / 3L })
+        var note = store.readNote(f.path, Long.MAX_VALUE)
+        for (next in listOf(page(1, 2, 3, 4), page(1, 2), page(1, 2, 5))) {
+            note = store.save(note, next, note.markdown, now, guardDisk = true)
+            assertEquals(namesOf(next), namesOf(f.library()))
+            assertEquals(1, reads)
+        }
+        // Another device's record is looked at once more, and left alone from then on.
+        f.io.write(record, inkJsonBytes(page(1, 2, 5, 7)))
+        repeat(2) {
+            note = store.save(note, page(1, 2, 5, 8 + it), note.markdown, now, guardDisk = true)
+            assertEquals(listOf(1, 2, 5, 7), namesOf(f.library()))
+        }
+        assertTrue(reads <= 2, "$reads")
+    }
+
+    /**
+     * A page and its record as the desktop wrote them (electron/famd.cjs, v2): the page has rounded places, folded sections with
+     * strokes, and a stroke this app cannot draw. It is one page, so the record follows the next save.
+     */
+    @Test
+    fun theDesktopsOwnPairIsOnePage() {
+        fun file(name: String) = javaClass.getResourceAsStream("/famd/library-pair/$name")!!.readBytes()
+        val f = Fixture("Heft.famd", mapOf("Heft.famd" to file("Heft.famd")), file("heft-1.json"))
+        val note = f.store.readNote(f.path)
+        assertFalse(note.inkFromCopy)
+        val stored = parseInkDocument(parseJson(f.library().decodeToString()) as JsonValue.Obj, "Heft", "dots", now)
+        assertEquals(listOf(1, 3), namesOf(stored))
+        assertEquals(1, stored.opaqueStrokes.size)
+        // Stored differently, or this would test nothing.
+        assertTrue(stored.toJson().stringify() != note.document.toJson().stringify())
+        val session = InkSession(note.document).also { draw(it, 9) }
+        f.save(note, session.document)
+        assertTrue(9 in namesOf(f.library()))
+        val text = f.library().decodeToString()
+        for (time in listOf("2049.8", "4049.8", "5049.8")) assertTrue(text.contains("\"t\":$time"), "the stroke at $time")
+        // A record with a folded stroke more is another page.
+        val more = file("heft-1.json").decodeToString().replace("\"t\":5000,", "\"t\":7000,")
+        f.io.write(record, more.encodeToByteArray())
+        f.save(f.again(), page(1))
+        assertEquals(more, f.library().decodeToString())
+    }
+
+    /** A record left alone is looked at again when the page gets the stroke that was missing, here from another device. */
+    @Test
+    fun aRecordLeftAloneFollowsAgainWhenThePageHasItsStrokes() {
+        val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(page(1))), inkJsonBytes(page(1, 7)))
+        f.save(f.store.readNote(f.path), page(1, 2))
+        assertEquals(listOf(1, 7), namesOf(f.library()))
+        // Its page arrives after its record; the same store reads the note again.
+        f.io.write("Heft.famd", famd(page(1, 2, 7)))
+        f.save(f.store.readNote(f.path), page(1, 2, 7, 8))
+        assertEquals(listOf(1, 2, 7, 8), namesOf(f.library()))
+    }
+
+    /** What the editors mark for the sync covers the record the next save writes. */
+    @Test
+    fun theOpenNoteNamesTheRecordItsSaveWrites() = forms(page(1, 2)) { form, f ->
+        val note = f.store.readNote(f.path)
+        val saved = f.save(note, page(1, 2, 3))
+        assertTrue(note.inkRecordPaths().containsAll(saved.inkRecordPaths()), form)
+        if (!f.archive) assertTrue(saved.inkRecordPaths().single().let { it != record && f.io.exists(it) }, form)
+    }
+
+    /** With no memory to look at the record, the save goes on and leaves it. */
+    @Test
+    fun aRecordTooLargeForTheFreeMemoryIsLeftAsItIs() {
+        val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(page(1))), inkJsonBytes(page(1)))
+        val store = NoteStore(f.io, deviceName = { "Tablet" }, noteReadLimit = { 1L })
+        store.save(store.readNote(f.path, Long.MAX_VALUE), page(1, 2), body, now, guardDisk = true)
+        assertEquals(listOf(1), namesOf(f.library()))
+        assertEquals(listOf(1, 2), namesOf(f.own()!!))
     }
 
     /** A record this note made is its own mirror, and every save keeps it in line, without a look at any other note. */
