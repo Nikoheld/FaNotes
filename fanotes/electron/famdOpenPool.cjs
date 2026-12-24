@@ -72,9 +72,9 @@ function composeFile(filePath, markdown, paperStyle, maxChars, expect = null) {
   return ask({ op: 'compose', filePath, markdown, paperStyle, maxChars, ...(expect ? { expect } : {}) })
 }
 
-/** New ink; `markdown` and `known` as for `composeInkSave` (ink-arrival.cjs), whose result comes back. */
-function composeInk(filePath, markdown, paperStyle, maxChars, inkJson, known) {
-  return ask({ op: 'composeInk', filePath, markdown, paperStyle, maxChars, inkJson, ...(known === undefined ? {} : { known }) })
+/** New ink; `markdown`, `known` and `apart` as for `composeInkSave` (ink-arrival.cjs), whose result comes back. */
+function composeInk(filePath, markdown, paperStyle, maxChars, inkJson, known, apart = false) {
+  return ask({ op: 'composeInk', filePath, markdown, paperStyle, maxChars, inkJson, ...(known === undefined ? {} : { known, apart }) })
 }
 
 /** `expect`: the versions a guarded save may replace (note-save-guard.cjs); the worker refuses others with NOTE_STALE. */

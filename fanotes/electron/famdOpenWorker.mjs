@@ -51,7 +51,7 @@ parentPort.on('message', (message) => {
       if (message.maxChars && existing.length > message.maxChars) {
         throw new Error('Die Datei ist zu groß.')
       }
-      parentPort.postMessage({ id, ok: true, result: composeInkSave({ existing, markdown: message.markdown, ink: JSON.parse(message.inkJson), paperStyle: message.paperStyle, known: message.known }) })
+      parentPort.postMessage({ id, ok: true, result: composeInkSave({ existing, markdown: message.markdown, ink: JSON.parse(message.inkJson), paperStyle: message.paperStyle, known: message.known, apart: message.apart }) })
       return
     }
     if (message?.op === 'rewriteText') {

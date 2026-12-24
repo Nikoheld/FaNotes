@@ -3502,12 +3502,31 @@ async function readOptionalNoteFile(relativePath, maxBytes = MAX_FAMD_BYTES) {
 }
 
 /**
+ * The handwriting in the archive of a typed note while a loose `X.famd` lies beside it (an older version on another device still
+ * writes one, the sync brings it), or null. The importer puts that file into the archive. Until then the note stays on its own page:
+ * as the note's page the loose file would hide the handwriting of the archive, and an open board would take every stroke it lacks
+ * as erased. An archive without handwriting has nothing to hide, and without the importer the file is the note's as ever.
+ */
+async function inkOfArchiveBeside(notePath, famdRelative) {
+  if (!/\.(?:md|markdown)$/iu.test(notePath) || !fanoteFormatEnabled()) return null
+  const there = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, (error) => { if (error?.code === 'ENOENT') return false; throw error })
+  if (!await there(famdRelative) || await there(notePath)) return null
+  const mounted = await resolveFanoteMount(famdRelative, { allowMissing: true, expected: 'file' })
+  if (!mounted) return null
+  const source = await readRegularFileNoFollow(mounted.target, MAX_FAMD_BYTES).then((bytes) => bytes.toString('utf8'), (error) => { if (error?.code === 'ENOENT') return ''; throw error })
+  return source && inkHasMarks(parseFamd(source, { unpack: false }).payload?.ink) ? mounted.target : null
+}
+
+/**
  * The `.famd` of a note: `{ target, apart }`. With a loose `X.famd` that is not this typed note's handwriting (`apart`,
  * the importer lists it as unclear) it is the entry in the note's archive, and `target` is null for a loose note.
  */
 async function noteInkFile(notePath) {
   const famdRelative = companionNotePath(notePath, '.famd')
-  if (!await foreignInk.isForeign(notePath)) {
+  const foreign = await foreignInk.isForeign(notePath)
+  if (!foreign) {
+    const held = await inkOfArchiveBeside(notePath, famdRelative)
+    if (held) return { target: held, apart: true }
     return { target: (await resolveVaultPath(famdRelative, { allowMissing: true, expected: 'file' })).target, apart: false }
   }
   const mounted = await resolveFanoteMount(famdRelative, { allowMissing: true, expected: 'file' })
@@ -3864,8 +3883,22 @@ async function loadCompanionVersion(notePath) {
   return { loaded: await loadFamdCompanion(notePath) }
 }
 
+/** File and content of a version that was kept -> its copy. */
+const arrivedVersionsKept = new Map()
+
 /** Keeps the version in the file as a note of its own, before an ink save that cannot be put together with it replaces it. */
 async function keepArrivedVersion(target, source) {
+  // A sync can bring the same file again and again: it is kept once, whatever became of the copy since.
+  const name = `${target}\0${require('node:crypto').createHash('sha256').update(source).digest('hex')}`
+  const before = arrivedVersionsKept.get(name)
+  if (before) return before
+  const copy = await writeArrivedVersion(target, source)
+  arrivedVersionsKept.set(name, copy)
+  if (arrivedVersionsKept.size > 500) arrivedVersionsKept.delete(arrivedVersionsKept.keys().next().value)
+  return copy
+}
+
+async function writeArrivedVersion(target, source) {
   if (fanoteVaultInstance?.isWorkPath(target)) return fanoteVaultInstance.keepVersion(target, source)
   const { conflictCopyPath } = require('./fanote-sessions.cjs')
   const first = conflictCopyPath(target, require('node:os').hostname())
@@ -3970,7 +4003,8 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
 
   /**
    * New ink. What the file holds is compared with the page the window started from; strokes that came from elsewhere stay
-   * (ink-arrival.cjs). Without a version from the window, the file as the first attempt read it stands for that page.
+   * (ink-arrival.cjs), also when that page came from another file than this one. Only for a window that says nothing about its
+   * page, the file as the first attempt read it stands for it.
    */
   async function saveInk() {
     let known = inkVersions.get(inkBase, target)
@@ -3985,8 +4019,8 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
       // A page that has to be compared goes there too when what is stored is large.
       const large = inkJson !== undefined || (compare && Math.max(since?.size ?? 0, base.length) >= FAMD_ASYNC_CHARS)
       const next = large
-        ? await composeInkOffThread(target, text, paper, MAX_FAMD_BYTES, inkJson ?? JSON.stringify(ink), base)
-        : composeInkSave({ existing: await readNoteInkFile(markdownRelativePath), markdown: text, ink, paperStyle: paper, known: base })
+        ? await composeInkOffThread(target, text, paper, MAX_FAMD_BYTES, inkJson ?? JSON.stringify(ink), base, known.apart)
+        : composeInkSave({ existing: await readNoteInkFile(markdownRelativePath), markdown: text, ink, paperStyle: paper, known: base, apart: known.apart })
       if (next.theirs !== undefined && next.theirs !== kept) {
         const copy = await keepArrivedVersion(target, next.theirs)
         kept = next.theirs
