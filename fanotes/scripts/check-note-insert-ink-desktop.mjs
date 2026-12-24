@@ -4,10 +4,9 @@
 //   formats  md (`.md` + `.famd`), famd, fanote, pdf      pages  small, full (400 strokes)
 //   key / button      Ctrl+Z, or "Rückgängig" in the message, right after the insertion or 4 s later (…-late)
 //   draw-undo         a stroke right after Ctrl+Z, while the files are being written
-//                     (a PDF note is opened again for it: the pen may be held off for that moment, but never writes in
-//                     the note of the next tab)
+//                     (a PDF note is opened again for it: the stroke is kept until then, and never goes to the note of the next tab)
 //                     (it stands on the pixel where it was drawn, though the sheet gets lower meanwhile)
-//   draw-waiting      (no PDF: it holds the pen off) Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
+//   draw-waiting      (no PDF: its strokes wait too) Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
 //   erase, lasso      (small, no PDF) an eraser path, or a drag of the selected ink, right after Ctrl+Z does nothing at all
 //   draw-quit         a stroke right after Ctrl+Z, then the app is closed at once: the stroke is in the file
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
@@ -25,6 +24,8 @@
 //                     window gets narrower during the redo; a stroke of another device arrives during the redo (not .fanote).
 //                     Afterwards every own stroke, and what is left of it, stands where it stood before the insertion
 //   draw-slow-frames         (no PDF) the same as draw-quit on a machine whose frames come 300 ms late
+//   draw-switch, draw-switch-tab  (PDF) a stroke while the note is closed and opened again, and another note is chosen at once, in
+//                     the tree or by its tab: the stroke is in its own note, once, and nowhere else
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
 //   typing            keyboard mode, undo and redo in quick succession with typing in between, then the pen
@@ -60,7 +61,7 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
@@ -72,7 +73,7 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -135,7 +136,7 @@ const run = async (format, size) => {
       for (const point of points.slice(1)) await page.mouse.move(...point)
       await page.mouse.up()
     }
-    /** The last press did not reach the pen layer (a PDF note being opened again, the next tab's shows): nothing was drawn. */
+    /** The last press did not reach the pen layer (a PDF note being opened again): it is drawn there afterwards. */
     let heldOff = false
     /** A short line where the pen layer is what the mouse meets. */
     const draw = async () => {
@@ -147,7 +148,7 @@ const run = async (format, size) => {
       await drag(Array.from({ length: 11 }, (_u, step) => [x + step * 7, y + step]))
       heldOff = await page.evaluate(() => window.__presses) === presses
       // A PDF note opened again scrolls to its page: a stroke drawn while it does has no one place to compare with.
-      return format === 'pdf' && Math.abs((await sheet().catch(() => ({}))).top - top) > 1 ? null : [x - left, y - top]
+      return format === 'pdf' && (heldOff || Math.abs((await sheet().catch(() => ({}))).top - top) > 1) ? null : [x - left, y - top]
     }
     /** Where the drawn stroke of the file stands on the sheet, against where it was drawn. */
     const place = async (note, drawnAt) => {
@@ -345,6 +346,9 @@ const run = async (format, size) => {
         /** The strokes drawn since `watchLines` against the file: each one there, as long as it was drawn, where the sheet was under it. */
         const compare = async (put, longOf) => {
           const lines = await page.evaluate(() => window.__lines)
+          // One made while the note was closed is drawn where the pen was on the screen.
+          const standing = await sheet()
+          for (const line of lines) if (line.held && format === 'pdf') Object.assign(line, { left: line.x - standing.left, top: line.y - standing.top })
           await holds(`${lines.length} lines written on are there`, `${mine}/${put}/${lines.length}`)
           const ink = await inkFile(note)
           const scale = format === 'pdf' ? (await sheet()).width / ink.sourceWidth : 1
@@ -365,16 +369,18 @@ const run = async (format, size) => {
             if (format === 'pdf' && line.top > end && stroke.top <= end) off[1] = 0
             return off.some((value) => Math.abs(value) > 1.5) ? [`${long} px: drawn at ${line.top.toFixed(0)}, off by ${off.map((value) => value.toFixed(1))} (sheet ${line.width} x ${line.high} at ${line.edge})`] : []
           })
-          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, left, top }) => [Math.round(long), Math.round(left), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).width.toFixed(0)} x ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
+          ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; ${lines.filter(({ held }) => held).length} made while the note was closed; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, left, top }) => [Math.round(long), Math.round(left), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).width.toFixed(0)} x ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
         }
         const watchLines = () => page.evaluate(() => {
           window.__inkDropTrace = []; window.__lines = []
           const seen = (event) => {
-            if (!event.target.closest?.('.lw-canvas-surface')) return
-            const sheet = document.querySelector('.unified-paper').getBoundingClientRect()
-            window.__lines.push({ x: event.clientX, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: Math.round(sheet.width), high: Math.round(sheet.height), edge: Math.round(sheet.left) })
+            const sheet = document.querySelector('.unified-paper')?.getBoundingClientRect() ?? { left: 0, top: 0, width: 0, height: 0 }
+            window.__lines.push({ x: event.clientX, y: event.clientY, held: true, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: Math.round(sheet.width), high: Math.round(sheet.height), edge: Math.round(sheet.left) })
           }
-          window.__seenLines?.(); document.addEventListener('pointerdown', seen, true); window.__seenLines = () => document.removeEventListener('pointerdown', seen, true)
+          // A PDF note being opened again keeps the press for itself (`held`): it never comes this far.
+          const reached = (event) => { if (event.target.closest?.('.lw-canvas-surface')) window.__lines.at(-1).held = false }
+          window.__seenLines?.(); window.addEventListener('pointerdown', seen, true); document.addEventListener('pointerdown', reached, true)
+          window.__seenLines = () => { window.removeEventListener('pointerdown', seen, true); document.removeEventListener('pointerdown', reached, true) }
         })
         if (name === 'press-ready') {
           await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(1200)
@@ -438,13 +444,41 @@ const run = async (format, size) => {
         if (name.endsWith('-late')) await sleep(4000)
         if (name === 'slow') { await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); inkWrites({ delay: 700 }) }
         if (name === 'slow-read') { await until(async () => await tally(note).catch(() => '') === `${mine}/2/0`, 'inserted'); await sleep(800); inkWrites({ read: 2500 }) }
+        if (name.startsWith('draw-switch')) {
+          await until(async () => await tally(note).catch(() => '') === '0/2/0', 'inserted'); await sleep(1500)
+          // The view of the open note goes for a moment only: the pen comes down exactly then.
+          await page.evaluate((note) => {
+            window.__switched = false
+            const { left, top, width } = document.querySelector('.unified-note-view').getBoundingClientRect()
+            const send = (type, step) => { const [x, y] = [left + width / 2 - 60 + step * 8, top + 200 + step]; document.elementFromPoint(x, y).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 7, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.5, clientX: x, clientY: y })) }
+            const observer = new MutationObserver(() => {
+              // Its tab is gone; the next one, or none, is the open one.
+              if (document.querySelector('.note-tab.active')?.getAttribute('title')?.startsWith(note)) return
+              observer.disconnect(); send('pointerdown', 0)
+              for (let step = 1; step < 9; step += 1) send('pointermove', step)
+              send('pointerup', 8); window.__switched = true
+            })
+            observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] })
+          }, note)
+        }
         if (name.startsWith('button')) await undoByButton(); else await history('Control+z')
+        if (name.startsWith('draw-switch')) {
+          await until(() => page.evaluate(() => window.__switched), 'a stroke while the note is closed', 15_000, 20)
+          if (name === 'draw-switch') await page.locator('.file-tree__entry-button', { hasText: 'Start' }).first().click()
+          else await page.locator('.note-tab', { hasText: 'Start' }).first().click()
+          await sleep(7000)
+          const [now, start] = [await tally(note), fs.existsSync(at('Start.famd'))]
+          ok(say('the stroke is in its own note once, and in no other'), now === '0/0/1' && !start && !copies().length, `file ${now}; Start has ink ${start}; ${await page.locator('.note-tab.active').getAttribute('title')} is open`)
+          await openFile(note); await sleep(2500)
+          ok(say('and still once when it is opened again'), await tally(note) === '0/0/1', await tally(note))
+          continue
+        }
         if (name === 'draw-undo' && format === 'pdf') {
           const others = async () => JSON.stringify([fs.existsSync(at('Start.famd')), ...await Promise.all(names.filter((item) => item.note !== note).map((item) => tally(item.note)))])
           const apart = await others()
           await sleep(120); const drawnAt = await draw(); await sleep(6000)
           const [now, near] = [await tally(note), await others()]
-          ok(say('undone, and no other note got the stroke drawn meanwhile'), now === `0/0/${heldOff ? 0 : 1}` && near === apart && !copies().length, `file ${now}; the others ${apart} -> ${near}`)
+          ok(say('undone, and no other note got the stroke drawn meanwhile'), now === '0/0/1' && near === apart && !copies().length, `file ${now}; the others ${apart} -> ${near}`)
           if (now.endsWith('1')) await place(note, drawnAt)
         } else if (name === 'draw-undo') {
           await sleep(120); const drawnAt = await draw(); await holds('undone, the stroke drawn meanwhile is there', `${mine}/0/1`)
@@ -452,10 +486,10 @@ const run = async (format, size) => {
         } else if (name === 'draw-waiting') {
           await history('Control+z'); await draw(); await holds('the key that waited did not take the stroke', `${mine}/0/1`)
         } else if (name === 'draw-quit' || name === 'draw-slow-frames') {
-          // Straight away: a PDF note holds the pen off while it is opened again.
+          // Straight away: a PDF note keeps the stroke while it is opened again.
           const drawnAt = await draw()
           await quit(app, page); await stop(app, browser)
-          ok(say(heldOff ? 'closed right after a press that was held off: nothing drawn, nothing written' : 'closed right after the stroke: it is in the file'), await tally(note) === `${mine}/0/${heldOff ? 0 : 1}` && !copies().some((entry) => entry.startsWith(note)), await tally(note))
+          ok(say('closed right after the stroke: it is in the file'), await tally(note) === `${mine}/0/1` && !copies().some((entry) => entry.startsWith(note)), await tally(note))
           await start(); await openFile(note); await pen(); await sleep(1500)
           if (!heldOff) await place(note, drawnAt)
         } else {
