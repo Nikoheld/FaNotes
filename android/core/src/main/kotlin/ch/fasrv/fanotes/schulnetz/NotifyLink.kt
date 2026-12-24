@@ -161,6 +161,25 @@ fun changeFromObj(obj: ch.fasrv.fanotes.json.JsonValue.Obj): SchulnetzChange? {
     )
 }
 
+private val CHANGED_GRADE_TITLE = Regex("änderung|aenderung|grade change", RegexOption.IGNORE_CASE)
+
+/** A title that speaks of a changed mark, in German or as the server words it for an English app. */
+internal fun isChangedGradeTitle(title: String): Boolean = CHANGED_GRADE_TITLE.containsMatchIn(title)
+
+/** The title of one notice for [count] grades, [changed] of them a changed mark: that one is not called new. */
+fun groupedGradeTitle(count: Int, changed: Int): String = when (changed) {
+    0 -> "$count neue Noten"
+    count -> "$count Notenänderungen"
+    else -> "$count neue oder geänderte Noten"
+}
+
+/** The hidden notice for [count] grades that replaces one titled [grouped], saying as much as that did. */
+fun hiddenGroupedGradeTitle(grouped: String, count: Int): String {
+    val mixed = grouped.contains("oder geänderte", ignoreCase = true) || grouped.contains("or changed", ignoreCase = true)
+    val changed = if (mixed) 1 else if (isChangedGradeTitle(grouped)) count else 0
+    return "${groupedGradeTitle(count, changed)} – tippen zum Aufdecken"
+}
+
 fun groupGradeChanges(changes: List<SchulnetzChange>): List<SchulnetzChange> {
     val probes = changes.filter { isNotificationProbe(it.id) }
     val ordinary = changes.filter { !isNotificationProbe(it.id) }
@@ -171,7 +190,7 @@ fun groupGradeChanges(changes: List<SchulnetzChange>): List<SchulnetzChange> {
     val grouped = SchulnetzChange(
         id = "grades:${ids.sorted().joinToString(",")}",
         category = "grade",
-        title = "${grades.size} neue Noten",
+        title = groupedGradeTitle(grades.size, grades.count { isChangedGradeTitle(it.title) }),
         body = grades.joinToString("\n") { it.body },
         target = "grades",
         targetId = ids.joinToString(","),
