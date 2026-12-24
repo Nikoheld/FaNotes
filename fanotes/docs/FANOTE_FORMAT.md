@@ -1296,6 +1296,9 @@ its own ("Handschrift"); it goes into the archive (`electron/fanote-companion.cj
   archive (the same box edited) takes its place, and the archive is the copy. An unreadable `note.famd` counts as older.
 - Cases as data for every app: `scripts/fixtures/fanote-companion-cases.json`.
 - The loose file has another text and neither the drawing nor the text ties it to the note: it also stays as such a copy.
+- The tablet joins nothing yet: the archive keeps its name and its bytes, and the loose file becomes `X (2).fanote`. When
+  `X.fanote` or a numbered copy holds it byte for byte already, it is only removed (backup first), so the same file
+  arriving again makes no further copy. A loose text with the ink id of the archive does not take the old name along.
 
 **One way for all of this** (`carryOut`, `writeInto`): backup, conflict copy, archive (read again, compare-and-swap on its
 hash, read back), log, then the loose file goes. A killed run is repeated and ends the same. What went into an archive
