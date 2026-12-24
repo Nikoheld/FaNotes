@@ -1877,6 +1877,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 snapLock = hit?.let { DraftingSnapLock(it.kind, it.edgeIndex) }
                 strokeOnGuide = hit != null
                 current.beginStroke()
+                penGeneration = current.generation
                 addGrownSample(current, penSample(event, index))
             }
         }
@@ -4160,6 +4161,9 @@ class InkSurfaceView @JvmOverloads constructor(
         return point(event, index, snapped.first, snapped.second, historical)
     }
 
+    /** [InkSession.generation] when the pen went down. */
+    private var penGeneration = -1L
+
     /**
      * Adds one pen sample. On the compass a fast pen's samples are far apart, and the straight segment
      * between two of them is a chord inside the circle: the gap is filled along the arc first.
@@ -4167,6 +4171,8 @@ class InkSurfaceView @JvmOverloads constructor(
      */
     private fun addPenSample(current: InkSession, event: MotionEvent, index: Int, historical: Int = -1): Pair<StrokePoint, Boolean> {
         var sample = penSample(event, index, historical)
+        // Another note came under a pen that is still down: the rest of that stroke is not written into it.
+        if (current.generation != penGeneration) return sample to false
         val document = current.document
         for (step in compassGap(current.livePoints, sample)) {
             addGrownSample(current, step)
