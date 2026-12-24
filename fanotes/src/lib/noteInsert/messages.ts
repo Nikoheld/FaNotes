@@ -27,6 +27,7 @@ const MESSAGES: Readonly<Record<string, string>> = {
   'blocks-in-both': 'Beide Notizen enthalten PDF- oder OneNote-Seiten unter Text. Das lässt sich nicht zusammenlegen, ohne Handschrift zu verschieben.',
   'blocks-into-pages': 'Diese Notiz enthält selbst PDF- oder OneNote-Seiten. In eine PDF-Notiz lässt sie sich nicht einfügen.',
   'side-pages': 'Diese PDF-Notiz hat beschriebene leere Seiten daneben. Sie lässt sich nur in eine PDF-Notiz einfügen.',
+  'ink-record': 'Die gespeicherte Handschrift dieser Notiz lässt sich nicht lesen. Es wurde nichts verändert, damit nichts verloren geht.',
   'read-only': 'Diese Notiz ist schreibgeschützt.',
   'note-changed': 'Die Notiz hat sich gerade geändert. Versuche es noch einmal.',
   'undo-changed': 'Der eingefügte Teil wurde seither verändert. Er bleibt stehen, damit nichts verloren geht.',
