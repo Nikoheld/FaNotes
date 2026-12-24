@@ -26,6 +26,8 @@ export type InsertRun = {
   shown: () => number | null
   /** Every change of the open note on disk; false when that failed. */
   save: () => Promise<boolean>
+  /** `save`, and from then on the open board writes nothing until the returned function is called; null when that failed. */
+  hold: () => Promise<(() => void) | null>
   /** The open note's text as saved now. */
   text: () => string
   /** Waits until the sheet is laid out with what the note holds now. */
@@ -117,8 +119,12 @@ export const runNoteInsert = async (run: InsertRun): Promise<InsertResult> => {
       const geometry = measureSheet(paper, insertionOffset(text), run.shown())
       if (!geometry) throw new NoteInsertProblem('switched')
       step(0.35)
+      const release = await run.hold()
+      if (!release) throw new NoteInsertProblem('unsaved')
       const answer = await api.apply({ sessionId: source.sessionId, notePath: run.target.path, text, options: { ...options, geometry }, maxBytes: run.maxBytes })
+      // Held until the board shows what was written.
       if (answer.ok) return answer.value
+      release()
       // A sync wrote the note meanwhile: its version is taken over first, then measured again. Nothing was written yet.
       if (answer.code !== 'note-changed' || attempt >= 3) throw new NoteInsertProblem(answer.code)
       if (!await run.save()) throw new NoteInsertProblem('unsaved')
@@ -155,8 +161,11 @@ export const runNoteInsert = async (run: InsertRun): Promise<InsertResult> => {
       throw new NoteInsertProblem(/Passwort/u.test(error instanceof Error ? error.message : '') ? 'protected-pdf' : 'failed')
     }
     step(0.45)
+    const release = await run.hold()
+    if (!release) throw new NoteInsertProblem('unsaved')
     const answer = await api.apply({ sessionId: source.sessionId, notePath: run.target.path, text: run.text(), options, pdf: { bytes, expectedSha256: await sha256Hex(current) }, maxBytes: run.maxBytes })
     if (answer.ok) return answer.value
+    release()
     if (answer.code !== 'note-changed' || attempt >= 2) throw new NoteInsertProblem(answer.code)
     if (!await run.save()) throw new NoteInsertProblem('unsaved')
   }

@@ -1,6 +1,7 @@
 // Test only, loaded into the app with NODE_OPTIONS=--require: while the app's configuration folder holds a file
 // `ink-writes.json`, every write of a page of ink (a `.famd` or a record of the drawing library) waits `{ delay }` ms
-// first, or fails with `{ fail: true }`. The text of a `.md` note is written as always.
+// first, or fails with `{ fail: true }`. The text of a `.md` note is written as always. `{ read }`: a page the window asks for
+// while a note is open comes that many ms later (electron-test-stub.cjs does that part, and `{ boxes }` for text boxes).
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')

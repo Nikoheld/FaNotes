@@ -52,6 +52,7 @@ check-ink-history-persist.mjs
 check-ink-erase-all-save.mjs
 check-ink-beta8-fixes.mjs
 check-inserted-text.mjs
+check-carried-ink.mjs
 check-note-text-details.mjs
 check-note-text-field-convergence.mjs
 check-pdf-rotate-turn.mjs

@@ -97,9 +97,9 @@ assert.match(load, /loadedDrawingIdRef\.current = sourceId\s*if \(sourceId\) dra
 
 // Source: one write path notes the snapshot before the app can echo it, and adopts the id.
 const write = section(board, 'const writeInkPage = useCallback(async (payload: DrawingSavePayload) => {', '}, [onSaveDrawing])', 'writeInkPage')
-assert.ok(write.indexOf('authoredSaveRef.current = { id: payload.id || null, drawingJson: payload.drawingJson }') < write.indexOf('await onSaveDrawing(payload)'), 'the snapshot is noted before the save resolves')
+assert.ok(write.indexOf('authoredSaveRef.current = { id: payload.id || null, drawingJson: payload.drawingJson }') < write.indexOf('const writing = onSaveDrawing(payload)'), 'the snapshot is noted before the save resolves')
 assert.match(write, /authoredSaveRef\.current = \{ id: result\.id, drawingJson: payload\.drawingJson \}\s*drawingIdRef\.current = result\.id/)
-assert.equal((board.match(/await onSaveDrawing\(/g) ?? []).length, 1, 'every save goes through writeInkPage')
+assert.equal((board.match(/onSaveDrawing\(/g) ?? []).length, 1, 'every save goes through writeInkPage')
 
 // Source: every save path uses the persistence rule — no bare stroke-count guard left.
 const save = section(board, 'const saveDrawing = useCallback((insertAfterSave: boolean, silent = false) => {', 'const run = async () => {', 'saveDrawing guard')

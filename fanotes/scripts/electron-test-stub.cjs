@@ -19,6 +19,28 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { app, BrowserWindow, dialog, shell } = require('electron')
 
+// With FANOTES_TEST_INK_WRITES=1, `{ "read": ms }` in `ink-writes.json` (lib/slow-ink-writes.cjs) holds back each page of ink the
+// window asked for: it is read at once and handed over that much later. `{ "boxes": ms }` does it for the note's text boxes.
+if (process.env.FANOTES_TEST_INK_WRITES === '1') {
+  const { ipcMain } = require('electron')
+  const HELD = { 'fanotes:read-famd-ink': 'read', 'fanotes:merge-note-text-fields': 'boxes' }
+  const handle = ipcMain.handle.bind(ipcMain)
+  // Which page was asked for, saved and written by an insertion, and when: `ink-calls.log` beside it.
+  const TOLD = /^fanotes:(?:read-famd-ink|read-note-companion|save-drawing|note-insert-(?:apply|adjust|undo|redo))$/u
+  const tell = (text) => fs.appendFileSync(path.join(process.env.XDG_CONFIG_HOME, 'ink-calls.log'), `${Date.now() % 1e7} ${text}\n`)
+  const strokesIn = (json) => { try { return JSON.parse(json).strokes.length } catch { return '?' } }
+  ipcMain.handle = (channel, listener) => handle(channel, !HELD[channel] && !TOLD.test(channel) ? listener : async (...args) => {
+    const name = channel.slice(8)
+    if (TOLD.test(channel)) tell(`> ${name}${name === 'save-drawing' ? ` ${strokesIn(args[1]?.drawingJson)} strokes on ${args[1]?.inkBase?.slice(0, 6)}` : ''}`)
+    const page = await listener(...args)
+    if (TOLD.test(channel)) tell(`< ${name} ${(page?.inkVersion ?? page?.ink?.inkVersion ?? '').slice(0, 6)}${page?.ok === false ? page.code : ''}`)
+    let wait = 0
+    try { wait = HELD[channel] ? JSON.parse(fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'ink-writes.json'), 'utf8'))[HELD[channel]] ?? 0 : 0 } catch { /* nothing ordered */ }
+    if (wait) await new Promise((resolve) => { setTimeout(resolve, wait) })
+    return page
+  })
+}
+
 if (process.env.FANOTES_TEST_EXTERNAL) {
   shell.openExternal = async (url) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `${url}\n`) }
   // Files handed to another program or shown in the file manager: `open <path>` and `show <path>`.

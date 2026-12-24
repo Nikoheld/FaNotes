@@ -89,6 +89,15 @@ const changes = (kept) => sources.flatMap((name, index) => {
   return [`${name} ${JSON.stringify([...differ(a, b, '').filter((line) => !line.startsWith('ink:')), ...differ(a.ink, b.ink, 'ink.')])}`]
 })
 let kept = keep()
+/** A source that was the open note is saved once more when it is left (its statistics). What it is then has to stay. */
+const sourcesSaved = async (open) => {
+  let last = ''
+  let calm = 0
+  await until(() => { const now = hashes(); calm = now === last ? calm + 1 : 0; last = now; return Promise.resolve(calm >= 12) }, 'the source saved', 20_000)
+  console.log(`     saved as the open note: ${changes(open).join(' | ') || 'nothing more'}`)
+  before = hashes()
+  kept = keep()
+}
 const outsideBefore = sha(fs.readFileSync(outside))
 const payload = (name) => famd.parseFamd(fs.readFileSync(inVault(name), 'utf8')).payload
 const text = (name) => fs.readFileSync(inVault(name), 'utf8')
@@ -218,6 +227,7 @@ try {
   // ---- into a typed note ---------------------------------------------------------------------------------------
   await openFile(page, 'Ziel')
   await until(() => lineTop(page, 'Eigener Text'), 'target text')
+  await sourcesSaved(kept)
   await page.locator('.cm-line', { hasText: 'Eigener Text.' }).first().click()
   await page.keyboard.press('End')
   await page.keyboard.type(' Getippt.')
@@ -347,12 +357,7 @@ try {
     const open = keep()
     await openFile(page, 'Nachbar', 'Fach')
     await until(() => lineTop(page, 'Hier.'), 'the source left')
-    let last = ''
-    let calm = 0
-    await until(() => { const now = hashes(); calm = now === last ? calm + 1 : 0; last = now; return Promise.resolve(calm >= 12) }, 'the source saved', 20_000)
-    console.log(`     saved as the open note: ${changes(open).join(' | ') || 'nothing more'}`)
-    before = hashes()
-    kept = keep()
+    await sourcesSaved(open)
   })
 
   await section('a file from the disk, dropped', async () => {
@@ -446,7 +451,9 @@ try {
     const target = await measured()
     // On the disk too, not only on the screen (the sheet is drawn in the width of its text column, 820 of 900 px).
     const stored = (strokeTops('Sammlung.famd').find((stroke) => stroke.color === '#c0392b')?.y ?? NaN) * 820 / 900
-    ok('the ink is stored where it is drawn', close(stored, target.red, 2), `${stored} vs ${target.red}`)
+    const sheet = () => page.evaluate(() => { const paper = document.querySelector('.unified-paper'); return `${paper.offsetHeight} px high, page ${paper.style.getPropertyValue('--ink-page-height')}, ${paper.className}` })
+    const seen = close(stored, target.red, 2) ? '' : `; sheet ${await sheet()}; 3 s later ${await sleep(3000).then(() => drawnAt(page, RED))} on ${await sheet()}, stored page ${payload('Sammlung.famd').ink.sourceHeight}`
+    ok('the ink is stored where it is drawn', close(stored, target.red, 2), `${stored} vs ${target.red}${seen}`)
     ok('everything goes in: ink, picture and PDF keep their distance to the text', close(target.red - target.line, source.red - source.line) && close(target.picture.y - target.line, source.picture.y - source.line) && close(target.pdf - target.line, source.pdf - source.line), JSON.stringify({ source, target }))
     ok('and what is written on the PDF stays on its spot', Math.abs(target.field?.[0] - 0.25) < 0.004 && Math.abs(target.field?.[1] - 0.4) < 0.004, JSON.stringify(target.field))
     ok('the full note itself is byte for byte as before', JSON.stringify(unchanged) === JSON.stringify(['Alles.md', 'Alles.famd'].map((name) => sha(fs.readFileSync(inVault(name))))))
