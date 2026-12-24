@@ -72,8 +72,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Two parts run in parallel, each check with its own app and temp profile as before:
+  # Three parts run in parallel, each check with its own app and temp profile as before:
   # open: every frame of a note opening (both vaults), drawing while a heavy note restores, the very heavy note save;
+  # arrive: strokes from another device or a loose file while the note is open;
   # zoom: text boxes, zoom registration, pinch, sheet growth under the pen and zoom cost.
   desktop:
     name: desktop (${{ matrix.part }})
@@ -82,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [open, zoom]
+        part: [open, arrive, zoom]
     defaults:
       run:
         working-directory: fanotes
@@ -124,19 +125,19 @@ jobs:
         if: matrix.part == 'open'
         run: npm run check:ink-open-draw
       - name: Strokes from another device never touch the pen, undo or redo
-        if: matrix.part == 'open'
+        if: matrix.part == 'arrive'
         run: npm run check:ink-history-external
       - name: A section resize or layer change still undoes after strokes arrive
-        if: matrix.part == 'open'
+        if: matrix.part == 'arrive'
         run: npm run check:ink-arrival-steps
       - name: A loose file that arrives beside the open note loses no stroke
-        if: matrix.part == 'open'
+        if: matrix.part == 'arrive'
         run: npm run check:ink-loose-arrival
       - name: A slow save of a big page never doubles its strokes
-        if: matrix.part == 'open'
+        if: matrix.part == 'arrive'
         run: npm run check:ink-save-echo
       - name: No board is made again under the pen (handwritten and PDF note)
-        if: matrix.part == 'open'
+        if: matrix.part == 'arrive'
         run: npm run check:ink-pen-down
       - name: A very heavy handwriting note saves, or says it cannot
         if: matrix.part == 'open'
