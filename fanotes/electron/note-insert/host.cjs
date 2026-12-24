@@ -40,6 +40,9 @@ const MAX_NOTE_BYTES = 1024 * 1024 * 1024
 const ID = /^[a-z0-9-]{8,64}$/u
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+/** Largest drawing record main.cjs reads (MAX_DRAWING_JSON_BYTES). */
+const MAX_RECORD_BYTES = 128 * 1024 * 1024
+const INK_MARKER = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/u
 const problem = (code, detail = null) => Object.assign(new Error(code), { insertCode: code, detail })
 const bytesOf = (value) => (value instanceof Uint8Array ? Buffer.from(value.buffer, value.byteOffset, value.byteLength) : value instanceof ArrayBuffer ? Buffer.from(value) : null)
 
@@ -119,14 +122,16 @@ function createNoteInsert(host) {
     return { kind: pdf ? 'pdf' : 'note', main, text: pdf ? null : main, companion, side, pdf: pdf ? main : null }
   }
 
-  const worksheetDirectories = async (files) => {
+  /** The worksheets and the drawing record the note's text names. */
+  const besides = async (files) => {
     const text = await fsp.readFile(files.text ?? files.companion ?? files.main, 'utf8').catch(() => '')
     const found = []
     for (const id of files.text || files.companion ? host.worksheetIdsFromMarkdown(text) : []) {
       const { worksheetsDirectory } = await host.worksheetsDirectoryFor(id)
       found.push([id, worksheetsDirectory])
     }
-    return found
+    const record = files.text || files.companion ? await recordOf(text) : null
+    return { worksheets: found, record: record?.bytes?.toString('utf8') ?? null }
   }
 
   const worksheetDocument = async (id, directory = null) => {
@@ -152,7 +157,7 @@ function createNoteInsert(host) {
       if (logical) {
         const notePath = host.assertNotePath(logical)
         const files = await filesOf(notePath)
-        load = { files: { ...files, worksheets: await worksheetDirectories(files) } }
+        load = { files: { ...files, ...await besides(files) } }
       } else load = { archive: outside }
       const about = await thread.ask('load', load)
       const title = path.basename(logical ?? outside).replace(/\.(?:md|markdown|famd|pdf|fanote)$/iu, '')
@@ -198,6 +203,7 @@ function createNoteInsert(host) {
       const sideFile = pdf ? await host.pdfSideFileFor(await host.vaultRoot(), notePath) : null
       const side = sideFile ? await fsp.readFile(sideFile.target, 'utf8').catch((error) => { if (error?.code === 'ENOENT') return null; throw error }) : null
       const text = host.stripFamdPayload(host.toLf(host.stripBom(rawText ?? companion ?? '')))
+      const record = await recordOf(text)
       const worksheets = []
       let worksheetBytes = 0
       for (const id of host.worksheetIdsFromMarkdown(text)) {
@@ -206,7 +212,7 @@ function createNoteInsert(host) {
       }
       return operation({
         notePath, pdf, same, main, companionFile, sideFile, rawText,
-        text, companion, side, worksheets, worksheetBytes,
+        text, companion, side, record, worksheets, worksheetBytes,
         mainBytes: pdf ? info.size : 0,
       })
     }
@@ -214,7 +220,7 @@ function createNoteInsert(host) {
     return host.queueFileWrite(main, inner)
   })
 
-  const forWorker = ({ text, companion, side, worksheets }) => ({ text, companion, side, worksheets })
+  const forWorker = ({ text, companion, side, record, worksheets }) => ({ text, companion, side, record: record?.bytes?.toString('utf8') ?? null, worksheets })
 
   /**
    * Writes the files of one step: `{ target, before, after, write, soft, kept }` in order. On a failure everything written
@@ -279,7 +285,7 @@ function createNoteInsert(host) {
       })
     }
     for (const document of files.moved ?? []) list.push(await worksheetFile(document))
-    const drawing = await drawingFile(files)
+    const drawing = await drawingFile(target, files)
     if (drawing) list.push(drawing)
     return list
   }
@@ -291,16 +297,45 @@ function createNoteInsert(host) {
     return { target, before: await optionalFile(target), after: textBytes(`${JSON.stringify(document, null, 2)}\n`), write: (bytes) => host.queueFileWrite(target, () => host.atomicWrite(target, bytes, { mode: 0o600 })) }
   }
 
+  /**
+   * The drawing record the note's hidden ink line names: `{ target, bytes }` (null: there is none), or null without such a
+   * line. One that is there but cannot be read stops the step: it may hold handwriting the note has nowhere else.
+   */
+  const recordOf = async (text) => {
+    const id = INK_MARKER.exec(text)?.[1]
+    if (!id) return null
+    try {
+      const { assetsDirectory } = await host.ensureInternalAssetsDirectory()
+      const target = path.join(assetsDirectory, `${id}.json`)
+      return { target, bytes: await optionalFile(target, MAX_RECORD_BYTES) }
+    } catch (error) {
+      console.warn('FaNotes: drawing record before note insert:', error?.code ?? error?.message)
+      throw problem('ink-record')
+    }
+  }
+
   const optionalFile = (target, maxBytes) => host.readRegularFile(target, maxBytes).catch((error) => { if (error?.code === 'ENOENT') return null; throw error })
 
   /** The drawing library keeps the note's page too (the web client and older versions read it there). A copy: the note is complete without it. */
-  const drawingFile = async (files) => {
-    const id = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/u.exec(files.text)?.[1]
+  const drawingFile = async (note, files) => {
+    const id = INK_MARKER.exec(files.text)?.[1]
     if (!id || !files.drawing) return null
     try {
       const { assetsDirectory } = await host.ensureInternalAssetsDirectory()
       const target = path.join(assetsDirectory, `${id}.json`)
-      return { target, soft: true, before: await optionalFile(target), after: textBytes(files.drawing), write: (bytes) => host.queueFileWrite(target, () => host.atomicWrite(target, bytes, { mode: 0o600 })) }
+      // What the step was worked out from. One it did not look at, or written since then (a save, the sync), stays.
+      const before = note.record?.target === target ? note.record.bytes : null
+      if (note.record?.target !== target && await optionalFile(target, MAX_RECORD_BYTES) !== null) return null
+      const after = textBytes(files.drawing)
+      const same = (now, bytes) => (bytes === null ? now === null : now !== null && now.equals(bytes))
+      return {
+        target, soft: true, before, after,
+        write: (bytes) => host.queueFileWrite(target, async () => {
+          const now = await optionalFile(target, MAX_RECORD_BYTES)
+          if (!same(now, before) && !same(now, after)) throw new Error('written since')
+          await host.atomicWrite(target, bytes, { mode: 0o600 })
+        }),
+      }
     } catch (error) {
       console.warn('FaNotes: drawing record after note insert:', error?.code ?? error?.message)
       return null

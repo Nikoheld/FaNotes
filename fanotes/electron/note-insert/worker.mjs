@@ -9,11 +9,13 @@ import {
   LIMITS, NoteInsertError, applyPlaced, beforeAgain, fitOf, fitPlaced, isFlowWorksheet, linkTargetsIn, movePlacedPart, partFromNote, partIsEmpty, placedWorksheets, planNoteInsert, removePlaced,
   retargetLinks, sheetOf, withoutOther, worksheetIdsIn,
 } from './core.mjs'
+import { keepsRecord, withoutPlacedStrokes } from './record.mjs'
 import { applyPages, notePartFromPages, pagesFromNote, partFromPdf, placedPageWorksheets, planPagesInsert, removePages } from './pages.mjs'
 
 const require = createRequire(import.meta.url)
 const famd = require('../famd.cjs')
 const { toLf, stripBom } = require('../line-endings.cjs')
+const { pageHasStrokes, pageOnlyInRecord, readRecord } = require('../ink-save-guard.cjs')
 
 const MAX_SOURCE_NOTE = 256 * 1024 * 1024
 const PICTURE = /^\.(?:png|jpe?g|webp|gif)$/u
@@ -37,6 +39,18 @@ const payloadOf = (text) => {
   const { payload } = famd.parseFamd(text)
   if (!payload && famd.famdLooksStored(text)) throw new NoteInsertError('damaged')
   return payload ?? famd.emptyFamdPayload()
+}
+/**
+ * The same with the handwriting an old note has only in its drawing record (`.fanotes/assets/<id>.json`), as the app shows
+ * it. A record that is there but cannot be read stops the insertion: the note may have ink nobody sees here.
+ */
+const withRecordPage = (payload, record) => {
+  let page
+  try {
+    readRecord(record)
+    page = pageOnlyInRecord(payload.ink, record)
+  } catch { throw new NoteInsertError('ink-record') }
+  return page ? { ...payload, ink: page } : payload
 }
 const sideOf = (text) => {
   if (!text) return null
@@ -95,7 +109,7 @@ const loadArchive = async (file) => {
   }
 }
 
-const loadFiles = ({ kind, text, companion, side, pdf, worksheets }) => {
+const loadFiles = ({ kind, text, companion, side, pdf, worksheets, record }) => {
   const companionText = companion ? readFile(companion).toString('utf8') : ''
   const body = famd.stripFamdPayload(text && text !== companion ? toLf(stripBom(readFile(text).toString('utf8'))) : companionText)
   const directories = new Map(worksheets ?? [])
@@ -103,7 +117,7 @@ const loadFiles = ({ kind, text, companion, side, pdf, worksheets }) => {
     kind,
     body,
     // A Markdown note of an old version may hold its drawing in the text file itself.
-    payload: companionText ? payloadOf(companionText) : payloadOf(text && text !== companion ? readFile(text).toString('utf8') : ''),
+    payload: withRecordPage(companionText ? payloadOf(companionText) : payloadOf(text && text !== companion ? readFile(text).toString('utf8') : ''), record ?? null),
     side: side ? sideOf(readFile(side).toString('utf8')) : null,
     pdf: () => (pdf ? readFile(pdf, 512 * 1024 * 1024) : null),
     worksheets: worksheetsFrom(worksheetIdsIn(body), (name) => {
@@ -153,7 +167,7 @@ const describe = () => ({
 
 const readTarget = (target) => ({
   body: target.text,
-  payload: payloadOf(target.companion),
+  payload: withRecordPage(payloadOf(target.companion), target.record ?? null),
   side: sideOf(target.side),
   worksheets: target.worksheets ?? [],
 })
@@ -176,13 +190,18 @@ const writeTarget = (target, next) => {
   return { text: next.body, companion, drawing: payload.ink ? JSON.stringify(payload.ink) : null }
 }
 
+const INK_LINE = /<!--\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\s*-->/u
+const withInkLine = (body, line) => `${body}${body && !body.endsWith('\n') ? '\n' : ''}${line}\n`
 const withInkMarker = (body, payload, placed) => {
   // Other readers find a note's handwriting by this hidden line; the app adds it with the first stroke.
-  if (!payload.ink || placed.kind !== 'note' || /<!--\s*fanotes-ink:/u.test(body)) return body
+  if (!payload.ink || placed.kind !== 'note' || INK_LINE.test(body)) return body
   placed.inkMarker = `<!-- fanotes-ink:${crypto.randomUUID()} -->`
-  return `${body}${body && !body.endsWith('\n') ? '\n' : ''}${placed.inkMarker}\n`
+  return withInkLine(body, placed.inkMarker)
 }
 const withoutInkMarker = (body, placed) => (placed.inkMarker ? body.replace(`${placed.inkMarker}\n`, '').replace(placed.inkMarker, '') : body)
+
+/** Without this line the note has no handwriting; the app adds a new one with the next stroke. */
+const withoutAnyInkMarker = (body) => body.replace(/<!--\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\s*-->[ \t]*\n?/gu, '')
 
 const insertInto = (target, placed, shown) => {
   const state = readTarget(target)
@@ -268,7 +287,18 @@ const afterStep = (message, placed, payload, back) => {
   return { sheet: sheetStored(payload), fit: fit && encodeStep(fit), later: (message.later ?? []).map(({ id, step }) => ({ id, step: encodeStep(withoutOther(decodeStep(step), placed, back)) })) }
 }
 
-const run = async (message) => {
+/** The last look before anything is written, whatever the steps above made of the record (record.mjs). */
+const guarded = (message, result) => {
+  const step = result?.step ?? message.step ?? message.fit
+  const { record = null, companion } = message.target
+  if (record === null || !result.files.drawing) return result
+  const answer = keepsRecord({ record: readRecord(record), next: JSON.parse(result.files.drawing), placed: step ? decodeStep(step) : null, hadPage: pageHasStrokes(payloadOf(companion).ink) })
+  if (answer === 'stop') throw new NoteInsertError('ink-record')
+  return answer === 'write' ? result : { ...result, files: { ...result.files, drawing: null } }
+}
+
+const run = async (message) => (['compose', 'undo', 'redo', 'fit', 'adjust'].includes(message.op) ? guarded(message, await perform(message)) : perform(message))
+const perform = async (message) => {
   switch (message.op) {
     case 'load':
       source = message.archive ? await loadArchive(message.archive) : loadFiles(message.files)
@@ -295,7 +325,17 @@ const run = async (message) => {
       const pages = placed.kind === 'pages'
       const bare = { ...state, body: withoutInkMarker(state.body, placed) }
       const next = pages ? removePages(bare, placed, state.worksheets) : removePlaced(bare, placed, Date.now(), message.sheet)
-      const files = writeTarget(message.target, next)
+      let record = null
+      if (!next.payload.ink && message.target.record != null) {
+        // The note has no ink page any more, and the app would read the record as its page. What is not of this insertion stays in it.
+        const rest = withoutPlacedStrokes(readRecord(message.target.record), placed)
+        if (!pageHasStrokes(rest)) next.body = withoutAnyInkMarker(next.body)
+        else {
+          record = JSON.stringify(rest)
+          if (!INK_LINE.test(next.body)) next.body = withInkLine(next.body, INK_LINE.exec(state.body)[0])
+        }
+      }
+      const files = { ...writeTarget(message.target, next), ...(record ? { drawing: record } : {}) }
       const own = new Set(placed.worksheetIds)
       const moved = pages ? state.worksheets.filter((item) => !own.has(item.id)).map((item) => [item, next.moveWorksheet(item)]).filter(([old, item]) => old.placement?.page !== item.placement?.page).map(([, item]) => item) : []
       return { files: { ...files, side: pages && message.target.side ? sideText(next.side ?? { ink: [] }, message.target.side) : null, moved }, worksheetIds: placed.worksheetIds, ...afterStep(message, placed, next.payload, false) }
@@ -319,7 +359,8 @@ const run = async (message) => {
       const bare = removePlaced({ ...state, body: withoutInkMarker(state.body, placed) }, placed, Date.now(), message.sheet)
       const moved = movePlacedPart(placed, message.dy)
       moved.needed = Math.max(moved.needed, message.sheet?.height ?? 0)
-      const files = insertInto({ ...message.target, text: bare.body, companion: writeTarget(message.target, bare).companion }, moved)
+      // The record still has the part from before: it is not the note's own page here.
+      const files = insertInto({ ...message.target, text: bare.body, companion: writeTarget(message.target, bare).companion, record: null }, moved)
       const { payload, ...rest } = files
       return { files: rest, step: encodeStep(moved), sheet: sheetStored(payload), documents: placedWorksheets(moved, payload) }
     }
