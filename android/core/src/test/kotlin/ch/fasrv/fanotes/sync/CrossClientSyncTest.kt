@@ -807,5 +807,37 @@ class CrossClientSyncTest {
         }
     }
 
+    /** The text and the old record are on the tablet, the note's own page is still on its way: whoever saves first, all strokes stay. */
+    @Test
+    fun aPageThatArrivesAfterTheFirstSaveIsNotLost() {
+        val body = "# Alt\n\nText\n\n<!-- fanotes-ink:alt-1 -->\n"
+        for (tabletFirst in listOf(true, false)) {
+            val laptop = Desktop(d(), unique("Laptop"), mergeBases = true)
+            val username = desktopAccount(laptop)
+            laptop.put("Alt.md", body)
+            laptop.put(".fanotes/assets/alt-1.json", ch.fasrv.fanotes.famd.inkJsonBytes(readFamdForEdit(famdWithStrokes(body, 2), "Alt", null).document))
+            laptop.sync()
+            val tablet = tablet().also { it.login(username, password); it.sync() }
+            val store = ch.fasrv.fanotes.vault.NoteStore(tablet.vault)
+            val note = store.readNote("Alt.md")
+            assertEquals(2, note.document.strokes.size)
+            val session = ch.fasrv.fanotes.ink.InkSession(note.document)
+            session.beginStroke()
+            for (step in 0..2) session.addSample(ch.fasrv.fanotes.ink.StrokePoint(0.2 + step * 0.05, 0.5, 7_000.0 + step, 0.5, 0.0, 0.0, "pen"))
+            session.endStroke(ch.fasrv.fanotes.ink.StrokeStyle(color = "#2457d6"), "2026-12-24T10:00:00.000Z")
+            // The laptop's page has five strokes: three the record never had.
+            laptop.put("Alt.famd", famdWithStrokes(body, 5))
+            if (!tabletFirst) { laptop.sync(); tablet.sync() }
+            val refused = runCatching { store.save(note, session.document, note.markdown, "2026-12-24T10:00:00.000Z", guardDisk = true) }.exceptionOrNull()
+            assertEquals(!tabletFirst, refused is ch.fasrv.fanotes.vault.NoteChangedOnDiskException, "$refused")
+            repeat(3) { tablet.sync(); laptop.sync() }
+            for (files in listOf(laptop.files().associateWith { laptop.bytes(it) }, tablet.vault.walkFiles().associate { it.path to tablet.bytes(it.path) })) {
+                val pages = files.filter { !it.key.startsWith(".fanotes/") && it.key.endsWith(".famd") }.mapValues { readFamdForEdit(it.value!!, "Alt", null).document.strokes }
+                assertTrue(pages.values.any { page -> page.any { it.t(0) == 7_000.0 } }, "the tablet's stroke, tablet first $tabletFirst: ${pages.keys}")
+                assertTrue(pages.values.any { page -> page.count { it.t(0) != 7_000.0 } >= 5 }, "the laptop's strokes, tablet first $tabletFirst: ${pages.mapValues { it.value.size }}")
+            }
+        }
+    }
+
     private fun runBlockingUnit(block: suspend () -> Unit) = kotlinx.coroutines.runBlocking { block() }
 }

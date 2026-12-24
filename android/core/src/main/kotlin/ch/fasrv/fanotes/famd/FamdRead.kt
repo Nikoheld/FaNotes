@@ -113,6 +113,22 @@ fun readFamdPayloadWithoutInk(bytes: ByteArray): JsonValue.Obj? {
     return payload
 }
 
+/**
+ * The page in a drawing record (`.fanotes/assets/<id>.json`), read like the ink of a v1 note file: however many points it has,
+ * they go straight into arrays. Throws for anything that is no such page, and [JsonLimitException] when the rest is too large.
+ */
+internal fun readInkRecord(bytes: ByteArray, title: String): InkDocument = FastFamdReader(bytes, title, null, JsonLimits()).readRecord(null)!!
+
+/**
+ * The strokes of a drawing record one after the other, none of them kept: an [InkStroke], or the stored value of one that is
+ * unusual. Returns the record without its strokes. Throws as [readInkRecord] does.
+ */
+internal fun eachInkRecordStroke(bytes: ByteArray, each: (Any) -> Unit): JsonValue.Obj {
+    val reader = FastFamdReader(bytes, "", null, JsonLimits())
+    reader.readRecord(each)
+    return reader.recordShell!!
+}
+
 /** [famdEncodingForSave] for the bytes of the file on disk. */
 fun famdEncodingForSaveBytes(existing: ByteArray?): String {
     if (existing == null || existing.isEmpty()) return "v2"
@@ -270,6 +286,22 @@ private class FastFamdReader(
         return EditableFamd(markdown, payload, finishInk(payload, ink, paper, now))
     }
 
+    var recordShell: JsonValue.Obj? = null
+    private var each: ((Any) -> Unit)? = null
+
+    /** The bytes are the ink alone. With [each] the strokes go there, and there is no document. */
+    fun readRecord(each: ((Any) -> Unit)?): InkDocument? {
+        this.each = each
+        val reader = ByteJsonReader(bytes, 0, bytes.size, limits)
+        reader.skip()
+        if (reader.peek() != '{'.code) throw Unsupported("no ink")
+        val parts = readInk(reader)
+        reader.skip()
+        if (!reader.atEnd() || parts.shell.array("strokes") == null) throw Unsupported("no ink")
+        recordShell = parts.shell
+        return if (each != null) null else finishInk(JsonValue.Obj(), parts, "dots", isoNow())
+    }
+
     private fun readInk(reader: ByteJsonReader): InkParts {
         reader.index++
         val shell = JsonValue.Obj()
@@ -309,6 +341,7 @@ private class FastFamdReader(
             } else {
                 reader.readValue(4)
             }
+            each?.let { it(item); continue }
             ranges += intArrayOf(start, reader.index)
             items += item
         }

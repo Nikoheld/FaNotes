@@ -630,7 +630,7 @@ class NoteStore(
             worksheets = worksheetIdsFromMarkdown(markdown),
             inkId = inkId,
             inkPending = inkPending,
-            inkTooLarge = tooLarge,
+            inkTooLarge = tooLarge || copy === InkCopy.TooLarge,
             diskStamp = stamp,
             inkFromCopy = copy is InkCopy.Page,
         )
@@ -710,8 +710,8 @@ class NoteStore(
             else markdownFileBody(withMarker)
         // The ink as written: the document's strokes, the note's title and this save's time.
         val page = document.copy(title = note.title, updatedAt = now)
-        // Emptied by the person, not only empty: the note was read with strokes, or the file on disk already said so.
-        val ink = withoutEmptiedSign(if (documentHasMarks(note.document)) withEmptiedSign(page) else page)
+        // Emptied by the person, not only empty: the note was read with strokes, or it already said so.
+        val ink = withoutEmptiedSign(if (documentHasMarks(note.document) || emptiedOnPurpose(note.document)) withEmptiedSign(page) else page)
         val historyPath = if (note.kind == NoteKind.PDF || note.path.endsWith(FAMD_EXTENSION)) famdPath else note.path
         // Desktop parity: the temp-file replace would bypass a read-only flag, so refuse instead.
         if (io.isReadOnly(famdPath) || (note.kind == NoteKind.MARKDOWN && io.isReadOnly(note.path))) {
@@ -761,7 +761,7 @@ class NoteStore(
             runCatching { recordNoteHistoryBytes(io, historyPath, foundBytes.takeIf { historyPath == famdPath } ?: previous ?: ByteArray(0), companion = historyCompanion) }
         }
         val assetBytes = inkAssetBytes(ink)?.takeIf {
-            inkCopies.mayReplace(note.inkId, note.title, ink, note.document, noteReadLimit()) { old ->
+            inkCopies.mayReplace(note.inkId, ink, note.document, noteReadLimit()) { old ->
                 val page = writeFamdFile(withMarker, payload, old, "v2").bytes
                 if (historyPath == famdPath) recordNoteHistoryBytes(io, historyPath, page, must = true)
                 else recordNoteHistoryBytes(io, historyPath, mdOnDisk ?: ByteArray(0), companion = page, must = true)
@@ -785,7 +785,7 @@ class NoteStore(
         onSaved(famdPath)
         return note.copy(
             markdown = withMarker,
-            document = document.copy(updatedAt = now),
+            document = document.copy(updatedAt = now, extras = ink.extras),
             payload = payload,
             worksheets = worksheetIdsFromMarkdown(withMarker),
             inkFromCopy = false,

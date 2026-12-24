@@ -46,7 +46,7 @@ class InkCopiesTest {
         session.endStroke(StrokeStyle(color = "#2457d6"), now)
     }
     private fun namesOf(document: InkDocument) = document.strokes.map { (it.t(0) / 1000).toInt() }.sorted()
-    private fun namesOf(bytes: ByteArray) = namesOf(parseInkDocument(parseJson(bytes.decodeToString()) as JsonValue.Obj, "Heft", "dots", now))
+    private fun namesOf(bytes: ByteArray) = namesOf(ch.fasrv.fanotes.famd.readInkRecord(bytes, "Heft"))
     private fun famd(ink: InkDocument?) = serializeFamd(body, emptyFamdPayload(now).also { if (ink != null) it.put("ink", ink.toJson()) }).encodeToByteArray()
 
     private inner class Fixture(val path: String, files: Map<String, ByteArray>, vaultRecord: ByteArray?) {
@@ -372,16 +372,16 @@ class InkCopiesTest {
         }
     }
 
-    /** Every save asks about the record, also for a page of many thousand strokes: it is read once per run, and as a rule not parsed. */
+    /** Every save asks about the record, also for a page of many thousand strokes: it is read once per run, stroke by stroke. */
     @Test
-    fun theRecordIsReadOncePerRunAndTheUsualOneIsNotParsed() {
+    fun theRecordIsReadOncePerRunAndNeverAsASecondPage() {
         val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(page(1))), null)
         f.save(f.store.readNote(f.path), page(1, 2, 3))
         var reads = 0
         val io = object : VaultIo by f.io {
             override fun read(path: String): ByteArray? { if (path == record) reads++; return f.io.read(path) }
         }
-        // The app started again, with memory for the comparison and not for parsing the record.
+        // The app started again, with memory for the record's bytes and not for a second page.
         val store = NoteStore(io, deviceName = { "Tablet" }, noteReadLimit = { f.library().size / 3L })
         var note = store.readNote(f.path, Long.MAX_VALUE)
         for (next in listOf(page(1, 2, 3, 4), page(1, 2), page(1, 2, 5))) {
@@ -444,6 +444,62 @@ class InkCopiesTest {
         val saved = f.save(note, page(1, 2, 3))
         assertTrue(note.inkRecordPaths().containsAll(saved.inkRecordPaths()), form)
         if (!f.archive) assertTrue(saved.inkRecordPaths().single().let { it != record && f.io.exists(it) }, form)
+    }
+
+    /** Erased, then typed in: the second save must not drop the sign the first one wrote, or the old strokes are back. */
+    @Test
+    fun erasedStaysErasedAfterFurtherSaves() = forms(page(1, 2, 3)) { form, f ->
+        var note = f.store.readNote(f.path)
+        val session = InkSession(note.document).also { it.clearInk(now) }
+        note = f.save(note, session.document)
+        for (text in listOf("eins", "zwei")) note = f.save(note, session.document, note.markdown.replace("Text", text))
+        val open = f.again()
+        assertTrue(emptiedOnPurpose(f.own()!!), form)
+        assertEquals(emptyList(), namesOf(open.document), form)
+        f.save(open, open.document, open.markdown.replace("zwei", "drei"))
+        assertEquals(emptyList(), namesOf(f.again().document), form)
+        // Drawn on again, the sign goes.
+        val drawn = f.store.readNote(f.path)
+        f.save(drawn, page(5))
+        assertEquals(listOf(5), namesOf(f.again().document), form)
+        assertFalse(emptiedOnPurpose(f.own()!!), form)
+    }
+
+    /** More points than a JSON tree may have nodes: shown from the record, kept, and the record follows. */
+    @Test
+    fun aLargeRecordIsShownAndFollowsItsNote() {
+        val points = List(60) { StrokePoint(0.05 + it * 0.014, 0.3, it * 8.0, 0.5, 0.0, 0.0, "pen") }
+        val large = page().copy(strokes = List(3_000) { n -> ch.fasrv.fanotes.ink.InkStroke(points.map { it.copy(t = it.t + n * 1000.0) }, 3.0, true, "#202333") })
+        val f = Fixture("Heft.fanote", mapOf("note.md" to "$body\n".encodeToByteArray(), "note.famd" to famd(page()), "assets/heft-1.json" to inkJsonBytes(large)), null)
+        fun inner() = openFanote(f.io.read(f.path)!!).read("assets/heft-1.json")
+        val note = f.store.readNote(f.path)
+        assertEquals(3_000, note.document.strokes.size)
+        f.save(note, large.copy(strokes = large.strokes + page(9).strokes))
+        val open = f.again()
+        assertEquals(3_001, open.document.strokes.size)
+        assertEquals(3_001, namesOf(inner()).size)
+        f.save(open, open.document.copy(strokes = open.document.strokes.drop(1)))
+        f.again()
+        assertEquals(3_000, namesOf(inner()).size)
+        // Without the memory for it the note is not loaded: nothing is empty and editable.
+        val loose = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray()), inkJsonBytes(large))
+        val refused = loose.store.readNote(loose.path, 1L shl 20)
+        assertTrue(refused.inkTooLarge)
+        assertFailsWith<IllegalStateException> { loose.save(refused, page(1)) }
+        assertEquals(3_000, namesOf(loose.library()).size)
+    }
+
+    /** The note is open from its record when its own page arrives: neither is lost, whichever is there first. */
+    @Test
+    fun aPageThatArrivesLateIsNeverWrittenOver() {
+        val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray()), inkJsonBytes(page(1, 2)))
+        val note = f.store.readNote(f.path)
+        val late = famd(page(1, 2, 9))
+        f.io.write("Heft.famd", late)
+        val conflict = assertFailsWith<NoteChangedOnDiskException> { f.save(note, page(1, 2, 5)) }
+        assertContentEquals(late, f.io.read("Heft.famd"))
+        assertEquals(listOf(1, 2, 5), namesOf(f.store.readNote(conflict.conflictPath).document))
+        assertEquals(listOf(1, 2, 9), namesOf(f.again().document))
     }
 
     /** With no memory to look at the record, the save goes on and leaves it. */

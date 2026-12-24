@@ -1,13 +1,13 @@
 package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.documentHasMarks
-import ch.fasrv.fanotes.famd.inkJsonBytes
-import ch.fasrv.fanotes.famd.isoNow
+import ch.fasrv.fanotes.famd.eachInkRecordStroke
+import ch.fasrv.fanotes.famd.readInkRecord
 import ch.fasrv.fanotes.ink.DEFAULT_PEN_COLOR
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkStroke
-import ch.fasrv.fanotes.ink.parseInkDocument
 import ch.fasrv.fanotes.ink.parseStroke
+import ch.fasrv.fanotes.json.JsonLimitException
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
@@ -26,6 +26,8 @@ internal sealed class InkCopy {
     data object None : InkCopy()
     /** It is there and cannot be read: nobody knows what the note has. */
     data object Unreadable : InkCopy()
+    /** It is there, and the free memory does not hold it now. */
+    data object TooLarge : InkCopy()
     class Page(val document: InkDocument) : InkCopy()
 }
 
@@ -97,13 +99,21 @@ private fun countOf(document: InkDocument): HashMap<String, Int> {
 /** A stroke of a record that no page has, or not [times] times. */
 private class MissingStroke(val name: String, val times: Int)
 
-private fun missingIn(copy: InkDocument, vararg pages: InkDocument): MissingStroke? {
+private fun missingIn(names: Map<String, Int>, vararg pages: InkDocument): MissingStroke? {
     val there = pages.map(::countOf)
-    return countOf(copy).entries.firstOrNull { (name, times) -> there.none { (it[name] ?: 0) >= times } }?.let { MissingStroke(it.key, it.value) }
+    return names.entries.firstOrNull { (name, times) -> there.none { (it[name] ?: 0) >= times } }?.let { MissingStroke(it.key, it.value) }
 }
 
-/** Whether every stroke of [copy] is in one of [pages]. */
-private fun holdsAll(copy: InkDocument, vararg pages: InkDocument): Boolean = missingIn(copy, *pages) == null
+/** Whether every stroke of [copy] is in [page]. */
+private fun holdsAll(copy: InkDocument, page: InkDocument): Boolean = missingIn(countOf(copy), page) == null
+
+/** The strokes of a record by name. It is read stroke by stroke, so this takes little more memory than its bytes. */
+private fun namesIn(bytes: ByteArray): Map<String, Int> {
+    val count = HashMap<String, Int>()
+    val rest = eachInkRecordStroke(bytes) { count.merge(if (it is InkStroke) nameOf(it) else nameOf(it as JsonValue), 1, Int::plus) }
+    for (stroke in foldedStrokes(rest["sections"])) count.merge(nameOf(stroke), 1, Int::plus)
+    return count
+}
 
 /** Whether [page] has the stroke now. Only strokes with as many points are looked at, so a large page is asked at every save. */
 private fun holds(page: InkDocument, missing: MissingStroke): Boolean {
@@ -124,18 +134,14 @@ internal fun ownInkId(path: String, id: String): String =
 fun OpenNote.inkRecordPaths(): Set<String> =
     if (inkFromCopy && !isFanotePath(path)) setOf(inkCopyPath(inkId), inkCopyPath(ownInkId(path, inkId))) else setOf(inkCopyPath(inkId))
 
-private fun parsed(bytes: ByteArray, title: String): InkDocument? = try {
-    (parseJson(bytes.decodeToString()) as? JsonValue.Obj)?.takeIf { it.array("strokes") != null }?.let { parseInkDocument(it, title, "dots", isoNow()) }
-} catch (_: Exception) {
-    null
-} catch (_: OutOfMemoryError) {
-    null
-}
-
 /** Whether the record at [path] has every stroke of the one at [older]. */
-internal fun inkRecordHoldsAll(io: VaultIo, path: String, older: String): Boolean {
-    fun page(file: String) = runCatching { io.read(file) }.getOrNull()?.let { parsed(it, "") }
-    return holdsAll(page(older) ?: return false, page(path) ?: return false)
+internal fun inkRecordHoldsAll(io: VaultIo, path: String, older: String): Boolean = try {
+    val there = namesIn(io.read(path)!!)
+    namesIn(io.read(older)!!).all { (name, times) -> (there[name] ?: 0) >= times }
+} catch (_: Exception) {
+    false
+} catch (_: OutOfMemoryError) {
+    false
 }
 
 /** The records of one store: [io] is its vault or the working copy of an archive, [vault] the vault around that archive. */
@@ -155,9 +161,16 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
         val found = ArrayList<InkDocument>()
         for (place in listOfNotNull(io, vault)) {
             if (!place.exists(file)) continue
-            if (place.size(file) > limit) return InkCopy.Unreadable
-            val bytes = try { place.read(file) } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
-            found += bytes?.let { parsed(it, title) } ?: return InkCopy.Unreadable
+            if (place.size(file) > limit) return InkCopy.TooLarge
+            found += try {
+                readInkRecord(place.read(file) ?: return InkCopy.Unreadable, title)
+            } catch (_: JsonLimitException) {
+                return InkCopy.TooLarge
+            } catch (_: Exception) {
+                return InkCopy.Unreadable
+            } catch (_: OutOfMemoryError) {
+                return InkCopy.TooLarge
+            }
         }
         val pages = found.filter(::documentHasMarks)
         // The one that has all of the other. With strokes of its own in each, the newer; the other stays as it is ([mayReplace]).
@@ -177,14 +190,13 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
     /**
      * Whether a save may write [next] over the record [id]. Only when the record's strokes are all in it, were on the page the
      * note was read with ([loaded]: the person erased them), or this store wrote the record itself. A copied note may share the
-     * record with its original, so before strokes go from one this store did not write, its page is put aside; it stays when
+     * record with its original, so before strokes go from one this store did not write, they are put aside; it stays when
      * that fails. The record in an archive belongs to that note alone.
      *
-     * Every save asks, so it must cost next to nothing: a record is read once per run. As a rule it is what the last save
-     * wrote, the page the note was read with, and then it is not parsed. Another one is parsed when it is below
-     * [limit], the size a note may have to be opened now; with too little memory even to compare it, it is left as it is.
+     * Every save asks, so it must cost next to nothing: a record is read once per run, or again when it changed. [limit]: the size
+     * a note may have to be opened now; with too little memory even to go through the record, it is left as it is.
      */
-    fun mayReplace(id: String, title: String, next: InkDocument, loaded: InkDocument, limit: Long, putAside: (InkDocument) -> Unit): Boolean {
+    fun mayReplace(id: String, next: InkDocument, loaded: InkDocument, limit: Long, putAside: (InkDocument) -> Unit): Boolean {
         val file = inkCopyPath(id)
         if (!io.exists(file)) return true
         val stamp = stampOn(file)
@@ -195,15 +207,15 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
         }
         var missing: MissingStroke? = null
         val may = try {
-            val page = loaded.copy(title = title)
-            val copy = if (io.size(file) > limit * COMPARE_PER_PARSE) null else if (holds(file, page)) page else if (io.size(file) > limit) null else io.read(file)?.let { parsed(it, title) }
+            val names = if (io.size(file) / NAMES_PER_PAGE > limit) null else io.read(file)?.let(::namesIn)
             when {
-                copy == null -> false
-                holdsAll(copy, next) -> true
+                names == null -> false
+                missingIn(names, next) == null -> true
                 else -> {
-                    missing = missingIn(copy, next, loaded)
+                    missing = missingIn(names, next, loaded)
+                    // Every stroke that goes is one of [loaded], so that page is what is put aside.
                     if (missing != null) false
-                    else if (vault == null && runCatching { putAside(copy) }.isFailure) return false
+                    else if (vault == null && runCatching { putAside(loaded) }.isFailure) return false
                     else true
                 }
             }
@@ -216,13 +228,6 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
         return may
     }
 
-    /** Whether the record is [page] byte for byte. */
-    private fun holds(file: String, page: InkDocument): Boolean {
-        if (page.strokes.sumOf { it.pointCount.toLong() } > io.size(file) / MIN_BYTES_PER_POINT) return false
-        val bytes = inkJsonBytes(page)
-        return bytes.size.toLong() == io.size(file) && io.read(file)?.contentEquals(bytes) == true
-    }
-
     private fun stampOn(file: String): Pair<Long, Long>? = (io.size(file) to io.mtime(file)).takeIf { it.first > 0 && it.second > 0 }
 
     fun wrote(file: String, bytes: ByteArray) {
@@ -231,10 +236,7 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
     }
 }
 
-/** Comparing takes three times a record's size, parsing it 24 times ([NOTE_DECODE_EXPANSION] in half of the free heap). */
-private const val COMPARE_PER_PARSE = 6L
-
-/** Fewer than any point takes in a record: tells without writing the page out that it cannot be in there. */
-private const val MIN_BYTES_PER_POINT = 20L
+/** A page may take 24 times its size of the free heap ([noteReadLimitFor]); the names of a record take its bytes and little more. */
+private const val NAMES_PER_PAGE = 6L
 
 private fun stampOf(value: String): Long = runCatching { java.time.Instant.parse(value).toEpochMilli() }.getOrDefault(0L)
