@@ -3166,6 +3166,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (!splitSession.undo()) return
         splitSectionBoxHistory().undo(stamp)?.let(::restoreSplitTextBoxPlaces)
         splitSectionPictureHistory().undo(stamp)?.let(::restoreSplitSheetPlacements)
+        splitCanvasToken.value += 1
         splitChanged()
     }
 
@@ -3173,6 +3174,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (!splitSession.canRedo || !splitSession.redo()) return
         splitSectionBoxHistory().redo(splitSession.undoStamp)?.let(::restoreSplitTextBoxPlaces)
         splitSectionPictureHistory().redo(splitSession.undoStamp)?.let(::restoreSplitSheetPlacements)
+        splitCanvasToken.value += 1
         splitChanged()
     }
 
@@ -3371,6 +3373,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         val edit = ch.fasrv.fanotes.ink.toggleSectionWithPictures(target.document, id, ch.fasrv.fanotes.desk.sectionPictureSpans(sheets), textBoxes = boxes)
         target.updateDocument(edit.document)
+        if (target === splitSession) splitCanvasToken.value += 1
         if (onOpenNote) {
             applySectionPictures(edit)
             applySectionTextBoxes(edit)
@@ -4781,7 +4784,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     val splitSession = InkSession(newInkDocument("Spalte", "dots", isoNow()))
-    /** Counts the pages put into [splitSession]: the split pane draws its ink again, also when it was on screen before the note was read. */
+    /** Counts the changes of [splitSession] from outside its pane (a note put in, undo, a section folded): the pane draws its ink again. */
     val splitCanvasToken = MutableStateFlow(0)
 
     private fun replaceSplitInk(document: ch.fasrv.fanotes.ink.InkDocument) {
