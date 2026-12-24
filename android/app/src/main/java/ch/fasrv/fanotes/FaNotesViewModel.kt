@@ -197,6 +197,9 @@ private const val CALENDAR_UNREADABLE = "Kalender.md konnte nicht gelesen werden
 
 /** Shown when a save fails for a reason that has no friendlier text. */
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
+internal const val WORK_KEPT_NOTICE = "Die Notiz konnte nicht gespeichert werden. Deine Arbeit liegt in einer Sicherungskopie auf diesem Tablet."
+internal const val WORK_NOT_KEPT_NOTICE = "Die Notiz konnte weder gespeichert noch gesichert werden. Sie bleibt offen: Schaffe zuerst Speicherplatz."
+internal const val INK_NOT_LOADED_NOTICE = "Die Handschrift dieser Notiz ist nicht geladen. Sie lässt sich so nur lesen."
 private const val VAULT_PERMISSION_LOST_NOTICE =
     "FaNotes darf den gewählten Vault-Ordner nicht mehr öffnen. Wähle ihn im Menü neu; bis dahin siehst du den Vault auf diesem Tablet."
 private const val VAULT_UNREACHABLE_NOTICE =
@@ -257,6 +260,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val session = InkSession(newInkDocument("Note", "dots", isoNow()))
     val tree = MutableStateFlow<List<VaultNode>>(emptyList())
     val open = MutableStateFlow<OpenNote?>(null)
+
+    /**
+     * The note in the main view whose handwriting could not be loaded. [open] is null then: its text and PDF pages are
+     * shown to read, and nothing on them can be changed, because no change could ever be saved.
+     */
+    val unloaded = MutableStateFlow<UnloadedNote?>(null)
+
+    /** The same for the split; only valid for the note of [splitPath]. */
+    val splitUnloaded = MutableStateFlow<UnloadedNote?>(null)
+
     val markdown = MutableStateFlow("")
     val tool = MutableStateFlow(InkTool.PEN)
     val style = MutableStateFlow(StrokeStyle())
@@ -442,12 +455,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (homeworkCopy.epoch > 0 && written.any { ch.fasrv.fanotes.vault.isManagedNotePath(it, ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH) }) loadHomework()
         if (calendarCopy.epoch > 0 && written.any { ch.fasrv.fanotes.vault.isManagedNotePath(it, ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH) }) loadCalendar()
         splitPath.value?.let { split ->
-            if (!splitUnsaved.value && splitNote != null) {
+            if (!splitUnsaved.value && (splitNote != null || splitUnloaded.value?.path == split)) {
                 when {
                     split in removed -> closeSplit()
                     touches(written, split) -> reloadSplit(split)
                 }
             }
+        }
+        unloaded.value?.let { waiting ->
+            // The missing handwriting may just have arrived.
+            if (waiting.path in removed && !withContext(Dispatchers.IO) { runCatching { graph.vault.exists(waiting.path) }.getOrDefault(true) }) closeTab(waiting.path)
+            else if (touches(written, waiting.path)) openPath(waiting.path, force = true, replacesChangedFile = true)
+            return
         }
         val current = open.value ?: return
         if (dirty || session.livePoints.isNotEmpty()) {
@@ -470,7 +489,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun reloadPaperImages() {
         val ticket = ++paperImageTicket
-        val path = open.value?.path.orEmpty()
+        val path = shownPath().orEmpty()
         val text = markdown.value
         viewModelScope.launch {
             val next = withContext(Dispatchers.IO) { loadPaperImages(path, text) }
@@ -697,6 +716,98 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private var openGeneration = 0
 
+    /** The note in the main view, with or without its handwriting. */
+    private fun shownPath(): String? = open.value?.path ?: unloaded.value?.path
+
+    private class ReadNote(val note: OpenNote, val missing: InkMissing?)
+
+    /** Reads [path] for a pane, [shown] when that pane shows it already. Throws when there is nothing to show. */
+    private fun readForPane(path: String, shown: Boolean): ReadNote {
+        fun read(): OpenNote? = try { graph.store.readNote(path) } catch (_: OutOfMemoryError) { null }
+        try {
+            var note = read()
+            if (note == null || note.inkTooLarge) {
+                // The free heap counts memory that only waits to be cleaned up as used: clean up once, then ask again.
+                note = null
+                Runtime.getRuntime().gc()
+                note = read()
+            }
+            if (note == null) return ReadNote(textOnly(path), InkMissing.TOO_LARGE)
+            return ReadNote(note, if (note.inkTooLarge) InkMissing.TOO_LARGE else if (note.inkPending) InkMissing.PENDING else null)
+        } catch (error: Exception) {
+            // A page that is shown stays when its storage does not answer; a damaged file can no longer be saved to.
+            val damaged = error is ch.fasrv.fanotes.famd.FamdCorruptException
+            if (error is kotlinx.coroutines.CancellationException || (shown && !damaged)) throw error
+            if (!runCatching { graph.vault.exists(path) }.getOrDefault(false)) throw error
+            return ReadNote(runCatching { textOnly(path) }.getOrElse { throw error }, InkMissing.UNREADABLE)
+        }
+    }
+
+    /** What can be read of [path] without its handwriting. Never saved. */
+    private fun textOnly(path: String): OpenNote {
+        val fanote = ch.fasrv.fanotes.vault.isFanotePath(path)
+        val kind = flatNotes().find { it.path == path }?.kind?.takeIf { it.isNote }
+            ?: if (path.endsWith(".pdf", ignoreCase = true)) NoteKind.PDF else NoteKind.MARKDOWN
+        val text = when {
+            fanote -> ch.fasrv.fanotes.vault.fanoteNoteText(graph.vault, path)
+            path.endsWith(".pdf", ignoreCase = true) || path.endsWith(".famd") -> null
+            else -> graph.vault.readHead(path, 1024 * 1024)?.bytes?.decodeToString()
+        }
+        val body = ch.fasrv.fanotes.famd.stripFamdPayload(text.orEmpty())
+        val title = ch.fasrv.fanotes.vault.titleOf(path)
+        return OpenNote(path, kind, title, body, newInkDocument(title, "dots", isoNow()), JsonValue.Obj(), ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(body), "", inkTooLarge = true)
+    }
+
+    /** Shows [note] without its handwriting. The work on the note before it has been saved. */
+    private suspend fun showUnloaded(note: OpenNote, missing: InkMissing, fromHistory: NoteTrail?, headingAnchor: String?) {
+        stopStudyTimer()
+        editorMenu.value = null
+        noteTextFieldBase = null
+        noteTextFieldFocus.value = null
+        unloaded.value = UnloadedNote(note.path, note.title, note.kind, missing)
+        open.value = null
+        keptAway = null
+        workCopy = WorkCopy()
+        session.replace(note.document)
+        markdown.value = note.markdown
+        foldedHeadings.value = emptySet()
+        dirty = false
+        unsaved.value = false
+        savePhase.value = "saved"
+        graph.busy.clear(EDITOR_BUSY_OWNER)
+        publishOpenNotes()
+        jumpToHeading(note.markdown, headingAnchor)
+        rememberTab(note.path)
+        refreshOverlays()
+        canvasToken.value += 1
+        showList.value = false
+        if (fromHistory == null) noteTrail.value = visitNote(noteTrail.value, note.path)
+        rememberLastOpen(note.path)
+        revealFolders(note.path)
+        persistWorkspace()
+        loadBackdrop(note)
+    }
+
+    /** "Load again" on a note without its handwriting. */
+    fun loadUnloadedAgain() {
+        unloaded.value?.let { openPath(it.path, force = true) }
+    }
+
+    fun loadSplitAgain() {
+        splitPath.value?.let { loadSplit(it, reload = true) }
+    }
+
+    /** Nothing changes on a page whose handwriting is not loaded: whatever was put on it is taken off and said. */
+    private fun refusedOnUnloaded(): Boolean {
+        if (unloaded.value == null) return false
+        if (session.document.strokes.isNotEmpty()) {
+            session.replace(session.document.copy(strokes = emptyList()))
+            canvasToken.value += 1
+        }
+        message.value = INK_NOT_LOADED_NOTICE
+        return true
+    }
+
     /**
      * The user opened a note (a tap, a search hit, a link, a new note) since this screen was made. The start restores
      * the remembered tabs only after the tree is read; by then the user's choice wins and is never replaced.
@@ -727,18 +838,25 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val hold = graph.noteGate.hold(editorFiles(path))
         openJob = viewModelScope.launch {
             try {
-                if (swappedSplit(open.value?.path, splitPath.value)?.first == path) {
+                if (splitNote != null && swappedSplit(open.value?.path, splitPath.value)?.first == path) {
                     swapSplitNow()
                     jumpToHeading(markdown.value, headingAnchor)
                     return@launch
                 }
+                if (splitPath.value == path && (splitNote == null || unloaded.value != null)) {
+                    // One of the panes has no handwriting to swap: the note moves over to the main view.
+                    if (!leaveSplit()) return@launch
+                    letGoOfSplit()
+                }
                 // A reload of the same note (sync, history) keeps the timer; moving to another note stops it.
                 if (open.value?.path != path) stopStudyTimer()
                 val saves = ch.fasrv.fanotes.desk.savesBeforeOpen(replacesChangedFile)
-                if (saves) saveNow()
+                // The same note again is only read once its work is in the file: a recovery copy would be left behind.
+                if (saves) if (open.value?.path == path) saveNow() else saveToLeave()
                 val leaving = open.value?.path
                 val revision = editRevision
-                val note = sheetsStay(withContext(Dispatchers.IO) { hold.take(); graph.store.readNote(path) })
+                val read = withContext(Dispatchers.IO) { hold.take(); readForPane(path, shown = leaving == path) }
+                val note = if (read.missing == null) sheetsStay(read.note) else read.note
                 if (generation != openGeneration) return@launch
                 if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
                     // The note was converted to `.fanote`: open it under its new name.
@@ -763,15 +881,23 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     // A reload of a changed file (sync, a move): the new edit stays in the editor, and its save goes to
                     // a conflict copy or the moved path instead of being replaced by the file just read.
                     if (!saves) return@launch
-                    saveNow()
+                    if (leaving == path) saveNow() else saveToLeave()
                     awaitPenUp(session, ::inkEdited)
                     if (generation != openGeneration) return@launch
+                }
+                if (read.missing != null) {
+                    graph.deviceJournal.openFailed(path, IllegalStateException("handwriting ${read.missing}"))
+                    showUnloaded(note, read.missing, fromHistory, headingAnchor)
+                    return@launch
                 }
                 noteTextFieldBase = path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
                 // PDF panels (outline, pages, search) belong to their PDF: another note starts without them.
                 if (open.value?.path != path && editorMenu.value?.startsWith("pdf-") == true) editorMenu.value = null
                 session.replace(note.document)
                 open.value = noteOpened(note)
+                unloaded.value = null
+                keptAway = null
+                workCopy = WorkCopy()
                 publishOpenNotes()
                 hold.release()
                 recognition.pageOpened()
@@ -808,6 +934,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
             } finally {
                 hold.release()
+                stayWithKept()
             }
         }
     }
@@ -900,6 +1027,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun noteChanged(refreshCanvas: Boolean = true) {
+        if (refusedOnUnloaded()) return
         // Whatever waited before was saved or dropped.
         if (!dirty) autosaveLimit.taken()
         val waitMs = autosaveLimit.changed(ch.fasrv.fanotes.desk.editorMetrics(deskSettings.value).autosaveMs)
@@ -1715,6 +1843,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [typed] false for writes the app makes itself (the task timer): they are no keystroke in the page statistics. */
     fun updateMarkdown(value: String, typed: Boolean = true) {
+        if (refusedOnUnloaded()) return
         val now = System.currentTimeMillis()
         val large = ch.fasrv.fanotes.desk.isLargeNote(value.length)
         if (typed) {
@@ -1979,6 +2108,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val revision = editRevision
                 val document = session.document
                 val text = markdown.value
+                val copy = workCopy
                 val boxes = if (boxesNeedSave) worksheetBoxes.value else emptyList()
                 boxesNeedSave = false
                 autosaveLimit.taken()
@@ -2030,6 +2160,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     graph.engine.notifyLocalChange()
                     refreshTree()
                     recognition.afterSave()
+                    copy.saved()
                     return
                 } catch (error: ch.fasrv.fanotes.vault.NoteChangedOnDiskException) {
                     graph.deviceJournal.savedAside(note.path)
@@ -2045,16 +2176,108 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     // gone): the edit stays open, and a copy of it goes to app storage (not the vault) so it survives
                     // the app going away.
                     if (error !is kotlinx.coroutines.CancellationException) {
-                        withContext(Dispatchers.IO) {
-                            // The autosave retries; a large page is stored again at most every 30 seconds.
-                            val kept = graph.noteRecovery.fileFor(note.path)
-                            if (!kept.isFile || System.currentTimeMillis() - kept.lastModified() > 30_000) {
-                                runCatching { graph.noteRecovery.write(note.path, text, document, isoNow()) }
-                            }
-                        }
+                        // The autosave retries; a large page is stored again at most every 30 seconds.
+                        if (inBackground || copy.olderThan(30_000)) copy.write(note, text, document)
                     }
                     throw error
                 }
+            }
+        }
+    }
+
+    /**
+     * The recovery copy of the work in one pane, from the opening of its note until the pane shows another one. Every
+     * opening has its own file, so the copy of earlier work that never reached its note is not written over.
+     */
+    private inner class WorkCopy {
+        private var file: File? = null
+
+        /** The last copy holds the strokes and the text, but not all of the note's other data. */
+        var partial = false
+            private set
+
+        fun olderThan(ms: Long): Boolean = file.let { it == null || !it.isFile || System.currentTimeMillis() - it.lastModified() > ms }
+
+        /** False when the copy could not be stored, or not with all of the note: then the note may not be left for it. */
+        suspend fun write(note: OpenNote, text: String, document: ch.fasrv.fanotes.ink.InkDocument): Boolean =
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                val target = file ?: graph.noteRecovery.newFile(note.path)
+                partial = false
+                runCatching { graph.noteRecovery.write(note.path, text, document, isoNow(), note.payload, target) { partial = true } }
+                    .onSuccess { file = target }.isSuccess && !partial
+            }
+
+        /** All of the work is in the note: only the copy written for this opening goes. */
+        suspend fun saved() {
+            val own = file ?: return
+            file = null
+            withContext(Dispatchers.IO) { own.delete() }
+        }
+    }
+
+    private var workCopy = WorkCopy()
+    private var splitWorkCopy = WorkCopy()
+
+    /** The note that was given up to its recovery copy, until another one is shown. */
+    private var keptAway: String? = null
+
+    /**
+     * Saves the shown note before the editor leaves it. A note that cannot be saved does not hold the user: once a
+     * fresh copy with all of the work is stored, it may be left. Throws when the note has to stay.
+     */
+    private suspend fun saveToLeave() {
+        try {
+            saveNow()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            // Boxes moved on a worksheet are in no recovery copy.
+            if (boxesNeedSave) throw error
+            while (true) {
+                val note = open.value ?: throw error
+                val revision = editRevision
+                if (!workCopy.write(note, markdown.value, session.document)) throw if (workCopy.partial) error else IllegalStateException(WORK_NOT_KEPT_NOTICE)
+                if (open.value?.path != note.path) throw error
+                if (revision != editRevision) continue
+                saveJob?.cancel()
+                keptAway = note.path
+                dirty = false
+                unsaved.value = false
+                graph.busy.clear(EDITOR_BUSY_OWNER)
+                saveErrorNotice = null
+                message.value = WORK_KEPT_NOTICE
+                return
+            }
+        }
+    }
+
+    /** The note given up to its copy is still shown after all (the other one did not open): its work is unsaved again. */
+    private fun stayWithKept() {
+        val kept = keptAway ?: return
+        keptAway = null
+        if (open.value?.path == kept) noteChanged(false)
+    }
+
+    /** [saveToLeave] for the split. False: its note has to stay. */
+    private suspend fun leaveSplit(): Boolean {
+        try {
+            flushSplitNow()
+            return true
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            while (true) {
+                val note = splitNote ?: return true
+                val generation = splitSaveGeneration
+                if (!splitWorkCopy.write(note, splitMarkdown.value, splitSession.document)) {
+                    message.value = if (splitWorkCopy.partial) SAVE_FAILED_NOTICE else WORK_NOT_KEPT_NOTICE
+                    scheduleSplitSave()
+                    return false
+                }
+                if (generation != splitSaveGeneration) continue
+                splitUnsaved.value = false
+                message.value = WORK_KEPT_NOTICE
+                return true
             }
         }
     }
@@ -2098,12 +2321,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val generation = ++splitSaveGeneration
                 val text = splitMarkdown.value
                 val document = splitSession.document
+                val copy = splitWorkCopy
                 jobs += graph.scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
                     try {
                         writeSplit(note, text, document)
-                        if (generation == splitSaveGeneration) splitUnsaved.value = false
+                        if (generation == splitSaveGeneration) {
+                            splitUnsaved.value = false
+                            copy.saved()
+                        }
                     } catch (_: Exception) {
-                        withContext(Dispatchers.IO) { runCatching { graph.noteRecovery.write(note.path, text, document, isoNow()) } }
+                        copy.write(note, text, document)
                         if (generation == splitSaveGeneration) scheduleSplitSave()
                     }
                 }
@@ -2508,8 +2735,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             splitMarkdown.value = ""
             splitUnsaved.value = false
         }
-        if (open.value?.path?.let { isSelfOrInside(it, path) } == true) {
+        if (shownPath()?.let { isSelfOrInside(it, path) } == true) {
             open.value = null
+            unloaded.value = null
             markdown.value = ""
             foldedHeadings.value = emptySet()
             session.replace(newInkDocument("Note", "dots", isoNow()))
@@ -2533,7 +2761,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val generation = splitSaveGeneration
             writeSplit(note, splitMarkdown.value, splitSession.document)
             // Work done during the write is in the next round.
-            if (generation == splitSaveGeneration) splitUnsaved.value = false
+            if (generation == splitSaveGeneration) {
+                splitUnsaved.value = false
+                splitWorkCopy.saved()
+            }
         }
         splitSaveJob?.cancel()
     }
@@ -2987,6 +3218,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         splitSaveJob?.cancel()
                         swap()
                         open.value = null
+                        unloaded.value = null
                         splitNote = null
                         splitPath.value = null
                         graph.busy.clear(EDITOR_BUSY_OWNER)
@@ -4507,6 +4739,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         rendered: List<ch.fasrv.fanotes.ink.PdfRenderedPage>,
         sideExists: Boolean,
     ): ch.fasrv.fanotes.ink.PdfNoteInkSetup {
+        if (unloaded.value?.path == note.path) {
+            session.replace(prepared.document)
+            canvasToken.value += 1
+        }
         if (open.value?.path != note.path) return prepared
         // Ink written while the pages were still loading: decide again from what the editor holds now.
         val setup = if (session.document === note.document) prepared else {
@@ -4845,6 +5081,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var splitNote: OpenNote? = null
+        set(value) {
+            field = value
+            splitEditable.value = value != null
+            if (value != null) splitUnloaded.value = null
+        }
+
+    /** The split shows a note that was read completely; without one its page takes no pen and no text. */
+    val splitEditable = MutableStateFlow(false)
     /** The split note's text boxes as last read or saved there: the base its saves merge the disk against. */
     private var splitTextFieldBase: Pair<String, List<ch.fasrv.fanotes.desk.NoteTextField>>? = null
     private var splitSaveJob: kotlinx.coroutines.Job? = null
@@ -5562,25 +5806,25 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         paths.forEach { closed = rememberClosedTab(closed, it) }
         closedTabs.value = closed
         val closing = paths.toSet()
-        val plan = planTabClose(openTabs.value, open.value?.path, closing)
+        val plan = planTabClose(openTabs.value, shownPath(), closing)
         openTabs.value = plan.remaining
         pinnedTabs.value = pinnedTabs.value - closing
         // The split lets go of the note completely (its edit is written first), not only of its path (A-84).
         if (splitPath.value in closing) closeSplit()
         if (plan.openClosed) {
-            val closedOpen = open.value?.path
+            val closedOpen = shownPath()
             val next = plan.nextOpen
             if (next != null) openPath(next)
             else viewModelScope.launch {
                 val saved = try {
-                    saveNow()
+                    saveToLeave()
                     !dirty
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
                 } catch (error: Exception) {
                     false
                 }
-                if (open.value?.path != closedOpen) return@launch
+                if (shownPath() != closedOpen) return@launch
                 if (!saved) {
                     // The edits could not be written: keep the note open instead of dropping them.
                     if (closedOpen != null) rememberTab(closedOpen)
@@ -5589,6 +5833,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 open.value = null
+                unloaded.value = null
+                keptAway = null
                 markdown.value = ""
                 foldedHeadings.value = emptySet()
                 session.replace(newInkDocument("Note", "dots", isoNow()))
@@ -5704,11 +5950,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSplit() {
+        if (!splitUnsaved.value) return letGoOfSplit()
+        val path = splitPath.value
+        viewModelScope.launch { if (leaveSplit() && splitPath.value == path) letGoOfSplit() }
+    }
+
+    private fun letGoOfSplit() {
         splitGeneration += 1
-        if (!splitUnsaved.value) graph.busy.clear(SPLIT_BUSY_OWNER)
-        flushSplit()
+        graph.busy.clear(SPLIT_BUSY_OWNER)
+        splitSaveJob?.cancel()
+        splitSaveGeneration += 1
         splitPath.value = null
         splitNote = null
+        splitUnloaded.value = null
         splitMarkdown.value = ""
         splitFolded.value = emptySet()
         splitUnsaved.value = false
@@ -5742,25 +5996,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Writes the split's unsaved edit before the split lets go of the note; an unchanged note is not written (A-13). */
-    private fun flushSplit() {
-        val note = splitNote ?: return
-        splitSaveJob?.cancel()
-        splitSaveGeneration += 1
-        if (!splitUnsaved.value) return
-        val text = splitMarkdown.value
-        val document = splitSession.document
-        graph.scope.launch(Dispatchers.Main.immediate) {
-            try {
-                writeSplit(note, text, document)
-            } catch (error: Exception) {
-                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE)
-                // The edit is not in the vault: keep a copy in app storage.
-                withContext(Dispatchers.IO) { runCatching { graph.noteRecovery.write(note.path, text, document, isoNow()) } }
-            }
-        }
-    }
-
     fun rankNotes(query: String, limit: Int = 8): List<SwitcherNote> {
         val recent = noteTrail.value.entries.asReversed()
         return rankSwitcherNotes(flatNotes().map { it.path }, query, recent, limit)
@@ -5781,7 +6016,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         tagIndex.value = tagIndex.value.mapKeys { (path, _) -> remapPath(path, from, to) ?: path }
         remapPaperCameras(from, to)
         deskSettings.value["last-open"]?.let { saved -> remapPath(saved, from, to)?.let { updateDesk("last-open", it) } }
-        val current = open.value?.path
+        val current = shownPath()
         if (current != null) {
             val moved = remapPath(current, from, to)
             if (moved != null) openPath(moved, force = true, replacesChangedFile = true)
@@ -5831,6 +6066,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         noteTrail.value = NoteTrail()
         closedTabs.value = emptyList()
         open.value = null
+        unloaded.value = null
         splitPath.value = null
         if (!restoreWorkspace()) {
             openTabs.value = emptyList()
@@ -5895,7 +6131,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun persistWorkspace() {
         val tabs = openTabs.value
-        val active = open.value?.path?.takeIf { it in tabs }
+        val active = shownPath()?.takeIf { it in tabs }
         val memory = WorkspaceMemory(
             tabs = tabs,
             pinned = tabs.filter { it in pinnedTabs.value },
@@ -6215,7 +6451,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun insertHandwriting(result: HandwritingSynthesisResult) {
-        if (result.strokes.isEmpty() || result.missingCharacters.isNotEmpty() || result.overflow) return
+        if (result.strokes.isEmpty() || result.missingCharacters.isNotEmpty() || result.overflow || refusedOnUnloaded()) return
         val before = session.document
         if (!session.insertSynthesized(result, isoNow())) return
         val after = session.document
@@ -6438,8 +6674,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun swapSplit() {
-        val target = swappedSplit(open.value?.path, splitPath.value)?.first ?: return
+        val (target, main) = swappedSplit(shownPath(), splitPath.value) ?: return
+        val apart = unloaded.value != null || splitNote == null
         openPath(target, force = true)
+        // Without the handwriting of both there is nothing to exchange in memory: each pane reads its new note.
+        if (apart) viewModelScope.launch {
+            openJob?.join()
+            if (shownPath() == target && splitPath.value == null) loadSplit(main)
+        }
     }
 
     private suspend fun swapSplitNow() {
@@ -6498,13 +6740,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Puts [path] in the second pane. The open note stays in the main pane. */
     fun openInSplit(path: String) {
-        val target = splitPanePath(path, open.value?.path, openTabs.value, noteTrail.value.entries)
+        val target = splitPanePath(path, shownPath(), openTabs.value, noteTrail.value.entries)
         if (target == null) {
             message.value = "Öffne zuerst eine zweite Notiz für die geteilte Ansicht."
             return
         }
-        if (target == splitPath.value) return
-        flushSplit()
+        if (target == splitPath.value && splitNote != null) return
         loadSplit(target)
     }
 
@@ -6597,18 +6838,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun loadSplit(path: String, reload: Boolean = false) {
         // A restored workspace names the split before its note is read (A-14): a split without a note still loads.
         if (path.isBlank() || (!reload && path == splitPath.value && splitNote != null)) return
-        splitUnsaved.value = false
-        splitFolded.value = emptySet()
         val generation = ++splitGeneration
         val hold = graph.noteGate.hold(editorFiles(path))
         val saves = splitSaveGeneration
         viewModelScope.launch {
-            val note = try {
-                sheetsStay(withContext(Dispatchers.IO) { hold.take(); graph.store.readNote(path) })
+            val read = try {
+                withContext(Dispatchers.IO) { hold.take(); readForPane(path, shown = splitNote?.path == path) }
             } catch (error: Exception) {
                 if (generation == splitGeneration) message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
                 return@launch
             }
+            val note = if (read.missing == null) sheetsStay(read.note) else read.note
             if (generation != splitGeneration) return@launch
             // Work done while a reload read the file stays, saved meanwhile or not: the page is newer than what was read.
             if (reload && (splitUnsaved.value || saves != splitSaveGeneration || splitSession.livePoints.isNotEmpty())) return@launch
@@ -6623,19 +6863,32 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 splitSaveJob?.cancel()
                 splitSaveGeneration += 1
                 val text = splitMarkdown.value
+                var written = true
                 try {
                     writeSplit(leaving, text, splitSession.document, reloadOnConflict = false)
                 } catch (error: Exception) {
-                    message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE)
-                    withContext(Dispatchers.IO) { runCatching { graph.noteRecovery.write(leaving.path, text, splitSession.document, isoNow()) } }
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    if (!splitWorkCopy.write(leaving, text, splitSession.document)) {
+                        // Neither the note nor app storage took the work: the split keeps it, and tries again.
+                        message.value = if (splitWorkCopy.partial) SAVE_FAILED_NOTICE else WORK_NOT_KEPT_NOTICE
+                        scheduleSplitSave()
+                        return@launch
+                    }
+                    message.value = WORK_KEPT_NOTICE
+                    written = false
                 }
                 if (generation != splitGeneration) return@launch
                 // Work done during the write is in the next round.
-                if (splitSaveGeneration == generationBefore) splitUnsaved.value = false
+                if (splitSaveGeneration == generationBefore) {
+                    splitUnsaved.value = false
+                    if (written) splitWorkCopy.saved()
+                }
                 awaitPenUp(splitSession, ::splitChanged)
             }
+            splitWorkCopy = WorkCopy()
             replaceSplitInk(note.document)
-            splitNote = note
+            splitNote = note.takeIf { read.missing == null }
+            splitUnloaded.value = read.missing?.let { UnloadedNote(note.path, note.title, note.kind, it) }
             splitTextFieldBase = note.path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
             splitMarkdown.value = note.markdown
             splitFolded.value = foldsForSections(note.markdown, note.document)
@@ -6646,6 +6899,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             splitPath.value = shown
             publishOpenNotes()
             splitUnsaved.value = false
+            if (read.missing != null) graph.busy.clear(SPLIT_BUSY_OWNER)
             refreshSplitBackdrop(note)
             persistWorkspace()
         }.invokeOnCompletion { hold.release() }
@@ -6715,7 +6969,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun splitChanged() {
-        if (splitNote == null) return
+        if (splitNote == null) {
+            // No note takes this work: it does not stay on the page as if it were kept.
+            if (splitSession.document.strokes.isNotEmpty()) replaceSplitInk(splitSession.document.copy(strokes = emptyList()))
+            if (splitPath.value != null) message.value = INK_NOT_LOADED_NOTICE
+            return
+        }
         scheduleSplitSave()
     }
 
@@ -6743,6 +7002,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     if (generation == splitSaveGeneration) {
                         splitUnsaved.value = false
                         graph.busy.clear(SPLIT_BUSY_OWNER)
+                        splitWorkCopy.saved()
                     }
                     return@launch
                 } catch (error: kotlinx.coroutines.CancellationException) {
@@ -6752,9 +7012,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     if (!noticed) {
                         noticed = true
                         message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE)
-                        withContext(Dispatchers.IO) {
-                            runCatching { graph.noteRecovery.write(note.path, splitMarkdown.value, splitSession.document, isoNow()) }
-                        }
+                        splitWorkCopy.write(note, splitMarkdown.value, splitSession.document)
                     }
                 }
                 kotlinx.coroutines.delay(ch.fasrv.fanotes.desk.saveRetryDelayMs(attempt))
