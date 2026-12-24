@@ -887,6 +887,7 @@
     <string name="no_school_page_saved">Aucune page d\'école n\'a encore été enregistrée.</string>
     <string name="not_yet_achieved">Pas encore obtenu</string>
     <string name="note_gone">Cette note n\'est plus dans la bibliothèque.</string>
+    <string name="note_changed_meanwhile">Cette note a changé entre-temps. Réessaie.</string>
     <string name="note_image">Image de la note</string>
     <string name="notifications_off_settings">Les notifications sont désactivées. Autorise-les dans les paramètres de notification.</string>
     <string name="open_schedule">Ouvrir l\'horaire</string>

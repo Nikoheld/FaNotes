@@ -12,6 +12,7 @@ import ch.fasrv.fanotes.ink.StrokeStyle
 import ch.fasrv.fanotes.vault.FanoteMigration
 import ch.fasrv.fanotes.vault.MigrationSyncHooks
 import ch.fasrv.fanotes.vault.VaultNode
+import ch.fasrv.fanotes.vault.newMarkdownFanote
 import ch.fasrv.fanotes.vault.readManagedNote
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -23,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -121,34 +123,100 @@ class NoteGateCompanionTest {
     }
 
     @Test
-    fun aRenameDuringTheConversionTakesTheArchive() = moving({ model, node -> model.renameNote(node, "Organelle") }, listOf("Organelle.fanote"))
+    fun aRenameDuringTheConversionChangesNothingUntilTriedAgain() = duringConversion(rename) {
+        assertEquals(listOf("Bio", "Organelle.fanote"), files())
+    }
 
     @Test
-    fun aMoveDuringTheConversionTakesTheArchive() {
-        fixture.write("Bio/.keep", "")
-        moving({ model, node -> model.moveNote(node, "Bio") }, listOf("Bio"))
-        assertTrue(File(fixture.vault, "Bio/Zelle.fanote").isFile)
+    fun aMoveDuringTheConversionChangesNothingUntilTriedAgain() = duringConversion(move) {
+        assertEquals(listOf("Bio"), files())
         assertEquals(listOf(".keep", "Zelle.fanote"), File(fixture.vault, "Bio").list()!!.sorted())
     }
 
     @Test
-    fun aDeleteDuringTheConversionTakesTheArchive() {
-        moving({ model, node -> model.trashNote(node) }, emptyList())
+    fun aDuplicateDuringTheConversionChangesNothingUntilTriedAgain() = duringConversion(duplicate) {
+        assertEquals(3, files().size)
+        assertTrue("Zelle.fanote" in files())
+    }
+
+    @Test
+    fun aDeleteDuringTheConversionChangesNothingUntilTriedAgain() = duringConversion(delete) {
+        assertEquals(listOf("Bio"), files())
         assertEquals("Zelle.fanote", CompanionGraph(fixture.app).store.listTrash().single().path)
     }
 
-    private fun moving(act: (CompanionModel, VaultNode) -> Unit, after: List<String>) {
+    private val rename: (CompanionModel, VaultNode) -> Unit = { model, node -> model.renameNote(node, "Organelle") }
+    private val move: (CompanionModel, VaultNode) -> Unit = { model, node -> model.moveNote(node, "Bio") }
+    private val duplicate: (CompanionModel, VaultNode) -> Unit = { model, node -> model.duplicateNote(node) }
+    private val delete: (CompanionModel, VaultNode) -> Unit = { model, node -> model.trashNote(node) }
+
+    /** [act] on the row the user still sees waits for the conversion and then only says so; on the new row it works. */
+    private fun duringConversion(act: (CompanionModel, VaultNode) -> Unit, afterSecondTry: () -> Unit) {
+        fixture.write("Bio/.keep", "")
         note("Zelle")
         val model = fixture.model()
-        val node = node(model, "Zelle.md")
+        val row = node(model, "Zelle.md")
         convertAndStop(model.graph)
         val before = files()
-        act(model, node)
+        act(model, row)
         linger()
         assertEquals("nothing moves while the conversion holds the note", before, files())
         finishConversion()
+        settle("refused") { model.message != null && model.notes.any { it.path == "Zelle.fanote" } }
+        assertEquals(t(R.string.note_changed_meanwhile), model.message)
+        assertEquals(listOf("Bio", "Zelle.fanote"), files())
+        assertTrue(model.graph.store.listTrash().isEmpty())
+
+        model.message = null
+        act(model, model.notes.single { it.path == "Zelle.fanote" })
         settle("done") { model.message != null }
-        assertEquals(after, files())
+        afterSecondTry()
+    }
+
+    @Test
+    fun renameLeavesAnotherNoteOfTheNameAlone() = gone(rename, alias = false)
+
+    @Test
+    fun renameLeavesAnAliasedArchiveAlone() = gone(rename, alias = true)
+
+    @Test
+    fun moveLeavesAnotherNoteOfTheNameAlone() = gone(move, alias = false)
+
+    @Test
+    fun moveLeavesAnAliasedArchiveAlone() = gone(move, alias = true)
+
+    @Test
+    fun duplicateLeavesAnotherNoteOfTheNameAlone() = gone(duplicate, alias = false)
+
+    @Test
+    fun duplicateLeavesAnAliasedArchiveAlone() = gone(duplicate, alias = true)
+
+    @Test
+    fun deleteLeavesAnotherNoteOfTheNameAlone() = gone(delete, alias = false)
+
+    @Test
+    fun deleteLeavesAnAliasedArchiveAlone() = gone(delete, alias = true)
+
+    /** The list still shows `Heft.md`, which another device has deleted; `Heft.fanote` is not what the user saw. */
+    private fun gone(act: (CompanionModel, VaultNode) -> Unit, alias: Boolean) {
+        fixture.write("Bio/.keep", "")
+        note("Heft")
+        val model = fixture.model()
+        val row = node(model, "Heft.md")
+        assertTrue(File(fixture.vault, "Heft.md").delete())
+        File(fixture.vault, "Heft.famd").delete()
+        val other = newMarkdownFanote("Heft", "# Ein anderes Heft\n".toByteArray(), model.graph.fanoteGenerator(), "2026-12-01T10:00:00.000Z")
+        fixture.writeBytes("Heft.fanote", other)
+        if (alias) fixture.write(".fanotes/fanote-aliases.json", """{"aliases":{"Heft.md":"Heft.fanote"}}""")
+
+        act(model, row)
+        settle("answered") { model.message != null }
+        assertEquals(listOf("Bio", "Heft.fanote"), files())
+        assertArrayEquals(other, File(fixture.vault, "Heft.fanote").readBytes())
+        assertEquals(listOf(".keep"), File(fixture.vault, "Bio").list()!!.toList())
+        assertTrue(model.graph.store.listTrash().isEmpty())
+        assertEquals(t(R.string.note_changed_meanwhile), model.message)
+        settle("list read again") { model.notes.any { it.path == "Heft.fanote" } && model.notes.none { it.path == "Heft.md" } }
     }
 
     @Test

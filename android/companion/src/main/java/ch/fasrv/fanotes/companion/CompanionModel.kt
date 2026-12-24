@@ -1622,27 +1622,30 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     fun createFolder(title: String) = perform(t(R.string.folder_created)) { graph.store.createFolder(noteFolder, title); graph.engine.notifyLocalChange() }
     fun renameNote(node: VaultNode, title: String) = perform(t(R.string.renamed)) {
-        val (path, next) = changingNote(node.path) { it to graph.store.rename(it, title) }
-        if (next != path) graph.engine.markDeleted(path) else graph.engine.notifyLocalChange()
+        val next = changingNote(node.path) { graph.store.rename(node.path, title) }
+        if (next != node.path) graph.engine.markDeleted(node.path) else graph.engine.notifyLocalChange()
     }
     fun moveNote(node: VaultNode, folder: String) = perform(t(R.string.moved)) {
-        val (path, next) = changingNote(node.path) { it to graph.store.moveEntry(it, folder) }
-        if (next != path) graph.engine.markDeleted(path) else graph.engine.notifyLocalChange()
+        val next = changingNote(node.path) { graph.store.moveEntry(node.path, folder) }
+        if (next != node.path) graph.engine.markDeleted(node.path) else graph.engine.notifyLocalChange()
     }
     fun duplicateNote(node: VaultNode) = perform(t(R.string.note_duplicated)) {
-        changingNote(node.path) { graph.store.duplicateNote(it) }
+        changingNote(node.path) { graph.store.duplicateNote(node.path) }
         graph.engine.notifyLocalChange()
     }
     fun trashNote(node: VaultNode) = perform(t(R.string.moved_to_recently_deleted)) {
-        val path = changingNote(node.path) { it.also { graph.store.trashEntry(it, UUID.randomUUID().toString(), ch.fasrv.fanotes.famd.isoNow()) } }
-        graph.engine.markDeleted(path)
+        changingNote(node.path) { graph.store.trashEntry(node.path, UUID.randomUUID().toString(), ch.fasrv.fanotes.famd.isoNow()) }
+        graph.engine.markDeleted(node.path)
     }
     /**
-     * Runs [change] on the entry [shown] of the library with the conversion kept off it (see NoteGate). A note converted
-     * since the list was read has a new name: [change] gets that one. Blocks: never on the main thread.
+     * Runs [change] on the entry [shown] of the library with the conversion kept off it (see NoteGate), and only on that
+     * very file. One that is gone (converted, moved or deleted since the list was read) is not looked for under another
+     * name: that can be another note. The list is read again and the user chooses anew. Blocks: never on the main thread.
      */
-    private fun <T> changingNote(shown: String, change: (String) -> T): T =
-        graph.noteGate.holding(shown) { change(ch.fasrv.fanotes.vault.convertedPathOf(graph.vault, shown) ?: shown) }
+    private fun <T> changingNote(shown: String, change: () -> T): T = graph.noteGate.holding(shown) {
+        check(graph.vault.exists(shown)) { t(R.string.note_changed_meanwhile) }
+        change()
+    }
     fun restoreNote(id: String, onRestored: () -> Unit = {}) = perform(t(R.string.note_restored), onRestored) { graph.store.restoreTrash(id); graph.engine.notifyLocalChange() }
 
     fun openNotify(intent: Intent?) {
