@@ -210,6 +210,34 @@ class InkSessionTest {
         assertEquals(2, session.livePoints.size)
     }
 
+    /** The desktop's cases (check-ink-stable.mjs, check-bug-pen-line-up.mjs, check-jump-filter.mjs). */
+    @Test
+    fun aStrokeUpIntoTheTopBandKeepsEverySampleAndAStrayOneIsStillALeap() {
+        for (topIsPaper in listOf(false, true)) {
+            val session = InkSession(newInkDocument("Page", "dots", isoNow(0))).also { it.fixedSheet = true; it.topIsPaper = topIsPaper }
+            session.beginStroke()
+            var y = 0.07
+            var sent = 0
+            while (y > 0.02) {
+                assertTrue(session.addSample(point(0.4 + (0.07 - y), y)), "dropped at y=$y")
+                sent++
+                y -= 0.002
+            }
+            assertEquals(sent, session.livePoints.size)
+        }
+        fun leap(fromX: Double, fromY: Double, toX: Double, toY: Double, topIsPaper: Boolean = false) =
+            isInkCorridorLeap(point(fromX, fromY), point(toX, toY), topIsPaper)
+        assertTrue(leap(0.5, 0.3, 0.5, 0.01))
+        assertTrue(leap(0.3, 0.09, 0.3, 0.01))
+        assertTrue(leap(0.3, 0.06, 0.3, 0.0))
+        assertTrue(leap(0.51, 0.12, 0.51, 0.02))
+        assertTrue(!leap(0.51, 0.02, 0.53, 0.03))
+        assertTrue(leap(0.4, 0.3, 0.4, 0.45))
+        // Kanti+: at the top only a jump counts, as everywhere else.
+        assertTrue(!leap(0.3, 0.06, 0.3, 0.0, topIsPaper = true))
+        assertTrue(leap(0.5, 0.3, 0.5, 0.01, topIsPaper = true))
+    }
+
     @Test
     fun interiorSamplesPullTowardTheNextPointWhenSmoothingIsOn() {
         val points = listOf(
