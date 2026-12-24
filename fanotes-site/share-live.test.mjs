@@ -413,8 +413,9 @@ test('FC2: an older client editing a note whose document is not loaded is not ov
   const edit = await api('POST', `${id}/edit`, { name: 'otto', clientId: 'otto-1', baseRevision: base.revision, baseNotes: base.notes, notes })
   assert.equal(edit.status, 200, JSON.stringify(edit.body))
   assert.ok((await liveText(id, paths[1])).endsWith('Von Otto.\n'), "the older client's edit is in the second document")
-  await fabio.send((ytext) => ytext.insert(0, '!'))
-  await sleep(300)
+  assert.equal((await fabio.send((ytext) => ytext.insert(0, '!'))).status, 200)
+  // The record is written a moment after the update; both notes go into it in one write.
+  await until(async () => stored(id).notes.find((note) => note.path === paths[0]).content.startsWith('!'), 'the edit reaches the record', 5000)
   assert.ok(stored(id).notes.find((note) => note.path === paths[1]).content.endsWith('Von Otto.\n'), 'and stays in the record')
   assert.ok(stored(id).notes.find((note) => note.path === paths[0]).content.startsWith('!'))
 })
