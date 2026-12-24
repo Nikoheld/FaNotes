@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import ch.fasrv.fanotes.desk.AutosaveLimit
 import ch.fasrv.fanotes.desk.CalendarEvent
 import ch.fasrv.fanotes.desk.HomeworkDocument
 import ch.fasrv.fanotes.desk.HomeworkTask
@@ -346,8 +347,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private val addonImportRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val addonImports = addonImportRequests.asSharedFlow()
     private var saveJob: Job? = null
-    private val autosaveLimit = AutosaveLimit()
-    private val splitAutosaveLimit = AutosaveLimit()
+    private val autosaveLimit = AutosaveLimit(android.os.SystemClock::elapsedRealtime)
+    private val splitAutosaveLimit = AutosaveLimit(android.os.SystemClock::elapsedRealtime)
     /** The save-failure toast currently owed to the user; cleared when a retry writes the note. */
     private var saveErrorNotice: String? = null
     /** The start (tree, restored note, tag index, sync engine) has run through; tests wait for it. */
