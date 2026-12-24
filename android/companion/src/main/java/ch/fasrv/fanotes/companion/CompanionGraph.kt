@@ -192,6 +192,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     /** The vault's real files: what sync reads and writes. */
     val baseVault: VaultIo = DirectoryVault(root.toPath())
 
+    /**
+     * Taken before a note is read to be shown or changed, and before it is moved: the conversion does not replace its
+     * files meanwhile. A take can block: never on the main thread.
+     */
+    val noteGate = ch.fasrv.fanotes.vault.NoteGate()
+
     /** Working copies of open `.fanote` notes (FANOTE_FORMAT.md 7.2), in app storage that is not backed up. */
     val fanoteWorkspace = ch.fasrv.fanotes.vault.FanoteWorkspace(
         baseVault,
@@ -322,6 +328,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         inUse = { path -> busy.heldByOtherThan(PLANNER_HOLD_OWNER, path) },
                         busyWaitMs = fanoteBusyWaitMs,
                         quietMs = fanoteQuietMs,
+                        gate = noteGate,
                     )
                 },
                 syncCycle = {
@@ -1273,7 +1280,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         patchHomework(id) { it.copy(notes = notes.take(4000)) }
     }
 
-    private fun patchHomework(id: String, edit: (HomeworkTask) -> HomeworkTask) {
+    private fun patchHomework(id: String, edit: (HomeworkTask) -> HomeworkTask): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
         val existing = managedText(HOMEWORK_NOTE_PATH)
         val loaded = existing?.let(::loadHomeworkMarkdown)
         if (loaded is NoteMarkdownLoad.Unreadable) error("${t(R.string.task_file_unreadable)}")
@@ -1286,7 +1293,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         engine.notifyLocalChange()
     }
 
-    fun importHomework(title: String, subject: String, due: String, notes: String) {
+    fun importHomework(title: String, subject: String, due: String, notes: String): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
         val existing = managedText(HOMEWORK_NOTE_PATH)
         if (existing != null && loadHomeworkMarkdown(existing) is NoteMarkdownLoad.Unreadable) error("${t(R.string.task_file_unreadable)}")
         val document = existing?.let(::parseHomeworkMarkdown) ?: HomeworkDocument(emptyList())
@@ -1300,7 +1307,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             notes,
             "schulnetz-${java.util.UUID.randomUUID()}",
             now,
-        ) ?: return
+        ) ?: return@holding
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next))
         engine.notifyLocalChange()
     }
@@ -1311,12 +1318,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             ?: throw IllegalStateException("${t(R.string.calendar_file_unreadable)}")
     }
 
-    fun importExam(event: AgendaEvent) {
+    fun importExam(event: AgendaEvent): Unit = noteGate.holding(CALENDAR_NOTE_PATH) {
         val existing = managedText(CALENDAR_NOTE_PATH)
         if (existing != null && loadCalendarMarkdown(existing) is NoteMarkdownLoad.Unreadable) error("${t(R.string.calendar_file_unreadable)}")
         val document = existing?.let(::parseCalendarMarkdown) ?: emptyCalendar()
         val id = "schulnetz-${event.id}"
-        if (document.events.any { it.id == id }) return
+        if (document.events.any { it.id == id }) return@holding
         val calendars = if (document.calendars.any { it.id == "school" }) document.calendars else document.calendars + CalendarDef("school", "Schule", "#3d8bfd")
         val added = CalendarEvent(
             id = id,
@@ -1332,7 +1339,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         engine.notifyLocalChange()
     }
 
-    fun saveHomeworkTask(task: HomeworkTask) {
+    fun saveHomeworkTask(task: HomeworkTask): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
         val current = homework()
         val now = isoNow()
         val next = task.copy(updatedAt = now, createdAt = task.createdAt.ifBlank { now })
@@ -1340,20 +1347,20 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = tasks)))
         engine.notifyLocalChange()
     }
-    fun deleteHomeworkTask(id: String) {
+    fun deleteHomeworkTask(id: String): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
         val current = homework()
         // With a tombstone, as on the desktop: a merge with another device's list does not bring the task back.
-        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(current, id) ?: return
+        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(current, id) ?: return@holding
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next))
         engine.notifyLocalChange()
     }
-    fun saveCalendarEvent(event: CalendarEvent) {
+    fun saveCalendarEvent(event: CalendarEvent): Unit = noteGate.holding(CALENDAR_NOTE_PATH) {
         val current = calendar()
         val events = if (current.events.any { it.id == event.id }) current.events.map { if (it.id == event.id) event else it } else current.events + event
         writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = events)))
         engine.notifyLocalChange()
     }
-    fun deleteCalendarEvent(id: String) {
+    fun deleteCalendarEvent(id: String): Unit = noteGate.holding(CALENDAR_NOTE_PATH) {
         val current = calendar()
         writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = current.events.filterNot { it.id == id })))
         engine.notifyLocalChange()

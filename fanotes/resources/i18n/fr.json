@@ -1938,6 +1938,7 @@
   "Der eingefügte Text wurde inzwischen geändert und bleibt stehen.": "Le texte inséré a été modifié entre-temps et reste en place.",
   "Der Eintrag existiert bereits oder konnte nicht wiederhergestellt werden.": "L’élément existe déjà ou n’a pas pu être restauré.",
   "Der Eintrag ist nicht mehr im Papierkorb.": "L’élément n’est plus dans la corbeille.",
+  "Der Eintrag ist nicht mehr so da, wie er angezeigt wurde. Die Liste ist neu geladen, bitte versuche es noch einmal.": "L’élément n’est plus là où il était affiché. La liste a été rechargée, réessaie.",
   "Der Eintrag konnte nicht in den Papierkorb verschoben werden.": "L’élément n’a pas pu être déplacé dans la corbeille.",
   "Der Eintrag wurde nicht gefunden.": "L’élément est introuvable.",
   "der Electron-Build enthält nur noch die tatsächlich unterstützten deutschen und englischen Chromium-Sprachpakete; 53 ungenutzte Locale-Dateien entfallen und ihr entpackter Speicherbedarf sinkt von rund 46 auf 1,2 MB": "le build Electron ne contient plus que les packs de langue Chromium allemand et anglais réellement pris en charge ; 53 fichiers de locale inutilisés sont supprimés et leur taille décompressée passe d’environ 46 à 1,2 MB",

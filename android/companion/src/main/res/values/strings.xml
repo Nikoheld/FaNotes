@@ -885,6 +885,7 @@
     <string name="no_school_page_saved">No school page has been saved.</string>
     <string name="not_yet_achieved">Not yet achieved</string>
     <string name="note_gone">This note is no longer in the library.</string>
+    <string name="note_changed_meanwhile">This note has changed meanwhile. Please try again.</string>
     <string name="note_image">Note image</string>
     <string name="notifications_off_settings">Notifications are off. Allow them in Notification settings.</string>
     <string name="open_schedule">Open schedule</string>
