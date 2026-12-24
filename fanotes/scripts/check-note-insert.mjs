@@ -2,8 +2,8 @@
 // The real window is checked by scripts/check-note-insert-desktop.mjs.
 import assert from 'node:assert/strict'
 import {
-  LIMITS, NoteInsertError, applyPlaced, checkCounts, insertionOffset, linkTargetsIn, movePlacedPart, partFromNote, partIsEmpty,
-  placedWorksheets, planNoteInsert, removePlaced, resizeSheet, retargetLinks, sheetOf, strokeBounds, worksheetIdsIn,
+  LIMITS, NoteInsertError, applyPlaced, beforeAgain, checkCounts, fitOf, fitPlaced, insertionOffset, linkTargetsIn, movePlacedPart, partFromNote, partIsEmpty,
+  placedWorksheets, planNoteInsert, removePlaced, resizeSheet, retargetLinks, sheetOf, strokeBounds, strokeRhythm, withoutOther, worksheetIdsIn,
 } from '../electron/note-insert/core.mjs'
 import { applyPages, marksIn, notePartFromPages, pageFrame, pagesFromNote, partFromPdf, placedPageWorksheets, planPagesInsert, removePages } from '../electron/note-insert/pages.mjs'
 
@@ -557,6 +557,75 @@ await check('undo is refused once somebody wrote in an inserted text box; a move
   const after = applyPages(pdf, inserted)
   const own = inserted.boxes[0].id
   assert.throws(() => removePages({ ...after, payload: { ...after.payload, textFields: after.payload.textFields.map((item) => (item.id === own ? { ...item, text: 'neu' } : item)) } }, inserted), (error) => error.code === 'changed')
+})
+
+/** A handwritten note with the source and its placed picture in it, on a window whose column is 820 px wide. */
+const withPicture = (target, extra = {}) => {
+  const placed = plan(target, sourceNote(), geometry({ pane: 1154, column: 820, textBottom: 160, contentBottom: 540, ...extra }))
+  return { placed, state: { ...applyPlaced(target, placed), worksheets: [...(target.worksheets ?? []), ...placedWorksheets(placed, applyPlaced(target, placed).payload)] } }
+}
+
+await check('a sheet that came out higher than its page: what is stored keeps its place, what was drawn on it moves to where it was seen', () => {
+  const { placed, state } = withPicture(targetNote())
+  const [before, page] = [pxOf(state.payload.ink, 0), state.payload.ink.sourceHeight]
+  const fit = fitOf(state.payload, placed)
+  const sheet = state.payload.ink
+  const drawn = { ...stroke([[500, 1000], [560, 1000]], sheet), color: '#000000' }
+  drawn.points.forEach((point, index) => { point.t = 1000 + index })
+  const friend = { ...stroke([[600, 1000], [660, 1000]], sheet), color: '#ff0000' }
+  friend.points.forEach((point, index) => { point.t = 2000 + index })
+  sheet.strokes.push(drawn, friend)
+  const [least, high] = [820 / 900, page * 820 / 900 + 60]
+  const now = fitPlaced(state, fit, { shown: high, height: high, column: 820, drawn: [strokeRhythm(drawn)] })
+  near(now.payload.ink.sourceHeight, high / least, 'the page is as high as the sheet', 2)
+  before.forEach(([x, y], index) => { near(pxOf(now.payload.ink, 0)[index][0], x, 'own x'); near(pxOf(now.payload.ink, 0)[index][1], y, 'own y') })
+  const at = sheet.strokes.length
+  near(pxOf(now.payload.ink, at - 2)[0][1], 1000 / page * high / least, 'drawn here: where it was seen', 0.5)
+  near(pxOf(now.payload.ink, at - 1)[0][1], 1000, 'from another device: where it is stored')
+  // The window got narrower meanwhile: the page is shown in a smaller part, the places in it are the same.
+  const narrow = fitPlaced({ ...state, payload: { ...state.payload, ink: { ...sheet, strokes: sheet.strokes.slice(0, at - 2) } } }, fit, { shown: high, height: high, column: 600, drawn: [] })
+  near(narrow.payload.ink.sourceHeight, high / (600 / 900), 'page for the narrow window', 2)
+  near(pxOf(narrow.payload.ink, 0)[1][1], before[1][1], 'own y in the narrow window')
+})
+
+await check('own ink that got another colour goes back exactly', () => {
+  const { placed, state } = withPicture(targetNote())
+  const own = pxOf(targetNote().payload.ink, 0)
+  const { ink: page } = state.payload
+  // Shown stretched, as before the page was measured.
+  const sheet = { shown: page.sourceHeight * 820 / 900 + 40, height: page.sourceHeight * 820 / 900 + 40 }
+  page.strokes[0] = { ...page.strokes[0], color: '#ff0000' }
+  const back = removePlaced(state, placed, 1, sheet)
+  own.forEach(([, y], index) => near(pxOf(back.payload.ink, 0)[index][1], y, 'recoloured'))
+})
+
+await check('two insertions: whichever goes first, ink and page are as before', () => {
+  for (const order of [['second', 'first'], ['first', 'second']]) {
+    const target = targetNote()
+    const own = pxOf(target.payload.ink, 0)
+    const first = withPicture(target)
+    const second = withPicture(first.state, { sheetHeight: first.state.payload.ink.sourceHeight * 820 / 900, textBottom: 900, contentBottom: 1100 })
+    const steps = { first: first.placed, second: second.placed }
+    let state = second.state
+    for (const name of order) {
+      state = { ...state, ...removePlaced(state, steps[name]) }
+      if (name === 'first' && order[0] === 'first') steps.second = withoutOther(steps.second, steps.first)
+    }
+    near(state.payload.ink.sourceHeight, 1273, `page after ${order}`)
+    assert.equal(state.payload.ink.strokes.length, 1)
+    own.forEach(([, y], index) => near(pxOf(state.payload.ink, 0)[index][1], y, `own y after ${order}`))
+  }
+})
+
+await check('a redo goes back to the note as it was before the redo, not before the first insertion', () => {
+  const target = targetNote()
+  const { placed, state } = withPicture(target)
+  const back = removePlaced(state, placed)
+  back.payload.ink.sourceHeight = 2546
+  back.payload.ink.strokes.forEach((entry) => entry.points.forEach((point) => { point.y /= 2 }))
+  const again = beforeAgain({ ...back, worksheets: [] }, placed, { height: 2546 })
+  const redone = { ...applyPlaced(back, again), worksheets: state.worksheets }
+  near(removePlaced(redone, again).payload.ink.sourceHeight, 2546, 'the page that grew in between')
 })
 
 console.log(`note insert ok: ${count} checks`)

@@ -24,7 +24,7 @@
 //                     comes, and both go, last or first one first; the insertion is taken out while another note is open; the
 //                     window gets narrower during the redo; a stroke of another device arrives during the redo (not .fanote).
 //                     Afterwards every own stroke, and what is left of it, stands where it stood before the insertion
-//   draw-late         (no PDF) the same as draw-quit on a machine whose frames come 300 ms late
+//   draw-slow-frames         (no PDF) the same as draw-quit on a machine whose frames come 300 ms late
 //   slow              the same as key, with ink writes that take 700 ms
 //   slow-read         the same with a page that takes 2.5 s to come to the window: the old board is open that long
 //   typing            keyboard mode, undo and redo in quick succession with typing in between, then the pen
@@ -58,8 +58,8 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-late']
-const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-late'))
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames']
+const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const cases = pick(process.env.NOTE_INSERT_INK_CASES, CASES)
 const rounds = Number(process.env.NOTE_INSERT_INK_ROUNDS) || 1
@@ -68,7 +68,7 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-late'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -203,7 +203,7 @@ const run = async (format, size) => {
       // The insertion comes below the own ink, which does not move on the screen.
       const moved = Math.max(...page0.strokes.map((stroke) => [numberOf(stroke, size), stroke]).filter(([k]) => k >= 0).map(([k, stroke]) => Math.abs(stroke.points[0].y * shown - before.at[k][0][1])))
       if (name !== 'place-narrow') ok(say('redone, the own ink is shown where it was'), moved < 1.2, `most off ${moved.toFixed(1)}; page ${page0.sourceHeight}, sheet ${shown}`)
-      const [left, top, long] = await (async () => { const box = await sheet(); const stroke = page0.strokes.find((item) => numberOf(item, size) === 0); return [box.left + (stroke.points[0].x * box.width), box.top + stroke.points[0].y * box.height, (stroke.points.at(-1).x - stroke.points[0].x) * box.width] })()
+      const [left, top, long] = await (async () => { const box = await sheet(); const stroke = page0.strokes.find((item) => numberOf(item, size) === 0); return [box.left + stroke.points[0].x * page0.sourceWidth, box.top + stroke.points[0].y * box.height, (stroke.points.at(-1).x - stroke.points[0].x) * page0.sourceWidth] })()
       const rubber = async (label) => { await tool('Radierer'); const mode = page.locator('.lw-eraser-modes button', { hasText: label }).first(); if (!await mode.isVisible().catch(() => false)) await tool('Radierer'); await mode.click({ timeout: 5000 }); await sleep(300); await drag(Array.from({ length: 7 }, (_u, k) => [left + long / 2, top - 3 + k])); await sleep(1500) }
       const count = async () => (await strokes(note)).filter((stroke) => numberOf(stroke, size) >= 0).length
       if (name === 'place-recoloured') {
@@ -291,7 +291,7 @@ const run = async (format, size) => {
         }
         const placesBefore = name.startsWith('place') ? await ownPlaces() : null
         // As on a busy machine: Ctrl+Z comes before the first frame after the dialog.
-        if (name === 'draw-late') await page.evaluate(() => { const frame = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (done) => setTimeout(() => frame(done), document.querySelector('.insert-note-dialog') ? 0 : 300) })
+        if (name === 'draw-slow-frames') await page.evaluate(() => { const frame = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (done) => setTimeout(() => frame(done), document.querySelector('.insert-note-dialog') ? 0 : 300) })
         await insert(name === 'place-text' ? 'worte' : 'quelle')
         if (CHANGED.includes(name)) {
           await changed({ name, note, say, before: placesBefore })
@@ -447,7 +447,7 @@ const run = async (format, size) => {
           await place(note, drawnAt)
         } else if (name === 'draw-waiting') {
           await history('Control+z'); await draw(); await holds('the key that waited did not take the stroke', `${mine}/0/1`)
-        } else if (name === 'draw-quit' || name === 'draw-late') {
+        } else if (name === 'draw-quit' || name === 'draw-slow-frames') {
           // Straight away: a PDF note holds the pen off while it is opened again.
           const drawnAt = await draw()
           await quit(app, page); await stop(app, browser)
