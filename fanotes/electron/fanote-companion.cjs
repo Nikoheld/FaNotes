@@ -5,7 +5,10 @@
 // decides what the archive's `note.famd` becomes. Nothing is dropped: what cannot be united is named in `copy` and has
 // to stay visible as a conflict copy.
 
+const { createHash } = require('node:crypto')
 const famd = require('./famd.cjs')
+const { uniteArrivedInk } = require('./ink-arrival.cjs')
+const { frameOf, idOf, pairStrokes, signature } = require('./inkStrokeMatch.mjs')
 const layout = require('./fanote-layout.cjs')
 
 const decode = (bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes)
@@ -83,10 +86,57 @@ const withPaperOf = (last, united) => {
   }
 }
 
-/** Both payloads in one, or null when something of the older one would be lost. */
-const unite = (newer, older) => {
-  let ink = newer.ink
-  if (!famd.inkHasMarks(newer.ink)) ink = famd.inkHasMarks(older.ink) ? older.ink : newer.ink ?? older.ink
+/**
+ * How two drawings that each app wrote in its own way lie on each other: strokes are the same by their place on the paper and
+ * by what was drawn (inkStrokeMatch.mjs). `lacks`: how many strokes of the archive the loose file has not; `shared`: how many
+ * it has, `more`: how many only it has. `sure`: the others are other strokes, not the same ones moved, and nothing else in the drawings is at odds.
+ */
+const compareInk = (held, loose) => {
+  const [a, b] = [held?.strokes ?? [], loose?.strokes ?? []]
+  const plain = (list) => Array.isArray(list) && list.every((stroke) => Array.isArray(stroke?.points) && stroke.points.length && stroke.points.every((point) => Number.isFinite(point?.x) && Number.isFinite(point?.y)))
+  const unsure = { sure: false, more: 0, lacks: strokesOf(held).length, shared: 0 }
+  if (!plain(a) || !plain(b)) return unsure
+  const [here, there] = [frameOf(held), frameOf(loose)]
+  if (Boolean(here) !== Boolean(there)) return unsure
+  const unit = { w: 1000, h: 1000, ox: 0, oy: 0 }
+  const looks = (list) => list.map((stroke) => signature(stroke, true))
+  const { pairs, moved } = pairStrokes(b, there ?? unit, looks(b), a, here ?? unit, looks(a))
+  const paired = new Set(pairs)
+  const alone = a.filter((_stroke, index) => !paired.has(index))
+  const ids = new Set(alone.map(idOf).filter(Boolean))
+  const lists = Object.keys(loose ?? {}).filter((key) => key !== 'strokes' && key !== 'inkHistory' && Array.isArray(loose[key]) && loose[key].length)
+  return {
+    sure: !moved && !b.some((stroke, index) => pairs[index] < 0 && ids.has(idOf(stroke)))
+      && lists.every((key) => stable(loose[key]) === stable(held?.[key])) && stable(loose?.pdfLayout) === stable(held?.pdfLayout),
+    more: pairs.filter((index) => index < 0).length,
+    lacks: alone.length + strokesOf(held).length - a.length,
+    shared: paired.size - (paired.has(-1) ? 1 : 0),
+  }
+}
+
+/** The `more` strokes of the loose drawing on the page of the archive. The same on every device; null when nobody can say how they lie. */
+const joinInk = (held, loose, more) => {
+  const ids = new Map()
+  const newId = () => { const number = ids.size; const id = createHash('sha256').update(`${number}\n${stable(loose)}`).digest('hex').slice(0, 32); ids.set(id, number); return id }
+  const result = uniteArrivedInk(null, loose, held, newId)
+  // Counted: a stroke in another colour on top of one of the archive is not the same one, and none may be missing here.
+  if (result.kind === 'united') return result.added === more ? result.ink : null
+  return result.kind === 'same' && !more ? held : null
+}
+
+/** Whether the archive has a box, mark or link that the loose file neither has (perhaps edited) nor deleted. */
+const lacksItems = (loose, held) => {
+  const deleted = new Map((loose.textFieldTombstones ?? []).map((item) => [item.id, item.deletedAt]))
+  return ['textFields', 'annotations', 'noteLinks'].some((key) => {
+    const have = new Set((loose[key] ?? []).map((item) => item.id))
+    return (held[key] ?? []).some((item) => !have.has(item.id) && !(key === 'textFields' && deleted.get(item.id) >= (item.updatedAt ?? 0)))
+  })
+}
+
+/** Both payloads in one, or null when something of the older one would be lost. `joined`: the drawing of both, where it is known. */
+const unite = (newer, older, joined = null) => {
+  let ink = joined ?? newer.ink
+  if (joined) { /* has the strokes of both */ } else if (!famd.inkHasMarks(newer.ink)) ink = famd.inkHasMarks(older.ink) ? older.ink : newer.ink ?? older.ink
   else if (famd.inkHasMarks(older.ink) && !continues(newer.ink, older.ink)) return null
   const deleted = new Map()
   for (const { id, deletedAt } of [...(newer.textFieldTombstones ?? []), ...(older.textFieldTombstones ?? [])]) deleted.set(id, Math.max(deleted.get(id) ?? 0, deletedAt))
@@ -142,9 +192,26 @@ const planCompanion = ({ loose, held, markdown }) => {
   const [looseHasAll, archiveHasAll] = [holdsAll(left.payload, right.payload), holdsAll(right.payload, left.payload)]
   const looseIsNewer = looseHasAll === archiveHasAll ? timeOf(left.payload) > timeOf(right.payload) : looseHasAll
   const [newer, older] = looseIsNewer ? [left.payload, right.payload] : [right.payload, left.payload]
+  // The paper of a sheet that is empty, while the archive has handwriting, was not chosen for that handwriting.
+  const empty = !famd.inkHasMarks(left.payload.ink) && famd.inkHasMarks(right.payload.ink)
+  const last = !empty && timeOf(left.payload) > timeOf(right.payload) ? left.payload : right.payload
   const both = unite(newer, older)
-  const united = both && withPaperOf(timeOf(left.payload) > timeOf(right.payload) ? left.payload : right.payload, both)
-  if (!united) return looseIsNewer ? { next: write(left.payload, looseText), copy: 'held' } : { next: null, copy: 'loose' }
+  let united = both && withPaperOf(last, both)
+  if (!united) {
+    // A version that did not find the handwriting in the archive showed an empty sheet: what was drawn there is newer, and is
+    // not all there is. So both go into the archive's page, when it is certain which strokes are the same.
+    const ink = compareInk(right.payload.ink, left.payload.ink)
+    const sameText = [body, right.markdown].some((text) => lines(left.markdown) === lines(text))
+    const joined = ink.sure && sameText && famd.inkHasMarks(right.payload.ink) && famd.inkHasMarks(left.payload.ink) ? joinInk(right.payload.ink, left.payload.ink, ink.more) : null
+    const all = joined && unite(right.payload, left.payload, joined)
+    // The paper of a sheet without any of the note's strokes was not chosen for them.
+    united = all && withPaperOf(ink.shared ? last : right.payload, all)
+    // Only a file that lacks nothing of the archive may take its place.
+    if (!united) return looseIsNewer && ink.sure && !ink.lacks && !lacksItems(left.payload, right.payload) ? { next: write(left.payload, looseText), copy: 'held' } : { next: null, copy: 'loose' }
+  }
+  // The same as in the archive: it is not written again only because this app rounds in another way.
+  const said = (payload) => payloadOf({ payload: Object.fromEntries(Object.entries(payload).filter(([, value]) => !Array.isArray(value) || value.length)) })
+  if (said(united) === said(right.payload)) return { next: null, copy: null }
   const updatedAt = (Date.parse(older.updatedAt) || 0) > (Date.parse(newer.updatedAt) || 0) ? older.updatedAt : newer.updatedAt
   const next = write({ ...united, updatedAt }, looseText)
   return payloadOf(famd.parseFamd(next.toString('utf8'))) === payloadOf(right) ? { next: null, copy: null } : { next, copy: null }
