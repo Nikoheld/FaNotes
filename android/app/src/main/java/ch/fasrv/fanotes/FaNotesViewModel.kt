@@ -4781,6 +4781,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     val splitSession = InkSession(newInkDocument("Spalte", "dots", isoNow()))
+    /** Counts the pages put into [splitSession]: the split pane draws its ink again, also when it was on screen before the note was read. */
+    val splitCanvasToken = MutableStateFlow(0)
+
+    private fun replaceSplitInk(document: ch.fasrv.fanotes.ink.InkDocument) {
+        splitSession.replace(document)
+        splitCanvasToken.value += 1
+    }
+
     private var splitNote: OpenNote? = null
     /** The split note's text boxes as last read or saved there: the base its saves merge the disk against. */
     private var splitTextFieldBase: Pair<String, List<ch.fasrv.fanotes.desk.NoteTextField>>? = null
@@ -6411,7 +6419,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val mainMarkdown = markdown.value
         val mainNote = open.value ?: main
         session.replace(savedSplit.document)
-        splitSession.replace(mainDocument)
+        replaceSplitInk(mainDocument)
         splitNote = mainNote.copy(markdown = mainMarkdown, document = mainDocument)
         splitTextFieldBase = noteTextFieldBase?.takeIf { it.first == mainNote.path }
         splitMarkdown.value = mainMarkdown
@@ -6512,7 +6520,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (setup != null && splitSession.document !== note.document) {
                     setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(splitSession.document, note.payload, rendered, sideExists, isoNow())
                 }
-                if (setup != null && setup.document !== splitSession.document) splitSession.replace(setup.document)
+                if (setup != null && setup.document !== splitSession.document) replaceSplitInk(setup.document)
                 splitBackdrop.value = placePdfSlices(emptyList(), setup?.pages.orEmpty(), store)
                 shown = true
             } catch (error: Exception) {
@@ -6566,7 +6574,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (generation != splitGeneration) return@launch
             }
-            splitSession.replace(note.document)
+            replaceSplitInk(note.document)
             splitNote = note
             splitTextFieldBase = note.path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
             splitMarkdown.value = note.markdown
