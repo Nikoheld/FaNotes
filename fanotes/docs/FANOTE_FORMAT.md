@@ -1298,6 +1298,13 @@ would take the whole note back, or bring back an old state of it. Beside a damag
 one, the file stays; until it is in the archive the app shows and writes the loose file, and rename, move and delete
 take it along.
 
+**While the loose file waits.** The desktop shows and writes the handwriting in the archive of a typed note, not the loose
+`X.famd` beside it (`noteInkFile` in `main.cjs`); an archive without handwriting has nothing to hide, there the loose file is the
+note's until the importer took it in. Every ink save compares with the page the window had. When that page came from another file
+(a loose file beside a PDF, a renamed note), or is no longer known, strokes that are only in the file stay, strokes that are not in
+it were never
+erased, and what cannot be put together safely is kept once as a conflict copy (`ink-versions.cjs`, `ink-arrival.cjs`).
+
 **Not the typed note's.** That holds only for handwriting the importer takes for this note (`foreignCompanion`, the same
 rule). What it calls unclear, or a PDF's, the app neither shows nor writes with the typed note, and leaves it where it is
 on rename, move and delete (`electron/fanote-foreign-ink.cjs`): any save, the page statistics alone, would put the note's

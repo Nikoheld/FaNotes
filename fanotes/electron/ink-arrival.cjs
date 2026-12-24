@@ -57,7 +57,7 @@ const SAME = { kind: 'same' }
  * `known`: the ink page the window started from (null: it had none). `stored`: the one in the file now. `ours`: the one to
  * save. All three with plain points. Returns `same` (save `ours`), `united` with the page to write, or `conflict`.
  */
-const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto').randomUUID()) => {
+const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto').randomUUID(), { apart = false } = {}) => {
   if (!isPage(stored) || !isPage(ours)) return SAME
   const [base, theirs, mine] = [strokesOf(known), strokesOf(stored), strokesOf(ours)]
   if (![base, theirs, mine].every((list) => list.every(readable))) return conflict('unreadable stroke')
@@ -70,7 +70,9 @@ const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto
   const inFile = pairStrokes(base, frames.known, base.map((stroke) => signature(stroke)), theirs, frames.stored, theirs.map((stroke) => signature(stroke)))
   const taken = new Set(inFile.pairs)
   const added = theirs.filter((_stroke, index) => !taken.has(index))
-  const removed = base.map((_stroke, index) => index).filter((index) => inFile.pairs[index] < 0)
+  // Another file than the page came from: a stroke at another place there is no guess to make, one that is not there was never erased in it.
+  if (apart && inFile.moved) return conflict('moved stroke')
+  const removed = apart ? [] : base.map((_stroke, index) => index).filter((index) => inFile.pairs[index] < 0)
   // An app may write out what another leaves unsaid: no sections, or the layers this page has as well.
   const part = (ink, key) => (Array.isArray(ink?.[key]) && !ink[key].length ? 'null' : stable(ink?.[key]))
   if (STRUCTURE.some((key) => part(known, key) !== part(stored, key) && part(ours, key) !== part(stored, key))) return conflict('page structure')
@@ -132,10 +134,11 @@ const uniteArrivedInk = (known, stored, ours, newId = () => require('node:crypto
 /**
  * The next text of a `.famd` for an ink save. `existing`: its text now. `markdown`: the note text, null keeps the one in the
  * file. `known`: the text of the file the window's page comes from ('' for none), or undefined when nothing has to be put
- * together. Returns `{ text }`, with `seen` (the text as if nothing had arrived) when strokes were united, or with `theirs`
- * (the version to keep apart) when they could not be.
+ * together. `apart`: that page came from another file, or is known no more (ink-versions.cjs): nothing counts as erased in this one,
+ * and with another text it may be another note. Returns `{ text }`, with `seen` (the text as if nothing had arrived) when strokes
+ * were united, or with `theirs` (the version to keep apart) when they could not be.
  */
-const composeInkSave = ({ existing, markdown, ink, paperStyle, known }) => {
+const composeInkSave = ({ existing, markdown, ink, paperStyle, known, apart = false }) => {
   const { composeFamdCompanion, parseFamd, stripFamdPayload } = require('./famd.cjs')
   const body = markdown === null ? stripFamdPayload(existing || '') : markdown
   const compose = (page) => composeFamdCompanion(existing, body, page, paperStyle)
@@ -144,7 +147,9 @@ const composeInkSave = ({ existing, markdown, ink, paperStyle, known }) => {
   // Usually only the text or the statistics changed: the packed strokes are the same characters.
   const drawing = (page) => JSON.stringify([page?.strokes ?? [], page?.sourceWidth, page?.sourceHeight, page?.sourceOriginX, page?.sourceOriginY, ...STRUCTURE.map((key) => page?.[key] ?? null)])
   if (drawing(pageOf(existing, false)) === drawing(pageOf(known, false))) return { text: compose(ink) }
-  const result = uniteArrivedInk(pageOf(known, true), pageOf(existing, true), ink)
+  const lines = (text) => stripFamdPayload(text).replace(/^\uFEFF/u, '').replace(/\r\n/gu, '\n').trim()
+  if (apart && lines(existing) && lines(existing) !== lines(body) && lines(existing) !== lines(known)) return { text: compose(ink), theirs: existing, reason: 'another text' }
+  const result = uniteArrivedInk(pageOf(known, true), pageOf(existing, true), ink, undefined, { apart })
   if (result.kind === 'same') return { text: compose(ink) }
   if (result.kind === 'conflict') return { text: compose(ink), theirs: existing, reason: result.reason }
   return { text: compose(result.ink), seen: compose(ink), added: result.added, removed: result.removed }
