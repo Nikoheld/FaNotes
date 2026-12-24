@@ -76,6 +76,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import android.webkit.CookieManager
 import java.io.File
 import java.net.URI
@@ -302,16 +303,40 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun openNote(path: String, target: DocTarget? = null) {
         // Only a note has an editor. Media, other files and story folders have their own viewer and are never read as text.
         if (!isNotePath(path)) { openFile(path); return }
+        val request = ++editorRequest
+        if (editor == null) { showNote(path, target); return }
+        // Another note is still open (a new note that was slow to arrive): it is saved and let go first, so that the new
+        // one, maybe the same file, is read only after that.
+        val mode = pendingEditorMode.also { pendingEditorMode = null }
+        viewModelScope.launch {
+            editorSwitch.withLock {
+                // Overtaken while it waited: whatever came later decides about the open note.
+                if (request != editorRequest) return@withLock
+                // A failed save keeps the open note on screen, with its message.
+                if (editor?.close(replaced = true) == false) return@withLock
+                if (request == editorRequest) { pendingEditorMode = mode; showNote(path, target) }
+            }
+        }
+    }
+    /** One change of [editor] at a time: the open note is closed before anything takes its place. */
+    private val editorSwitch = kotlinx.coroutines.sync.Mutex()
+    /** The newest request to open or leave a note; an open that still waits for a save gives way to a later one. */
+    private var editorRequest = 0
+    private fun showNote(path: String, target: DocTarget?) {
         editorTarget = target
         editorPath = path
         editor = NoteEditorController(graph, viewModelScope, path, beforeParse = ::releaseListMemory)
-        navigate(Page.Editor)
+        if (route.page != Page.Editor) navigate(Page.Editor)
     }
     /** Saves and closes the open note; the page leaves only once it is saved. The job ends when that is decided. */
     fun closeEditor(): kotlinx.coroutines.Job? {
-        val current = editor ?: return null
+        if (editor == null) return null
+        editorRequest++
         return viewModelScope.launch {
-            if (current.close()) { editor = null; editorPath = null; back(); reload() }
+            editorSwitch.withLock {
+                val current = editor ?: return@withLock
+                if (current.close()) { editor = null; editorPath = null; back(); reload() }
+            }
         }
     }
     fun perform(success: String? = null, onSuccess: () -> Unit = {}, action: suspend () -> Unit) {
@@ -1674,10 +1699,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     fun applyNotify(link: ch.fasrv.fanotes.schulnetz.NotifyLink) {
-        val current = editor
-        if (current == null) applyNotificationRoute(link)
-        else viewModelScope.launch {
-            if (current.close()) { editor = null; editorPath = null; applyNotificationRoute(link) }
+        if (editor == null) { applyNotificationRoute(link); return }
+        editorRequest++
+        viewModelScope.launch {
+            editorSwitch.withLock {
+                if (editor?.close() != false) { editor = null; editorPath = null; applyNotificationRoute(link) }
+            }
         }
     }
     private fun applyNotificationRoute(link: ch.fasrv.fanotes.schulnetz.NotifyLink) {
