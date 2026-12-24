@@ -88,7 +88,7 @@ try {
   const guard = board.indexOf('exportingCanvasRef.current || restoringCanvasRef.current', pointerDown)
   assert.ok(guard > pointerDown, 'handlePointerDown refuses input during an export')
   // Before the press is buffered for a replay while the page restores, and before anything else acts on it.
-  const buffering = board.indexOf('kept.push(gesture)', pointerDown)
+  const buffering = board.indexOf('kept.push(Object.assign(keepGesture(', pointerDown)
   assert.ok(buffering > guard, 'the press buffer is found (a gesture queue)')
   assert.ok(guard < buffering, 'an export refuses a press before it is buffered for a replay')
   assert.ok(guard < board.indexOf('detailsArrowAt(event.clientX', pointerDown), 'the export guard runs before the press acts on anything')

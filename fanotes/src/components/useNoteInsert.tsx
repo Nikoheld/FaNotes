@@ -31,6 +31,7 @@ export type NoteInsertApp = {
   joined: boolean
   /** The same for any note, also one that was only just left. */
   isLive: (path: string) => boolean
+  /** Shared for editing, by a link or with a person, also while the other one has not accepted yet. */
   isShared: (path: string) => boolean
   tree: readonly VaultEntry[]
   settings: AppSettings
@@ -126,17 +127,14 @@ export function useNoteInsert(app: NoteInsertApp): {
     insertStep.unmeasured = unmeasuredRef.current.size > 0
   }, [])
   /**
-   * While the note is open with others an insertion is neither taken back nor brought back: the files would be written
-   * behind the live document. Afterwards that document is still there, as the page was with the step, until the share ends.
-   * A join that begins during a step waits for it (liveGate.ts).
+   * While the note is shared for editing an insertion is neither taken back nor brought back: the files would be written
+   * behind the live document. That one need not be open here: the other person can have made it while another note was open,
+   * and it stays until the share ends. A join that begins during a step waits for it (liveGate.ts).
    */
   const isTogether = useCallback((step: InsertStep) => {
     const { path, locked, isLive, isShared } = appRef.current
-    return (path === step.path && locked === 'live') || isLive(step.path) || Boolean(step.live && isShared(step.path))
+    return (path === step.path && locked === 'live') || isLive(step.path) || isShared(step.path)
   }, [])
-  useEffect(() => {
-    if (app.joined) for (const step of stepsRef.current) if (step.path === app.path) step.live = true
-  }, [app.joined, app.path])
 
   const beginStep = useCallback(() => {
     if (!unmeasuredRef.current.size) insertStep.drawn.clear()
