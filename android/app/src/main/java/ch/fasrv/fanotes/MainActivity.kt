@@ -3269,7 +3269,12 @@ private fun SplitPane(
                     view.markdown = visible
                     view.invalidate()
                 }
-                view.showMarkdown = visible.isNotBlank() && !typing
+                val showText = visible.isNotBlank() && !typing
+                if (view.showMarkdown != showText) {
+                    // The text can have changed while it was hidden: the picture of the page is drawn again with it.
+                    view.showMarkdown = showText
+                    view.refresh()
+                }
                 view.onToggleSection = { model.toggleSplitSection(it) }
                 view.onFingerTap = { tap ->
                     when (tap) {
