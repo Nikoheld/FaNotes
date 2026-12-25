@@ -28,8 +28,15 @@ class ArchiveLockTest {
     private var beforeWrite: () -> Unit = {}
     private var afterWrite: () -> Unit = {}
 
+    private var fullReads = 0
+
     /** The vault the pack writes to, with a moment before and after its write of the note. */
     private val io = object : VaultIo by disk {
+        override fun openInput(path: String): java.io.InputStream? {
+            if (path == this@ArchiveLockTest.path) fullReads += 1
+            return disk.openInput(path)
+        }
+
         override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
             if (path != this@ArchiveLockTest.path) return disk.writeVerified(path, open, size, sha256)
             beforeWrite().also { beforeWrite = {} }
@@ -63,6 +70,26 @@ class ArchiveLockTest {
     private fun apart(step: () -> Any?): Pair<Thread, () -> Any?> {
         var result: Any? = "not done"
         return thread { result = step() } to { result }
+    }
+
+    /** A big note in a linked folder must not be read whole every few seconds: once after each pack, then its time is enough. */
+    @Test
+    fun aPackCostsOneFullReadOfTheNoteAndNoMore() {
+        for (text in listOf("eins\n", "zwei\n")) {
+            edit(text)
+            assertIs<FanotePackResult.Written>(workspace.pack(path))
+            fullReads = 0
+            workspace.open(path)
+            assertEquals(1, fullReads, "the first look after the pack compares the content")
+            repeat(5) { workspace.open(path) }
+            store.readNote(path)
+            workspace.packAll()
+            assertEquals(1, fullReads, "every later look")
+        }
+        // The time is kept with the working copy, also for the next start.
+        val next = FanoteWorkspace(io, work, FanoteWorkspaceOptions(FanoteTestVault.generator, deviceName = { "Tablet" }, writable = { true }))
+        next.open(path)
+        assertEquals(1, fullReads, "the look after a new start")
     }
 
     private fun duringThePack(place: (() -> Unit) -> Unit, step: () -> Any?): Any? {

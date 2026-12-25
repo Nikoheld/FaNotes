@@ -165,6 +165,33 @@ class AnotherNoteUnderTheNameTest {
         assertEquals(1, copies().size)
     }
 
+    /** Two swaps: the old note's working copy from the first one still holds an edit when the second one moves aside. */
+    @Test
+    fun anEarlierOldWorkingCopyWithEditsIsKeptBesideTheNextOne() {
+        val first = archive("alt\n", old)
+        disk.write(path, first)
+        val note = store.readNote(path)
+        disk.write(path, another)
+        full = true
+        assertFailsWith<Exception> { store.save(note, drawn(note), "alt\neins\n", guardDisk = true) }
+        full = false
+        // The old note is back under its name and is worked on, then the other one comes again.
+        disk.write(path, first)
+        val again = store.readNote(path)
+        val saved = store.save(again, again.document, "alt\nzwei\n", guardDisk = true)
+        disk.write(path, another)
+        val copy = refused(saved, "alt\nzwei\nspät\n")
+        assertEquals(listOf(copy), copies())
+        assertTrue("alt\nzwei\nspät" in text(copy) && "eins" !in text(copy), text(copy))
+        // The next start brings the first edit into a copy of its own.
+        workspace = workspace()
+        store = NoteStore(io, deviceName = { "Tablet" }, fanote = workspace)
+        workspace.recover()
+        assertEquals(2, copies().size)
+        assertTrue("alt\neins" in text(copies().single { it != copy }))
+        assertContentEquals(another, disk.read(path))
+    }
+
     @Test
     fun strokesOnAPdfStayWithThatPdf() {
         disk.write(path, pdf("first", old))
