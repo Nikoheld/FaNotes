@@ -451,7 +451,7 @@ const defaultDeviceName = (platform: string) => {
   return 'Gerät'
 }
 
-const emptyState = (accountId: string): PersistedState => ({ version: 1, accountId, cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: [], skipped: [], skipsCounted: true })
+const emptyState = (accountId: string): PersistedState => ({ version: 1, accountId, cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: [], skipped: [] })
 
 const MAX_UNSUPPORTED = 500
 const WINDOWS_NAME_REASON = 'Der Name ist unter Windows nicht erlaubt; die Datei bleibt auf den anderen Geräten und wird hier nicht synchronisiert.'
@@ -2961,6 +2961,7 @@ export class SyncEngine {
     const state = this.state
     if (!state) return
     if (!state.skipsCounted) {
+      // Not part of an empty state: a vault that never synced must keep looking like one (electron/syncHistory.mjs).
       state.skipsCounted = true
       state.cursor = 0
       delete state.skipDropped
