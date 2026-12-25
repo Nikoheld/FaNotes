@@ -14,10 +14,10 @@
 // may not overlap or run into the directory; names are validated (paths.ts) and may not collide exactly or after
 // case folding; Unix symlinks are refused; declared sizes are capped before anything is inflated, and inflating
 // stops at the declared size.
-import { crc32 } from './crc32'
+import { crc32, crc32Async } from './crc32'
 import { deflateRaw } from './deflate'
 import { FanoteError } from './errors'
-import { inflateRaw } from './inflate'
+import { inflateRaw, inflateRawAsync } from './inflate'
 import { entryFoldKey, entryNameProblem } from './paths'
 
 export const METHOD_STORED = 0
@@ -289,11 +289,26 @@ export const readZipDirectory = (data: Uint8Array, limits: ZipLimits = DEFAULT_Z
   return { entries, byName }
 }
 
+const checkedEntry = (entry: ZipEntryInfo, bytes: Uint8Array, crc: number): Uint8Array => {
+  if (crc !== entry.crc32) throw new FanoteError('crc-mismatch', `Entry ${entry.name} is damaged (CRC mismatch)`)
+  return bytes
+}
+const sizedEntry = (entry: ZipEntryInfo, bytes: Uint8Array): Uint8Array => {
+  if (bytes.length !== entry.size) throw new FanoteError('size-mismatch', `Entry ${entry.name} has the wrong size`)
+  return bytes
+}
+const packedEntry = (data: Uint8Array, entry: ZipEntryInfo) => data.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize)
+
 /** Uncompressed bytes of one entry, CRC-checked. Never allocates more than the declared size. */
 export const extractZipEntry = (data: Uint8Array, entry: ZipEntryInfo): Uint8Array => {
-  const raw = data.subarray(entry.dataOffset, entry.dataOffset + entry.compressedSize)
-  const bytes = entry.method === METHOD_STORED ? raw.slice() : inflateRaw(raw, entry.size)
-  if (bytes.length !== entry.size) throw new FanoteError('size-mismatch', `Entry ${entry.name} has the wrong size`)
-  if (crc32(bytes) !== entry.crc32) throw new FanoteError('crc-mismatch', `Entry ${entry.name} is damaged (CRC mismatch)`)
-  return bytes
+  const raw = packedEntry(data, entry)
+  const bytes = sizedEntry(entry, entry.method === METHOD_STORED ? raw.slice() : inflateRaw(raw, entry.size))
+  return checkedEntry(entry, bytes, crc32(bytes))
+}
+
+/** The same bytes and the same errors as `extractZipEntry`, for code that may wait. */
+export const extractZipEntryAsync = async (data: Uint8Array, entry: ZipEntryInfo): Promise<Uint8Array> => {
+  const raw = packedEntry(data, entry)
+  const bytes = sizedEntry(entry, entry.method === METHOD_STORED ? raw.slice() : await inflateRawAsync(raw, entry.size))
+  return checkedEntry(entry, bytes, await crc32Async(bytes))
 }
