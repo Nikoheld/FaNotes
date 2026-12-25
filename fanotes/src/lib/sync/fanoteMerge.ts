@@ -19,7 +19,8 @@ import {
   type ZipEntryInfo,
 } from '../fanote'
 import { FAMD_SCHEMA, famdEncodingForSave, logicalFamdBytes, parseFamd, serializeFamd, type FamdPayload } from '../famd'
-import { linkFirstInk } from './firstInk'
+import { linkFirstInk, markerIds } from './firstInk'
+import { pagesDiffer } from './grownPage'
 import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent } from './autoMerge'
 import type { MergeWhy } from './conflictInfo'
 
@@ -229,6 +230,16 @@ const mergeFirstInk = (base: FanoteBase, mineOf: (name: string) => Uint8Array | 
   }
 }
 
+/** The drawing record of ink that was put on another page (grownPage.ts): merged by itself it would hold both pages' strokes. */
+const grownInkRecord = (before: string | undefined, mine: Uint8Array | null, theirs: Uint8Array | null, merged: Map<string, Uint8Array>): InkRecord | null => {
+  const text = merged.get(ENTRY_NOTE_MD)
+  const famd = merged.get(ENTRY_NOTE_FAMD)
+  if (!before || !mine || !theirs || !text || !famd) return null
+  const [b, l, r, both] = [fromBase64(before), mine, theirs, famd].map((bytes) => parseFamd(decoder.decode(bytes)).payload)
+  const ids = markerIds(decoder.decode(text))
+  return b?.ink && l?.ink && r?.ink && both?.ink && ids.length === 1 && pagesDiffer([b, l, r]) ? { id: ids[0], json: JSON.stringify(both.ink) } : null
+}
+
 export type FanoteMergeInput = {
   /** Null: no common version is known. Then only the task list and the calendar can be merged (managedMerge.ts). */
   base: FanoteBase | null
@@ -334,7 +345,8 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
       ...(legacyExtension ? { legacyExtension } : {}),
       unknownKeys,
     })
-    const record = firstInk?.record ? { inkRecord: firstInk.record } : {}
+    const inkRecord = firstInk?.record ?? (fromLocal.has(ENTRY_NOTE_FAMD) ? grownInkRecord(base.texts[ENTRY_NOTE_FAMD], entryOf(local, left)(ENTRY_NOTE_FAMD), entryOf(remote, right)(ENTRY_NOTE_FAMD), merged) : null)
+    const record = inkRecord ? { inkRecord } : {}
     // Keep the timestamp of a side whose content the merge did not change: `modified` moves only with the content.
     for (const side of [left, right]) {
       if (side.manifest.contentHash === written.manifest.contentHash && side.manifest.modified !== written.manifest.modified) {

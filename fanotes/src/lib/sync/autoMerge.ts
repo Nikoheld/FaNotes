@@ -28,6 +28,7 @@
 // be merged; each is settled on its own and no transcript line of either side is dropped.
 import type { MergeWhy } from './conflictInfo'
 import { linkFirstInk, shareFirstInkPage } from './firstInk'
+import { pagesDiffer, shareGrownPage } from './grownPage'
 import { managedKindOf, mergeManagedText } from './managedMerge'
 import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
 import { mergeNoteTextFieldParts } from '../../../electron/noteTextFieldMerge.mjs'
@@ -497,6 +498,20 @@ const withOneFirstInk = (sides: Parsed[]): Parsed[] | null => {
   ]
 }
 
+/** The three versions of a note whose page grew while both sides drew on it, on one page (grownPage.ts). Null: not certain. */
+const withOnePage = (sides: Parsed[]): Parsed[] | null => {
+  const payloads = sides.map((side) => side.payload!) as [FamdPayload, FamdPayload, FamdPayload]
+  if (!payloads.every((payload) => payload.ink) || !pagesDiffer(payloads)) return sides
+  const [b, l, r] = payloads.map((payload) => {
+    const { updatedAt: _updatedAt, inkHistory: _inkHistory, ...drawing } = payload.ink as Record<string, unknown>
+    return stable(Object.fromEntries(Object.entries(drawing).filter(([key]) => !INK_DERIVED.has(key))))
+  })
+  // Only one side changed the drawing: it is taken as it is.
+  if (l === b || r === b || l === r) return sides
+  const inks = shareGrownPage(payloads, (key) => INK_DERIVED.has(key), (left, right) => stable(left) === stable(right))
+  return inks && sides.map((side, index) => ({ markdown: side.markdown, payload: { ...payloads[index], ink: inks[index] } }))
+}
+
 /** The prose of a note: by lines, or entry by entry when it holds the task list or the calendar (JSON, never by lines). */
 const mergeProse = (base: string | null, local: string, remote: string, why: MergeWhy): string | null => {
   const managed = managedKindOf(local, remote)
@@ -541,7 +556,8 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
   if (parsed.some((item) => item === null)) return null
   const withPayload = parsed.filter((item) => item!.payload).length
   why.reason = 'ink-frame'
-  const sides = withPayload === 3 ? withOneFirstInk(parsed as Parsed[]) : parsed as Parsed[]
+  const linked = withPayload === 3 ? withOneFirstInk(parsed as Parsed[]) : parsed as Parsed[]
+  const sides = linked && withPayload === 3 ? withOnePage(linked) : linked
   if (!sides) return null
   const [pb, pl, pr] = sides
   if (withPayload === 0) {
