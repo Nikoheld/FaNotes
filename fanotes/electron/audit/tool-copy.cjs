@@ -15,8 +15,8 @@ const TOOL_FILES = Object.freeze([
   'audit/access-log.cjs', 'audit/core.cjs', 'audit/fanotes-audit.cjs', 'audit/figures.cjs', 'audit/host.cjs', 'audit/journal.cjs', 'audit/kept.cjs', 'audit/live-client.cjs', 'audit/live-tools.cjs', 'audit/live-wire.cjs', 'audit/metrics.cjs', 'audit/old-files-tools.cjs', 'audit/own-words.cjs', 'audit/past.cjs', 'audit/permission.cjs', 'audit/pseudonyms.cjs',
   'audit/reader.cjs', 'audit/readonly.cjs', 'audit/redact.cjs', 'audit/report-tools.cjs', 'audit/rules.bundle.cjs', 'audit/runner.cjs', 'audit/session.cjs', 'audit/settings-classes.cjs', 'audit/tablet.cjs', 'audit/tools.cjs', 'audit/vault-audit.cjs',
   'audit/readers/conversions.cjs', 'audit/readers/journal.cjs', 'audit/readers/profile.cjs', 'audit/readers/vault.cjs',
-  'diagnostics.cjs', 'entry-names.cjs', 'exclusion-list.cjs', 'exclusive-publish.cjs', 'famd.cjs', 'famdPack.mjs', 'famdV2.mjs', 'fanote-aliases.cjs', 'fanote-companion.cjs', 'fanote-core.bundle.cjs', 'fanote-import.cjs', 'fanote-layout.cjs', 'fanote-store.cjs',
-  'folder-locations.cjs', 'fs-retry.cjs', 'german-search.cjs', 'ink-arrival.cjs', 'inkStrokeMatch.mjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'main-lag.cjs', 'note-companions.cjs', 'note-history.cjs', 'noteAnnotation.mjs', 'noteHistoryPolicy.mjs',
+  'diagnostics.cjs', 'entry-names.cjs', 'entry-presence.cjs', 'exclusion-list.cjs', 'exclusive-publish.cjs', 'famd.cjs', 'famdPack.mjs', 'famdV2.mjs', 'fanote-aliases.cjs', 'fanote-companion.cjs', 'fanote-core.bundle.cjs', 'fanote-import.cjs', 'fanote-layout.cjs', 'fanote-store.cjs',
+  'folder-guard.cjs', 'folder-locations.cjs', 'fs-retry.cjs', 'german-search.cjs', 'ink-arrival.cjs', 'inkStrokeMatch.mjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'main-lag.cjs', 'note-companions.cjs', 'note-history.cjs', 'noteAnnotation.mjs', 'noteHistoryPolicy.mjs',
   'officeSource.mjs', 'pen-bindings.cjs', 'settings-sanitize.cjs', 'tablet-buttons.cjs',
 ])
 
