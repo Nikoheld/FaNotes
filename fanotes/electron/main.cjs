@@ -87,6 +87,7 @@ const { isTransientConfigReadError, preserveUnreadableConfig } = require('./conf
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
+const { watchFolders } = require('./folder-watch.cjs')
 const { createMountMemory, folderIdentity, isStillFolder, sameFolder, showsEntries } = require('./entry-presence.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
@@ -2620,7 +2621,7 @@ function ensureVaultWatch(root) {
     getRoots,
     scan: scanRoot,
     scanFolders,
-    watch: fs.watch,
+    watch: watchFolders,
     onChange: (diff) => {
       vaultSearchIndex?.markDirty()
       const visible = (list) => list.filter((entry) => !vaultWatch.isIgnoredWatchPath(entry))
@@ -2656,7 +2657,7 @@ function ensureVaultWatch(root) {
     getRoots,
     scan: () => scanImports(),
     scanFolders: async (folders) => importCandidateFolders(await scanImports(folders), folders),
-    watch: fs.watch,
+    watch: watchFolders,
     isIgnoredPath: vaultWatch.isIgnoredImportWatchPath,
     fileChangesOnly: true,
     onChange: (diff) => {

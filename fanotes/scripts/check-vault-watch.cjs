@@ -6,6 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { isIgnoredWatchPath, isIgnoredImportWatchPath, flattenTree, diffSignatures, createVaultWatcher } = require('../electron/vault-watch.cjs')
+const { watchFolders, isUnwatchedFolder } = require('../electron/folder-watch.cjs')
 const { importCandidateFolders, scanImportCandidates } = require('../electron/fanote-import.cjs')
 
 // Ignore rules
@@ -338,7 +339,7 @@ async function reconcileChecks() {
   console.log('open note reconciliation checks passed')
 }
 
-// Real recursive fs.watch (the periodic rescan is disabled, so only the OS watcher can report).
+// The real watch of a folder tree (the periodic rescan is disabled, so only the OS watcher can report).
 async function realWatch() {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-real-'))
   const nested = path.join(dir, 'Physik', 'Optik')
@@ -357,13 +358,13 @@ async function realWatch() {
     return out
   }
   const events = []
-  const watcher = createVaultWatcher({ getRoots: () => [dir], scan, onChange: (d) => events.push(d), watch: fs.watch, debounceMs: 20, intervalMs: 3600000 })
+  const watcher = createVaultWatcher({ getRoots: () => [dir], scan, onChange: (d) => events.push(d), watch: watchFolders, debounceMs: 20, intervalMs: 3600000 })
   const waitFor = async (predicate, label) => {
     for (let i = 0; i < 200; i += 1) {
       if (predicate()) return
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
-    throw new Error(`fs.watch never reported: ${label}`)
+    throw new Error(`the watch never reported: ${label}`)
   }
   try {
     watcher.start()
@@ -374,11 +375,56 @@ async function realWatch() {
     await waitFor(() => events.some((e) => e.changed.includes('Physik/Optik/neu.md')), 'nested change')
     fs.unlinkSync(path.join(nested, 'neu.md'))
     await waitFor(() => events.some((e) => e.removed.includes('Physik/Optik/neu.md')), 'nested remove')
+    // Every save puts a new file in the old one's place. What happens to that one later is reported all the same.
+    const seen = async (kind, relative, change) => {
+      events.length = 0
+      change()
+      await waitFor(() => events.some((e) => e[kind].includes(relative)), `${kind} ${relative}`)
+    }
+    const at = (relative) => path.join(dir, relative)
+    const save = (relative, text) => { fs.writeFileSync(at(`${relative}.tmp`), text); fs.renameSync(at(`${relative}.tmp`), at(relative)) }
+    for (const note of ['Notiz.md', 'Physik/Optik/Notiz.md']) {
+      await seen('added', note, () => save(note, 'eins'))
+      await seen('changed', note, () => save(note, 'zwei Worte'))
+      await seen('changed', note, () => save(note, 'drei Worte hier'))
+      await seen('changed', note, () => fs.writeFileSync(at(note), 'von einem anderen Programm'))
+      await seen('removed', note, () => fs.unlinkSync(at(note)))
+    }
+    // Folders that are made, moved and made anew under their old name.
+    await seen('added', 'Neu/Tief/a.md', () => { fs.mkdirSync(at('Neu/Tief'), { recursive: true }); fs.writeFileSync(at('Neu/Tief/a.md'), 'a') })
+    await seen('changed', 'Neu/Tief/a.md', () => fs.writeFileSync(at('Neu/Tief/a.md'), 'a und b'))
+    await seen('added', 'Alt/Tief/a.md', () => fs.renameSync(at('Neu'), at('Alt')))
+    await seen('changed', 'Alt/Tief/a.md', () => fs.writeFileSync(at('Alt/Tief/a.md'), 'a, b und c'))
+    await seen('added', 'Neu/b.md', () => { fs.mkdirSync(at('Neu')); fs.writeFileSync(at('Neu/b.md'), 'b') })
+    await seen('removed', 'Neu/b.md', () => fs.unlinkSync(at('Neu/b.md')))
+    await seen('removed', 'Alt/Tief/a.md', () => fs.rmSync(at('Alt'), { recursive: true }))
   } finally {
     watcher.stop()
     fs.rmSync(dir, { recursive: true, force: true })
   }
-  console.log('real recursive fs.watch checks passed')
+  // A system that runs out of watches says so (the watcher then looks every 20 s), and no watch stays behind.
+  const crowded = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-crowded-'))
+  try {
+    for (const name of ['a', 'b', '.verborgen']) fs.mkdirSync(path.join(crowded, name))
+    let open = 0
+    const full = (limit) => () => {
+      if (open >= limit) throw Object.assign(new Error('no space left'), { code: 'ENOSPC' })
+      open += 1
+      return { close() { open -= 1 }, on() {} }
+    }
+    assert.throws(() => watchFolders(crowded, {}, () => {}, { platform: 'linux', watch: full(2) }), /no space left/)
+    assert.equal(open, 0, 'the watches made before are closed')
+    const roomy = watchFolders(crowded, {}, () => {}, { platform: 'linux', watch: full(3) })
+    assert.equal(open, 3, 'the folder and its two visible folders')
+    roomy.close()
+    assert.equal(open, 0)
+    let asked = null
+    watchFolders(crowded, { persistent: false }, () => {}, { platform: 'win32', watch: (_root, options) => { asked = options; return {} } })
+    assert.deepEqual(asked, { persistent: false, recursive: true }, 'Windows and macOS watch the tree themselves')
+  } finally { fs.rmSync(crowded, { recursive: true, force: true }) }
+  assert.deepEqual(['.fanotes', '.fanotes/pdf-side', '.fanotes/pdf-side/Fach', 'Fach/Unter'].filter(isUnwatchedFolder), [])
+  assert.deepEqual(['.git', '.fanotes/history', '.fanotes/pdf-side/.x', 'Fach/.x'].filter((name) => !isUnwatchedFolder(name)), [])
+  console.log('folder tree watch checks passed')
 }
 async function newArrivalStore() {
   const { loadArrivals, saveArrivals, externalArrivals, ARRIVAL_CAP, ARRIVAL_TTL_MS, SYNC_GRACE_MS } = await import('../src/lib/newArrivals.mjs')
