@@ -289,6 +289,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         for (path in runCatching { fanoteWorkspace.duePacks() }.getOrDefault(emptyList())) {
             runCatching { fanoteWorkspace.pack(path) }
         }
+        runCatching { fanoteWorkspace.settleTimes() }
     }
 
     /** A vault file a viewer loads by path (a worksheet picture): from an open `.fanote` working copy when it lives there. */

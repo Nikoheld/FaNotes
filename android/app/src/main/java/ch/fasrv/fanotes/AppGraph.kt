@@ -585,6 +585,7 @@ class AppGraph(context: Context) {
         for (path in runCatching { workspace.duePacks() }.getOrDefault(emptyList())) {
             runCatching { workspace.pack(path) }.onFailure { android.util.Log.w("FaNotes", "fanote pack failed: ${it.javaClass.simpleName}") }
         }
+        runCatching { workspace.settleTimes() }
     }
 
     /** Sessions a killed process left behind are packed (or kept, when they cannot be read). */

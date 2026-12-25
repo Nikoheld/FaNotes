@@ -97,7 +97,9 @@ fun <T : Any> ifFileUnchanged(io: VaultIo, workspace: FanoteWorkspace?, path: St
         } catch (_: java.io.IOException) {
             return null
         }
-        return if (current == expected) change() else null
+        if (current != expected) return null
+        // Told directly: its size and time could be those of the version before.
+        return try { change() } finally { workspace?.fileReplaced(path) }
     }
     val locked = if (isFanotePath(path)) path else listArchiveOf(path)
     return if (workspace != null && locked != null) workspace.locked(locked, ::look) else look()
@@ -242,6 +244,14 @@ private class SessionTreeIo(
 /** No file has this time: the archive is compared by its content at the next look. */
 private const val ARCHIVE_TIME_UNKNOWN = -1L
 
+/**
+ * A file's time moves in steps (some ms, 2 s on FAT, whole seconds from some providers): two versions in one step have the
+ * same time, and perhaps the same size. A time is trusted once the content was compared this long after it was first seen
+ * ([FanoteWorkspace.settleTimes]). Only our own clock measures this span; it is never compared with a file's time, because the
+ * clock of a network folder can be hours off.
+ */
+private const val ARCHIVE_TIME_SETTLES_MS = 3_000L
+
 private class WrittenArchive(val contentHash: String, val size: Long, val sha256: String)
 
 /** session.json: what the working copy was opened from. Written atomically after every change. */
@@ -252,6 +262,8 @@ internal data class SessionMeta(
     val archiveSha256: String?,
     val archiveSize: Long,
     val archiveMtime: Long,
+    /** When [archiveSize] and [archiveMtime] were first seen; 0 once they are trusted ([ARCHIVE_TIME_SETTLES_MS]). */
+    val archiveSeenAt: Long,
     val baseContentHash: String,
     /** Entry -> SHA-256 as opened (the merge base of 7.5), preview excluded. */
     val baseHashes: Map<String, String>,
@@ -276,6 +288,7 @@ internal data class SessionMeta(
         obj.put("archiveSha256", archiveSha256?.let { jsonString(it) } ?: JsonValue.Null)
         obj.put("archiveSize", jsonNumber(archiveSize.toDouble()))
         obj.put("archiveMtime", jsonNumber(archiveMtime.toDouble()))
+        obj.put("archiveSeenAt", jsonNumber(archiveSeenAt.toDouble()))
         obj.put("baseContentHash", jsonString(baseContentHash))
         obj.put("baseHashes", JsonValue.Obj(LinkedHashMap(baseHashes.toSortedMap().mapValues { jsonString(it.value) })))
         obj.put("created", jsonString(created))
@@ -305,6 +318,8 @@ internal data class SessionMeta(
                 archiveSha256 = obj.string("archiveSha256"),
                 archiveSize = num("archiveSize"),
                 archiveMtime = num("archiveMtime"),
+                // A working copy of an older version does not say: its next look compares the content.
+                archiveSeenAt = obj.double("archiveSeenAt")?.toLong() ?: 1L,
                 baseContentHash = str("baseContentHash"),
                 baseHashes = strings("baseHashes"),
                 created = str("created"),
@@ -406,6 +421,15 @@ class FanoteWorkspace(
         }
     }
 
+    /** The sync has just written or removed the file of [path], under the note's lock: the next look compares the content. */
+    internal fun fileReplaced(path: String) {
+        val session = sessions[normalize(path)] ?: return
+        synchronized(session) {
+            session.meta = session.meta.copy(archiveMtime = ARCHIVE_TIME_UNKNOWN)
+            if (!session.closed) writeMeta(session)
+        }
+    }
+
     /** Runs [block] under the lock of [path] (with the session open now, if any). */
     internal fun <T> locked(path: String, block: () -> T): T = synchronized(lockOf(normalize(path))) { block() }
 
@@ -443,20 +467,65 @@ class FanoteWorkspace(
         return true
     }
 
-    /** True when the note's file is not the archive the session was opened from (size, time, then content). */
-    private fun archiveChanged(session: FanoteSession): Boolean {
+    /**
+     * True when the note's file is not the archive the session was opened from (size, time, then content). While the time is
+     * too new to be trusted, a look [beforeWrite] compares the content all the same, so nothing is written over a version
+     * nobody saw; any other look leaves that to [settleTimes].
+     */
+    private fun archiveChanged(session: FanoteSession, beforeWrite: Boolean = false): Boolean {
         val meta = session.meta
         if (isGone(session.path)) return meta.archiveSha256 != null
         val size = io.size(session.path)
         val mtime = io.mtime(session.path)
-        if (size == meta.archiveSize && mtime == meta.archiveMtime) return false
+        val seenAt = options.now()
+        val same = size == meta.archiveSize && mtime == meta.archiveMtime
+        if (same && (meta.archiveSeenAt == 0L || !beforeWrite)) return false
         val sha = io.openInput(session.path)?.use { streamSha256(it).first }
-        if (sha == meta.archiveSha256) {
-            session.meta = meta.copy(archiveSize = size, archiveMtime = mtime)
+        if (sha != meta.archiveSha256) return true
+        if (!same) synchronized(session) {
+            // On top of what is there now: an edit during the read has set its mark.
+            session.meta = session.meta.copy(archiveSize = size, archiveMtime = mtime, archiveSeenAt = seenAt)
             writeMeta(session)
-            return false
         }
-        return true
+        return false
+    }
+
+    /**
+     * Compares the files whose time is new once more with what was opened or packed, [ARCHIVE_TIME_SETTLES_MS] after that time
+     * was first seen, and trusts size and time from then on. The apps call it every few seconds. The file is read without the
+     * note's lock, so no save or pack waits for it, however big the note is. If the file or the working copy's base changed
+     * during the read, the result does not count.
+     */
+    fun settleTimes() {
+        for (session in sessions.values.toList()) {
+            val seen = session.meta
+            val now = options.now()
+            if (session.closed || seen.archiveSeenAt == 0L || seen.archiveMtime == ARCHIVE_TIME_UNKNOWN) continue
+            // A clock that was set back counts as time passed.
+            if (now >= seen.archiveSeenAt && now - seen.archiveSeenAt < ARCHIVE_TIME_SETTLES_MS) continue
+            try {
+                if (!hasStamp(session.path, seen)) continue
+                val sha = io.openInput(session.path)?.use { streamSha256(it).first } ?: continue
+                synchronized(lockOf(session.path)) {
+                    if (sessions[session.path] === session && hasStamp(session.path, seen)) settle(session, seen, sha)
+                }
+            } catch (_: java.io.IOException) {
+                // A file that cannot be read now decides nothing; the next call tries again.
+            }
+        }
+    }
+
+    private fun hasStamp(path: String, meta: SessionMeta) = io.size(path) == meta.archiveSize && io.mtime(path) == meta.archiveMtime
+
+    private fun settle(session: FanoteSession, seen: SessionMeta, sha: String) = synchronized(session) {
+        val meta = session.meta
+        val sameBase = meta.archiveSha256 == seen.archiveSha256 && meta.archiveSize == seen.archiveSize &&
+            meta.archiveMtime == seen.archiveMtime && meta.archiveSeenAt == seen.archiveSeenAt
+        if (sameBase && !session.closed) {
+            // Another content under the same size and time: the next look compares it and opens or merges it.
+            session.meta = if (sha == meta.archiveSha256) meta.copy(archiveSeenAt = 0L) else meta.copy(archiveMtime = ARCHIVE_TIME_UNKNOWN)
+            writeMeta(session)
+        }
     }
 
     private fun reopen(session: FanoteSession): FanoteSession {
@@ -584,6 +653,7 @@ class FanoteWorkspace(
         // Stamp first, then hash: an archive written meanwhile leaves stamps that no longer match, so archiveChanged() looks again.
         val stampSize = io.size(path)
         val stampMtime = io.mtime(path)
+        val stampSeenAt = options.now()
         val archiveSha = io.openInput(path)?.use { streamSha256(it).first } ?: throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
         try {
             openArchive(path).use { archive ->
@@ -617,6 +687,7 @@ class FanoteWorkspace(
                     archiveSha256 = archiveSha,
                     archiveSize = stampSize,
                     archiveMtime = stampMtime,
+                    archiveSeenAt = stampSeenAt,
                     baseContentHash = fanoteContentHash(records),
                     baseHashes = hashes,
                     created = manifest.created,
@@ -748,6 +819,8 @@ class FanoteWorkspace(
         checkTreeIntegrity(session)
         val files = treeEntries(session)
         var archiveSha: String? = null
+        var archiveMtime = ARCHIVE_TIME_UNKNOWN
+        var archiveSeenAt = 0L
         val result = if (isGone(session.path)) {
             // The note was removed or renamed elsewhere while this device still had edits: keep them beside it. Never
             // under its own name again: the folder there can be another one by now.
@@ -756,9 +829,12 @@ class FanoteWorkspace(
             options.onPacked(copy)
             discard(session)
             return FanotePackResult.Conflict(copy)
-        } else if (!archiveChanged(session)) {
+        } else if (!archiveChanged(session, beforeWrite = true)) {
             val written = writeArchive(session, session.path, files.mapValues { streamOf(it.value) }, localHashes)
             archiveSha = written.sha256
+            // The time the folder reports, not ours: it may round it or have another clock.
+            archiveMtime = io.mtime(session.path)
+            archiveSeenAt = options.now()
             FanotePackResult.Written(written.size, written.contentHash)
         } else {
             mergeWithArchive(session, files, localHashes)
@@ -774,10 +850,11 @@ class FanoteWorkspace(
                     val changedMeanwhile = after.first != localHashes || session.edits.get() != editsBefore || writtenHash != result.contentHash
                     session.meta = session.meta.copy(
                         // What this pack wrote, not what lies there now: another app may have replaced it already, and
-                        // that version is a change to merge. No time either, so the next look compares the content.
+                        // that version is a change to merge. The time can already be that version's, so it is not trusted yet.
                         archiveSha256 = archiveSha,
                         archiveSize = result.size,
-                        archiveMtime = ARCHIVE_TIME_UNKNOWN,
+                        archiveMtime = archiveMtime,
+                        archiveSeenAt = archiveSeenAt,
                         baseHashes = localHashes,
                         baseContentHash = writtenHash,
                         dirty = changedMeanwhile,
