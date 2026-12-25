@@ -620,7 +620,7 @@ appears only in archives from a platform that has never been able to render one.
   Working copies live in `noBackupFilesDir/fanote-work/<vault hash>/` on the tablet and in
   `noBackupFilesDir/fanote-work/` in Kanti+ (one store), never in the cache, which the system may purge.
 - Sync always reads the real files in the vault, never the overlay.
-- Packs happen (timings in 7.3, the same as the desktop):
+- Packs happen (timings in 7.3):
   - when leaving the note;
   - after the idle pause (10 s; 60 s for archives over 32 MiB) and at least every 2 min (10 min);
   - when the process goes to the background (`ProcessLifecycleOwner` `ON_STOP`, in a `NonCancellable` coroutine,
@@ -639,12 +639,12 @@ appears only in archives from a platform that has never been able to render one.
 
 ### 7.3 Timings
 
-Desktop and Android use the same values.
+Desktop and Android use the same values but for the first pause: a pack no longer blocks the desktop, so it follows sooner.
 
 | Event | Action |
 |---|---|
 | Each edit | written to the working copy (today's autosave cadence and debounce, unchanged) |
-| 10 s without edits | pack, keeping the old preview (stale). Archives whose stored data exceeds 32 MiB: 60 s |
+| 4 s without edits (Android: 10 s) | pack, keeping the old preview (stale). Archives whose stored data exceeds 32 MiB: 60 s |
 | Continuous editing | pack at least every 2 min (≤ 32 MiB stored data) or every 10 min (larger) |
 | Scan of a sync cycle (desktop) | pack copies of at most 32 MiB not edited for 2 s, or, unless text was saved in the last 10 s, with edits older than 10 s. Saved ink starts a cycle soon after the pen rests (SYNC.md). A save of the page statistics alone is no edit here |
 | Note closed, or another note takes its place | render the preview if stale (10 s budget), then pack |
@@ -662,6 +662,12 @@ re-uploads of large archives (risk 0.2).
   `main.cjs` as it is; Android `DirectoryVault` already does the same.
 - **Verify.** Before the rename, the new archive is read back (`openFanote` + CRC of every entry). A writer bug
   cannot replace a good note with a bad one.
+- **What did not change is copied** (desktop). When the archive on disk is still the one this session read or wrote last
+  (size, time and inode), stored entries from 1 MiB on whose file in the working copy is as it was unpacked are copied
+  from the old archive to the new one in pieces, with their CRC and SHA-256 checked on the way; the PDF of a note is
+  never in memory for a pen stroke. The file is read back whole and compared with what was sent, and its entry list,
+  manifest and every other entry are checked. The bytes are those `writeFanote` makes. An entry whose checksum is wrong
+  in the old archive is not copied: the pack starts again from the working copy.
 - **Another program wrote meanwhile** (desktop). The app's own writes and its sync share a queue per path; Syncthing, a
   cloud folder, the folder sync service or another computer on a network drive do not. Right before every attempt to
   rename, the archive is compared with the one the pack was made from (size, time and inode, then SHA-256). When it is a
@@ -681,7 +687,7 @@ At start, and before a session reopens, every session directory is checked:
 
 1. Clean and archive unchanged: delete the session.
 2. Dirty, and the archive on disk is still `archiveSha256` (nothing else wrote it): pack. This is the normal crash
-   case: nothing is lost, at most the last 10 s were not yet packed.
+   case: nothing is lost, at most the last few seconds were not yet packed.
 3. Dirty, and the archive changed meanwhile (sync pulled a newer version, or an external edit): run a three-way
    merge per entry against `base/`:
    - an entry changed on one side only: take that side;

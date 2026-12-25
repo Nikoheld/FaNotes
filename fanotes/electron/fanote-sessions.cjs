@@ -44,7 +44,8 @@ const PACK_ATTEMPTS = 3
 
 const DEFAULT_TIMINGS = Object.freeze({
   tickMs: 2_000,
-  idleMs: 10_000,
+  // The file in the folder follows "Saved" this soon after the last edit (it was 10 s while a pack still blocked the window).
+  idleMs: 4_000,
   idleLargeMs: 60_000,
   maxDirtyMs: 2 * 60_000,
   maxDirtyLargeMs: 10 * 60_000,

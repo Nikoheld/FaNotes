@@ -18,13 +18,8 @@ const path = require('node:path')
 const { openWithRetry, renameWithRetry } = require('./fs-retry.cjs')
 const { isWindowsUnsafePath } = require('./entry-names.cjs')
 const { storedStateShowsSync } = require('./syncHistory.mjs')
+const { scanVault } = require('./sync-scan.cjs')
 
-const INTERNAL_DIRECTORY = '.fanotes'
-// Local only: caches, and the .fanote conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1).
-// `fanote-aliases.json` is note metadata and syncs. Keep in step with SKIPPED_INTERNAL in src/lib/sync/engine.ts.
-const SKIPPED_INTERNAL = new Set(['history', 'tree-cache', 'trash', 'legacy-backup', 'linked-leftovers', 'fanote-migration.json'])
-const MAX_ENTRIES = 100_000
-const MAX_DEPTH = 40
 // The engine enforces the limit the server states (GET /account usage.maxFileBytes, 100 MiB when it says nothing, at
 // most 1 GiB); the host only has to be able to carry a file of that size (Node's readFile stops at 2 GiB).
 const MAX_FILE_BYTES = 1024 * 1024 * 1024
@@ -86,66 +81,6 @@ const coerceSyncBytes = (bytes) => {
     return Uint8Array.from(bytes)
   }
   throw new Error('Der Sync-Inhalt muss binär sein.')
-}
-
-const incomplete = () => {
-  const error = new Error('Der Vault wurde unvollständig gelesen.')
-  error.code = 'EINCOMPLETE'
-  return error
-}
-
-/**
- * Walks one logical folder. `directories` are the real folders behind it: the vault folder itself, or, for a
- * linked folder (folder-locations.cjs), the linked locations, which are merged like the tree does. A file that
- * exists in several locations is taken from the first one.
- */
-async function scanDirectory(root, directories, logical, depth, out, linkedFolders) {
-  if (depth > MAX_DEPTH || out.length >= MAX_ENTRIES) throw incomplete()
-  // A linked folder is read from its locations only, never from the vault folder of that name (it is hidden by the
-  // link). With no location reachable the list is empty: nothing under it is scanned, so nothing there looks new.
-  const merged = linkedFolders[logical]
-  const sources = merged ?? directories
-  const children = new Map()
-  for (const directory of sources) {
-    let entries
-    try {
-      entries = await fsp.readdir(directory, { withFileTypes: true })
-    } catch (error) {
-      if (error?.code === 'ENOENT' && (depth > 0 || merged)) continue
-      throw incomplete()
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue
-      const slot = children.get(entry.name) ?? { directories: [], file: null }
-      const absolute = path.join(directory, entry.name)
-      if (entry.isDirectory()) slot.directories.push(absolute)
-      else if (entry.isFile() && !slot.file) slot.file = absolute
-      children.set(entry.name, slot)
-    }
-  }
-  for (const [name, slot] of children) {
-    if (out.length >= MAX_ENTRIES) throw incomplete()
-    const relative = logical ? `${logical}/${name}` : name
-    if (name.startsWith('.')) {
-      // Only the shared FaNotes metadata folder at the vault root takes part; every other dotfile is local.
-      if (!(depth === 0 && name === INTERNAL_DIRECTORY)) continue
-    }
-    if (depth === 1 && relative.startsWith(`${INTERNAL_DIRECTORY}/`) && SKIPPED_INTERNAL.has(name)) continue
-    if (slot.directories.length) {
-      await scanDirectory(root, slot.directories, relative, depth + 1, out, linkedFolders)
-      continue
-    }
-    if (!slot.file) continue
-    if (/\.tmp$/iu.test(name)) continue
-    let info
-    try {
-      info = await fsp.lstat(slot.file)
-    } catch {
-      continue
-    }
-    if (!info.isFile()) continue
-    out.push({ path: relative, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) })
-  }
 }
 
 /**
@@ -475,9 +410,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
       // A session layer that cannot pack must not stop the sync: the working copy keeps the edits, and the archive
       // on disk is simply as of the last pack.
       await Promise.resolve().then(() => beforeScan(root)).catch(() => undefined)
-      const out = []
-      await scanDirectory(root, [root], '', 0, out, await linkedFolderMap(folderLocations(root)))
-      return out
+      return scanVault(root, await linkedFolderMap(folderLocations(root)))
     },
     /** Linked folders that are offline now: what is missing under them is not gone, and nothing may be written there. */
     async unavailable(expectedVaultId) {

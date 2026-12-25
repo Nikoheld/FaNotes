@@ -10609,7 +10609,7 @@ export default function App({ startupBootstrap }: AppProps) {
             const saveFailed = shownSaveState === 'error'
             return (
               <>
-                <button type="button" className={`save-status ${saveFailed ? 'save-pending is-alert' : 'save-ok is-calm'}`} title={shownSaveState === 'saved' ? (liveEnabled && live.connecting ? 'Die geteilte Notiz wird verbunden.' : 'Gespeichert. Jetzt speichern (Strg+S)') : shownSaveState === 'saving' ? 'Speichert … Jetzt speichern (Strg+S)' : activeHeld ? 'Nicht gespeichert. Jetzt speichern (Strg+S)' : 'Speicherfehler. Jetzt speichern (Strg+S)'} onClick={() => void saveCurrentWork()}>{saveFailed ? <CircleAlert aria-hidden="true" size={12} /> : <CheckCircle2 aria-hidden="true" size={12} />}{saveFailed && <span>{saveText}</span>}</button>
+                <button type="button" className={`save-status ${saveFailed ? 'save-pending is-alert' : 'save-ok is-calm'}`} title={shownSaveState === 'saved' ? (liveEnabled && live.connecting ? 'Die geteilte Notiz wird verbunden.' : isDesktopShell ? 'Gespeichert. Die Notizdatei im Ordner folgt nach wenigen Sekunden. Jetzt speichern (Strg+S)' : 'Gespeichert. Jetzt speichern (Strg+S)') : shownSaveState === 'saving' ? 'Speichert … Jetzt speichern (Strg+S)' : activeHeld ? 'Nicht gespeichert. Jetzt speichern (Strg+S)' : 'Speicherfehler. Jetzt speichern (Strg+S)'} onClick={() => void saveCurrentWork()}>{saveFailed ? <CircleAlert aria-hidden="true" size={12} /> : <CheckCircle2 aria-hidden="true" size={12} />}{saveFailed && <span>{saveText}</span>}</button>
                 <span className="sr-only" role="status">{saveText}</span>
               </>
             )

@@ -12,6 +12,7 @@ on:
       - 'fanotes/electron/folder-locations.cjs'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/electron/sync.cjs'
+      - 'fanotes/electron/sync-scan*'
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/src/lib/famd.ts'
       - 'fanotes/scripts/cross-client-sync-driver.mjs'
@@ -70,6 +71,8 @@ jobs:
       # One retry: the runner itself can stand still for a moment.
       - name: Opening, saving and merging big handwriting does not block the main process
         run: npm run check:fanote-main-pauses || { echo "::warning::main pause check failed once; retrying"; npm run check:fanote-main-pauses; }
+      - name: The file list of the sync is made off the main thread, complete or not at all
+        run: node --test electron/sync-scan.test.cjs electron/sync.test.cjs electron/preload.test.cjs
       - name: Working copies
         run: node --expose-gc scripts/check-fanote-sessions.mjs --big
       - name: Working copies after a power cut
