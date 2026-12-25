@@ -117,6 +117,11 @@ fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () ->
     var notes by rememberSaveable(id) { mutableStateOf(task?.notes.orEmpty()) }
     var important by rememberSaveable(id) { mutableStateOf(task?.priority == "high") }
     var appointment by rememberSaveable(id) { mutableStateOf(task?.kind == "appointment") }
+    // What the dialog showed when it was opened: Save writes only what differs from this (see [withChanges]).
+    val opened = rememberSaveable(id) { arrayListOf(title, subject, date, time, notes, important.toString(), appointment.toString()) }
+    // The task was deleted on another device: the next Save adds it again, as a new one.
+    var gone by rememberSaveable(id) { mutableStateOf(false) }
+    val idAgain = rememberSaveable(id) { UUID.randomUUID().toString() }
     var confirm by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
@@ -158,7 +163,15 @@ fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () ->
             Spacer(Modifier.height(16.dp))
         }
         formError?.let { Text(shownText(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        PrimaryButton(if (saving) t(R.string.saving) else t(R.string.save_task), { saving = true; model.saveTask((task ?: HomeworkTask(id, title)).copy(title = title.trim(), subject = subject.trim(), dueDate = date.ifBlank { null }, dueTime = time.takeIf { date.isNotBlank() && it.isNotBlank() }, notes = notes, priority = if (important) "high" else "normal", kind = if (appointment) "appointment" else "homework"), onDismiss, { formError = it; saving = false }) },
+        PrimaryButton(if (saving) t(R.string.saving) else t(R.string.save_task), {
+            saving = true
+            val base = task ?: HomeworkTask(id, title)
+            fun draft(title: String, subject: String, date: String, time: String, notes: String, important: Boolean, appointment: Boolean) =
+                base.copy(title = title.trim(), subject = subject.trim(), dueDate = date.ifBlank { null }, dueTime = time.takeIf { date.isNotBlank() && it.isNotBlank() }, notes = notes, priority = if (important) "high" else "normal", kind = if (appointment) "appointment" else "homework")
+            val edited = draft(title, subject, date, time, notes, important, appointment)
+            val before = if (task == null || gone) null else draft(opened[0], opened[1], opened[2], opened[3], opened[4], opened[5].toBoolean(), opened[6].toBoolean())
+            model.saveTask(if (gone) edited.copy(id = idAgain) else edited, onDismiss, { formError = it; saving = false }, before, { formError = it; gone = true; saving = false })
+        },
             Modifier.fillMaxWidth().padding(vertical = 16.dp), enabled = title.isNotBlank() && !saving)
     }
     if (confirm && task != null) ConfirmDialog(t(R.string.delete_this_task), t(R.string.this_removes_it_from_your_kanti_task_list), t(R.string.delete), { confirm = false }) { model.deleteTask(task); onDismiss() }
@@ -177,6 +190,8 @@ fun EventForm(model: CompanionModel, event: CalendarEvent? = null, onDismiss: ()
     var location by rememberSaveable(id) { mutableStateOf(event?.location.orEmpty()) }
     var notes by rememberSaveable(id) { mutableStateOf(event?.notes.orEmpty()) }
     var calendar by rememberSaveable(id) { mutableStateOf(event?.calendarId ?: defaultCalendarId(model.calendar)) }
+    val opened = rememberSaveable(id) { arrayListOf(title, start, end, allDay.toString(), startTime, endTime, location, notes, calendar) }
+    var gone by rememberSaveable(id) { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -201,7 +216,15 @@ fun EventForm(model: CompanionModel, event: CalendarEvent? = null, onDismiss: ()
                 Spacer(Modifier.height(16.dp))
             }
             formError?.let { Text(shownText(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            PrimaryButton(if (saving) t(R.string.saving) else t(R.string.save_event), { saving = true; model.saveEvent((event ?: CalendarEvent(id, calendar, title, startValue, endValue)).copy(title = title.trim(), calendarId = calendar, start = startValue, end = endValue, allDay = allDay, location = location, notes = notes), onDismiss, { formError = it; saving = false }) },
+            PrimaryButton(if (saving) t(R.string.saving) else t(R.string.save_event), {
+                saving = true
+                val base = event ?: CalendarEvent(id, calendar, title, startValue, endValue)
+                fun draft(title: String, start: String, end: String, allDay: Boolean, startTime: String, endTime: String, location: String, notes: String, calendar: String) =
+                    base.copy(title = title.trim(), calendarId = calendar, start = if (allDay) start else "${start}T$startTime", end = if (allDay) end else "${end}T$endTime", allDay = allDay, location = location, notes = notes)
+                val edited = draft(title, start, end, allDay, startTime, endTime, location, notes, calendar)
+                val before = if (event == null || gone) null else draft(opened[0], opened[1], opened[2], opened[3].toBoolean(), opened[4], opened[5], opened[6], opened[7], opened[8])
+                model.saveEvent(edited, onDismiss, { formError = it; saving = false }, before, { formError = it; gone = true; saving = false })
+            },
                 Modifier.fillMaxWidth().padding(vertical = 16.dp), enabled = valid && !saving)
     }
     if (confirm && event != null) ConfirmDialog(t(R.string.delete_3, if (event.recurrence != "none") t(R.string.this_series) else t(R.string.this_event)), t(R.string.this_removes_it_from_your_kanti_calendar), t(R.string.delete), { confirm = false }) { model.deleteEvent(event); onDismiss() }

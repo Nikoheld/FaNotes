@@ -388,6 +388,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     private fun managedText(legacy: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(vault, legacy)
 
+    /** Held over every read-and-write of the task and calendar notes, by the app's edits and by the sync (see [host]). */
+    private val plannerLock = Any()
+
+    /** An edit of the task or calendar note: no sync result can land between its read and its write. */
+    private fun <T> editingPlanner(path: String, action: () -> T): T = noteGate.holding(path) { synchronized(plannerLock, action) }
+
     private fun writeManaged(legacy: String, text: String) {
         // The working copy of the archive is packed and `note.md` rewritten in one locked step (no save in between).
         ch.fasrv.fanotes.vault.writeManagedNoteClosing(fanoteWorkspace, vault, legacy, text, fanoteGenerator(), isoNow(), fanoteWritable())
@@ -1349,7 +1355,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         patchHomework(id) { it.copy(notes = notes.take(4000)) }
     }
 
-    private fun patchHomework(id: String, edit: (HomeworkTask) -> HomeworkTask): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
+    private fun patchHomework(id: String, edit: (HomeworkTask) -> HomeworkTask): Unit = editingPlanner(HOMEWORK_NOTE_PATH) {
         val existing = managedText(HOMEWORK_NOTE_PATH)
         val loaded = existing?.let(::loadHomeworkMarkdown)
         if (loaded is NoteMarkdownLoad.Unreadable) error("${t(R.string.task_file_unreadable)}")
@@ -1362,7 +1368,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         engine.notifyLocalChange()
     }
 
-    fun importHomework(title: String, subject: String, due: String, notes: String): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
+    fun importHomework(title: String, subject: String, due: String, notes: String): Unit = editingPlanner(HOMEWORK_NOTE_PATH) {
         val existing = managedText(HOMEWORK_NOTE_PATH)
         if (existing != null && loadHomeworkMarkdown(existing) is NoteMarkdownLoad.Unreadable) error("${t(R.string.task_file_unreadable)}")
         val document = existing?.let(::parseHomeworkMarkdown) ?: HomeworkDocument(emptyList())
@@ -1376,7 +1382,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             notes,
             "schulnetz-${java.util.UUID.randomUUID()}",
             now,
-        ) ?: return@holding
+        ) ?: return@editingPlanner
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next))
         engine.notifyLocalChange()
     }
@@ -1387,12 +1393,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             ?: throw IllegalStateException("${t(R.string.calendar_file_unreadable)}")
     }
 
-    fun importExam(event: AgendaEvent): Unit = noteGate.holding(CALENDAR_NOTE_PATH) {
+    fun importExam(event: AgendaEvent): Unit = editingPlanner(CALENDAR_NOTE_PATH) {
         val existing = managedText(CALENDAR_NOTE_PATH)
         if (existing != null && loadCalendarMarkdown(existing) is NoteMarkdownLoad.Unreadable) error("${t(R.string.calendar_file_unreadable)}")
         val document = existing?.let(::parseCalendarMarkdown) ?: emptyCalendar()
         val id = "schulnetz-${event.id}"
-        if (document.events.any { it.id == id }) return@holding
+        if (document.events.any { it.id == id }) return@editingPlanner
         val calendars = if (document.calendars.any { it.id == "school" }) document.calendars else document.calendars + CalendarDef("school", "Schule", "#3d8bfd")
         val added = CalendarEvent(
             id = id,
@@ -1404,32 +1410,49 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             location = ch.fasrv.fanotes.schulnetz.cleanSchulnetzText(event.room),
             notes = event.comment,
         )
-        writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(CalendarDocument(calendars, document.events + added)))
+        writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(document.copy(calendars = calendars, events = document.events + added)))
         engine.notifyLocalChange()
     }
 
-    fun saveHomeworkTask(task: HomeworkTask): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
+    /**
+     * Saves the task dialog. [opened] is the task as the dialog showed it when it was opened: only the fields changed
+     * since then are written, onto the task as it is in the file now. Null for a new task.
+     */
+    fun saveHomeworkTask(task: HomeworkTask, opened: HomeworkTask? = null): Unit = editingPlanner(HOMEWORK_NOTE_PATH) {
         val current = homework()
+        val there = current.tasks.firstOrNull { it.id == task.id }
+        val edited = if (opened == null) task else {
+            if (there == null) throw PlannerEntryGone(t(R.string.task_deleted_elsewhere))
+            there.withChanges(opened, task).also { if (it == there) return@editingPlanner }
+        }
         val now = isoNow()
-        val next = task.copy(updatedAt = now, createdAt = task.createdAt.ifBlank { now })
-        val tasks = if (current.tasks.any { it.id == task.id }) current.tasks.map { if (it.id == task.id) next else it } else current.tasks + next
+        val next = edited.copy(updatedAt = now, createdAt = edited.createdAt.ifBlank { now })
+        val tasks = if (there != null) current.tasks.map { if (it.id == task.id) next else it } else current.tasks + next
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = tasks)))
         engine.notifyLocalChange()
     }
-    fun deleteHomeworkTask(id: String): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
+    fun deleteHomeworkTask(id: String): Unit = editingPlanner(HOMEWORK_NOTE_PATH) {
         val current = homework()
         // With a tombstone, as on the desktop: a merge with another device's list does not bring the task back.
-        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(current, id) ?: return@holding
+        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(current, id) ?: return@editingPlanner
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next))
         engine.notifyLocalChange()
     }
-    fun saveCalendarEvent(event: CalendarEvent): Unit = noteGate.holding(CALENDAR_NOTE_PATH) {
+    /** Saves the event dialog, with [opened] as in [saveHomeworkTask]. */
+    fun saveCalendarEvent(event: CalendarEvent, opened: CalendarEvent? = null): Unit = editingPlanner(CALENDAR_NOTE_PATH) {
         val current = calendar()
-        val events = if (current.events.any { it.id == event.id }) current.events.map { if (it.id == event.id) event else it } else current.events + event
+        val there = current.events.firstOrNull { it.id == event.id }
+        var next = if (opened == null) event else {
+            if (there == null) throw PlannerEntryGone(t(R.string.event_deleted_elsewhere))
+            there.withChanges(opened, event).also { if (it == there) return@editingPlanner }
+        }
+        // An event of a calendar that is gone would be dropped on the next read.
+        if (current.calendars.none { it.id == next.calendarId }) next = next.copy(calendarId = current.calendars.first().id)
+        val events = if (there != null) current.events.map { if (it.id == event.id) next else it } else current.events + next
         writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = events)))
         engine.notifyLocalChange()
     }
-    fun deleteCalendarEvent(id: String): Unit = noteGate.holding(CALENDAR_NOTE_PATH) {
+    fun deleteCalendarEvent(id: String): Unit = editingPlanner(CALENDAR_NOTE_PATH) {
         val current = calendar()
         writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = current.events.filterNot { it.id == id })))
         engine.notifyLocalChange()
@@ -1591,6 +1614,17 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry {
             baseVault.writeDownloaded(path, open, size, sha256)
             return SyncScanEntry(path, baseVault.size(path).takeIf { it >= 0 } ?: size, baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
+        // For the task and calendar notes the check and the write are one step with the app's own edits: a merge made
+        // from an older version is refused (the engine tries again) instead of replacing what was just saved.
+        override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? {
+            if (path !in MANAGED_NOTE_PATHS) return super.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256)
+            return synchronized(plannerLock) {
+                val current = runCatching { baseVault.read(path) }.getOrElse { return@synchronized null }
+                if (current?.let { ch.fasrv.fanotes.sync.sha256Hex(it) } != expectedSha256) return@synchronized null
+                baseVault.write(path, bytes)
+                SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+            }
         }
         // The real files, never the overlay (which serves an open note's working copy for some paths).
         override suspend fun remove(path: String) { baseVault.delete(path) }
