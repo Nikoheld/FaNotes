@@ -148,11 +148,14 @@ private class Shape<T : Any>(val extra: (T) -> Map<String, String>, val with: (T
         return merged
     }
 
+    /** [entry], one of two versions that are both kept, with the unknown fields it lacks: from [other], then from [base]. */
+    fun whole(entry: T, other: T, base: T?): T = with(entry, base?.let(extra).orEmpty() + extra(other) + extra(entry))
+
     fun settle(base: T?, local: T?, remote: T?): Settled<T> {
         val kept = local ?: remote ?: return Settled.Deleted
         if (local == null || remote == null) {
             val untouched = base != null && known(kept) == known(base) && mergeUnknown(base, kept, null) == extra(base)
-            return if (untouched) Settled.Deleted else Settled.Keep(kept)
+            return if (untouched) Settled.Deleted else Settled.Keep(with(kept, mergeUnknown(base, local, remote)))
         }
         val (b, l, r) = listOf(base, local, remote).map(::known)
         val winner = if (l == r || l == b) remote else if (r == b) local else return Settled.BothChanged
@@ -196,8 +199,8 @@ fun mergeCalendarDocuments(base: CalendarDocument?, local: CalendarDocument, rem
                 while ("${id.take(70)}-$number" in taken) number += 1
                 val copyId = "${id.take(70)}-$number"
                 taken += copyId
-                events += theirs
-                events += ours.copy(id = copyId)
+                events += EVENTS.whole(theirs, ours, eventsB[id])
+                events += EVENTS.whole(ours, theirs, eventsB[id]).copy(id = copyId)
             }
         }
     }
@@ -224,14 +227,19 @@ fun mergeCalendarDocuments(base: CalendarDocument?, local: CalendarDocument, rem
     return CalendarDocument(calendars, events)
 }
 
-/** The text around the block, three-way; null when both sides changed it differently. */
+/**
+ * The text around the block, three-way; null when both sides changed it differently. An older app writes its fixed
+ * heading over whatever stood there. That is no edit, so it is looked at before [base]: the other side's text stays,
+ * also when it is the same as in [base].
+ */
 private fun mergeAround(standard: ManagedAround, base: Side?, local: Side, remote: Side): ManagedAround? {
     val mine = local.around
     val theirs = remote.around
-    // An older app writes its fixed heading over whatever stood there: that is no edit.
     return when {
-        mine == theirs || mine == standard || mine == base?.around -> theirs
-        theirs == standard || theirs == base?.around -> mine
+        mine == theirs || mine == standard -> theirs
+        theirs == standard -> mine
+        mine == base?.around -> theirs
+        theirs == base?.around -> mine
         else -> null
     }
 }
@@ -256,7 +264,7 @@ private fun mergeManagedTextOrThrow(kind: ManagedKind, base: String?, local: Str
     if (r.empty) return local
     // A damaged base is no base.
     val b = base?.let { runCatching { readSide(kind, it) }.getOrNull() }?.takeIf { !it.empty }
-    val merged: Any = if (kind == ManagedKind.HOMEWORK) mergeHomeworkDocuments(l.document as HomeworkDocument, r.document as HomeworkDocument)
+    val merged: Any = if (kind == ManagedKind.HOMEWORK) mergeHomeworkDocuments(l.document as HomeworkDocument, r.document as HomeworkDocument, b?.document as HomeworkDocument?)
     else mergeCalendarDocuments(b?.document as CalendarDocument?, l.document as CalendarDocument, r.document as CalendarDocument) ?: return null
     val standard = if (merged is HomeworkDocument) serializeHomeworkMarkdown(merged) else serializeCalendarMarkdown(merged as CalendarDocument)
     val block = locateEmbeddedJsonComment(standard, kind.marker) ?: return null

@@ -47,9 +47,13 @@ that are there at every save, also after the list was published to an API channe
 ## For both
 
 - **Fields the app does not know** are kept through reading, merging and saving. A side without such a field has not changed
-  it (older apps drop it). Changed differently: R.
-- **Text around the block** is kept. A side with only the app's standard text there has not changed it. Changed differently
-  on both sides: refuse.
+  it: older apps drop it when they save. It comes back from the other side, else from B, also in a task or event that only
+  one side has, and in both events of step 5. `null` is a value, not a missing field. Events and calendars, changed
+  differently: R. Tasks: the value of the task that wins stays. `lesson` is a known field: it follows the winning task.
+- **Text around the block** is kept, three-way, in this order: both sides equal; a side with only the app's standard text
+  (an older app writes it over whatever stood there, so that side has not changed it, also when the other side equals B); a
+  side equal to B. Changed differently on both sides: refuse.
+- **In an archive** `note.md` goes through this rule also when only one side changed it.
 - **Order:** R's entries in R's order, then those only in L.
 - **Limits:** more than 2,000 events, 24 calendars or 400 skipped days in one event: refuse.
 - **Before writing** the result is read back and must hold exactly the merged entries, else refuse. If it equals R, R's file
