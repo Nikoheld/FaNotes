@@ -70,7 +70,17 @@ const NOTICE_VIEWS = new Set<View>(['today', 'timetable', 'grades', 'agenda', 'a
 export const VaultNotice = ({ view }: { view: View }) => {
   const { t } = useKanti()
   const vault = useVault()
-  if (!useVaultDown() || !NOTICE_VIEWS.has(view)) return null
+  const down = useVaultDown()
+  if (!NOTICE_VIEWS.has(view)) return null
+  if (vault.mode === 'ready' && vault.own.savingBlocked) {
+    return (
+      <Banner tone="warning" icon="warning" action={<Button tone="outline" onClick={() => void vault.reload()}>{t.vaultRetry}</Button>}>
+        <strong>{t.vaultSavingOffTitle}</strong>
+        <span>{t.vaultSavingOffBody}</span>
+      </Banner>
+    )
+  }
+  if (!down) return null
   const refused = vault.mode === 'refused'
   const converting = vault.mode === 'converting'
   const title = refused ? t.vaultRefusedTitle : converting ? t.vaultConvertingTitle : t.vaultUnavailable
@@ -196,7 +206,8 @@ export const EntryActions = ({ entry, t, onDone }: { entry: Omit<Entry, 'event'>
   const [editing, setEditing] = useState<'task' | 'event' | null>(null)
   const [deleting, setDeleting] = useState<'task' | 'event' | 'series' | null>(null)
   const [note, setNote] = useState('')
-  if (vault.mode !== 'ready' || !vault.actions.writable) return null
+  // An open form stays, with what was typed, when saving stops being possible.
+  if (vault.mode !== 'ready' || (!vault.actions.writable && !editing && !deleting)) return null
   const { actions, own } = vault
   const done = (saved: boolean) => { if (saved) onDone?.(); return saved }
   const event = entry.event

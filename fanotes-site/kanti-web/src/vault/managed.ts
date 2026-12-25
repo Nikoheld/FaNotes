@@ -63,12 +63,16 @@ export const editManaged = async (backend: VaultBackend, path: string, change: (
   const title = path.replace(/\.md$/u, '')
   for (let attempt = 1; ; attempt += 1) {
     await backend.sync?.()
+    const decidedOn = await backend.formatStamp?.()
+    // Asked again with what the check just before the write heard: another state or conversion run decides anew.
+    const stillHolds = async () => { if ((await backend.formatStamp?.()) !== decidedOn) throw new Moved() }
     let written: string | null = null
     try {
       const inArchive = (await readArchive(backend, archivePath)) !== null
       const md = inArchive ? null : (await backend.read(path)).bytes
       if (inArchive) {
         await backend.update(archivePath, async (current) => {
+          await stillHolds()
           if (current === null) throw new Moved()
           return changeArchiveNote(current, (text) => { written = change(text); return written }, now())
         })
@@ -76,12 +80,14 @@ export const editManaged = async (backend: VaultBackend, path: string, change: (
         // No list yet in an account that uses archives: the first one is an archive.
         await backend.update(archivePath, async (current) => {
           await backend.sync?.()
+          await stillHolds()
           if (current !== null || (await backend.read(path)).bytes !== null) throw new Moved()
           written = change(null)
           return written === null ? null : newArchiveNote(title, written, now())
         })
       } else {
         await backend.update(path, async (current) => {
+          await stillHolds()
           // Gone since it was read (the account was converted meanwhile): it must not come back.
           if ((current === null && md !== null) || await hasArchive(backend, path)) throw new Moved()
           written = change(textOf(current))

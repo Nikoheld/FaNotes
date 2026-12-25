@@ -10,6 +10,7 @@ export const guardWrites = (backend: VaultBackend): VaultBackend => {
     await backend.sync?.()
     const state = await backend.formatState?.()
     if (state && isConverting(state)) throw new VaultError('converting', 'The account is being converted.')
+    if (state === 'unknown') throw new VaultError('unconfirmed', 'The server did not say where the account stands.')
     // A `.md` beside its archive would be a second task list or calendar.
     if (ARCHIVE_PATHS[path] && await hasArchive(backend, path)) throw new ArchivedNoteError(path)
   }
@@ -28,5 +29,6 @@ export const guardWrites = (backend: VaultBackend): VaultBackend => {
     list: () => backend.list(),
     sync: async () => { await backend.sync?.() },
     formatState: backend.formatState && (() => backend.formatState!()),
+    formatStamp: backend.formatStamp && (() => backend.formatStamp!()),
   }
 }

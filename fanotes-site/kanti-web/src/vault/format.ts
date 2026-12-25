@@ -2,7 +2,28 @@
 import type { FanoteMigrationState } from '@sync/api'
 import pkg from '../../package.json' with { type: 'json' }
 
-export type FormatState = FanoteMigrationState
+/** `unknown`: the server did not say, so nothing may be written. */
+export type FormatState = FanoteMigrationState | 'unknown'
+
+const STATES: readonly string[] = ['none', 'pending', 'leader-leased', 'converting', 'converted', 'reverting'] satisfies FanoteMigrationState[]
+
+/** The account's place in the move, with `epoch`: the number of the conversion run, which goes up with every run. */
+export interface FormatAnswer { state: FormatState; epoch: number }
+
+/**
+ * `fanote` of a `/changes` answer. The state comes with the change feed because this page's server name forwards
+ * only sign-in, `/changes` and `/files/<id>` of the sync API (fanotes-site/deploy/schulnetz-fasrv.conf).
+ */
+export const formatOf = (answer: unknown): FormatAnswer => {
+  const fanote = (answer as { fanote?: { state?: unknown; epoch?: unknown } } | null)?.fanote
+  const state = fanote?.state
+  const epoch = fanote?.epoch
+  if (typeof state !== 'string' || !STATES.includes(state) || !Number.isInteger(epoch)) return { state: 'unknown', epoch: -1 }
+  return { state: state as FormatState, epoch: epoch as number }
+}
+
+/** Two answers with the same stamp speak of the same files. */
+export const stampOf = ({ state, epoch }: FormatAnswer) => `${state}/${epoch}`
 
 /**
  * `X-FaNotes-Client` of every sync request (FANOTE_FORMAT.md 11.2). `formats=fanote1` says that this page reads

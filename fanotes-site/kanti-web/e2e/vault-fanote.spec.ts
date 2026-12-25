@@ -3,7 +3,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import { readArchiveNote } from '../src/vault/managedArchive'
 import { serializeCalendar, serializeHomework, emptyCalendar } from '../src/vault/files'
-import { PASSWORD, PNG, TASK_TITLE, archive, convertedAccount, pdf, vaultAccount } from './seed'
+import { forwardedSyncPaths } from './nginx.mjs'
+import { EVENT_TITLE, NOTE_PATH, PASSWORD, PNG, TASK_TITLE, archive, convertedAccount, pdf, vaultAccount } from './seed'
 
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
 const signIn = async (page: Page, email: string) => {
@@ -85,4 +86,92 @@ test('a note that was converted while its editor was open is not written back, a
   await client.sync()
   expect((await client.list()).map((entry) => entry.path)).not.toContain('E2E Fach/Leer.md')
   await expect(page.locator('textarea.note-editor')).toHaveValue('E2E zu spät')
+})
+
+test('the page asks the sync API only for the paths the site forwards', async ({ page }) => {
+  const forwarded = forwardedSyncPaths()
+  const asked: string[] = []
+  page.on('request', (request) => { const path = new URL(request.url()).pathname; if (path.startsWith('/api/v1/sync/')) asked.push(path) })
+  const { email, client } = await vaultAccount(base())
+  await signIn(page, email)
+  // A task, a note, an upload and the sign-out: every kind of request the page makes.
+  await page.getByRole('button', { name: 'Neue Aufgabe' }).click()
+  await page.getByLabel('Was ist zu tun?').fill('E2E Weg')
+  await page.getByRole('button', { name: 'Aufgabe speichern' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.goto(`/notizen?ordner=${encodeURIComponent('E2E Fach')}&notiz=${encodeURIComponent(NOTE_PATH)}`)
+  await page.getByRole('button', { name: 'Bearbeiten' }).click()
+  await page.locator('textarea.note-editor').fill('E2E neu')
+  await page.getByRole('button', { name: 'Notiz speichern' }).click()
+  await expect(page.getByText('Gespeichert', { exact: true })).toBeVisible()
+  await page.locator('input[type=file]').setInputFiles({ name: 'hoch.md', mimeType: 'text/markdown', buffer: Buffer.from('x') })
+  await expect(page.getByText('1 Datei hochgeladen')).toBeVisible()
+  await page.goto('/einstellungen')
+  await page.getByRole('button', { name: 'In diesem Browser abmelden' }).click()
+  await expect(page.locator('input[autocomplete=username]')).toBeVisible()
+  await expect.poll(() => asked.some((path) => path.endsWith('/logout'))).toBe(true)
+  expect(asked.filter((path) => !forwarded.test(path))).toEqual([])
+  for (const route of ['/login', '/changes', '/files/']) expect(asked.some((path) => path.includes(route)), route).toBe(true)
+  // And the test server is as closed as the site: what it does not forward is not there.
+  expect(await page.evaluate(() => fetch('/api/v1/sync/formats/fanote').then((response) => response.status))).toBe(404)
+  await client.sync()
+})
+
+const OFF = 'Speichern ist gerade nicht möglich.'
+const NOT_SAVED = 'Nicht gespeichert: Speichern ist gerade nicht möglich.'
+
+test('when the server does not say where the account stands: data is shown, nothing saved, typed text stays', async ({ page }, info) => {
+  const { email } = await vaultAccount(base())
+  let silent = false
+  await page.route(/\/api\/v1\/sync\/changes/u, async (route) => {
+    const response = await route.fetch()
+    const body = await response.json() as { fanote?: unknown }
+    if (silent) delete body.fanote
+    await route.fulfill({ response, json: body })
+  })
+  const writes: string[] = []
+  page.on('request', (request) => { if (request.method() === 'PUT' && request.url().includes('/api/v1/sync/')) writes.push(request.url()) })
+  await signIn(page, email)
+  // A form that is open when the state goes missing keeps what was typed.
+  await page.getByRole('button', { name: 'Neue Aufgabe' }).click()
+  const title = page.getByLabel('Was ist zu tun?')
+  await title.fill('E2E Getippt')
+  silent = true
+  await page.getByRole('button', { name: 'Aufgabe speichern' }).click()
+  await expect(page.getByRole('dialog').getByText(NOT_SAVED)).toBeVisible()
+  await expect(title).toHaveValue('E2E Getippt')
+  await page.getByRole('dialog').getByRole('button', { name: 'Abbrechen' }).click()
+  await expect(page.getByText(OFF, { exact: true })).toBeVisible()
+  await expect(page.getByText(TASK_TITLE).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Neue Aufgabe' })).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('saving-off.png') })
+
+  // The same inside the details of an event, and in the note editor.
+  silent = false
+  await page.goto('/termine')
+  await page.getByText(EVENT_TITLE).first().click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Bearbeiten' }).click()
+  const eventTitle = page.getByLabel('Titel des Termins')
+  await eventTitle.fill('E2E Termin getippt')
+  silent = true
+  await page.getByRole('button', { name: 'Termin speichern' }).click()
+  await expect(page.getByText(NOT_SAVED).first()).toBeVisible()
+  await expect(eventTitle).toHaveValue('E2E Termin getippt')
+
+  silent = false
+  await page.goto(`/notizen?ordner=${encodeURIComponent('E2E Fach')}&notiz=${encodeURIComponent(NOTE_PATH)}`)
+  await page.getByRole('button', { name: 'Bearbeiten' }).click()
+  const editor = page.locator('textarea.note-editor')
+  await editor.fill('E2E Entwurf')
+  silent = true
+  await page.getByRole('button', { name: 'Notiz speichern' }).click()
+  await expect(page.getByText(NOT_SAVED)).toBeVisible()
+  await expect(page.getByText(OFF, { exact: true })).toBeVisible()
+  await expect(editor).toHaveValue('E2E Entwurf')
+  await expect(page.getByRole('button', { name: 'Notiz speichern' })).toBeVisible()
+  expect(writes).toEqual([])
+  // Once the answer is complete again, the draft is saved as it stands.
+  silent = false
+  await page.getByRole('button', { name: 'Notiz speichern' }).click()
+  await expect(page.getByText('Gespeichert', { exact: true })).toBeVisible()
 })

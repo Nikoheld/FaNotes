@@ -386,23 +386,24 @@ describe('against the real sync server', () => {
     await page.create('Hausaufgaben.md', utf8(TASKS))
     expect(new Set(sent)).toEqual(new Set([CLIENT_HEADER]))
     expect(CLIENT_HEADER).toBe('kanti-web/1.0.0 (web); formats=fanote1')
-    expect(await page.formatState()).toBe('none')
+    const stateOf = async () => { await page.sync(); return page.formatState() }
+    expect(await stateOf()).toBe('none')
 
     // The browser is not what keeps the account from converting.
     const desktop = await signIn(asDesktop)
     await step(desktop, 'claim')
-    expect(await page.formatState()).toBe('leader-leased')
+    expect(await stateOf()).toBe('leader-leased')
     const failures: unknown[] = []
     expect(await actionsOn(guardWrites(page), failures).saveTask({ title: 'Zu früh' })).toBe(false)
     expect(failures).toEqual([expect.objectContaining({ code: 'converting' })])
 
     await step(desktop, 'progress', { done: 0, total: 1 })
-    expect(await page.formatState()).toBe('converting')
+    expect(await stateOf()).toBe('converting')
     await desktop.create('Hausaufgaben.fanote', await desktopArchive('Hausaufgaben', TASKS))
     await desktop.remove('Hausaufgaben.md')
     await step(desktop, 'done')
 
-    expect(await page.formatState()).toBe('converted')
+    expect(await stateOf()).toBe('converted')
     // This tab signed in before the conversion and reads it without a new sign-in.
     expect(await loadOwn(guardWrites(page), '')).toMatchObject({ tasksReadable: true, tasks: [{ title: 'Alt' }] })
     expect(await actionsOn(guardWrites(page)).saveTask({ title: 'Neu' })).toBe(true)
@@ -413,5 +414,106 @@ describe('against the real sync server', () => {
     // A tab that still runs the previous build sends no header: the server refuses it, as before.
     const older = await signIn((input, init) => { const headers = new Headers(init?.headers); headers.delete('X-FaNotes-Client'); return original(input, { ...init, headers }) })
     await expect(older.create('Hausaufgaben.md', utf8('x'))).rejects.toMatchObject({ code: 'refused' })
+  }, 90_000)
+
+  /** An account of its own with one signed-in desktop app. */
+  const account = async (name: string) => {
+    const email = `fanote-${name}@example.test`
+    globalThis.fetch = asDesktop
+    try { await registerAccount(server.origin, email, PASSWORD) } finally { globalThis.fetch = original }
+    const keys = await derive(server.origin, email, PASSWORD)
+    const login = (fetchImpl: typeof fetch) => VaultClient.login({ email, ...keys, deviceName: 'Test' }, { origin: server.origin, store: createMemoryStore(), fetchImpl })
+    return { login, desktop: await login(asDesktop) }
+  }
+  /** A page whose requests are recorded and whose `/changes` answers pass through `change`. */
+  type Answer = { more: boolean; fanote?: { state: string; epoch: number } }
+  const watched = (change: (answer: Answer) => void = () => {}) => {
+    const sent: string[] = []
+    const run: typeof fetch = async (input, init) => {
+      const url = new URL(String(input))
+      sent.push(`${init?.method ?? 'GET'} ${url.pathname.replace('/api/v1/sync', '')}${url.search}`)
+      const response = await original(input, init)
+      if (url.pathname !== '/api/v1/sync/changes' || !response.ok) return response
+      const answer = await response.json() as Answer
+      change(answer)
+      return new Response(JSON.stringify(answer), { headers: { 'Content-Type': 'application/json' } })
+    }
+    return { run, sent, puts: () => sent.filter((line) => line.startsWith('PUT ')) }
+  }
+
+  it.each([['without a state', undefined], ['with a state this build does not know', { state: 'moved', epoch: 0 }]] as const)('a /changes answer %s: the data is read, nothing is written', async (_name, said) => {
+    const { login, desktop } = await account(said ? 'strange' : 'silent')
+    await desktop.create('Hausaufgaben.md', utf8(TASKS))
+    await desktop.create('Leer.md', utf8(''))
+    let silent = true
+    const net = watched((answer) => { if (!silent) return; if (said) answer.fanote = said; else delete answer.fanote })
+    const page = guardWrites(await login(net.run))
+    expect(await loadOwn(page, '')).toMatchObject({ savingBlocked: true, tasksReadable: true, tasks: [{ title: 'Alt' }] })
+    const failures: unknown[] = []
+    const actions = actionsOn(page, failures)
+    expect([await actions.saveTask({ title: 'Neu' }), await actions.setTaskDone('a', true), await actions.saveEvent(event, null)]).toEqual([false, false, false])
+    expect(failures).toEqual([1, 2, 3].map(() => expect.objectContaining({ code: 'unconfirmed' })))
+    await expect(saveNoteText(page, 'Leer.md', '', 'x')).rejects.toMatchObject({ code: 'unconfirmed' })
+    expect((await uploadFiles(page, [new File(['x'], 'neu.md')], '', [])).failed).toEqual(['neu.md'])
+    expect(net.puts()).toEqual([])
+    expect(net.sent.filter((line) => line.includes('/formats'))).toEqual([])
+    // The answer is complete again: the same page saves.
+    silent = false
+    expect(await actions.saveTask({ title: 'Neu' })).toBe(true)
+    expect(await loadOwn(page, '')).toMatchObject({ savingBlocked: false })
+  }, 90_000)
+
+  it('a conversion that starts between the read and the write stops the write', async () => {
+    const { login, desktop } = await account('between')
+    await desktop.create('Hausaufgaben.md', utf8(TASKS))
+    let armed = false
+    const net = watched()
+    const page = await login(async (input, init) => {
+      const response = await net.run(input, init)
+      // The page has just read the task list: now a desktop starts to convert the account.
+      if (armed && String(input).includes('/files/')) { armed = false; await step(desktop, 'claim') }
+      return response
+    })
+    await page.sync()
+    armed = true
+    const failures: unknown[] = []
+    expect(await actionsOn(guardWrites(page), failures).saveTask({ title: 'Neu' })).toBe(false)
+    expect(failures).toEqual([expect.objectContaining({ code: 'converting' })])
+    expect(net.puts()).toEqual([])
+    expect(textFrom((await desktop.read('Hausaufgaben.md')).bytes)).toBe(TASKS)
+  }, 90_000)
+
+  it('a converted account with no list yet gets an archive, never a .md', async () => {
+    const { login, desktop } = await account('empty')
+    const page = await login(watched().run)
+    await page.sync()
+    await step(desktop, 'claim')
+    await step(desktop, 'progress', { done: 0, total: 0 })
+    await step(desktop, 'done')
+    expect(await actionsOn(guardWrites(page)).saveTask({ title: 'Erste' })).toBe(true)
+    expect((await desktop.list()).map((entry) => entry.path)).toEqual(['Hausaufgaben.fanote'])
+  }, 90_000)
+
+  it('reads the changes again when the state differs between two pages, and gives up rather than guess', async () => {
+    const { login, desktop } = await account('pages')
+    await desktop.create('Hausaufgaben.md', utf8(TASKS))
+    let call = 0
+    let script: (answer: Answer) => void = () => {}
+    const net = watched((answer) => script(answer))
+    const page = await login(net.run)
+    // First page: more to come. Second page: another state. Then the server's own answers.
+    script = (answer) => { call += 1; if (call === 1) answer.more = true; if (call === 2) answer.fanote = { state: 'converting', epoch: 1 } }
+    await page.sync()
+    expect(await page.formatState()).toBe('none')
+    const rounds = net.sent.filter((line) => line.startsWith('GET /changes'))
+    expect(rounds).toHaveLength(3)
+    expect(rounds[2]).toBe(rounds[0])
+    // It never agrees.
+    let turn = 0
+    script = (answer) => { turn += 1; answer.more = turn % 2 === 1; answer.fanote = { state: 'none', epoch: turn % 2 } }
+    await desktop.create('Notiz.md', utf8('x'))
+    await desktop.create('Zwei.md', utf8('y'))
+    await expect(page.sync()).rejects.toMatchObject({ code: 'unavailable' })
+    expect(await page.formatState()).toBe('unknown')
   }, 90_000)
 })

@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createECDH, randomBytes } from 'node:crypto'
+import { withFanoteState } from '../test/helpers/fanoteStateShim.mjs'
+import { forwardedSyncPaths } from './nginx.mjs'
 
 const port = Number(process.env.E2E_PORT || 4783)
 const dist = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
@@ -17,7 +19,10 @@ process.env.FANOTES_SYNC_DIR = join(root, 'sync')
 // Lets a test account start its conversion to the new note format; nothing changes for the others.
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 
-const { handleSyncRequest } = await import(`${site}sync-api.mjs`)
+const sync = await import(`${site}sync-api.mjs`)
+// TEMPORARY: see the shim.
+const handleSyncRequest = withFanoteState(sync.handleSyncRequest)
+const forwarded = forwardedSyncPaths()
 const { createSchulnetzRuntime } = await import(`${site}schulnetz-api.mjs`)
 const { createKantiWebApi, createKantiWebAppRoutes, createKantiWebStore } = await import(`${site}kanti-web-api.mjs`)
 
@@ -79,6 +84,12 @@ const server = createServer(async (request, response) => {
     // The whole suite signs in more often than one address may in 15 minutes: each browser project counts as its own
     // client, named the way nginx names one.
     request.headers['x-real-ip'] = /Mobile/u.test(request.headers['user-agent'] || '') ? '192.0.2.2' : '192.0.2.1'
+    // Like nginx: a browser reaches only the forwarded paths of the sync API. The seeding calls of the tests play the
+    // apps, which have a server name of their own with the whole API.
+    if (url.pathname.startsWith('/api/v1/sync/') && /Mozilla/u.test(request.headers['user-agent'] || '') && !forwarded.test(url.pathname)) {
+      response.writeHead(404, { 'Content-Type': 'text/html' }).end('<h1>404 Not Found</h1>')
+      return
+    }
     if (url.pathname.startsWith('/api/')) {
       if (await handleSyncRequest(request, response, url)) return
       if (await schulnetz.handle(request, response, url)) return

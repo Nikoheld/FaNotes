@@ -238,10 +238,12 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     if (problem instanceof VaultError && problem.code === 'unauthorized') { fail(problem); return }
     if (problem instanceof VaultError && problem.code === 'refused') { fail(problem); setWriteError(kanti.t.vaultRefusedSave); return }
     if (problem instanceof VaultError && problem.code === 'converting') { fail(problem); setWriteError(kanti.t.vaultConvertingSave); return }
+    // The reload says it on the page; an open form stays as it is.
+    if (problem instanceof VaultError && problem.code === 'unconfirmed') { setWriteError(kanti.t.vaultSavingOffSave); void reload(); return }
     if (problem instanceof ManagedArchiveError) { setWriteError(kanti.t.archiveNotSaved(problem.problem)); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
-  }, [fail, kanti.t])
-  const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn(next); setWriteError('') }, () => ownRef.current, { slot, onFailure: onWriteFailure }), [backend, slot, onWriteFailure])
+  }, [fail, reload, kanti.t])
+  const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn({ ...next, savingBlocked: false }); setWriteError('') }, () => ownRef.current, { slot, onFailure: onWriteFailure }), [backend, slot, onWriteFailure])
 
   const mode: VaultMode = demo || injected ? 'ready'
     : phase !== 'ready' ? 'off'
@@ -259,7 +261,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const value = useMemo<Vault>(() => ({
     mode, own: mode === 'refused' || mode === 'converting' ? nothing : own, loaded, error, persistent: demo ? false : (client?.persistent ?? false), backendDemo: demo, slot, slots, setSlot, backend: mode === 'ready' ? backend : null,
     // Nothing offers a change while the own data is not there.
-    actions: mode === 'ready' ? actions : { ...actions, writable: false, schoolWritable: false },
+    actions: mode === 'ready' && !own.savingBlocked ? actions : { ...actions, writable: false, schoolWritable: false },
     open, unlock, reload, hold, lastWriteError, clearWriteError: () => setWriteError(''),
   }), [mode, nothing, own, loaded, error, demo, client, slot, slots, setSlot, backend, actions, open, unlock, reload, hold, lastWriteError])
   return <VaultContext.Provider value={value}>{children}</VaultContext.Provider>

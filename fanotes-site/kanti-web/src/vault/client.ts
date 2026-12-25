@@ -6,7 +6,7 @@ import {
   randomBytes, sha256Hex, toBase64, unwrapVaultSecret, type SyncKdf, type SyncKeys,
 } from '@sync/crypto'
 import { SyncApi, SyncApiError, type SyncRemoteEntry, type SyncSession } from '@sync/api'
-import { CLIENT_HEADER, type FormatState } from './format'
+import { CLIENT_HEADER, formatOf, stampOf, type FormatAnswer, type FormatState } from './format'
 import type { KeyStore, StoredVault } from './keystore'
 
 const encoder = new TextEncoder()
@@ -16,7 +16,7 @@ const decoder = new TextDecoder()
 export const MAX_WRITE_ATTEMPTS = 3
 
 export class VaultError extends Error {
-  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'converting' | 'gone' | 'failed', message: string) {
+  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'converting' | 'unconfirmed' | 'gone' | 'failed', message: string) {
     super(message)
     this.name = 'VaultError'
   }
@@ -73,6 +73,9 @@ export class VaultClient {
   private index = new Map<string, SyncRemoteEntry>()
   private cursor = 0
   private indexed = false
+  /** Where the account stands on the way to `.fanote`, as of the last complete `sync`. */
+  private format: FormatAnswer = { state: 'unknown', epoch: -1 }
+  private syncing: Promise<unknown> = Promise.resolve()
 
   private constructor(
     private readonly api: SyncApi,
@@ -144,26 +147,49 @@ export class VaultClient {
 
   async pathId(path: string): Promise<string> { return fileIdFor(this.keys, path) }
 
-  /** Brings the list of what exists up to date (cheap: only entries changed since the last call). */
-  async sync(): Promise<void> {
-    for (let page = 0; page < 500; page += 1) {
-      let answer
-      try { answer = await this.api.changes(this.session, this.cursor) } catch (error) { throw fromApiError(error) }
-      for (const entry of answer.entries) this.index.set(entry.id, entry)
-      const advanced = answer.nextSince > this.cursor
-      if (advanced) this.cursor = answer.nextSince
-      if (!answer.more || !advanced) break
-    }
-    this.indexed = true
+  /**
+   * Brings the list of what exists, and the account's format state with it, up to date (cheap: only entries changed
+   * since the last call). One round at a time, so that an older answer never replaces a newer one.
+   */
+  sync(): Promise<void> {
+    const round = this.syncing.then(() => this.readChanges(), () => this.readChanges())
+    this.syncing = round
+    return round
   }
 
-  /** Where the account stands on the way to `.fanote`. A server from before that format knows no such question. */
-  async formatState(): Promise<FormatState> {
-    try { return (await this.api.fanoteFormatState(this.session)).state } catch (error) {
-      if (error instanceof SyncApiError && error.status === 404) return 'none'
-      throw fromApiError(error)
+  private async readChanges(): Promise<void> {
+    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
+      const entries: SyncRemoteEntry[] = []
+      let cursor = this.cursor
+      let format: FormatAnswer | null = null
+      let agreed = true
+      for (let page = 0; page < 500 && agreed; page += 1) {
+        let answer
+        try { answer = await this.api.changes(this.session, cursor) } catch (error) { throw fromApiError(error) }
+        const said = formatOf(answer)
+        // State or run changed between two pages: what was read so far may belong to either. Read the round again.
+        agreed = format === null || stampOf(said) === stampOf(format)
+        format = said
+        entries.push(...answer.entries)
+        const advanced = answer.nextSince > cursor
+        if (advanced) cursor = answer.nextSince
+        if (!answer.more || !advanced) break
+      }
+      if (!agreed) continue
+      for (const entry of entries) this.index.set(entry.id, entry)
+      this.cursor = cursor
+      this.format = format ?? { state: 'unknown', epoch: -1 }
+      this.indexed = true
+      return
     }
+    this.format = { state: 'unknown', epoch: -1 }
+    throw new VaultError('unavailable', 'The account kept changing while its files were listed.')
   }
+
+  /** As of the last `sync`; asks nothing itself, as `formatStamp`. */
+  async formatState(): Promise<FormatState> { return this.format.state }
+
+  async formatStamp(): Promise<string> { return stampOf(this.format) }
 
   async read(path: string): Promise<VaultRead> {
     const id = await fileIdFor(this.keys, path)
@@ -224,9 +250,15 @@ export class VaultClient {
     for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
       // After a stale rejection what the server holds has changed: look again before re-applying the change.
       if (attempt > 1) await this.sync()
+      const decidedOn = stampOf(this.format)
       const current = await this.readId(id, path)
       const next = await mutate(current.bytes)
       if (next === null) return null
+      // A check inside `mutate` heard of another state or conversion run than the bytes were read under: start again.
+      if (stampOf(this.format) !== decidedOn) {
+        if (attempt === MAX_WRITE_ATTEMPTS) throw new VaultError('conflict', 'The account kept changing. Nothing was overwritten.')
+        continue
+      }
       const sha256 = await sha256Hex(next)
       const meta = await encryptMeta(this.keys, id, { path, mtimeMs: (this.options.now ?? Date.now)(), size: next.byteLength, sha256 })
       const blob = await encryptBytes(this.keys, id, next)

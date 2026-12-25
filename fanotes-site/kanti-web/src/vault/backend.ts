@@ -13,6 +13,8 @@ export interface VaultBackend {
   sync?(): Promise<void>
   /** Where the account stands on the way to `.fanote`; a vault without it keeps plain files. */
   formatState?(): Promise<FormatState>
+  /** State and conversion run as of the last `sync`: a decision taken under another stamp no longer holds. */
+  formatStamp?(): Promise<string>
 }
 
 /** A vault in memory. `beforeWrite` lets a test change the file between the read and the write of an update. */
@@ -21,6 +23,7 @@ export class MemoryBackend implements VaultBackend {
   beforeWrite: ((path: string) => void) | null = null
   writes = 0
   state: FormatState = 'none'
+  epoch = 0
 
   constructor(initial: Record<string, string | Uint8Array> = {}) {
     for (const [path, value] of Object.entries(initial)) this.put(path, typeof value === 'string' ? new TextEncoder().encode(value) : value)
@@ -32,6 +35,8 @@ export class MemoryBackend implements VaultBackend {
   }
 
   async formatState() { return this.state }
+
+  async formatStamp() { return `${this.state}/${this.epoch}` }
 
   async read(path: string): Promise<VaultRead> {
     const file = this.files.get(path)

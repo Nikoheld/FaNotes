@@ -101,7 +101,7 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backe
   const file = useBytes(backend, note.path, reloadKey)
   const [editing, setEditing] = useState(false)
   useVaultHold(editing)
-  const { reload } = useVault()
+  const { reload, own } = useVault()
   const [draft, setDraft] = useState('')
   const [base, setBase] = useState('')
   const [status, setStatus] = useState<'' | 'saving' | 'saved' | 'conflict' | 'failed'>('')
@@ -127,21 +127,23 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backe
       await saveNoteText(backend, note.path, base, draft)
       setStatus('saved')
       setEditing(false)
+      // It saves again: the warning goes.
+      if (own.savingBlocked) void reload()
       setReloadKey((value) => value + 1)
     } catch (problem) {
       const code = problem instanceof VaultError ? problem.code : ''
       setStatus(code === 'conflict' || code === 'gone' ? 'conflict' : 'failed')
-      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'gone' ? t.noteGone : code === 'refused' ? t.vaultRefusedSave : code === 'converting' ? t.vaultConvertingSave
+      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'gone' ? t.noteGone : code === 'refused' ? t.vaultRefusedSave : code === 'converting' ? t.vaultConvertingSave : code === 'unconfirmed' ? t.vaultSavingOffSave
         : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
       // The page learns of it; it switches once the editor is closed.
-      if (code === 'refused' || code === 'converting') void reload()
+      if (code === 'refused' || code === 'converting' || code === 'unconfirmed') void reload()
     }
   }
   if (file.loading) return <span className="spinner" aria-hidden="true" />
   if (file.error) return <Banner tone="warning" icon="warning">{t.noteFailed}</Banner>
   return (
     <>
-      {writable ? (
+      {writable || editing || status === 'saved' ? (
         <div className="note-tools">
           {editing ? (
             <>
@@ -149,7 +151,7 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backe
               <Button tone="quiet" onClick={() => setEditing(false)}>{t.cancel}</Button>
               {draft !== base ? <span className="muted small">{t.noteUnsaved}</span> : null}
             </>
-          ) : <Button tone="outline" icon="edit" onClick={startEditing}>{t.editNote}</Button>}
+          ) : writable ? <Button tone="outline" icon="edit" onClick={startEditing}>{t.editNote}</Button> : null}
           {status === 'saved' && !editing ? <span className="muted small" role="status">{t.noteSaved}</span> : null}
         </div>
       ) : null}
