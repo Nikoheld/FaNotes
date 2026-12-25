@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildCommit } from './scripts/build-commit.mjs'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const testing = Boolean(process.env.VITEST)
@@ -44,6 +45,8 @@ const pdfjsFiles = (): Plugin => {
 export default defineConfig({
   plugins: [react(), pdfjsFiles()],
   base: '/',
+  // The page's own commit, to notice a newer one (src/lib/update.ts).
+  define: { __KANTI_COMMIT__: JSON.stringify(buildCommit()) },
   resolve: {
     alias: {
       '@shared/schulnetz-logic': here('../schulnetz-logic.mjs'),
