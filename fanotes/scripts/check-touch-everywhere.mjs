@@ -234,8 +234,11 @@ try {
   assert.ok(await page.locator('.file-tree__entry-button[title^="Physics/Literature"]').count(), 'a finger can drag a note into a folder')
   // A quick swipe over the list still scrolls instead of dragging.
   const before = await settledNames(treeNames)
+  if (process.env.TOUCH_TRACE) await page.evaluate(() => { window.__swipe = { events: [] }; for (const name of ['touchstart', 'dragstart', 'dragend', 'drop', 'pointercancel', 'pointerleave', 'contextmenu']) (name === 'pointerleave' ? document.querySelector('.sidebar') : window).addEventListener(name, (event) => window.__swipe.events.push(`${name}@${Math.round(event.timeStamp)} ${event.target.innerText?.slice(0, 20) ?? ''}`), true) })
   await T.drag(source.x, source.y + 60, source.x, source.y, { steps: 8 })
-  assert.deepEqual(await settledNames(treeNames), before, 'a quick swipe does not move anything')
+  const swiped = await settledNames(treeNames)
+  if (process.env.TOUCH_TRACE) console.log('swipe', JSON.stringify({ before, swiped, ...await page.evaluate(() => window.__swipe) }))
+  assert.deepEqual(swiped, before, 'a quick swipe does not move anything')
 
   // Markdown editor: tap places the caret; long press selects a word with handles and a menu.
   await T.tapOn('.file-tree__entry-button:has-text("Welcome")'); await settle(700)

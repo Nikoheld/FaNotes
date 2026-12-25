@@ -155,7 +155,11 @@ try {
       const images = [...paper.querySelectorAll('.worksheet-page img')]
       const pages = [...paper.querySelectorAll('.worksheet-pdf-page')]
       return !paper.querySelector('.worksheet-skeleton') && (pages.length ? pages.length === 2 && pages.every((item) => item.offsetHeight > 800) : images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0))
-    }), `document of ${name}`, 30_000)
+    }), `document of ${name}`, 30_000).catch(async (error) => {
+      // What the sheet shows instead: without this a timeout says nothing about its cause.
+      const seen = await page.evaluate(() => ({ skeleton: document.querySelectorAll('.worksheet-skeleton').length, layers: [...document.querySelectorAll('.unified-paper .worksheet-layer')].map((layer) => `${layer.className} | ${layer.innerText.slice(0, 160)}`), pages: [...document.querySelectorAll('.unified-paper .worksheet-pdf-page')].map((item) => item.offsetHeight), window: [innerWidth, innerHeight], notices: [...document.querySelectorAll('.toast')].map((item) => item.innerText) }))
+      throw new Error(`${error.message}: ${JSON.stringify(seen)}`)
+    })
     await sleep(500)
   }
   const pen = async () => {

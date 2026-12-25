@@ -417,6 +417,12 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       if (!userOwned) return
       // Measure when the pan has stopped. Doing it on every scroll event
       // forced a layout in the middle of the compositor scroll.
+      // Zoomed while the remembered spot is still being restored: what is on screen is a half-restored place. The spot stays
+      // the remembered one, with the new zoom (`latestEntry`, set by the zoom).
+      if (remembered && restoring && !userInteracted && latestEntry) {
+        persist(latestEntry)
+        return
+      }
       persist(measureEntry() ?? latestEntry)
     }
     const scheduleSave = () => {

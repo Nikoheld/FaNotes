@@ -10,6 +10,8 @@ const profile = createProfile('pdf-zoom-', {})
 const NAMES = ['Taste', 'Rad', 'Menue', 'Knopf', 'Schliessen', 'Unberuehrt']
 for (const name of NAMES) fs.writeFileSync(path.join(profile.vault, `${name}.pdf`), makePdf(['[0 0 595 842]', '[0 0 595 842]', '[0 0 595 842]'], name))
 fs.writeFileSync(path.join(profile.vault, 'Text.md'), '# Text\n')
+fs.writeFileSync(path.join(profile.vault, 'Weit.pdf'), makePdf(Array.from({ length: 12 }, () => '[0 0 595 842]'), 'Weit'))
+fs.writeFileSync(path.join(profile.vault, 'Lang.md'), `# Lang\n\n${Array.from({ length: 260 }, (_, n) => `Absatz ${n + 1}: ein Satz, der lang genug ist, damit er im Blatt mehr als eine Zeile braucht, und noch ein wenig weiter geht.`).join('\n\n')}\n`)
 let app = launch(profile)
 let browser = null
 try {
@@ -52,6 +54,52 @@ try {
     const after = await zoom()
     left[name] = after
     ok(`${name}: the zoom is kept`, after > before + 0.1, `${before} -> ${after}`)
+  }
+  // Left while the remembered place is still being put back: the place that is remembered stays (a note and a PDF).
+  const spot = () => page.evaluate(() => {
+    const sheet = document.querySelector('.unified-paper').getBoundingClientRect()
+    const view = document.querySelector('.unified-note-view').getBoundingClientRect()
+    return Math.round((view.top + 300 - sheet.top) / Number.parseFloat(document.querySelector('.paper-sheet-plane')?.style.zoom || '1'))
+  })
+  /** Opens the note and leaves it in the first frame of the restore; `wheel`: with one zoom step before it. */
+  const openAndLeave = (name, wheel) => page.evaluate(({ title, turns }) => new Promise((resolve) => {
+    const tab = (text) => [...document.querySelectorAll('.note-tab-main')].find((entry) => entry.textContent.includes(text))
+    const until = performance.now() + 15_000
+    const look = () => {
+      const view = document.querySelector('.unified-note-view[data-camera-restoring]')
+      if (!view || !document.querySelector('.note-tab.active')?.textContent.includes(title)) {
+        if (performance.now() > until) resolve('never restored')
+        else requestAnimationFrame(look)
+        return
+      }
+      const box = view.getBoundingClientRect()
+      const top = view.scrollTop
+      for (let i = 0; i < turns; i += 1) document.querySelector('.paper-sheet-plane').dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true, clientX: box.left + box.width / 2, clientY: box.top + 300 }))
+      tab('Text').click()
+      resolve(`left at ${Math.round(top)} of ${view.scrollHeight}`)
+    }
+    tab(title).click()
+    requestAnimationFrame(look)
+  }), { title: name, turns: wheel })
+  for (const name of ['Lang', 'Weit']) {
+    await openFile(page, name)
+    await sleep(2500)
+    await page.mouse.move(700, 500)
+    for (let i = 0; i < 12; i += 1) { await page.mouse.wheel(0, 500); await sleep(60) }
+    await sleep(900)
+    const before = await spot()
+    await openFile(page, 'Text')
+    await sleep(900)
+    for (const wheel of [0, 0, 1, 1]) {
+      const zoomed = await openAndLeave(name, wheel)
+      await sleep(900)
+      await openFile(page, name)
+      await sleep(2500)
+      const after = await spot()
+      ok(`${name}: left at once${wheel ? ' after a zoom step' : ''}, it opens at the same place`, before > 2500 && Math.abs(after - before) < 160, `${before} -> ${after}, ${zoomed}`)
+      await openFile(page, 'Text')
+      await sleep(900)
+    }
   }
   await quit(app, page)
   await stop(app, browser)

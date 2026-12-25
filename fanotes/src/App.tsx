@@ -421,6 +421,7 @@ import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
 import { useBackgroundReading } from './lib/useBackgroundReading'
+import { noteOcrDemand } from './lib/docSearch/ocrShared'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
@@ -7821,6 +7822,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const requestId = ++searchRequestRef.current
     if (query.length < 2 || tagFilter) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
     setSearchLoading(true)
+    // On battery nothing is read for the search until somebody searches: handwriting nobody has read yet is read now.
+    noteOcrDemand()
     const timer = window.setTimeout(() => {
       // The main-process index answers in milliseconds; a newer keystroke replaces this request there.
       void window.fanotes.search(query, { supersede: 'sidebar' })
