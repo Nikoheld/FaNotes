@@ -213,6 +213,7 @@ fun NotesScreen(model: CompanionModel) {
     var folderDialog by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<VaultNode?>(null) }
+    LaunchedEffect(model.tree) { model.recovery.refresh() }
     LaunchedEffect(query, model.tree) {
         if (query.isBlank()) { searching = false; results = emptyList(); return@LaunchedEffect }
         searching = true; searchError = null
@@ -233,6 +234,7 @@ fun NotesScreen(model: CompanionModel) {
                     DropdownMenuItem(text = { Text(t(R.string.upload_files)) }, leadingIcon = { Icon(Icons.Outlined.UploadFile, null) }, onClick = { menu = false; startUpload(null) })
                     DropdownMenuItem(text = { Text(t(R.string.new_folder)) }, leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null) }, onClick = { menu = false; folderDialog = true })
                     DropdownMenuItem(text = { Text(t(R.string.recently_deleted)) }, leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) }, onClick = { menu = false; model.navigate(Page.Trash) })
+                    if (model.recovery.items.isNotEmpty()) DropdownMenuItem(text = { Text(t(R.string.recovery_copies)) }, leadingIcon = { Icon(Icons.Outlined.SettingsBackupRestore, null) }, onClick = { menu = false; model.navigate(Page.Recovery) })
                 }
             }
         }
@@ -282,6 +284,7 @@ fun NotesScreen(model: CompanionModel) {
                         }
                     }
                 }
+                if (model.noteFolder.isBlank() && model.recovery.unseen) item(key = "recovery") { RecoveryLine(model) }
                 if (nodes.isEmpty()) item(key = "empty") { EmptyState(Icons.Outlined.AutoStories, if (model.noteFolder.isBlank()) t(R.string.a_home_for_your_notes) else t(R.string.this_folder_is_ready), t(R.string.create_a_note_to_start_writing_everything_saves)) }
                 if (model.noteFolder.isBlank() && leadNote != null) {
                     item(key = "continue") { Box(Modifier.padding(top = 12.dp)) { ContinueCard(model, leadNote) { model.openNote(leadNote.path) } } }
