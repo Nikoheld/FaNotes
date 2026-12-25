@@ -17,7 +17,7 @@
 //   accounts/<id>/blobs/<fileId>      -> ciphertext
 //   accounts/<id>/revisions/<fileId>/ -> the last 8 blobs, and the largest
 //     older blob, so a shrink or a bad overwrite can be restored
-//   accounts/<id>/quarantine/<fileId>/ -> rejected empty or truncated uploads
+//   accounts/<id>/quarantine/<fileId>/ -> rejected empty or truncated uploads (limited, 90 days)
 //   accounts/<id>/held/<fileId>/<revision> -> a body no row could describe
 //     (see releaseHeldRow), kept for good once another note replaces it
 //   accounts/<id>/partials/<uploadId>/ -> a resumable upload (meta.json, body.bin)
@@ -117,6 +117,9 @@ export const revisionNamesToKeep = (files, keep = MAX_REVISIONS_KEPT, nextSize =
   }
   return names
 }
+// Refused uploads (quarantine/): all of one account together, inside its quota, and how long one is kept.
+const MAX_QUARANTINE_BYTES = byteEnv('FANOTES_SYNC_MAX_QUARANTINE_BYTES', 256 * 1024 * 1024, 1024)
+const QUARANTINE_MAX_AGE_MS = Number(process.env.FANOTES_SYNC_QUARANTINE_DAYS || 90) * 24 * 60 * 60 * 1000
 const MAX_FILES = Number(process.env.FANOTES_SYNC_MAX_FILES || 50_000)
 
 // Tests set FANOTES_SYNC_FILE_CAP=1 and a per-account cap on globalThis.
@@ -2263,7 +2266,7 @@ const handlePutFile = async (request, response, auth, fileId) => {
     const decision = decisionForHeldMeta(evaluateSyncWrite({ current: judged.current ?? null, base: judged.base, nextSize: incoming.size, blank, clear, archivedSize }), current, incoming.size, declaredSha, blank, clear)
     if (decision === 'stale') return conflict(request, response, current ?? { id: fileId, revision: 0, deleted: true, updatedAt: null, deviceId: null })
     if (decision === 'guard') {
-      committed = await moveToQuarantine(auth.account.id, fileId, base, incoming.path)
+      if (await quarantineHasRoom(auth.account, table, fileId, base, incoming.size)) committed = await moveToQuarantine(auth.account.id, fileId, base, incoming.path)
       return guardRejected(request, response, current)
     }
     const previousBytes = current && !current.deleted ? Number(current.size) || 0 : 0
@@ -2323,6 +2326,60 @@ const removeOrphanAccountDirectory = async (accountId) => {
     if (await syncAccountGone(accountId)) await fs.rm(accountDirectory(accountId), { recursive: true, force: true })
   } catch (error) {
     console.warn('Sync orphan account directory cleanup failed:', error?.code ?? 'unknown')
+  }
+}
+
+/** Every refused upload of this account that is still kept. */
+const listQuarantine = async (accountId) => {
+  const root = safeJoin(accountDirectory(accountId), 'quarantine')
+  const names = async (directory) => fs.readdir(directory).catch((error) => (error?.code === 'ENOENT' ? [] : Promise.reject(error)))
+  const found = []
+  for (const fileId of await names(root)) {
+    if (!FILE_ID_PATTERN.test(fileId)) continue
+    for (const name of await names(safeJoin(root, fileId))) {
+      if (!/^\d+$/u.test(name)) continue
+      const path = safeJoin(root, fileId, name)
+      const stat = await fs.lstat(path).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+      if (stat?.isFile()) found.push({ fileId, name, path, size: stat.size, mtimeMs: stat.mtimeMs })
+    }
+  }
+  return found
+}
+
+/**
+ * Refused uploads count: together with the notes they stay inside the account's quota, and inside a limit of their own.
+ * They never take room from a note (an accepted write does not count them), and a refused upload without room is
+ * refused the same way, only not kept: the device that sent it still has it.
+ */
+const quarantineHasRoom = async (account, table, fileId, base, size, exceptUploadId = '') => {
+  const kept = (await listQuarantine(account.id)).reduce((sum, item) => sum + (item.fileId === fileId && item.name === String(base) ? 0 : item.size), 0)
+  if (kept + size > MAX_QUARANTINE_BYTES) return false
+  const { before } = usageChange(table, await reservedPartialBytes(account.id, exceptUploadId))
+  return before + kept + size <= quotaFor(account) && diskHasRoom(syncRoot(), size)
+}
+
+const INCOMING_MAX_IDLE_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Uploads that were never confirmed and that nothing names: refused ones after QUARANTINE_MAX_AGE_MS, and spool files of a
+ * process that died in the middle of a request. A body that is the one its note's row names stays. Caller holds the account lock.
+ */
+const sweepUnconfirmedUploads = async (accountId, now) => {
+  const old = (await listQuarantine(accountId)).filter((item) => now - item.mtimeMs > QUARANTINE_MAX_AGE_MS)
+  const table = old.length ? await loadTable(accountId) : null
+  for (const item of old) {
+    if (await hashFile(item.path) === table.entries.get(item.fileId)?.sha256) continue
+    await fs.rm(item.path, { force: true })
+    // Fails while other refused bodies of this note are still kept.
+    await fs.rmdir(dirname(item.path)).catch(() => {})
+  }
+  const incoming = safeJoin(accountDirectory(accountId), 'incoming')
+  for (const name of await fs.readdir(incoming).catch(() => [])) {
+    if (!/^\d+\.[a-f0-9]{12}\.part$/u.test(name)) continue
+    const path = safeJoin(incoming, name)
+    const stat = await fs.lstat(path).catch(() => null)
+    // A running upload writes to its file, so its time is never old.
+    if (stat?.isFile() && now - stat.mtimeMs > INCOMING_MAX_IDLE_MS) await fs.rm(path, { force: true })
   }
 }
 
@@ -2576,9 +2633,10 @@ export const sweepAllStalePartials = async (now = Date.now()) => {
   }
   for (const accountId of names) {
     if (!ACCOUNT_ID_PATTERN.test(accountId)) continue
-    const partials = await fs.stat(safeJoin(accountDirectory(accountId), 'partials')).catch(() => null)
-    if (!partials?.isDirectory()) continue
-    await withAccountLock(accountId, () => sweepStalePartials(accountId, now)).catch((error) => {
+    await withAccountLock(accountId, async () => {
+      await sweepStalePartials(accountId, now)
+      await sweepUnconfirmedUploads(accountId, now)
+    }).catch((error) => {
       console.warn('Sync upload sweep failed:', error?.code ?? 'unknown')
     })
   }
@@ -2960,8 +3018,10 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
     if (decision === 'guard') {
       // The live blob stays. Drop the partial only after the rejected body is
       // in quarantine, so a failed move can be retried.
-      const kept = await moveToQuarantine(auth.account.id, fileId, base, bodyPath)
-      if (kept) await removePartial(auth.account.id, uploadId)
+      // Without room for it the body goes with its partial: the refusal is the same, and the device still has its note.
+      const room = await quarantineHasRoom(auth.account, table, fileId, base, Number(meta.size) || 0, uploadId)
+      const kept = room && await moveToQuarantine(auth.account.id, fileId, base, bodyPath)
+      if (kept || !room) await removePartial(auth.account.id, uploadId)
       return guardRejected(request, response, current)
     }
     const previousBytes = current && !current.deleted ? Number(current.size) || 0 : 0
