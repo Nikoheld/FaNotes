@@ -214,7 +214,7 @@ try {
     try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited: ${output.slice(-400)}`)
   }
-  assert.ok(browser, 'Electron did not open a debugging port')
+  if (!browser) throw new Error(await startupReport('Electron did not open a debugging port'))
   phase('connected to Electron')
   let page = null
   for (let tries = 0; tries < 120 && !page; tries += 1) {

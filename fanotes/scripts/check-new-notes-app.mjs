@@ -29,7 +29,7 @@ const chunk = (type, data) => {
 }
 const png = () => {
   const head = Buffer.alloc(13); head.writeUInt32BE(40, 0); head.writeUInt32BE(30, 4); head.set([8, 2, 0, 0, 0], 8)
-  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', head), chunk('IDAT', deflateSync(Buffer.alloc(30 * (1 + 40 * 3), 0x55))), chunk('IEND', Buffer.alloc(0))])
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', head), chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: 30 }, () => Buffer.concat([Buffer.alloc(1), Buffer.alloc(40 * 3, 0x55)]))))), chunk('IEND', Buffer.alloc(0))])
 }
 
 fs.mkdirSync(file('Fach'))
@@ -48,6 +48,11 @@ try {
   ;({ browser, page } = await connect(app))
   await dismissNotices(page)
 
+  // What the app said, for a failure: a notice is gone long before a wait gives up.
+  await page.evaluate(() => {
+    window.__notices = []
+    new MutationObserver(() => { for (const toast of document.querySelectorAll('.toast')) if (window.__notices.at(-1) !== toast.textContent) window.__notices.push(toast.textContent) }).observe(document.body, { childList: true, subtree: true })
+  })
   await page.keyboard.press('Control+n')
   const [first] = await until(() => { const found = files().filter((name) => name.endsWith('.fanote')); return found.length ? found : null }, 'the new note', 20_000)
   ok('a new note is a .fanote, in the main folder when the default folder is gone', !first.includes('/'), first)
@@ -114,6 +119,7 @@ try {
 } catch (error) {
   ok('ran through', false, String(error?.stack || error))
   if (app) console.log(describeApp(app))
+  console.log(`notices: ${await page?.evaluate(() => window.__notices.join(' | ')).catch(() => '?')}`)
   if (shots) await page?.screenshot({ path: path.join(shots, 'failed.png') }).catch(() => undefined)
 } finally {
   if (app) await stop(app, browser).catch(() => undefined)
