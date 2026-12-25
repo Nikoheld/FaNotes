@@ -7923,10 +7923,13 @@ export default function App({ startupBootstrap }: AppProps) {
     const notes: CloseFailure['notes'] = []
     for (const path of new Set([...pendingWrites.current.keys(), ...held, ...front])) {
       const tab = tabs.get(path)
-      const content = stripFamdPayload(pendingWrites.current.get(path) ?? tab?.content ?? '')
+      // Keys that wait for a locked editor are in no text yet.
+      const waiting = (path === activePathRef.current ? editorRef.current?.textWithHeldTyping() : null)
+        ?? (path === splitPathRef.current ? splitEditorRef.current?.textWithHeldTyping() : null) ?? null
+      const content = stripFamdPayload(waiting ?? pendingWrites.current.get(path) ?? tab?.content ?? '')
       const base = tab ? stripFamdPayload(tab.savedContent) : undefined
       // Page statistics alone also wait as a write; nobody typed anything then.
-      const unsaved = (pendingWrites.current.has(path) || held.includes(path)) && (base === undefined || !sameNoteText(content, base))
+      const unsaved = (waiting !== null || pendingWrites.current.has(path) || held.includes(path)) && (base === undefined || !sameNoteText(content, base))
       notes.push({ path, content, base, unsaved })
     }
     // Under the name of the copy: the shared note itself is not this text's place.
@@ -7941,11 +7944,23 @@ export default function App({ startupBootstrap }: AppProps) {
     const paused = Object.keys(tabHolds).length > 0
     if (!window.fanotes?.unsaved || (!paused && !pausedHandoverRef.current)) return
     const timer = window.setTimeout(() => {
-      pausedHandoverRef.current = paused
-      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving' }).catch(() => undefined)
+      const unsaved = unsavedNotes()
+      // Once more when what is still being written here is on disk: main must not keep it as unsaved.
+      pausedHandoverRef.current = paused || unsaved.notes.some((note) => note.unsaved)
+      void window.fanotes.unsaved?.report({ ...unsaved, stage: 'saving' }).catch(() => undefined)
     }, 1_000)
     return () => window.clearTimeout(timer)
   }, [tabHolds, tabs, unsavedNotes])
+  // The keys pressed while it is locked change no tab. Not put off by the next key: whoever goes on typing is covered too.
+  const heldKeysTimerRef = useRef<number | null>(null)
+  const typingHeld = useCallback(() => {
+    if (!window.fanotes?.unsaved || heldKeysTimerRef.current !== null) return
+    heldKeysTimerRef.current = window.setTimeout(() => {
+      heldKeysTimerRef.current = null
+      pausedHandoverRef.current = true
+      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving' }).catch(() => undefined)
+    }, 1_000)
+  }, [unsavedNotes])
 
   /** Saves everything before the window closes. One part that fails never keeps the others from being written. */
   const flushForClose = useCallback(async (sessionEnding = false): Promise<CloseFailure | null> => {
@@ -11323,7 +11338,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -11532,6 +11547,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           settings={settings}
                           paperMode
                           readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}
+                          onTypingHeld={typingHeld}
                           joining={noteLockHoldsKeys(false, tabHolds[splitTab.path]) && !(drawingOpen && focusedPane === 'split')}
                         />
                       </SafeBoundary>

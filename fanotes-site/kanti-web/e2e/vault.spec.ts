@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { EVENT_TITLE, NOTE_PATH, OWN_MARK_TITLE, PASSWORD, STORY_TEXT, TASK_TITLE, appIdentity, noteFiles, vaultAccount } from './seed'
+import { CALENDAR_NOTE_PATH, GRADE_BOOK_PATH, HOMEWORK_NOTE_PATH, emptyCalendar, loadCalendar, loadHomework, parseGradeBook, serializeCalendar, serializeGradeBook, serializeHomework } from '../src/vault/files'
 import { syncBodyLimit } from './nginx.mjs'
 
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
@@ -590,4 +591,97 @@ test('a task list that would grow over the limit, and a 413: said clearly, what 
   await page.getByRole('button', { name: 'Notiz speichern' }).click()
   await expect(page.getByText(NOT_SAVED_LARGE)).toBeVisible()
   await expect(editor).toHaveValue('E2E mein Entwurf')
+})
+
+/** What another device of the account does with one file: read, change the text, write. */
+const elsewhere = async (client: Awaited<ReturnType<typeof vaultAccount>>['client'], path: string, change: (text: string) => string) => {
+  await client.sync()
+  await client.update(path, (current) => new TextEncoder().encode(change(new TextDecoder().decode(current!))))
+  return async () => { await client.sync(); return new TextDecoder().decode((await client.read(path)).bytes!) }
+}
+/** A day some days from now, far enough ahead that it is in the agenda whenever the test runs. */
+const inDays = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
+const weeklyCalendar = () => serializeCalendar({ ...emptyCalendar(), events: [{ id: 'e2e-series', calendarId: 'personal', title: 'E2E Serie My', start: `${inDays(2)}T16:00`, end: `${inDays(2)}T17:00`, allDay: false, location: 'Raum 1', notes: 'vorher', notePath: '', recurrence: 'weekly', recurrenceUntil: null, exceptionDates: [] }] })
+
+test('a form that was open while the phone changed the entry writes only what was changed in it', async ({ page }) => {
+  const problems = watch(page)
+  const { email, client } = await vaultAccount(base(), { [CALENDAR_NOTE_PATH]: weeklyCalendar() })
+  await signIn(page, email)
+  const save = async (name: string) => {
+    await page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+
+  // An event: the tab has the form open, the phone changes notes, place and skips a day, the tab changes the title.
+  await page.goto('/termine')
+  await page.locator('.tl-item', { hasText: 'E2E Serie My' }).first().click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Bearbeiten' }).click()
+  await expect(page.getByLabel('Titel des Termins')).toHaveValue('E2E Serie My')
+  const calendarNow = await elsewhere(client, CALENDAR_NOTE_PATH, (text) => serializeCalendar({ ...loadCalendar(text)!, events: loadCalendar(text)!.events.map((event) => ({ ...event, notes: 'vom Handy', location: 'Halle 3', exceptionDates: [inDays(16)] })) }, text))
+  await page.getByLabel('Titel des Termins').fill('E2E Serie neu')
+  await save('Termin speichern')
+  expect(loadCalendar(await calendarNow())!.events).toMatchObject([{ title: 'E2E Serie neu', notes: 'vom Handy', location: 'Halle 3', exceptionDates: [inDays(16)] }])
+
+  // A task.
+  await page.goto('/')
+  await page.locator('.vault-tasks').getByRole('button', { name: new RegExp(TASK_TITLE) }).filter({ has: page.locator('.task-title') }).click()
+  const tasksNow = await elsewhere(client, HOMEWORK_NOTE_PATH, (text) => serializeHomework({ ...loadHomework(text)!, tasks: loadHomework(text)!.tasks.map((task) => ({ ...task, notes: 'vom Handy', priority: 'high' as const })) }, text))
+  await page.getByLabel('Was ist zu tun?').fill('E2E Aufgabe neu')
+  await save('Aufgabe speichern')
+  expect(loadHomework(await tasksNow())!.tasks).toMatchObject([{ title: 'E2E Aufgabe neu', notes: 'vom Handy', priority: 'high' }])
+
+  // An own mark, then a school mark's adjustment.
+  await page.goto('/noten?fach=ALPHA-1')
+  await page.getByRole('button', { name: 'Deine Note bearbeiten' }).click()
+  const bookNow = await elsewhere(client, GRADE_BOOK_PATH, (text) => serializeGradeBook({ ...parseGradeBook(text), own: parseGradeBook(text).own.map((mark) => ({ ...mark, weight: 2 })) }))
+  await page.getByLabel('Name', { exact: true }).fill('E2E Note neu')
+  await save('Speichern')
+  expect(parseGradeBook(await bookNow()).own).toMatchObject([{ title: 'E2E Note neu', weight: 2 }])
+  await page.getByRole('button', { name: 'Schulnote anpassen' }).click()
+  await page.getByLabel('Deine Note', { exact: true }).fill('4')
+  await save('Speichern')
+  await page.getByRole('button', { name: 'Schulnote anpassen' }).click()
+  await elsewhere(client, GRADE_BOOK_PATH, (text) => serializeGradeBook({ ...parseGradeBook(text), adjustments: parseGradeBook(text).adjustments.map((item) => ({ ...item, weight: 3 })) }))
+  await page.getByLabel('Deine Note', { exact: true }).fill('3')
+  await save('Speichern')
+  expect(parseGradeBook(await bookNow()).adjustments).toMatchObject([{ mark: 3, weight: 3 }])
+  expect(problems).toEqual([])
+})
+
+test('an entry deleted elsewhere while its form is open: said so, the form and its text stay, a second save adds it back', async ({ page }) => {
+  const problems = watch(page)
+  const { email, client } = await vaultAccount(base(), { [CALENDAR_NOTE_PATH]: weeklyCalendar() })
+  await signIn(page, email)
+  await page.goto('/termine')
+  await page.locator('.tl-item', { hasText: 'E2E Serie My' }).first().click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Bearbeiten' }).click()
+  const stored = await elsewhere(client, CALENDAR_NOTE_PATH, (text) => serializeCalendar({ ...loadCalendar(text)!, events: [] }, text))
+  await page.getByLabel('Titel des Termins').fill('E2E Serie zurück')
+  const form = page.getByRole('dialog')
+  await form.getByRole('button', { name: 'Termin speichern' }).click()
+  await expect(form.getByText('auf einem anderen Gerät gelöscht', { exact: false })).toBeVisible()
+  // The list no longer has the entry; the form stays with what was typed.
+  await expect(page.locator('.tl-item', { hasText: 'E2E Serie' })).toHaveCount(0)
+  await expect(page.getByLabel('Titel des Termins')).toHaveValue('E2E Serie zurück')
+  expect(loadCalendar(await stored())!.events).toEqual([])
+  await form.getByRole('button', { name: 'Termin speichern' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(loadCalendar(await stored())!.events).toMatchObject([{ id: 'e2e-series', title: 'E2E Serie zurück', notes: 'vorher', recurrence: 'weekly' }])
+  await expect(page.locator('.tl-item', { hasText: 'E2E Serie zurück' }).first()).toBeVisible()
+  expect(problems).toEqual([])
+})
+
+test('notes: a file with a time no date can hold is listed without a date, the page stays', async ({ page }) => {
+  const problems = watch(page)
+  const { email, client } = await vaultAccount(base())
+  const options = (client as unknown as { options: { now?: () => number } }).options
+  options.now = () => 1e20
+  await client.update('E2E Zeitlos.pdf', () => new TextEncoder().encode('%PDF-1.4 made-up'))
+  options.now = undefined
+  await signIn(page, email)
+  await page.goto('/notizen')
+  const row = page.locator('.note-row-main', { hasText: 'E2E Zeitlos' })
+  await expect(row).toBeVisible()
+  await expect(row.locator('small')).toHaveText('PDF')
+  expect(problems).toEqual([])
 })
