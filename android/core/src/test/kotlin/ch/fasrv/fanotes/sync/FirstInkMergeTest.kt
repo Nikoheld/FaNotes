@@ -55,6 +55,19 @@ class FirstInkMergeTest {
         }
     }
 
+    /** Two pages that together are larger than the paper can get stay two notes (the desktop has no such limit). */
+    @Test
+    fun aCommonPageOverThePaperLimitIsRefused() {
+        fun page(width: Double, originX: Double, y: Double) = JsonValue.Obj().also {
+            it.fields["ink"] = parseJson("""{"schemaVersion":1,"title":"Notiz","paperStyle":"dots","sourceWidth":$width,"sourceHeight":1273,"sourceOriginX":$originX,"createdAt":"2026-12-25T10:00:00.000Z","updatedAt":"2026-12-25T10:00:00.000Z","strokes":[{"points":[{"x":0.5,"y":$y,"t":7,"pressure":0.5}],"color":"#000000","baseWidth":2,"pressureEnabled":true}]}""")
+        }
+        val cap = ch.fasrv.fanotes.ink.WRITE_CAP_WIDTH.toDouble()
+        // Paper added on the left here, on the right there: the common page needs both.
+        fun merged(right: Double) = mergeFirstFamd("# Notiz\n", null, note("l", page(900.0 + 1_800.0, 1_800.0, 0.2), "v2"), note("r", page(right, 0.0, 0.6), "v2"))
+        assertNotNull(merged(cap - 1_800.0), "just fits")
+        assertNull(merged(cap - 1_799.0), "one pixel too wide")
+    }
+
     /** The drawing of a PDF has no name of its own: it is united only when both lie on the same pages. */
     @Test
     fun theFirstInkOfAPdfIsUnitedOnTheSamePages() {
