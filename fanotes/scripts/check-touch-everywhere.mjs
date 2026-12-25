@@ -281,13 +281,21 @@ try {
     }
     return null
   })
-  const blank = await page.evaluate(() => {
-    const el = [...document.querySelectorAll('.cm-line')].find((l) => l.getBoundingClientRect().top > 160 && !l.innerText.trim())
-    const r = el.getBoundingClientRect()
-    return { x: r.left + 20, y: r.top + r.height / 2 }
+  // An empty line the finger can really reach: the menu of the last selection is still open and may lie over the first one.
+  const blankPoint = () => page.evaluate(() => {
+    for (const el of document.querySelectorAll('.cm-line')) {
+      const r = el.getBoundingClientRect()
+      if (r.top <= 160 || el.innerText.trim()) continue
+      const point = { x: r.left + 20, y: r.top + r.height / 2 }
+      if (el.contains(document.elementFromPoint(point.x, point.y))) return point
+    }
+    return null
   })
   for (const action of ['cut', 'copy', 'paste']) {
+    const blank = await blankPoint()
+    assert.ok(blank, 'an empty line is in reach of the finger')
     await T.tap(blank.x, blank.y); await settle()
+    assert.equal(await page.locator('.cm-touch-menu').isVisible(), false, 'a tap elsewhere closes the menu')
     const at = await wordPoint()
     await T.press(at.x, at.y); await settle()
     // The first word is in a heading: selecting it shows "###" and moves the text under the finger.
