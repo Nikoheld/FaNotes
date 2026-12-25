@@ -60,3 +60,41 @@ that are there at every save, also after the list was published to an API channe
 The Tasks page and the calendar never write the list from memory over the file (`src/lib/managedNoteStore.ts`). A save
 reads the file, puts the change on top by the same rule (B = what the page last read, L = the edited list, R = the file),
 and writes only if the file is still the one it read; otherwise it starts again.
+
+## The two names
+
+`Hausaufgaben.fanote` and `Kalender.fanote` in the vault's **main folder** belong to the task list and the calendar.
+Same names in other folders are ordinary notes. Compare the stem without case and in NFC (`kalender.pdf` counts).
+
+1. **Only a `.md` note may be stored under these two names.** Any other note gets the label of its kind, the labels the
+   import already uses: ` (PDF)`, ` (Handschrift)`, ` (Schreibprojekt)`, ` (Markdown)` (for `.markdown`), then
+   ` (PDF 2)`, ` (PDF 3)`, ... `Kalender.pdf` -> `Kalender (PDF).fanote`. Never over an existing file.
+   Holds for: conversion, import of old notes, stragglers, a new or imported PDF or page, rename, move into the main
+   folder, taking in a foreign `.fanote`. Alias, links, history and sidecars follow as for any labelled name.
+   Old files (`Kalender.pdf` as a loose file) keep their name until they are converted. (Desktop conversion, not import:
+   the second one is ` (PDF) (2)`, its usual numbering. Readers must not depend on the exact label.)
+2. **An archive of another kind that already sits there is no list and no empty list.**
+   - Reading shows no list; nothing is written and nothing is moved by reading.
+   - The moment a list has to be saved: first **rename** that archive by rule 1 (the ordinary rename, bytes unchanged,
+     open tabs, history, links and the sync's old-name mark included), then create the list under its own name.
+   - The rename did not work or the name is still taken: save nothing, say so ("Eine andere Notiz heißt „Kalender“. Benenne
+     sie um, dann lässt sich der Eintrag speichern."). Never write into `Kalender 2`.
+   - An archive that is damaged, locked, or from a newer version is an error, never "not there": nothing is moved or written.
+3. **An old `Hausaufgaben.md` / `Kalender.md` beside its archive** (also a newer one, written after the conversion) is united
+   entry by entry (above, no common version), the archive is read back, then the old file goes into the
+   backup. It becomes a conflict copy only when the merge refuses exactly these bytes. Locked, open or changed meanwhile:
+   both stay, the next pass looks again. If a note of another kind has the archive's name: rule 2 first.
+4. **Sync.** The server sees one file shrink from a PDF to a short list, so its size guard refuses it. `x-fanotes-clear` may be
+   set for this path only when all holds:
+   a. the local file is a list path (one of the two archives) and of kind markdown, with content (an empty one waits);
+   b. the server's version was downloaded, its revision is the one in If-Match, and it is of **another kind**;
+   c. that very note is under another name here **and on the server already**: same kind, same `created`, same `document.pdf`
+      (CRC and size), every content entry still there, and text and ink entries with at least a quarter of their size.
+   It is here but not on the server yet: wait, do not upload the list. It is nowhere: no flag, the guard acts as today
+   (the note comes back, the list is kept beside it). So upload the two lists **last** in a push.
+   If the move was synced before the list existed, the name is a tombstone and (b) cannot be read. Then the flag needs an
+   archive of another kind named `Kalender (...).fanote`, here and on the server, that is **proven to have been there before
+   the list**: it was moved away from this very path here (old-name mark or alias), or its `created` is older than the new
+   list's. Another PDF that merely has such a name is not enough. Without that proof: no flag. (The desktop uses `created`.)
+5. **Merge.** Is the common version of another kind than the list, there is no common version (union, nothing counts as deleted).
+   Two lists made on two devices after the same PDF moved aside become one list.

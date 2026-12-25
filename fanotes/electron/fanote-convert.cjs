@@ -28,6 +28,7 @@ const {
   abs, arrivedFile, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, folderIdOf, giveUpUndo, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
   listDirFiles, markerIds, missingWhat, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
   sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessMissing, vaultsInUse, waitsForPdf, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  listCopiesOf,
 } = require('./fanote-import.cjs')
 
 const { core } = store
@@ -182,12 +183,13 @@ const buildItem = async (root, note, indexes, migrationId, loc) => {
   }
   const all = [...times.births, ...times.mtimes]
   const mtimes = times.mtimes.length ? times.mtimes : [0]
+  const target = layout.archivePathForStem(dir, layout.isListNameOfOther(dir, stem, note.kind, legacyExtension) ? `${stem}${layout.kindSuffix(note.kind)}` : stem)
   return {
     migrationId,
     kind: note.kind,
     mainPath: note.main.path,
-    desired: layout.archivePathForStem(dir, stem),
-    target: layout.archivePathForStem(dir, stem),
+    desired: target,
+    target,
     naming: 'numbered',
     legacy,
     sizes,
@@ -449,6 +451,7 @@ const createConverter = (config = {}) => {
         const isWhole = ({ files = {} }) => Object.keys(files).length === hashes.length && hashes.every(([relative, hash]) => files[relative] === hash)
         item.created = undone.findLast((other) => other.undone.mark === mark && isWhole(other.undone))?.undone.created ?? item.created
       }
+      if (await listWaits(root, item, options.listCopies)) { skipped.push({ path: note.main.path, reason: 'list-waits' }); continue }
       // Two families of one stem (X.md and X.pdf): the first keeps X.fanote, the others get a numbered name now.
       // A name that exists on disk is decided at write time (equal content is accepted, anything else is renamed).
       const planned = items.some((other) => fold(other.target) === fold(item.target))
@@ -458,6 +461,17 @@ const createConverter = (config = {}) => {
       items.push(item)
     }
     return { items, skipped }
+  }
+
+  /**
+   * The task list or the calendar as an old file beside an archive of its name: the renderer puts its entries into the
+   * archive (looseLists.ts), a copy of its own is a list nobody opens. It becomes one only when the renderer found that
+   * exactly these bytes cannot be united: `listCopies`, path -> SHA-256. The archive with the same bytes is no copy.
+   */
+  const listWaits = async (root, item, listCopies) => {
+    if (!layout.isListFile(item.mainPath) || listCopies?.[item.mainPath] === item.legacy[item.mainPath]) return false
+    const archive = await at(root, layout.archivePathForStem('', layout.stemOf(item.mainPath)))
+    return await exists(archive) && !await entriesMatch(archive, item)
   }
 
   const freeNumberedName = (desired, taken, planned) => {
@@ -522,7 +536,7 @@ const createConverter = (config = {}) => {
    * Opens the journal for a run: resumes an unfinished migration, or plans a new one when legacy notes exist.
    * `stragglers` forces the Konflikt naming for notes whose archive already exists (11.4).
    */
-  const prepare = async (root, { stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
+  const prepare = async (root, { stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false, listCopies = {} } = {}) => {
     const journal = await loadJournal(root)
     if (explicit && journal && giveUpUndo(journal.data, cfg.now())) await journal.flush()
     const prefixes = normalizePrefixes(exclude)
@@ -543,7 +557,7 @@ const createConverter = (config = {}) => {
     const afterFinished = Boolean(journal) && !journal.migration.revertedAt
     const naming = stragglers || afterFinished ? 'konflikt' : 'numbered'
     const migrationId = newMigrationId()
-    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(journal?.held), { exclude, maxArchiveBytes, explicit })
+    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(journal?.held), { exclude, maxArchiveBytes, explicit, listCopies })
     if (!items.length) return { journal, resumed: false, skipped, created: false, empty: true }
     // Only notes of linked folders are left to plan while the vault is away: they would lose their side pages in it.
     for (const folder of new Set(await Promise.all(items.map(async (item) => path.dirname(await at(root, item.mainPath)))))) await vaultIsThere(root, folder)
@@ -1161,9 +1175,9 @@ const createConverter = (config = {}) => {
    * the renderer calls it once per batch of 50 and syncs in between. Returns the progress summary plus
    * `{ converted, deferred, stopped, empty, skipped, removedPaths }`. `removedPaths` lists the vault paths this call
    * removed (legacy files, archives moved into the backup); the renderer marks them deleted for sync.
-   * Options: `exclude` (shared roots), `maxArchiveBytes`, `explicit` (see planItems), `stragglers`.
+   * Options: `exclude` (shared roots), `maxArchiveBytes`, `explicit` (see planItems), `stragglers`, `listCopies` (see listWaits).
    */
-  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
+  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false, listCopies = {} } = {}) => {
     if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     running.add(root)
     removedNow = new Set()
@@ -1172,7 +1186,7 @@ const createConverter = (config = {}) => {
     try {
       vaultFolders.set(root, await folderIdOf(root))
       await repairQuietly(root)
-      const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
+      const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit, listCopies })
       if (prepared.journal) {
         prepared.journal.neverAnew = true
         await catchUpAliases(root, prepared.journal)
@@ -1232,13 +1246,13 @@ const createConverter = (config = {}) => {
           await sleepTick()
         }
         if (stopped || converted >= limit) {
-          if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit })
+          if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit, listCopies })
           break
         }
-        if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit })
+        if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit, listCopies })
         else {
           // New legacy notes that appeared during the run join the migration.
-          const added = await replanItems(root, journal, [], { exclude, maxArchiveBytes, explicit })
+          const added = await replanItems(root, journal, [], { exclude, maxArchiveBytes, explicit, listCopies })
           if (!added && !retried) break
         }
       }
@@ -2034,7 +2048,7 @@ const createConverter = (config = {}) => {
    * (looseLists.ts): into the backup folder, never deleted. False when it changed since, or its archive is not there.
    */
   const setAsideList = async (root, relative, expected) => {
-    if (relative !== 'Hausaufgaben.md' && relative !== 'Kalender.md') throw errorOf('bad-path', 'Ungültiger Notizpfad.')
+    if (!layout.isListFile(relative)) throw errorOf('bad-path', 'Ungültiger Notizpfad.')
     return cfg.withNoteLock([relative], async () => {
       const source = await at(root, relative)
       const { kind } = await store.peekFanote(await at(root, relative.replace(/\.md$/u, layout.FANOTE_EXTENSION)))
@@ -2109,6 +2123,7 @@ const runOptions = (options) => ({
   exclude: Array.isArray(options?.exclude) ? options.exclude.filter((value) => typeof value === 'string' && value.length <= 1024).slice(0, 10_000) : [],
   maxArchiveBytes: Number.isFinite(Number(options?.maxArchiveBytes)) && Number(options.maxArchiveBytes) > 0 ? Math.floor(Number(options.maxArchiveBytes)) : 0,
   explicit: options?.explicit === true,
+  listCopies: listCopiesOf(options),
 })
 
 /** IPC errors lose their `code`; the renderer gets `{ error: { code, message, ... } }` instead of a rejection. */

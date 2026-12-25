@@ -7,7 +7,7 @@ import type { MergeWhy } from './conflictInfo'
 import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
-import { mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
+import { fanoteKindOf, mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
 import type { FanoteGenerator } from '../fanote'
 import { canonicalMetaBytes, mergeMetaJson, type MetaMergeTie } from './metaMerge'
 
@@ -106,7 +106,9 @@ export const noteWork = {
    * list or the calendar, which can also be merged without a base (managedMerge.ts).
    */
   async mergeFanote({ base, baseSha256, managed = false, local, remote, generator, now, maxBytes }: { base: Uint8Array | null; managed?: boolean; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number; maxBytes?: number }): Promise<Merged> {
-    const record = base && parseFanoteBase(base, baseSha256)
+    const stored = base && parseFanoteBase(base, baseSha256)
+    // The name belonged to a note of another kind before (a PDF called Kalender): for the two lists that is no common version.
+    const record = managed && stored && stored.kind !== fanoteKindOf(local) ? null : stored
     if (!record && !managed) return { result: null, reason: 'base-unusable' }
     const why: MergeWhy = {}
     const result = await mergeFanote({ base: record, local, remote, generator, now: new Date(now), maxBytes }, why)

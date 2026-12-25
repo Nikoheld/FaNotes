@@ -7,6 +7,7 @@ export type CompiledUiTemplates = ReturnType<typeof compileTemplateRules>
  * English versions. Whole sentences that never change belong in resources/i18n/en.json instead.
  */
 const RULES: ReadonlyArray<TemplateRule> = [
+  ['Eine andere Notiz heißt „{p1}“. Benenne sie um, dann lässt sich der Eintrag speichern.', 'Another note is called “{p1}”. Rename it, then the entry can be saved.'],
   ['{n1} Änderungen von anderen Geräten warten', '{n1} changes from other devices are waiting'],
   ['{n1} Notizen im neuen Format warten', '{n1} notes in the new format are waiting'],
   ['{n1} Änderungen von anderen Geräten warten · {c1}', '{n1} changes from other devices are waiting · {c1}'],

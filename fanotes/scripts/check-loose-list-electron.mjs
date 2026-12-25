@@ -1,9 +1,11 @@
 // `Hausaufgaben.md` beside `Hausaufgaben.fanote` (the same for Kalender) in the real app (Electron under Xvfb, temp profile,
 // made-up vault): the entries of the old file end up in the list the app shows, the old file moves into the backup folder
 // unchanged, and no separate copy is made. A damaged old file changes nothing, and its bytes stay.
+// Then a PDF that has the name of the task list: a saved task gets the list its place back, and the PDF stays beside it.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, electronBinary, launch, root, stop, until } from './lib/desktop-flow.mjs'
 
@@ -11,6 +13,7 @@ const has = (tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skip) { console.log(`loose list: skipped (${skip})`); process.exit(0) }
 const { ok, failed, count } = createReporter()
+const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
 
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 const profile = createProfile('loose-list-', { experimentalFanoteFormat: true })
@@ -27,7 +30,7 @@ let step = 'start'
 let app = null
 let browser = null
 const end = async () => { if (app) await stop(app, browser).catch(() => undefined); app = null }
-setTimeout(async () => { console.error(`loose list: timed out at: ${step}`); await end(); process.exit(1) }, 240_000).unref()
+setTimeout(async () => { console.error(`loose list: timed out at: ${step}`); await end(); process.exit(1) }, 300_000).unref()
 const open = async () => {
   app = launch(profile)
   const connected = await connect(app)
@@ -79,6 +82,38 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 15_000))
   ok('a damaged old file changes nothing in the list', before.equals(fs.readFileSync(inVault('Hausaufgaben.fanote'))))
   ok('and stays somewhere, byte for byte', holders(damaged).length > 0)
+  await end()
+
+  // A PDF called Hausaufgaben that took the name of the task list (as version 2026.12.1-beta.5 converted it): saving a task
+  // gives the list its place back, and the PDF stays under a name of its own.
+  const pdf = (text) => Buffer.from(`%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\n% ${text}\ntrailer<</Root 1 0 R>>\n%%EOF\n`)
+  const inTheWay = await store.core.writeFanote({ kind: 'pdf', title: 'Hausaufgaben', created: '2026-11-01T08:00:00.000Z', modified: '2026-11-01T08:00:00.000Z', generator: store.generatorFor('2026.12.1'), entries: new Map([['document.pdf', new Uint8Array(pdf('made up'))]]) })
+  for (const name of names().filter((item) => item.startsWith('Hausaufgaben'))) fs.renameSync(inVault(name), path.join(profile.temporary, `aside-${name}`))
+  fs.writeFileSync(inVault('Hausaufgaben.fanote'), inTheWay.bytes)
+  const kindOf = (name) => (fs.existsSync(inVault(name)) ? store.core.openFanote(new Uint8Array(fs.readFileSync(inVault(name)))).kind : null)
+  page = await open()
+  step = 'a task while a PDF has the name of the list'
+  await page.getByRole('button', { name: /Aufgaben: Hausaufgaben/u }).click()
+  await page.waitForSelector('.homework-composer', { timeout: 20_000 })
+  await page.locator('.homework-composer input[required]').fill('Biologie')
+  await page.locator('.homework-chips button', { hasText: 'Morgen' }).click()
+  await page.locator('.homework-composer textarea').focus()
+  await page.keyboard.press('Control+Enter')
+  await holds('the task is in the list, the PDF stands beside it', async () => (JSON.stringify((await shown(page)).tasks) === '["Biologie"]' && kindOf('Hausaufgaben.fanote') === 'markdown' && kindOf('Hausaufgaben (PDF).fanote') === 'pdf') || names())
+  ok('the PDF is the same, byte for byte', fs.existsSync(inVault('Hausaufgaben (PDF).fanote')) && Buffer.from(inTheWay.bytes).equals(fs.readFileSync(inVault('Hausaufgaben (PDF).fanote'))))
+  ok('no second list was made', names().filter((name) => name.startsWith('Hausaufgaben')).length === 2, names().join(', '))
+  // The names stay free for every way a PDF gets there.
+  const made = await page.evaluate(async (bytes) => {
+    const data = new Uint8Array(bytes)
+    const created = (await window.fanotes.createPdfNoteFromBytes({ bytes: data, parentPath: '', name: 'Kalender.pdf' })).relativePath
+    const other = (await window.fanotes.createPdfNoteFromBytes({ bytes: data, parentPath: '', name: 'Anderes.pdf' })).relativePath
+    const renamed = await window.fanotes.renameEntry(other, 'Kalender')
+    await window.fanotes.createFolder('', 'Fach')
+    const inside = (await window.fanotes.createPdfNoteFromBytes({ bytes: data, parentPath: 'Fach', name: 'Kalender.pdf' })).relativePath
+    return { created, renamed, inside, moved: await window.fanotes.moveEntry(inside, '') }
+  }, [...pdf('another')])
+  ok('created, renamed and moved PDFs called Kalender get a label', JSON.stringify(made) === JSON.stringify({ created: 'Kalender (PDF).pdf', renamed: 'Kalender (PDF 2).pdf', inside: 'Fach/Kalender.pdf', moved: 'Kalender (PDF 3).pdf' }), JSON.stringify(made))
+  ok('and the calendar is still there', (await shown(page)).events.includes('Konzert'))
 } catch (error) {
   broken = true
   console.error(`loose list: ${step}: ${error?.stack ?? error}`)

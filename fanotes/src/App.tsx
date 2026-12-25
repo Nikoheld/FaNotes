@@ -393,7 +393,8 @@ import {
   type RemoteSupportCommand,
   type RemoteSupportSession,
 } from './lib/remoteSupport'
-import { rewriteManagedNote } from './lib/managedNoteStore'
+import { notesInTheWay } from './lib/managedNames'
+import { rewriteManagedNote, setManagedNameClearer } from './lib/managedNoteStore'
 import { HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
@@ -6331,6 +6332,15 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     return nextPath
   }, [flushDocumentLayers, followRenamedPath, toast, updateContentFor])
+
+  // A PDF, page or writing project called like the task list or the calendar makes room for it (docs/MANAGED_NOTES_MERGE.md).
+  useEffect(() => {
+    setManagedNameClearer(async (title) => {
+      const tree = await refreshTree()
+      for (const { path, name } of notesInTheWay(tree, title)) await renameEntry(path, name)
+    })
+    return () => setManagedNameClearer(async () => undefined)
+  }, [refreshTree, renameEntry])
 
   /** After an import of old notes: open notes and the sidebar first, then the notice, so it never speaks of a state the sidebar does not show. */
   showOldNotesImportRef.current = async (result) => {

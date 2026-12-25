@@ -17,7 +17,7 @@ import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
 import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
-import { fanoteBaseParts, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
+import { fanoteBaseParts, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
@@ -919,9 +919,9 @@ export class SyncEngine {
   /** Local-only PDF text sidecars (`.fanotes/pdf-ocr|page-text/<hash>.json`) whose recorded PDF is in a folder kept on this device. Rebuilt on every push. */
   private blockedSidecars = new Set<string>()
   private sidecarPaths = new Map<string, string | null>()
-  /** Why a held-back sidecar could not be classified; listed as failed so it is never dropped silently. */
   /** Drawing records to write once the pull is through, by path. */
   private readonly mergedInkRecords = new Map<string, string>()
+  /** Why a held-back sidecar could not be classified; listed as failed so it is never dropped silently. */
   private sidecarProblems = new Map<string, string>()
 
   /**
@@ -3724,7 +3724,7 @@ export class SyncEngine {
     const ranks = new Map(changed.map((entry) => [entry, rank(entry)]))
     changed.sort((left, right) => ranks.get(left)! - ranks.get(right)! || (ranks.get(left) === 0 ? right.mtimeMs - left.mtimeMs : 0))
     const bigBytes = changed.reduce((sum, entry) => sum + (entry.size > SMALL_FILE_BYTES ? entry.size : 0), 0)
-    await this.besideTransfers(bigBytes, () => runLimited(changed, PUSH_CONCURRENCY, async (entry) => {
+    const send = async (entry: SyncScanEntry) => {
       try {
         this.checkStop()
         const outcome = await this.uploadPath(entry)
@@ -3748,7 +3748,11 @@ export class SyncEngine {
       } finally {
         tick()
       }
-    }, { weight: (entry) => entry.size, budget: PUSH_BYTE_BUDGET }))
+    }
+    // The two lists last: one that got its name back from another note needs that note on the server first (judgeMovedAside).
+    const isList = (entry: SyncScanEntry) => managedKindOfPath(entry.path) !== null
+    await this.besideTransfers(bigBytes, () => runLimited(changed.filter((entry) => !isList(entry)), PUSH_CONCURRENCY, send, { weight: (entry) => entry.size, budget: PUSH_BYTE_BUDGET }))
+    for (const entry of changed) if (isList(entry)) await send(entry)
     // Renamed outside the app: the old name goes once the new one is on the server. If the upload did not
     // happen the old file is put back (nothing is deleted while its content is not safe under the new name).
     for (const [oldPath, newPath] of renames) {
@@ -3987,6 +3991,11 @@ export class SyncEngine {
     // An archive that lost its preview only (a placeholder in its place, or none) is as much of a note as before.
     const previewGone = severeShrink && !lostPdf && !clearing && !trimmed && kind === 'present' && isFanoteSyncPath(entry.path) ? await this.judgePreviewLoss(base!, raw) : 'guard'
     if (previewGone !== 'guard') severeShrink = false
+    // The list that got its name back from a PDF (or another note) which is kept under a name of its own.
+    let movedAside = (severeShrink || kind === 'blank') && base && !base.blank && !clearing && !trimmed && managedKindOfPath(entry.path) !== null && isFanoteSyncPath(entry.path) ? await this.judgeMovedAside(entry.path, base, raw) : 'guard'
+    // Until the other note is on the server, or while the new list is still empty, this one waits.
+    if (movedAside === 'waits' || (movedAside === 'kept' && kind === 'blank')) return 'held'
+    if (movedAside !== 'guard') severeShrink = false
     const baseHoldsContent = Boolean(base) && !base?.blank && (base!.size > raw.byteLength + 64 || kind === 'blank' || severeShrink)
     // A scene or manifest that shrank a lot is checked against the server's version:
     // a cut the writer made (every paragraph still there, deleted ones as tombstones)
@@ -4035,7 +4044,7 @@ export class SyncEngine {
     // upload would be refused on every cycle and the note would never sync.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear || trimmed || previewGone === 'lost' }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
+        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear || trimmed || previewGone === 'lost' || movedAside === 'kept' }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
         if (isInkNote(entry.path)) this.inkBytes += blob.byteLength
         if (isInkRecord(entry.path)) this.inkRecords.set(entry.path, { at: Date.now(), bytes: blob.byteLength })
         this.cleared.delete(entry.path)
@@ -4108,6 +4117,12 @@ export class SyncEngine {
           // note in place of the deleted one. It is not recorded as synced (it exists only here: a note another device
           // puts under this name later must meet it as a local change and become a conflict copy, never replace it).
           // It stays listed as not synced, and the same bytes are not sent again until they change.
+          // The other note's move was sent before the list was there: the name is a deleted one, and that note is on the server.
+          if (current?.deleted && attempt === 0 && kind === 'present' && movedAside === 'guard' && await this.isListAfterMove(entry.path, raw)) {
+            movedAside = 'kept'
+            baseRevision = current.revision
+            continue
+          }
           if (current?.deleted) {
             this.uploadRefusals.set(entry.path, { key: refusalKey, count: MAX_UPLOAD_REFUSALS, reason: TOMBSTONE_REFUSED_MESSAGE })
             this.failures.set(entry.path, TOMBSTONE_REFUSED_MESSAGE)
@@ -4186,6 +4201,46 @@ export class SyncEngine {
     if ('deleted' in download || download.revision !== base.revision) return 'stale'
     if (await sha256Hex(download.blob) !== download.sha256) return 'guard'
     return lostOnlyItsPreview(raw, await decryptBytes(this.keys, base.id, download.blob)) ? 'lost' : 'guard'
+  }
+
+  /**
+   * `path` is the task list or the calendar here, and the server's version under this name is a note of another kind
+   * (docs/MANAGED_NOTES_MERGE.md, "The two names"). 'kept': that very note is on the server under another name, so the list may
+   * replace it here, with the clear flag. 'waits': it is here under its new name and not on the server yet. 'stale': as in
+   * `judgePreviewLoss`. 'guard': any other case, the size guard as ever.
+   */
+  private async judgeMovedAside(path: string, base: LocalBase, raw: Uint8Array): Promise<'kept' | 'waits' | 'stale' | 'guard'> {
+    if (!this.session || !this.keys || !this.host || !this.state || fanoteKindOf(raw) !== 'markdown') return 'guard'
+    const download = await this.api.download(this.session, base.id)
+    if ('deleted' in download || download.revision !== base.revision) return 'stale'
+    if (await sha256Hex(download.blob) !== download.sha256) return 'guard'
+    const before = await decryptBytes(this.keys, base.id, download.blob)
+    const kind = fanoteKindOf(before)
+    if (!kind || kind === 'markdown') return 'guard'
+    const stem = path.slice(0, -'.fanote'.length)
+    let waits = false
+    for (const other of this.scanCache?.keys() ?? []) {
+      if (other === path || !isFanoteSyncPath(other)) continue
+      const synced = this.state.files[other]
+      if (!other.startsWith(`${stem} (`) && !(synced?.contentSha256 && synced.contentSha256 === base.contentSha256)) continue
+      const bytes = await this.host.read(other).catch(() => null)
+      if (!bytes || !isNoteKept(bytes, before)) continue
+      if (synced && !this.failures.has(other)) return 'kept'
+      waits = true
+    }
+    return waits ? 'waits' : 'guard'
+  }
+
+  /** `path` is a list, and a note of another kind that can have made room for it (`Kalender (PDF).fanote`, older than the list) is on the server. */
+  private async isListAfterMove(path: string, raw: Uint8Array): Promise<boolean> {
+    if (managedKindOfPath(path) === null || !isFanoteSyncPath(path) || fanoteKindOf(raw) !== 'markdown') return false
+    const prefix = `${path.slice(0, -'.fanote'.length)} (`
+    for (const other of this.scanCache?.keys() ?? []) {
+      if (!other.startsWith(prefix) || !isFanoteSyncPath(other) || !this.state?.files[other] || this.failures.has(other)) continue
+      const bytes = await this.host?.read(other).catch(() => null)
+      if (bytes && isOlderOtherKind(bytes, raw)) return true
+    }
+    return false
   }
 
   /** What the server's version says about a much smaller story file (see `judgeStoryShrink`). */

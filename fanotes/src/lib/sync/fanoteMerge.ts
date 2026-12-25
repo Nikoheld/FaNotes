@@ -5,6 +5,7 @@
 // Entries are compared by their CRC-32 and size from the zip directory, so a large `document.pdf` is never
 // inflated to find out that it did not change. Only the entry that wins is extracted.
 import {
+  ENTRY_DOCUMENT_PDF,
   ENTRY_MANIFEST,
   ENTRY_MIMETYPE,
   ENTRY_NOTE_FAMD,
@@ -282,6 +283,40 @@ export const lostOnlyItsPreview = (now: Uint8Array, before: Uint8Array): boolean
     if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind) return false
     const withoutPreview = (bytes: Uint8Array, archive: FanoteArchive) => bytes.byteLength - (archive.directory.byName.get(ENTRY_PREVIEW_PDF)?.compressedSize ?? 0)
     return !muchSmaller(withoutPreview(now, left), withoutPreview(before, right)) && holdsContent(contentSizes(left), contentSizes(right))
+  } catch {
+    return false
+  }
+}
+
+/** The kind of note an archive holds, null when it does not open or this version cannot edit it. */
+export const fanoteKindOf = (bytes: Uint8Array): string | null => {
+  try {
+    const archive = openFanote(bytes)
+    return archive.readOnly ? null : archive.kind
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether `other` is a note of another kind that was there before the list `list` was made: only such a note can have made
+ * room for it. False when either does not open or has no usable date.
+ */
+export const isOlderOtherKind = (other: Uint8Array, list: Uint8Array): boolean => {
+  try {
+    const [left, right] = [openFanote(other), openFanote(list)]
+    return !left.readOnly && !right.readOnly && Boolean(left.kind) && left.kind !== right.kind && Date.parse(left.manifest.created) < Date.parse(right.manifest.created)
+  } catch {
+    return false
+  }
+}
+
+/** Whether `kept` is the note of `before` under another name, with everything it held (it may have been edited since). */
+export const isNoteKept = (kept: Uint8Array, before: Uint8Array): boolean => {
+  try {
+    const [left, right] = [openFanote(kept), openFanote(before)]
+    if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.manifest.created !== right.manifest.created) return false
+    return fingerprintsOf(left).get(ENTRY_DOCUMENT_PDF) === fingerprintsOf(right).get(ENTRY_DOCUMENT_PDF) && holdsContent(contentSizes(left), contentSizes(right))
   } catch {
     return false
   }
