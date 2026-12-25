@@ -1671,7 +1671,11 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         check(graph.vault.exists(shown)) { t(R.string.note_changed_meanwhile) }
         change()
     }
-    fun restoreNote(id: String, onRestored: () -> Unit = {}) = perform(t(R.string.note_restored), onRestored) { graph.store.restoreTrash(id); graph.engine.notifyLocalChange() }
+    /** A note that is put back comes file by file: the conversion is kept off until all of it is there. */
+    fun restoreNote(id: String, onRestored: () -> Unit = {}) = perform(t(R.string.note_restored), onRestored) {
+        graph.noteGate.holdingAll { graph.store.restoreTrash(id) }
+        graph.engine.notifyLocalChange()
+    }
 
     fun openNotify(intent: Intent?) {
         if (intent == null) return

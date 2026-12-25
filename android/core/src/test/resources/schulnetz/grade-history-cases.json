@@ -2661,6 +2661,1226 @@
      "g3001"
     ]
    }
+  },
+  {"name": "an empty list and then the first grade of a new period delete nothing", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}], "next": []}, {"at": "2027-01-12T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}], "next": [{"id": "web:DEU:2027-02-20:Neu:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "Neu", "date": "2027-02-20", "mark": 5, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}, {"title": "C", "marks": [4.5], "removed": false}, {"title": "D", "marks": [5], "removed": false}, {"title": "Neu", "marks": [5], "removed": false}]},
+  {"name": "nearly all grades gone is a new period, also where each course keeps one", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:M0:4.0", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:MAT:2026-10-05:M1:4.25", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:MAT:2026-10-05:M2:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:M3:4.75", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E1:4.25", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:ENG:2026-10-05:E2:4.5", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:ENG:2026-10-05:E3:4.75", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E3", "date": "2026-10-05", "mark": 4.75, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:M0:4.0", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:MAT:2026-10-05:M1:4.25", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:MAT:2026-10-05:M2:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:M3:4.75", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E1:4.25", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:ENG:2026-10-05:E2:4.5", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:ENG:2026-10-05:E3:4.75", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E3", "date": "2026-10-05", "mark": 4.75, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:M0:4.0", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}]}], "expectState": [{"title": "M0", "marks": [4.0], "removed": false}, {"title": "M1", "marks": [4.25], "removed": false}, {"title": "M2", "marks": [4.5], "removed": false}, {"title": "M3", "marks": [4.75], "removed": false}, {"title": "E0", "marks": [4.0], "removed": false}, {"title": "E1", "marks": [4.25], "removed": false}, {"title": "E2", "marks": [4.5], "removed": false}, {"title": "E3", "marks": [4.75], "removed": false}]},
+  {"name": "a course that vanishes with its grades is not a deletion", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}], "next": [{"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}, {"title": "C", "marks": [4.5], "removed": false}, {"title": "D", "marks": [5], "removed": false}]},
+  {"name": "the only grade of a course vanishing is not a deletion", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:SPO:2026-10-05:S:5.5", "course": "SPO", "courseId": "SPO", "subject": "SPO", "title": "S", "date": "2026-10-05", "mark": 5.5, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:SPO:2026-10-05:S:5.5", "course": "SPO", "courseId": "SPO", "subject": "SPO", "title": "S", "date": "2026-10-05", "mark": 5.5, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}, {"title": "S", "marks": [5.5], "removed": false}]},
+  {"name": "a course that loses nearly all its grades is not a deletion, one missing grade elsewhere still is", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:M0:4.0", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:MAT:2026-10-05:M1:4.25", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:MAT:2026-10-05:M2:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:M3:4.75", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:FRA:2026-10-05:F0:4.0", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:FRA:2026-10-05:F1:4.25", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:FRA:2026-10-05:F2:4.5", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:FRA:2026-10-05:F3:4.75", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:FRA:2026-10-05:F4:5.0", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F4", "date": "2026-10-05", "mark": 5.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E1:4.25", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:ENG:2026-10-05:E2:4.5", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:ENG:2026-10-05:E3:4.75", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E3", "date": "2026-10-05", "mark": 4.75, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:M0:4.0", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:MAT:2026-10-05:M1:4.25", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:MAT:2026-10-05:M2:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:M3:4.75", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:FRA:2026-10-05:F0:4.0", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:FRA:2026-10-05:F1:4.25", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:FRA:2026-10-05:F2:4.5", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:FRA:2026-10-05:F3:4.75", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:FRA:2026-10-05:F4:5.0", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F4", "date": "2026-10-05", "mark": 5.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E1:4.25", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:ENG:2026-10-05:E2:4.5", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:ENG:2026-10-05:E3:4.75", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E3", "date": "2026-10-05", "mark": 4.75, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:M0:4.0", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:FRA:2026-10-05:F1:4.25", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:FRA:2026-10-05:F2:4.5", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:FRA:2026-10-05:F3:4.75", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:FRA:2026-10-05:F4:5.0", "course": "FRA", "courseId": "FRA", "subject": "FRA", "title": "F4", "date": "2026-10-05", "mark": 5.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E1:4.25", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:ENG:2026-10-05:E2:4.5", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:ENG:2026-10-05:E3:4.75", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E3", "date": "2026-10-05", "mark": 4.75, "weight": 1}]}], "expectState": [{"title": "M0", "marks": [4.0], "removed": false}, {"title": "M1", "marks": [4.25], "removed": false}, {"title": "M2", "marks": [4.5], "removed": false}, {"title": "M3", "marks": [4.75], "removed": false}, {"title": "F0", "marks": [4], "removed": true}, {"title": "F1", "marks": [4.25], "removed": false}, {"title": "F2", "marks": [4.5], "removed": false}, {"title": "F3", "marks": [4.75], "removed": false}, {"title": "F4", "marks": [5.0], "removed": false}, {"title": "E0", "marks": [4.0], "removed": false}, {"title": "E1", "marks": [4.25], "removed": false}, {"title": "E2", "marks": [4.5], "removed": false}, {"title": "E3", "marks": [4.75], "removed": false}]},
+  {"name": "two missing while the others of the course stay are deletions", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:M0:4.0", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:MAT:2026-10-05:M1:4.25", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:MAT:2026-10-05:M2:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:M3:4.75", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E1:4.25", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:ENG:2026-10-05:E2:4.5", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:ENG:2026-10-05:E3:4.75", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E3", "date": "2026-10-05", "mark": 4.75, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:M0:4.0", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:MAT:2026-10-05:M1:4.25", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:MAT:2026-10-05:M2:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:M3:4.75", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E1:4.25", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:ENG:2026-10-05:E2:4.5", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:ENG:2026-10-05:E3:4.75", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E3", "date": "2026-10-05", "mark": 4.75, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:M2:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:M3:4.75", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "M3", "date": "2026-10-05", "mark": 4.75, "weight": 1}, {"id": "web:ENG:2026-10-05:E0:4.0", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E0", "date": "2026-10-05", "mark": 4.0, "weight": 1}, {"id": "web:ENG:2026-10-05:E1:4.25", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E1", "date": "2026-10-05", "mark": 4.25, "weight": 1}, {"id": "web:ENG:2026-10-05:E2:4.5", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E2", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:ENG:2026-10-05:E3:4.75", "course": "ENG", "courseId": "ENG", "subject": "ENG", "title": "E3", "date": "2026-10-05", "mark": 4.75, "weight": 1}]}], "expectState": [{"title": "M0", "marks": [4], "removed": true}, {"title": "M1", "marks": [4.25], "removed": true}, {"title": "M2", "marks": [4.5], "removed": false}, {"title": "M3", "marks": [4.75], "removed": false}, {"title": "E0", "marks": [4.0], "removed": false}, {"title": "E1", "marks": [4.25], "removed": false}, {"title": "E2", "marks": [4.5], "removed": false}, {"title": "E3", "marks": [4.75], "removed": false}]},
+  {"name": "a new period that arrives course by course deletes nothing", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:GEO:2026-10-05:G0:4", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G0", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:GEO:2026-10-05:G1:5", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G1", "date": "2026-10-05", "mark": 5, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:GEO:2026-10-05:G0:4", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G0", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:GEO:2026-10-05:G1:5", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G1", "date": "2026-10-05", "mark": 5, "weight": 1}], "next": [{"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:GEO:2026-10-05:G0:4", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G0", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:GEO:2026-10-05:G1:5", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G1", "date": "2026-10-05", "mark": 5, "weight": 1}]}, {"at": "2027-01-12T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:DEU:2026-10-05:C:4.5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "C", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:DEU:2026-10-05:D:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "D", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:GEO:2026-10-05:G0:4", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G0", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:GEO:2026-10-05:G1:5", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G1", "date": "2026-10-05", "mark": 5, "weight": 1}], "next": [{"id": "web:GEO:2026-10-05:G0:4", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G0", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:GEO:2026-10-05:G1:5", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G1", "date": "2026-10-05", "mark": 5, "weight": 1}]}, {"at": "2027-01-13T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:GEO:2026-10-05:G0:4", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G0", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:GEO:2026-10-05:G1:5", "course": "GEO", "courseId": "GEO", "subject": "GEO", "title": "G1", "date": "2026-10-05", "mark": 5, "weight": 1}], "next": [{"id": "web:MAT:2027-02-20:Neu:6", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Neu", "date": "2027-02-20", "mark": 6, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}, {"title": "C", "marks": [4.5], "removed": false}, {"title": "D", "marks": [5], "removed": false}, {"title": "G0", "marks": [4], "removed": false}, {"title": "G1", "marks": [5], "removed": false}, {"title": "Neu", "marks": [6], "removed": false}]},
+  {"name": "after a new period the old grades stay undeleted and a deletion of a new one is one", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}], "next": [{"id": "web:MAT:2027-02-20:N1:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "N1", "date": "2027-02-20", "mark": 3, "weight": 1}, {"id": "web:MAT:2027-02-27:N2:6", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "N2", "date": "2027-02-27", "mark": 6, "weight": 1}]}, {"at": "2027-01-12T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2027-02-20:N1:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "N1", "date": "2027-02-20", "mark": 3, "weight": 1}, {"id": "web:MAT:2027-02-27:N2:6", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "N2", "date": "2027-02-27", "mark": 6, "weight": 1}], "next": [{"id": "web:MAT:2027-02-20:N1:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "N1", "date": "2027-02-20", "mark": 3, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}, {"title": "N1", "marks": [3], "removed": false}, {"title": "N2", "marks": [6], "removed": true}]},
+  {"name": "grades of the old period that are listed again are their old tracks", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}], "next": [{"id": "web:MAT:2027-02-20:N1:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "N1", "date": "2027-02-20", "mark": 3, "weight": 1}]}, {"at": "2027-01-12T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2027-02-20:N1:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "N1", "date": "2027-02-20", "mark": 3, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:MAT:2027-02-20:N1:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "N1", "date": "2027-02-20", "mark": 3, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}, {"title": "N1", "marks": [3], "removed": false}]},
+  {"name": "changed and deleted grades from before stay as they are through a new period", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:MAT:2026-10-05:X:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "X", "date": "2026-10-05", "mark": 3, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:MAT:2026-10-05:X:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "X", "date": "2026-10-05", "mark": 3, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:A:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-12T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:4.5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 4.5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}], "next": [{"id": "web:DEU:2027-02-20:Neu:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "Neu", "date": "2027-02-20", "mark": 5, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5, 4.5], "removed": false}, {"title": "B", "marks": [4], "removed": false}, {"title": "X", "marks": [3], "removed": true}, {"title": "Neu", "marks": [5], "removed": false}]},
+  {"name": "a grade the previous list did not hold is not deleted", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-20T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:DEU:2027-02-20:Neu:5", "course": "DEU", "courseId": "DEU", "subject": "DEU", "title": "Neu", "date": "2027-02-20", "mark": 5, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}, {"title": "Neu", "marks": [5], "removed": false}]},
+  {"name": "a new mark under a new row id is a version, not a deletion", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:SPO:2026-10-05:S:5.5", "course": "SPO", "courseId": "SPO", "subject": "SPO", "title": "S", "date": "2026-10-05", "mark": 5.5, "weight": 1}, {"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:SPO:2026-10-05:S:5.5", "course": "SPO", "courseId": "SPO", "subject": "SPO", "title": "S", "date": "2026-10-05", "mark": 5.5, "weight": 1}, {"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}], "next": [{"id": "web:SPO:2026-10-05:S:6", "course": "SPO", "courseId": "SPO", "subject": "SPO", "title": "S", "date": "2026-10-05", "mark": 6, "weight": 1}, {"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}], "expectState": [{"title": "S", "marks": [5.5, 6], "removed": false}, {"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}]},
+  {"name": "a new title under a new row id is a version, not a deletion", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:A Funktionen:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A Funktionen", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}], "expectState": [{"title": "A Funktionen", "marks": [5, 5], "removed": false}, {"title": "B", "marks": [4], "removed": false}]},
+  {"name": "a new day under a new row id is a version while the course goes on", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}], "next": [{"id": "web:MAT:2026-10-07:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-07", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5, 5], "removed": false}, {"title": "B", "marks": [4], "removed": false}]},
+  {"name": "a title that repeats in a new period is a new grade", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:Mündlich:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Mündlich", "date": "2026-10-05", "mark": 5, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:Mündlich:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Mündlich", "date": "2026-10-05", "mark": 5, "weight": 1}], "next": [{"id": "web:MAT:2027-02-20:Mündlich:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Mündlich", "date": "2027-02-20", "mark": 5, "weight": 1}]}], "expectState": [{"title": "Mündlich", "marks": [5], "removed": false}, {"title": "Mündlich", "marks": [5], "removed": false}]},
+  {"name": "a mark that disappears from a row still listed is not a deletion", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:A:", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": null, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}]},
+  {"name": "two grades of one name and day that change at once are not called deleted", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:Probe:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Probe", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:MAT:2026-10-05:Probe:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Probe", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:Probe:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Probe", "date": "2026-10-05", "mark": 4, "weight": 1}, {"id": "web:MAT:2026-10-05:Probe:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Probe", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}], "next": [{"id": "web:MAT:2026-10-05:Probe:3", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Probe", "date": "2026-10-05", "mark": 3, "weight": 1}, {"id": "web:MAT:2026-10-05:Probe:6", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Probe", "date": "2026-10-05", "mark": 6, "weight": 1}, {"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}]}], "expectState": [{"title": "Probe", "marks": [4], "removed": false}, {"title": "Probe", "marks": [5], "removed": false}, {"title": "A", "marks": [5], "removed": false}, {"title": "Probe", "marks": [3], "removed": false}, {"title": "Probe", "marks": [6], "removed": false}]},
+  {"name": "a new period that starts with rows waiting for a mark deletes nothing", "history": [], "steps": [{"at": "2027-01-10T08:00:00.000Z", "trusted": true, "previous": [], "next": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}]}, {"at": "2027-01-11T08:00:00.000Z", "trusted": true, "previous": [{"id": "web:MAT:2026-10-05:A:5", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "A", "date": "2026-10-05", "mark": 5, "weight": 1}, {"id": "web:MAT:2026-10-05:B:4", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "B", "date": "2026-10-05", "mark": 4, "weight": 1}], "next": [{"id": "web:MAT:2027-02-20:Neu:", "course": "MAT", "courseId": "MAT", "subject": "MAT", "title": "Neu", "date": "2027-02-20", "mark": null, "weight": 1}]}], "expectState": [{"title": "A", "marks": [5], "removed": false}, {"title": "B", "marks": [4], "removed": false}]},
+  {
+   "name": "repair: a changed mark once stored as deleted and new is one grade again, and a second read changes nothing",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ]
+    },
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      },
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "repair: a chain of such pairs is one grade with every state",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-09T08:00:00.000Z"
+    },
+    {
+     "id": "g3",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.0",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-09T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.0,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-09T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:5.0",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 5.0,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:5.0",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 5.0,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.0",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      },
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      },
+      {
+       "mark": 5.0,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-09T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "repair: a new half that was deleted later stays one deleted grade",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-09T08:00:00.000Z"
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [],
+     "next": []
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      },
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-09T08:00:00.000Z"
+    }
+   ]
+  },
+  {
+   "name": "repair: two deleted grades for one new one are not certain",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.0",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.0,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g3",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.0",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.0,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g3",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "repair: two new grades for one deleted one are not certain",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    },
+    {
+     "id": "g3",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.0",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.0,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      },
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.0",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.0,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      },
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.0",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.0,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    },
+    {
+     "id": "g3",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.0",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.0,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "repair: a grade first seen by another read than the one that missed the old one stays apart",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-09T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-09T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT:2026-09-30:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-09T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-09T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "repair: another day is another grade",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-10-02:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-10-02",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-10-02",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT:2026-10-02:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-10-02",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT:2026-10-02:Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "2026-10-02",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-10-02:Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-10-02",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-10-02",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "repair: another title is another grade",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Test:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Test",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Test",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT:2026-09-30:Test:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Test",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT:2026-09-30:Test:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Test",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT:2026-09-30:Test:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Test",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Test",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "repair: another course is another grade",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:CHE:2026-09-30:Probe:4.5",
+     "courseId": "CHE",
+     "course": "Chemie",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:CHE:2026-09-30:Probe:4.5",
+       "course": "Chemie",
+       "courseId": "CHE",
+       "subject": "Chemie",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:CHE:2026-09-30:Probe:4.5",
+       "course": "Chemie",
+       "courseId": "CHE",
+       "subject": "Chemie",
+       "title": "Probe",
+       "date": "2026-09-30",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT:2026-09-30:Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:CHE:2026-09-30:Probe:4.5",
+     "courseId": "CHE",
+     "course": "Chemie",
+     "title": "Probe",
+     "date": "2026-09-30",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "2026-09-30",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "repair: grades without a date are never joined",
+   "history": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT::Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT::Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "at": "2026-10-12T08:00:00.000Z",
+     "trusted": true,
+     "previous": [
+      {
+       "id": "web:MAT::Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ],
+     "next": [
+      {
+       "id": "web:MAT::Probe:4.5",
+       "course": "Mathematik",
+       "courseId": "MAT",
+       "subject": "Mathematik",
+       "title": "Probe",
+       "date": "",
+       "mark": 4.5,
+       "weight": 1
+      }
+     ]
+    }
+   ],
+   "expect": [
+    {
+     "id": "g1",
+     "gradeId": "web:MAT::Probe:5.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "",
+     "firstSeenAt": "2026-10-01T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 5.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "",
+       "seenAt": "2026-10-01T08:00:00.000Z"
+      }
+     ],
+     "removedAt": "2026-10-05T08:00:00.000Z"
+    },
+    {
+     "id": "g2",
+     "gradeId": "web:MAT::Probe:4.5",
+     "courseId": "MAT",
+     "course": "Mathematik",
+     "title": "Probe",
+     "date": "",
+     "firstSeenAt": "2026-10-05T08:00:00.000Z",
+     "versions": [
+      {
+       "mark": 4.5,
+       "weight": 1,
+       "title": "Probe",
+       "date": "",
+       "seenAt": "2026-10-05T08:00:00.000Z"
+      }
+     ]
+    }
+   ]
   }
  ]
 }

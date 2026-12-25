@@ -368,10 +368,11 @@ fun MarkdownInkPane(editor: NoteEditorController, tools: InkTools, modifier: Mod
     Box(modifier.fillMaxWidth().clipToBounds()) {
         SectionOverlays(editor)
         key(editor.path, session) {
-            AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor; it.sectionHost = editor; it.onPenStroke = editor::penStrokeDone; it.onPenDown = editor::penDown } },
+            AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor; it.sectionHost = editor; it.sheetBeneath = editor::hasSheet; it.onPenStroke = editor::penStrokeDone; it.onPenDown = editor::penDown } },
                 onRelease = { editor.sheetGone() },
                 update = { view ->
                     view.applyTools(tools)
+                    editor.sheet = view
                     view.sectionPlacing = placing
                     view.sectionMergePicking = picks != null
                     view.sectionPicks = picks.orEmpty()
@@ -424,6 +425,7 @@ fun PdfInkPane(editor: NoteEditorController, source: PdfPageSource, tools: InkTo
                     view.pageClip = setup.pages
                     view.textHost = editor
                     view.onPenDown = editor::penDown
+                    editor.sheet = view
                     val page = setup.pages[startPage.coerceIn(0, setup.pages.lastIndex)]
                     val margin = 8f
                     view.focusSheet((page.left - margin).toFloat(), (page.top - margin).toFloat(), (page.width + 2 * margin).toFloat())

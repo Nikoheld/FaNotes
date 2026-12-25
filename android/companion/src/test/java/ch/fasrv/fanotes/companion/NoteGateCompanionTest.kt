@@ -3,8 +3,12 @@ package ch.fasrv.fanotes.companion
 import android.app.Application
 import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.desk.CalendarEvent
 import ch.fasrv.fanotes.desk.HomeworkDocument
 import ch.fasrv.fanotes.desk.HomeworkTask
+import ch.fasrv.fanotes.desk.emptyCalendar
+import ch.fasrv.fanotes.desk.parseCalendarMarkdown
+import ch.fasrv.fanotes.desk.serializeCalendarMarkdown
 import ch.fasrv.fanotes.desk.parseHomeworkMarkdown
 import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
 import ch.fasrv.fanotes.ink.StrokePoint
@@ -232,6 +236,49 @@ class NoteGateCompanionTest {
         tick.join(20_000)
         assertEquals(listOf("Hausaufgaben.fanote"), files())
         assertTrue(parseHomeworkMarkdown(readManagedNote(model.graph.baseVault, "Hausaufgaben.md")!!.decodeToString()).tasks.single().done)
+    }
+
+    @Test
+    fun aRestoreWaitsForTheConversionAndNeverTakesTheNameOfAnotherNote() {
+        note("Zelle")
+        fixture.write("Alt.md", "# Alt\n")
+        val model = fixture.model()
+        model.graph.store.trashEntry("Alt.md", "00000000-0000-4000-8000-000000000001", "2026-12-01T10:00:00.000Z")
+        fixture.write("Alt.md", "# Neu\n")
+        val entry = model.graph.store.listTrash().single().id
+        convertAndStop(model.graph)
+        val before = files()
+        model.restoreNote(entry)
+        linger()
+        assertEquals("nothing is put back while the conversion holds a note", before, files())
+
+        finishConversion()
+        settle("restored") { model.message != null }
+        assertEquals(t(R.string.note_restored), model.message)
+        assertTrue(model.graph.store.listTrash().isEmpty())
+        val texts = files().filter { it.startsWith("Alt") }.map { readManagedNote(model.graph.baseVault, it)!!.decodeToString().trim() }
+        assertEquals("both notes are there", listOf("# Alt", "# Neu"), texts.sorted())
+    }
+
+    @Test
+    fun calendarWritesDuringTheConversionLandInTheArchive() {
+        val kept = CalendarEvent("keep", "personal", "Bleibt", "2026-12-28", "2026-12-28")
+        val gone = CalendarEvent("gone", "personal", "Geht", "2026-12-29", "2026-12-29")
+        fixture.write("Kalender.md", serializeCalendarMarkdown(emptyCalendar().copy(events = listOf(kept, gone))))
+        val model = fixture.model()
+        convertAndStop(model.graph)
+        // One after the other, as the model runs its writes.
+        val writes = Thread {
+            model.graph.saveCalendarEvent(CalendarEvent("new", "personal", "Neu", "2026-12-30", "2026-12-30"))
+            model.graph.deleteCalendarEvent("gone")
+        }.apply { start() }
+        writes.join(300)
+        assertTrue("the writes wait", writes.isAlive)
+        finishConversion()
+        writes.join(20_000)
+        assertEquals(listOf("Kalender.fanote"), files())
+        val events = parseCalendarMarkdown(readManagedNote(model.graph.baseVault, "Kalender.md")!!.decodeToString()).events
+        assertEquals(listOf("keep", "new"), events.map { it.id }.sorted())
     }
 
     /** The app's own conversion shares the gate: a note somebody holds stays as it is until released. */
