@@ -119,9 +119,8 @@ fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () ->
     var appointment by rememberSaveable(id) { mutableStateOf(task?.kind == "appointment") }
     // What the dialog showed when it was opened: Save writes only what differs from this (see [withChanges]).
     val opened = rememberSaveable(id) { arrayListOf(title, subject, date, time, notes, important.toString(), appointment.toString()) }
-    // The task was deleted on another device: the next Save adds it again, as a new one.
+    // The task was deleted on another device: the next Save adds it again.
     var gone by rememberSaveable(id) { mutableStateOf(false) }
-    val idAgain = rememberSaveable(id) { UUID.randomUUID().toString() }
     var confirm by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
@@ -170,7 +169,7 @@ fun TaskForm(model: CompanionModel, task: HomeworkTask? = null, onDismiss: () ->
                 base.copy(title = title.trim(), subject = subject.trim(), dueDate = date.ifBlank { null }, dueTime = time.takeIf { date.isNotBlank() && it.isNotBlank() }, notes = notes, priority = if (important) "high" else "normal", kind = if (appointment) "appointment" else "homework")
             val edited = draft(title, subject, date, time, notes, important, appointment)
             val before = if (task == null || gone) null else draft(opened[0], opened[1], opened[2], opened[3], opened[4], opened[5].toBoolean(), opened[6].toBoolean())
-            model.saveTask(if (gone) edited.copy(id = idAgain) else edited, onDismiss, { formError = it; saving = false }, before, { formError = it; gone = true; saving = false })
+            model.saveTask(edited, onDismiss, { formError = it; saving = false }, before, { formError = it; gone = true; saving = false })
         },
             Modifier.fillMaxWidth().padding(vertical = 16.dp), enabled = title.isNotBlank() && !saving)
     }

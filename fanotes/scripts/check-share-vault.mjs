@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer as createHttpServer } from 'node:http'
-import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -127,6 +127,7 @@ const boot = async () => {
     device.shares.attach(device.host, {
       onApplied: () => undefined,
       formerTexts: async (path) => device.history?.[path] ?? [],
+      onGone: (share, why, kept) => device.gone.push({ name: share.name, peer: share.peer, why, kept: [...(kept ?? [])].sort() }),
       onResting: (shares) => device.told.push(...shares.map((share) => share.id)),
     })
     running.push(device.shares, device.engine)
@@ -137,7 +138,7 @@ const boot = async () => {
     for (const share of device.shares.getState().shares) await device.shares.syncShare(share.id)
   }
   const device = async (name, username, roots = ['/a', '/b'], options = {}) => {
-    const self = { name, host: createHost(roots), told: [] }
+    const self = { name, host: createHost(roots), told: [], gone: [] }
     self.settle = () => idle(self)
     /** Saved in the app: the share manager hears of it and pushes after its pause. */
     self.saved = async () => { self.engine.notifyLocalChange(); await sleep(1_700); await idle(self) }
@@ -541,6 +542,61 @@ const scenes = {
     assert.deepEqual(anna.host.all('/b'), before)
     await anna.switchTo('/a')
     assert.equal(anna.host.all('/a').length, 2, 'both versions are kept in the vault of the share')
+  },
+  // FN-25: what the friend wrote and could not send yet is the only copy of it.
+  async 'ended with unsent changes: the changed note stays and the friend is told, the other goes'(app) {
+    const { anna, ben, id } = await setup(app, FOLDER)
+    const [changed, same] = ['Vektoren.md', 'Matrizen.md'].map((name) => `${INBOX}/Anna_F/Mathe/${name}`)
+    assert.ok(ben.host.text('/a', same), 'the copy is there')
+    ben.host.put('/a', changed, 'Von Ben, noch nicht gesendet')
+    await anna.shares.remove(id)
+    await until(() => ben.gone.length, 'the friend is told')
+    assert.equal(ben.host.text('/a', changed), 'Von Ben, noch nicht gesendet')
+    assert.equal(ben.host.text('/a', same) ?? null, null)
+    assert.deepEqual(ben.gone, [{ name: 'Mathe', peer: 'Anna_F', why: 'revoked', kept: [changed] }])
+  },
+  // FN-67
+  async 'ended while the app was closed: the unchanged copy goes, a changed note stays, and the friend is told'(app) {
+    const { anna, ben, id } = await setup(app, FOLDER)
+    const [changed, same] = ['Vektoren.md', 'Matrizen.md'].map((name) => `${INBOX}/Anna_F/Mathe/${name}`)
+    ben.shares.dispose()
+    ben.host.put('/a', changed, 'Von Ben, noch nicht gesendet')
+    ben.host.put('/a', `${INBOX}/Anna_F/Eigenes.md`, 'eigen')
+    await anna.shares.remove(id)
+    await ben.restart()
+    await until(() => ben.gone.length, 'the friend is told')
+    assert.equal(ben.host.text('/a', changed), 'Von Ben, noch nicht gesendet')
+    assert.equal(ben.host.text('/a', same) ?? null, null)
+    assert.equal(ben.host.text('/a', `${INBOX}/Anna_F/Eigenes.md`), 'eigen')
+    assert.deepEqual(ben.gone, [{ name: 'Mathe', peer: 'Anna_F', why: 'revoked', kept: [changed] }])
+    await ben.restart()
+    assert.equal(ben.gone.length, 1, 'told once')
+    assert.equal(ben.host.text('/a', changed), 'Von Ben, noch nicht gesendet')
+  },
+  async 'ended while the app was closed, on a drive that gives no folder mark: nothing is deleted'(app) {
+    const { anna, ben, id } = await setup(app, { ...FOLDER, marks: 'none' })
+    const before = ben.host.all('/a')
+    ben.shares.dispose()
+    await anna.shares.remove(id)
+    await ben.restart()
+    await sleep(300)
+    assert.deepEqual(ben.host.all('/a'), before)
+  },
+  // FN-22
+  async 'the server gets the checksum of the encrypted file, not of the readable one'(app) {
+    const { anna, ben, id } = await setup(app)
+    ben.host.put('/a', FRIEND_NOTE, `${A_TEXT}Von Ben.\n`)
+    await ben.saved()
+    await anna.settle()
+    assert.equal(anna.host.text('/a', NOTE), `${A_TEXT}Von Ben.\n`)
+    const directory = join(process.env.FANOTES_SYNC_DIR, 'user-shares', id)
+    const table = JSON.parse(readFileSync(join(directory, 'files.json'), 'utf8'))
+    const rows = Object.entries(table.entries).filter(([, row]) => !row.deleted)
+    assert.ok(rows.length)
+    for (const [fileId, row] of rows) {
+      assert.equal(row.sha256, createHash('sha256').update(readFileSync(join(directory, 'blobs', row.blob ?? fileId))).digest('hex'))
+      assert.notEqual(row.sha256, createHash('sha256').update(`${A_TEXT}Von Ben.\n`).digest('hex'))
+    }
   },
   async 'switched while a revoked copy is removed: the files of B stay'(app) {
     const { anna, ben, id } = await setup(app, FOLDER)

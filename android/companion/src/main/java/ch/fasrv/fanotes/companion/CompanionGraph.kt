@@ -1360,7 +1360,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val loaded = existing?.let(::loadHomeworkMarkdown)
         if (loaded is NoteMarkdownLoad.Unreadable) error("${t(R.string.task_file_unreadable)}")
         val document = (loaded as? NoteMarkdownLoad.Ready)?.document ?: HomeworkDocument(emptyList())
-        val now = isoNow()
+        val now = ch.fasrv.fanotes.desk.homeworkStamp(document, id)
         val tasks = document.tasks.map { task ->
             if (task.id == id) edit(task).copy(updatedAt = now) else task
         }
@@ -1425,7 +1425,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (there == null) throw PlannerEntryGone(t(R.string.task_deleted_elsewhere))
             there.withChanges(opened, task).also { if (it == there) return@editingPlanner }
         }
-        val now = isoNow()
+        // After the task's last change and its deletion mark: an add-back wins over the delete on every device.
+        val now = ch.fasrv.fanotes.desk.homeworkStamp(current, task.id)
         val next = edited.copy(updatedAt = now, createdAt = edited.createdAt.ifBlank { now })
         val tasks = if (there != null) current.tasks.map { if (it.id == task.id) next else it } else current.tasks + next
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = tasks)))

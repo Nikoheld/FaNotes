@@ -17,7 +17,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.desk.CalendarEvent
 import ch.fasrv.fanotes.desk.HomeworkDocument
 import ch.fasrv.fanotes.desk.HomeworkTask
+import ch.fasrv.fanotes.desk.HomeworkTombstone
 import ch.fasrv.fanotes.desk.emptyCalendar
+import ch.fasrv.fanotes.desk.mergeHomeworkDocuments
 import ch.fasrv.fanotes.desk.serializeCalendarMarkdown
 import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
 import ch.fasrv.fanotes.sync.sha256Hex
@@ -133,7 +135,9 @@ class PlannerConcurrentEditTest {
         val model = fixture.model()
         val opened = model.graph.homework().tasks.first()
         show { dismiss -> TaskForm(model, opened, dismiss) }
-        arrives(task("t2", "Vocabulary"))
+        // Deleted on a device whose clock is far ahead: the mark stays in the file.
+        val deleted = HomeworkDocument(listOf(task("t2", "Vocabulary")), deletedTasks = listOf(HomeworkTombstone("t1", "2099-01-01T00:00:00.000Z")))
+        fixture.writeBytes("Hausaufgaben.md", serializeHomeworkMarkdown(deleted).toByteArray())
         type("Read chapter 3", "Read chapter 4")
         val message = "This task was deleted on another device. Save again to add it back."
         save(R.string.save_task, model, message)
@@ -143,7 +147,8 @@ class PlannerConcurrentEditTest {
         rule.onNode(hasSetTextAction() and hasText("Read chapter 4")).assertExists()
         save(R.string.save_task, model)
         assertEquals(listOf("Vocabulary", "Read chapter 4"), model.graph.homework().tasks.map { it.title })
-        assertTrue("under a new id, so the delete's tombstone cannot take it again", model.graph.homework().tasks.none { it.id == "t1" })
+        val merged = mergeHomeworkDocuments(model.graph.homework(), deleted)
+        assertTrue("the delete does not take it again", merged.tasks.any { it.id == "t1" })
     }
 
     @Test
@@ -164,6 +169,22 @@ class PlannerConcurrentEditTest {
         assertEquals("2026-12-21T15:00", stored.end)
         assertEquals("weekly", stored.recurrence)
         assertEquals(listOf("2026-12-28"), stored.exceptionDates)
+    }
+
+    @Test
+    fun savingAnOpenEventKeepsANewerAppsFieldAndTheTextAroundTheBlock() {
+        arrives(event())
+        val model = fixture.model()
+        val opened = model.graph.calendar().events.single()
+        show { dismiss -> EventForm(model, opened, dismiss) }
+        val newer = calendarBytes(event().copy(extra = mapOf("futureEvent" to "1"))).decodeToString() + "Own line\n"
+        fixture.writeBytes("Kalender.md", newer.toByteArray())
+        type("Room 1", "Room 3")
+        save(R.string.save_event, model)
+        val stored = model.graph.baseVault.read("Kalender.md")!!.decodeToString()
+        assertTrue(stored, "\"futureEvent\":1" in stored)
+        assertTrue(stored, "Own line" in stored)
+        assertEquals("Room 3", model.graph.calendar().events.single().location)
     }
 
     @Test
