@@ -396,7 +396,7 @@ import {
 import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
-import { keepGesture, type CarriedInk, type KeptGesture } from './lib/carriedInk'
+import { keepStrokes, type CarriedInk } from './lib/carriedInk'
 import { externalInkRetryDelay } from './lib/inkExternalReload'
 import { handOnSheet, watchSheetHands } from './lib/sheetHands'
 import { syncPrefixesFromSetting, toggleSyncPrefix, RECOGNITION_MODEL_SYNC_PATH } from './lib/sync/folderSync'
@@ -2873,6 +2873,39 @@ export default function App({ startupBootstrap }: AppProps) {
     window.clearTimeout(timer)
   }, [])
 
+  /**
+   * The note that leaves stays on the screen, and its board under the pen, while the next one is read: what was written on it
+   * since the save at the start is saved as well, and a stroke under way is finished first. False: it could not be saved.
+   */
+  const settleLeavingInk = useCallback(async (path: string) => {
+    if (!activePathRef.current || activePathRef.current === path) return true
+    for (let round = 0; round < 4 && (drawingDirtyRef.current || drawingBoardRef.current?.atWork()); round += 1) {
+      await penLifted()
+      if (!await flushLayersNow()) return false
+    }
+    return true
+  }, [flushLayersNow, penLifted])
+  /** Pen strokes made when the screen shows the next note already (its picture, or its sheet without a board) go onto that note. */
+  const keepStrokesFor = useCallback((path: string) => {
+    const pen = !isPdfNotePath(path) && (readDocInputMode(path) ?? drawingOpenRef.current)
+    const { gestures, stop } = keepStrokes(pen ? unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null : null)
+    if (!pen) { stop(); return { end: () => undefined, deliver: () => undefined } }
+    const end = () => { stop(); for (const gesture of gestures) gesture.stop() }
+    return {
+      end,
+      deliver: () => {
+        const until = performance.now() + 5000
+        const look = () => {
+          const board = renderedActivePathRef.current === path && drawingSessionRef.current.path === path ? drawingBoardRef.current : null
+          if (board) { stop(); board.replay(gestures) }
+          else if (activePathRef.current === path && drawingOpenRef.current && performance.now() < until) window.requestAnimationFrame(look)
+          else end()
+        }
+        window.requestAnimationFrame(look)
+      },
+    }
+  }, [])
+
   const openNoteUntracked = useCallback(async (path: string): Promise<boolean> => {
     if (activePathRef.current && activePathRef.current !== path) {
       // Book the last keystrokes under the note that is leaving before its editor unmounts.
@@ -2968,18 +3001,27 @@ export default function App({ startupBootstrap }: AppProps) {
       // A note with handwriting returns as its last settled picture, in this frame, while the live board is prepared.
       const snapshotShown = path !== previousActive && !swapIntoSplit && !splitPathRef.current
         && showTabSnapshot(path, existing.content, readDocInputMode(path) ?? drawingOpenRef.current)
+      const early = snapshotShown ? keepStrokesFor(path) : null
       if (!isPdfNotePath(path)) await loadMarkdownEditor()
       if (path !== previousActive) await prepareDocumentOpen(path, existing.content)
       if (session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) {
         if (snapshotShown) hideTabSnapshot()
+        early?.end()
         return false
       }
       if (snapshotShown) {
         // Let the picture reach the screen before the heavy render of the live note starts.
         await new Promise<void>((resolve) => { requestAnimationFrame(() => { window.setTimeout(resolve, 0) }) })
-        if (session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) { hideTabSnapshot(); return false }
+        if (session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) { hideTabSnapshot(); early?.end(); return false }
       }
+      if (!await settleLeavingInk(path) || session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) {
+        if (snapshotShown) hideTabSnapshot()
+        early?.end()
+        return false
+      }
+      const strokes = early ?? (path === previousActive ? null : keepStrokesFor(path))
       revealOpenedNote(path, existing.content, swapIntoSplit ? previousActive : null)
+      strokes?.deliver()
       noteActivated()
       return true
     }
@@ -3000,9 +3042,17 @@ export default function App({ startupBootstrap }: AppProps) {
         structureRevision !== vaultStructureRevisionRef.current ||
         sequence !== openSequenceRef.current
       ) return false
+      if (!await settleLeavingInk(path)) return false
+      if (
+        session !== vaultSessionGenerationRef.current ||
+        structureRevision !== vaultStructureRevisionRef.current ||
+        sequence !== openSequenceRef.current
+      ) return false
+      const strokes = path === previousActive ? null : keepStrokesFor(path)
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
       setTabs((current) => current.some((item) => item.path === path) ? current : [...current, tab])
       revealOpenedNote(path, content, swapIntoSplit ? previousActive : null)
+      strokes?.deliver()
       return true
     } catch (error) {
       if (
@@ -3031,7 +3081,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       openingNotesRef.current.delete(requestKey)
     }
-  }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
+  }, [closeMainViews, flushLayersNow, keepStrokesFor, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, settleLeavingInk, toast])
   const openNote = useCallback((path: string) => {
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
     return insertStepDone().then((done) => {
@@ -9584,23 +9634,12 @@ export default function App({ startupBootstrap }: AppProps) {
       await handOverBoard(path)
       // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
       // It is kept and drawn on the reopened note, where the pen was on the screen.
-      const kept: KeptGesture[] = []
-      const view = drawingOpenRef.current ? unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() : null
-      const keepOff = (event: PointerEvent) => {
-        if (!(event.target instanceof Element)) return
-        const stroke = Boolean(view) && (event.pointerType === 'pen' || (event.pointerType === 'mouse' && event.button === 0)) && kept.length < 500 && kept.every((gesture) => gesture.ended)
-          && event.clientX >= view!.left && event.clientX <= view!.right && event.clientY >= view!.top && event.clientY <= view!.bottom && !event.target.closest('button, a, input, select, textarea, [role="button"], [role="dialog"], [role="menu"]')
-        if (stroke || event.target.closest('.unified-paper')) event.stopImmediatePropagation()
-        if (!stroke) return
-        event.preventDefault()
-        kept.push(keepGesture(event))
-      }
-      window.addEventListener('pointerdown', keepOff, true)
+      const { gestures: kept, stop } = keepStrokes(drawingOpenRef.current ? unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null : null)
       try {
         await reopenPdfNote(path, page)
         for (const end = performance.now() + 5000; kept.length && !drawingBoardRef.current && activePathRef.current === path && performance.now() < end;) await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
       } finally {
-        window.removeEventListener('pointerdown', keepOff, true)
+        stop()
         if (kept.length && activePathRef.current === path && drawingBoardRef.current) drawingBoardRef.current.replay(kept)
         else for (const gesture of kept) gesture.stop()
       }

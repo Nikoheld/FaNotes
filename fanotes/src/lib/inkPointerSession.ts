@@ -11,6 +11,9 @@ export type InkPointerSessionSnapshot = {
   lastContactAt: number
   /** Pen reported pressure 0 on contact and never a real value since: pressure 0 is not hover. */
   pressureless?: boolean
+  /** Where the last sample stood (client px). */
+  lastX?: number
+  lastY?: number
 }
 
 export type InkPointerSample = {
@@ -18,6 +21,8 @@ export type InkPointerSample = {
   pointerType?: string
   buttons: number
   pressure?: number
+  clientX?: number
+  clientY?: number
 }
 
 /** Tip or eraser still in contact. Hover (including Linux Wacom hover with a stuck button bit) is not. */
@@ -42,6 +47,8 @@ export const inkPointerSessionFromSample = (
   lastPressure: typeof sample.pressure === 'number' ? sample.pressure : 0.5,
   lastContactAt: at,
   pressureless: isPressurelessContact(sample),
+  lastX: sample.clientX,
+  lastY: sample.clientY,
 })
 
 export const touchInkPointerSession = (
@@ -53,6 +60,8 @@ export const touchInkPointerSession = (
     ? session
     : {
       ...session,
+      lastX: sample.clientX ?? session.lastX,
+      lastY: sample.clientY ?? session.lastY,
       lastButtons: Number(sample.buttons) || 0,
       lastPressure: typeof sample.pressure === 'number' ? sample.pressure : session.lastPressure,
       pressureless: session.pressureless && !(Number(sample.pressure) > 0),
@@ -98,6 +107,40 @@ export const shouldHardEndInkPointerSession = (
     return now - session.lastContactAt >= INK_POINTER_IDLE_MS
   }
   return now - session.lastContactAt >= INK_POINTER_IDLE_MS
+}
+
+/** Farther than this from where the pointer rested (client px), a sample is a new contact, not the pause going on. */
+const INK_RESUME_REACH_PX = 96
+
+export type PausedInkPointer = {
+  pointerId: number
+  pointerType: string
+  x: number
+  y: number
+  /** Seen hovering since (button bit still set, no pressure): the tip has left the sheet. */
+  lifted: boolean
+}
+
+export const pausedInkPointer = (session: InkPointerSessionSnapshot): PausedInkPointer => ({
+  pointerId: session.pointerId,
+  pointerType: session.pointerType,
+  x: session.lastX ?? Number.NaN,
+  y: session.lastY ?? Number.NaN,
+  lifted: false,
+})
+
+/**
+ * The silence guard ended a stroke without seeing a lift. What the next sample of that pointer says about it:
+ * `resume`: the tip rested and never left, the same stroke goes on.
+ * `fresh`: it writes again, but after a hover or far away: a stroke of its own.
+ * `hover`: it is in the air with a stuck button bit. `gone`: a real lift. `other`: another pointer, says nothing.
+ */
+export const inkAfterPause = (paused: PausedInkPointer, sample: InkPointerSample): 'resume' | 'fresh' | 'hover' | 'gone' | 'other' => {
+  if (sample.pointerId !== paused.pointerId) return 'other'
+  if (isInkTipUp(sample)) return 'gone'
+  if (!isInkTipDown({ pointerType: sample.pointerType || paused.pointerType, buttons: sample.buttons, pressure: sample.pressure })) return 'hover'
+  if (paused.lifted) return 'fresh'
+  return Math.hypot(Number(sample.clientX) - paused.x, Number(sample.clientY) - paused.y) <= INK_RESUME_REACH_PX ? 'resume' : 'fresh'
 }
 
 /**

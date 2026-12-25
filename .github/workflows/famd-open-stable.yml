@@ -32,6 +32,12 @@ on:
       - 'fanotes/src/lib/packedInk.ts'
       - 'fanotes/src/lib/sheetHands.ts'
       - 'fanotes/scripts/check-ink-pen-down-electron.mjs'
+      - 'fanotes/src/lib/inkPointerSession.ts'
+      - 'fanotes/src/lib/shapeHold.ts'
+      - 'fanotes/src/lib/carriedInk.ts'
+      - 'fanotes/scripts/check-ink-pointer-session.mjs'
+      - 'fanotes/scripts/check-ink-pause-electron.mjs'
+      - 'fanotes/scripts/check-ink-note-switch-electron.mjs'
       - 'fanotes/scripts/check-ink-save-echo-electron.mjs'
       - 'fanotes/src/lib/inkBitmapCache.ts'
       - 'fanotes/src/lib/inkWindowPlan.ts'
@@ -142,6 +148,15 @@ jobs:
       - name: A very heavy handwriting note saves, or says it cannot
         if: matrix.part == 'open'
         run: npm run check:ink-big-save
+      - name: What a pause of the pen means (rest, missed lift, frozen app)
+        if: matrix.part == 'arrive'
+        run: npm run check:ink-pointer
+      - name: A resting pen keeps its stroke, a frozen app straightens nothing
+        if: matrix.part == 'arrive'
+        run: npm run check:ink-pause-electron
+      - name: Writing on through a note switch loses no stroke
+        if: matrix.part == 'open'
+        run: npm run check:ink-note-switch-electron
       - name: Text boxes never select text and stay put
         if: matrix.part == 'zoom'
         run: npm run check:text-field-position

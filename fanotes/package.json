@@ -671,6 +671,8 @@
     "check:bug-ink-shift": "node scripts/check-bug-ink-shift.mjs",
     "check:arrow-lock": "node scripts/check-arrow-lock.mjs",
     "check:ink-pointer": "node scripts/check-ink-pointer-session.mjs",
+    "check:ink-pause-electron": "node scripts/check-ink-pause-electron.mjs",
+    "check:ink-note-switch-electron": "node scripts/check-ink-note-switch-electron.mjs",
     "check:homework-day": "cross-env TZ=Europe/Zurich node scripts/check-homework-day.mjs",
     "check:flashcards": "node scripts/check-flashcards.mjs",
     "check:study-tools": "node scripts/check-study-tools.mjs",
