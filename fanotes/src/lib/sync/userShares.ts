@@ -138,8 +138,11 @@ export type UserShareHooks = {
   prepareFiles?: (paths: string[]) => Promise<void>
   /** A share from somebody arrived and waits for a decision (or was accepted automatically). */
   onIncoming?: (share: UserShareView) => void
-  /** A share this device had was revoked or left. */
-  onGone?: (share: UserShareView, why: 'revoked' | 'left') => void
+  /**
+   * A share this device had was revoked or left. `kept`: files of the copy that stay, because they hold changes made here
+   * that never reached the share (or could not be compared).
+   */
+  onGone?: (share: UserShareView, why: 'revoked' | 'left', kept: string[]) => void
   /** Somebody declined a share of this account. A block looks the same: the server tells the owner nothing more. */
   onDeclined?: (share: UserShareView) => void
   /** Older texts of a note from its version history (Markdown, and its ink), newest first. */
@@ -210,6 +213,12 @@ const LIVE_LEFT_MS = 60_000
 /** What the editor needs to know to join a shared note live. */
 export type LiveNoteInfo = { shareId: string; rel: string; canWrite: boolean; role: 'owner' | 'recipient'; peer: string; username: string; deviceId: string }
 export type LiveOpenOutcome = { note: LiveNote } | { note: null; reason: 'unavailable' | 'offline' | 'denied' | 'idle' | 'aborted' }
+
+/** What can still be said about a share that ended while the app was closed: its folder is `Mit mir geteilt/<person>/<name>`. */
+const endedView = (id: string, localRoot: string): UserShareView => ({
+  id, role: 'recipient', kind: 'folder', permission: 'read', status: 'accepted', name: basename(localRoot), peer: basename(dirname(localRoot)),
+  localRoot, sourcePath: null, createdAt: '', problem: null, held: 0, vault: 'here',
+})
 
 type Opened = { view: UserShareView; keys: SyncKeys; title: ShareTitle | null; raw: UserShareIncoming | UserShareOutgoing }
 
@@ -1045,9 +1054,22 @@ export class UserShareManager {
         const ended = !current || (entry.view.role === 'recipient' && current.view.status !== 'accepted' && entry.view.status === 'accepted')
         if (!ended || entry.view.role !== 'recipient') continue
         // In a vault the share does not belong to, a file at its path is the user's own.
-        if (entry.view.vault === 'here') removedFiles.push(...await this.dropLocalCopy(cycle, id))
+        const dropped = entry.view.vault === 'here' ? await this.dropLocalCopy(cycle, id) : { removed: [], kept: [] }
+        removedFiles.push(...dropped.removed)
         if (!cycle.current()) return
-        if (entry.view.status === 'accepted' && !this.selfInitiated.delete(id)) this.hooks.onGone?.(entry.view, current ? 'left' : 'revoked')
+        const mine = this.selfInitiated.delete(id)
+        if (entry.view.status === 'accepted' && (!mine || dropped.kept.length)) this.hooks.onGone?.(entry.view, mine || current ? 'left' : 'revoked', dropped.kept)
+      }
+      // Shares that ended while the app was closed: nothing but what this vault remembers of them is left.
+      for (const [id, local] of Object.entries(cycle.persisted.shares)) {
+        if (next.has(id) || previous.has(id) || !local.localRoot) continue
+        const noted = (await this.loadShareVaults(session.accountId)).shares[id]
+        // Only in the folder the share was received in: without its mark that is not certain, and the files stay.
+        if (!mark || noted?.vault !== cycle.vaultId || noted.mark !== mark) continue
+        const dropped = await this.dropLocalCopy(cycle, id)
+        removedFiles.push(...dropped.removed)
+        if (!cycle.current()) return
+        if (dropped.removed.length || dropped.kept.length) this.hooks.onGone?.(endedView(id, local.localRoot), 'revoked', dropped.kept)
       }
       for (const id of Object.keys(cycle.persisted.shares)) if (!next.has(id)) delete cycle.persisted.shares[id]
       await this.save(cycle)
@@ -1089,19 +1111,35 @@ export class UserShareManager {
     return candidate
   }
 
-  private async dropLocalCopy(cycle: Cycle, id: string): Promise<string[]> {
+  /**
+   * The copy of a share that ended goes away, but only what the share has too: a file that was changed here since its last
+   * sync, that is being edited, or that cannot be read stays where it is, with the other files of the same note.
+   */
+  private async dropLocalCopy(cycle: Cycle, id: string): Promise<{ removed: string[]; kept: string[] }> {
     const local = cycle.persisted.shares[id]
     const removed: string[] = []
-    if (!local?.localRoot) return removed
-    for (const base of Object.values(local.files)) {
-      if (!cycle.current()) return removed
-      const path = `${local.localRoot}/${base.rel}`
+    const kept: string[] = []
+    if (!local?.localRoot) return { removed, kept }
+    const { host } = cycle
+    const onDisk = new Set((await host.scan()).map((file) => file.path))
+    const files = Object.values(local.files).map((base) => ({ base, path: `${local.localRoot}/${base.rel}` })).filter(({ path }) => onDisk.has(path))
+    const unsent = async (file: typeof files[number]) => this.hooks.isPathBusy?.(file.path) === true || await this.hashOf(host, file.path).catch(() => '') !== file.base.sha256
+    const keep = new Set<string>()
+    for (const file of files) if (await unsent(file)) keep.add(stripNoteExtension(file.path))
+    for (const file of files) {
+      if (!cycle.current()) return { removed, kept }
+      // Asked again right before: the user may have typed while the other files were read.
+      if (keep.has(stripNoteExtension(file.path)) || await unsent(file)) {
+        kept.push(file.path)
+        continue
+      }
+      if (!cycle.current()) return { removed, kept }
       try {
-        await cycle.host.remove(path)
-        removed.push(path)
+        await host.remove(file.path)
+        removed.push(file.path)
       } catch { /* already gone */ }
     }
-    return removed
+    return { removed, kept }
   }
 
   // ── Per-share sync ──────────────────────────────────────────────────────
@@ -1737,10 +1775,12 @@ export class UserShareManager {
       if (await this.gate(cycle, entry) !== 'send' || stale()) return false
       const text = live && this.isLiveText(live, path) ? decodeText(bytes) : null
       const blob = await encryptBytes(entry.keys, fileId, bytes)
+      // The server gets the checksum of what it stores. That of the readable file is inside the encrypted metadata.
+      const blobSha = await sha256Hex(blob)
       const origin = live?.origin(text) ?? ''
       const meta = await encryptMeta(entry.keys, fileId, { path: rel, mtimeMs: file.mtimeMs, size: bytes.length, sha256: sha, live: origin })
       try {
-        const revision = await this.api.shareUpload(session, entry.view.id, fileId, base?.revision ?? 0, meta, sha, blob)
+        const revision = await this.api.shareUpload(session, entry.view.id, fileId, base?.revision ?? 0, meta, blobSha, blob)
         if (text !== null) live?.addSynced(text)
         live?.uploaded(fileId, origin)
         local.files[fileId] = { rel, revision, sha256: sha, size: file.size, mtimeMs: file.mtimeMs, own: true }
@@ -1749,7 +1789,7 @@ export class UserShareManager {
           // The join began during this upload: it is looked at again when the join has ended.
           if (this.joiningPaths.has(`${entry.view.id}\n${path}`)) continue
           // Both people write the same merged text while a note is live; the second upload only needs the newer base.
-          if (this.livePaths.has(`${entry.view.id}\n${path}`) && await this.rebaseLive(cycle, entry, fileId, sha, rel, file, local, blob, meta, path, text)) continue
+          if (this.livePaths.has(`${entry.view.id}\n${path}`) && await this.rebaseLive(cycle, entry, fileId, sha, rel, file, local, blob, blobSha, meta, path, text)) continue
           conflicted = true
           continue
         }
@@ -1861,12 +1901,15 @@ export class UserShareManager {
    * is uploaded. Otherwise the file is written over it, but only when nothing of that revision is lost: it came from the
    * session, was merged into it (and the file has it), or is kept as a copy. Until then the upload waits for the next save.
    */
-  private async rebaseLive(cycle: Cycle, entry: Opened, fileId: string, sha: string, rel: string, file: SyncScanEntry, local: ShareLocal, blob: Uint8Array, meta: string, path: string, text: string | null) {
+  private async rebaseLive(cycle: Cycle, entry: Opened, fileId: string, sha: string, rel: string, file: SyncScanEntry, local: ShareLocal, blob: Uint8Array, blobSha: string, meta: string, path: string, text: string | null) {
     const { session } = cycle
     const page = await this.api.shareChanges(session, entry.view.id, 0)
     const remote = page.entries.find((candidate) => candidate.id === fileId)
     if (!remote) return false
-    if (remote.sha256 === sha) {
+    // Not the checksum in the server's list: that one is of the encrypted file (of the readable one from an older app).
+    const same = !remote.deleted && remote.meta ? (await decryptMeta(entry.keys, fileId, remote.meta).catch(() => null))?.sha256 === sha : false
+    if (!cycle.current()) return true
+    if (same) {
       local.files[fileId] = { rel, revision: remote.revision, sha256: sha, size: file.size, mtimeMs: file.mtimeMs, own: true }
       return true
     }
@@ -1878,7 +1921,7 @@ export class UserShareManager {
     // Refused once and prepared before that: whether it may still go out is asked again.
     if (await this.gate(cycle, entry) !== 'send' || !cycle.current()) return true
     try {
-      const revision = await this.api.shareUpload(session, entry.view.id, fileId, remote.revision, meta, sha, blob)
+      const revision = await this.api.shareUpload(session, entry.view.id, fileId, remote.revision, meta, blobSha, blob)
       if (text !== null) this.liveRevisions.get(`${entry.view.id}\n${path}`)?.addSynced(text)
       local.files[fileId] = { rel, revision, sha256: sha, size: file.size, mtimeMs: file.mtimeMs, own: true }
       return true

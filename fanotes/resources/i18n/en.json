@@ -2483,6 +2483,7 @@
   "Die französische Wortlistenanzahl ist ungültig.": "The French word list count is invalid.",
   "Die Freigabe „{p1}“ ruht: FaNotes weiss nicht sicher, ob „{p2}“ die Notiz ist, die du geteilt hast. Deine Notizen bleiben, wie sie sind.": "The share “{p1}” is paused: FaNotes is not sure whether “{p2}” is the note you shared. Your notes stay as they are.",
   "Die Freigabe „{p1}“ ruht: FaNotes weiss nicht sicher, ob sie zu diesem Tresor gehört. Deine Notizen bleiben, wie sie sind.": "The share “{p1}” is paused: FaNotes is not sure whether it belongs to this vault. Your notes stay as they are.",
+  "Die Freigabe „{p1}“ von {p2} ist beendet. Was du geändert hast und noch nicht gesendet war, bleibt auf diesem Gerät: {p3}": "The share “{p1}” from {p2} has ended. What you changed and was not sent yet stays on this device: {p3}",
   "Die Freigabe an {p1} wurde widerrufen.": "The share with {p1} was revoked.",
   "Die Freigabe dieser Notiz hat sich gerade geändert. Versuche es noch einmal. Es wurde nichts überschrieben.": "The sharing of this note has just changed. Try again. Nothing was overwritten.",
   "Die Freigabe geht in diesem Tresor weiter.": "The share goes on in this vault.",
