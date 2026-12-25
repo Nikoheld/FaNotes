@@ -1,5 +1,5 @@
 {
-  "about": "The first ink of a note, drawn on two devices (FirstInkMerge.kt and its desktop counterpart). local is merged into remote; the common version has no ink. expected: the page and the strokes in their order, each point within one stored step (1/65535), or \"refuse\" (both notes are kept).",
+  "about": "The first ink of a note, drawn on two devices (FirstInkMerge.kt and its desktop counterpart). local is merged into remote; the common version has no ink. expected: the page and the strokes in their order, each point within one stored step (1/65535), the ids of noteLinks and sections where named, or \"refuse\" (both notes are kept).",
   "cases": [
     {
       "id": "1",
@@ -1286,10 +1286,13 @@
         "noteLinks": [
           {
             "id": "k1",
-            "path": "Andere.md",
-            "title": "Andere",
+            "sourcePath": "Notiz.md",
+            "targetPath": "Andere.md",
+            "page": 1,
             "x": 0.2,
-            "y": 0.2
+            "y": 0.2,
+            "style": "symbol",
+            "label": "Andere"
           }
         ]
       },
@@ -1440,6 +1443,503 @@
               "color": "#000000",
               "baseWidth": 2,
               "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": "refuse"
+    },
+    {
+      "id": "16",
+      "title": "same page, a note link only on the remote side",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        },
+        "noteLinks": [
+          {
+            "id": "k1",
+            "sourcePath": "Notiz.md",
+            "targetPath": "Andere.md",
+            "page": 1,
+            "x": 0.2,
+            "y": 0.2,
+            "style": "symbol",
+            "label": "Andere"
+          }
+        ]
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1273,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.2356637863315004
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2513747054202671
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.7069913589945012
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.8641005498821681
+              }
+            ]
+          }
+        ],
+        "noteLinks": [
+          "k1"
+        ]
+      }
+    },
+    {
+      "id": "17",
+      "title": "same page, folded sections only on the remote side",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ],
+          "sections": [
+            {
+              "id": "s1",
+              "title": "Teil",
+              "top": 0.1,
+              "bodyTop": 0.15,
+              "collapsed": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1273,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.2356637863315004
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2513747054202671
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.7069913589945012
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.8641005498821681
+              }
+            ]
+          }
+        ],
+        "sections": [
+          "s1"
+        ]
+      }
+    },
+    {
+      "id": "18",
+      "title": "same page, folded sections only here",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ],
+          "sections": [
+            {
+              "id": "s1",
+              "title": "Teil",
+              "top": 0.1,
+              "bodyTop": 0.15,
+              "collapsed": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1273,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.2356637863315004
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2513747054202671
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.7069913589945012
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.8641005498821681
+              }
+            ]
+          }
+        ],
+        "sections": [
+          "s1"
+        ]
+      }
+    },
+    {
+      "id": "19",
+      "title": "same page, different folded sections",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ],
+          "sections": [
+            {
+              "id": "s2",
+              "title": "Anderer Teil",
+              "top": 0.1,
+              "bodyTop": 0.15,
+              "collapsed": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ],
+          "sections": [
+            {
+              "id": "s1",
+              "title": "Teil",
+              "top": 0.1,
+              "bodyTop": 0.15,
+              "collapsed": true
+            }
+          ]
+        }
+      },
+      "expected": "refuse"
+    },
+    {
+      "id": "20",
+      "title": "one stroke id for two different strokes",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "id": "gleich"
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "id": "gleich"
             }
           ]
         }

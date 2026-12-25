@@ -38,8 +38,6 @@ const failures = []
 const check = async (name, run) => {
   try { await run(); passed += 1; console.log(`  ok  ${name}`) } catch (error) { failures.push(name); console.error(`FAILED: ${name}\n${error?.stack ?? error}`) }
 }
-/** The case file names a link shortly; this app drops a link record without its two paths when it reads the note. */
-const wholeLinks = (payload) => (payload?.noteLinks ? { ...payload, noteLinks: payload.noteLinks.map((link) => ({ sourcePath: 'Notiz.md', targetPath: link.path, page: 0, style: 'classic', label: link.title, ...link })) } : payload)
 const T0 = '2026-12-25T08:00:00.000Z'
 const GENERATOR = { app: 'FaNotes', version: '2026.12.2', platform: 'desktop' }
 const marker = (id) => `<!-- fanotes-ink:${id} -->`
@@ -49,7 +47,7 @@ const archive = async (prose, payload, { id = null, modified = T0, kind = 'markd
   kind, title: 'Notiz', created: T0, modified, generator: GENERATOR,
   entries: new Map([
     ...(kind === 'pdf' ? [['document.pdf', encoder.encode('%PDF-1.4 made up')]] : [['note.md', encoder.encode(text(prose, id))]]),
-    ...(payload ? [['note.famd', encoder.encode(famdOf(kind === 'pdf' ? '' : text(prose, id), wholeLinks(payload), encoding))]] : []),
+    ...(payload ? [['note.famd', encoder.encode(famdOf(kind === 'pdf' ? '' : text(prose, id), payload, encoding))]] : []),
   ]),
 })).bytes
 const entry = (bytes, name) => decoder.decode(fanote.extractZipEntry(bytes, fanote.openFanote(bytes).directory.byName.get(name)))
@@ -58,7 +56,7 @@ const merge = async (base, local, remote) => mergeFanote({ base: parseFanoteBase
 
 // ── The shared cases ────────────────────────────────────────────────────────
 const { cases } = JSON.parse(readFileSync(new URL('./fixtures/first-ink-cases.json', import.meta.url), 'utf8'))
-assert.ok(cases.length >= 15)
+assert.ok(cases.length >= 20)
 const near = (ink, expected) => {
   for (const key of ['sourceWidth', 'sourceHeight', 'sourceOriginX', 'sourceOriginY']) assert.equal(ink[key] ?? 0, expected[key], key)
   assert.equal(ink.strokes.length, expected.strokes.length)
@@ -81,6 +79,7 @@ for (const { id, title, local, remote, expected } of cases) {
       assert.equal(payloadIn(merged.bytes).ink.paperStyle, local.ink.paperStyle)
       assert.deepEqual([merged.inkRecord.id, JSON.parse(merged.inkRecord.json).strokes.length], ['ink-r', expected.strokes.length])
       assert.equal((payloadIn(merged.bytes).textFields ?? []).length, (local.textFields ?? []).length + (remote.textFields ?? []).length)
+      for (const [key, holder] of [['noteLinks', payloadIn(merged.bytes)], ['sections', payloadIn(merged.bytes).ink]]) assert.deepEqual((holder[key] ?? []).map((item) => item.id), expected[key] ?? [], key)
       // A side that is on the common page already keeps its points as they are.
       if (expected.sourceWidth === remote.ink.sourceWidth && expected.sourceHeight === remote.ink.sourceHeight && expected.sourceOriginX === (remote.ink.sourceOriginX ?? 0) && expected.sourceOriginY === (remote.ink.sourceOriginY ?? 0)) {
         const own = payloadIn(theirs).ink.strokes
@@ -94,7 +93,7 @@ await check('rule: text typed on both sides is merged as well, and other data of
   const base = await archive('Eins\nZwei\nDrei\n', null)
   const merged = await merge(base,
     await archive('Eins!\nZwei\nDrei\n', { ink: first }, { id: 'ink-l' }),
-    await archive('Eins\nZwei\nDrei!\n', { ink: { ...second, sections: [{ id: 's1', title: 'Teil', top: 0.1, bodyTop: 0.15 }] }, noteLinks: [{ id: 'k1', path: 'Andere.md', title: 'Andere', x: 0.2, y: 0.2 }] }, { id: 'ink-r' }))
+    await archive('Eins\nZwei\nDrei!\n', { ink: { ...second, sections: [{ id: 's1', title: 'Teil', top: 0.1, bodyTop: 0.15 }] }, noteLinks: [{ id: 'k1', sourcePath: 'Notiz.md', targetPath: 'Andere.md', page: 1, x: 0.2, y: 0.2, style: 'symbol', label: 'Andere' }] }, { id: 'ink-r' }))
   assert.equal(entry(merged.bytes, 'note.md'), text('Eins!\nZwei\nDrei!\n', 'ink-r'))
   assert.equal(famd.parseFamd(entry(merged.bytes, 'note.famd')).markdown, text('Eins!\nZwei\nDrei!\n', 'ink-r').trimEnd())
   assert.deepEqual([payloadIn(merged.bytes).noteLinks?.length, payloadIn(merged.bytes).ink.sections?.length], [1, 1], 'what only the other side has is no deletion here')
