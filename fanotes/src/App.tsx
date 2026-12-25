@@ -359,7 +359,7 @@ import type { PdfNotePicture } from './lib/noteExport/pdfNote'
 import { PdfPictureMenu } from './components/PdfPictureMenu'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
-import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
+import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth, settlePaperViewMemory } from './lib/paperViewMemory'
 import { diagnosticLog } from './lib/bugReport'
 import { configureDiagnostics, recordFeature, recordShownError, setDiagnosticsVault } from './lib/diagnosticsClient'
 import { startStallMonitor, trackActivity } from './lib/stallMonitor'
@@ -2824,6 +2824,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const revealOpenedNote = useCallback((path: string, content: string, splitSwap: string | null) => {
     const previousPath = activePathRef.current
+    if (previousPath && previousPath !== path) settlePaperViewMemory()
     if (previousPath && previousPath !== path) flushPageStats(previousPath, Date.now(), false)
     if (pageStatsRef.current.has(path)) activatePageStats(path, content)
     activePathRef.current = path
@@ -3911,6 +3912,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** `atLast` is awaited right before the note goes off the screen, after everything that takes time. */
   const closeTabNow = useCallback(async (path: string, atLast?: () => Promise<void>) => {
+    if (activePathRef.current === path) settlePaperViewMemory()
     const session = pageStatsRef.current.get(path)
     let statsNeedWrite = false
     if (session) {

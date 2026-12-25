@@ -38,8 +38,8 @@ try {
   const show = (value) => JSON.stringify(value)
   const open = async (name) => { await openFile(page, name); await sleep(2600) }
   const writeAtLineEnd = async () => {
-    const box = await page.locator('.paper-view').boundingBox()
-    await page.mouse.click(box.x + box.width / 2, box.y + 300)
+    const line = await page.locator('.cm-line', { hasText: 'Zeile 1 ' }).first().boundingBox()
+    await page.mouse.click(line.x + 260, line.y + 8)
     await page.keyboard.press('End')
     await page.keyboard.type('x')
     await sleep(700)

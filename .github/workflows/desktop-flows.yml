@@ -71,6 +71,7 @@ on:
       - 'fanotes/src/lib/inkStamp.ts'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
       - 'fanotes/scripts/check-pen-escape-electron.mjs'
+      - 'fanotes/scripts/check-pdf-zoom-kept-electron.mjs'
       - 'fanotes/scripts/check-page-sideways-electron.mjs'
       - 'fanotes/scripts/check-page-reading-battery-electron.mjs'
       - 'fanotes/src/lib/useBackgroundReading.ts'

@@ -78,6 +78,7 @@ import {
   paperViewMemoryKey,
   recallPaperViewForWidth,
   registerPaperViewMemoryFlush,
+  registerPaperViewSettle,
   PAPER_CAMERA_MOVED_EVENT,
   rememberPaperView,
   savePaperViewMemory,
@@ -939,10 +940,16 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       })
     })
     const unregisterFlush = registerPaperViewMemoryFlush(saveNow)
+    const unregisterSettle = registerPaperViewSettle(() => {
+      const zooming = zoomGestureRef.current !== null
+      if (zooming) commitZoomGestureRef.current()
+      if (zooming || saveTimer) saveNow()
+    })
     window.addEventListener('pagehide', saveNow)
     return () => {
       alive = false
       unregisterFlush()
+      unregisterSettle()
       unsubscribeZoom()
       unsubscribeCentreHold()
       centreHoldObserver?.disconnect()

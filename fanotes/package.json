@@ -200,6 +200,7 @@
     "check:section-pictures-electron": "node scripts/check-section-pictures-electron.mjs",
     "check:section-text-fields-electron": "node scripts/check-section-text-fields-electron.mjs",
     "check:page-sideways-electron": "node scripts/check-page-sideways-electron.mjs",
+    "check:pdf-zoom-kept-electron": "node scripts/check-pdf-zoom-kept-electron.mjs",
     "check:pen-escape-electron": "node scripts/check-pen-escape-electron.mjs",
     "check:ink-tools-electron": "node scripts/check-ink-tools-electron.mjs",
     "check:compass-dial-electron": "node scripts/check-compass-dial-electron.mjs",
