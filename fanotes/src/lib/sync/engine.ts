@@ -2798,7 +2798,8 @@ export class SyncEngine {
     if (!this.session || !this.host || !this.state || !this.keys) return 0
     this.followExcludedFolders()
     await this.refreshOfflineFolders()
-    this.listDroppedAgain()
+    // Before the first sync there is nothing to list again, and the state must not look like a synced one yet.
+    if (stateShowsSync(this.state)) this.listDroppedAgain()
     let conflicts = 0
     const written: string[] = []
     const removed: string[] = []
@@ -2825,11 +2826,13 @@ export class SyncEngine {
       // also between a finished upload and its entry in `files`, must not leave a vault that looks as if it never synced.
       const state = this.state
       state.syncedBefore = true
+      state.skipsCounted = true
       try {
         await this.persistState()
       } catch (error) {
         // Not on disk: the next try has to save it before anything is sent.
         delete state.syncedBefore
+        delete state.skipsCounted
         throw error
       }
     }
