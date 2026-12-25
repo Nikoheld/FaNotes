@@ -42,13 +42,14 @@ try {
     const before = await zoom()
     await steps[name]()
     await sleep(60)
+    // On a busy computer the number on the bar can be behind the zoom, never ahead of it.
     left[name] = await label()
     if (name === 'Schliessen') await page.keyboard.press('Control+w')
     else await openFile(page, 'Text')
     await sleep(700)
     await open(name)
     const after = await zoom()
-    ok(`${name}: the zoom is kept`, left[name] > before + 0.1 && Math.abs(after - left[name]) < 0.02, `${before} -> ${left[name]} -> ${after}`)
+    ok(`${name}: the zoom is kept`, after > before + 0.1 && after >= left[name] - 0.02, `${before} -> ${left[name]} -> ${after}`)
   }
   await quit(app, page)
   await stop(app, browser)

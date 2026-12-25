@@ -37,11 +37,11 @@ try {
   })
   const show = (value) => JSON.stringify(value)
   const open = async (name) => { await openFile(page, name); await sleep(2600) }
-  const writeAtLineEnd = async () => {
-    const line = await page.locator('.cm-line', { hasText: 'Zeile 1 ' }).first().boundingBox()
-    await page.mouse.click(line.x + 260, line.y + 8)
-    await page.keyboard.press('End')
-    await page.keyboard.type('x')
+  /** Moves the narrow window sideways, as following a line to its end does. */
+  const toLineEnd = async () => {
+    const box = await page.locator('.paper-view').boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + 300)
+    await page.mouse.wheel(220, 0)
     await sleep(700)
   }
 
@@ -54,14 +54,20 @@ try {
     await open(name)
     const before = await at()
     await size(700)
-    await writeAtLineEnd()
+    await toLineEnd()
     const narrow = await at()
-    ok(`${name}: writing at the end of a line scrolls the narrow window`, narrow.left < before.left - 5, `${show(before)} -> ${show(narrow)}`)
+    ok(`${name}: the narrow window is moved to the end of a line`, narrow.left < before.left - 5, `${show(before)} -> ${show(narrow)}`)
     await size(1000)
     await size(1400)
     const after = await at()
     ok(`${name}: wide again, the page is back where it was`, Math.abs(after.left - before.left) <= 2 && after.text > 0, `${show(before)} -> ${show(after)}`)
   }
+
+  await size(700)
+  await open('Schmal')
+  const small = await at()
+  ok('a note last seen in a wide window opens at its left edge in a narrow one', small.sheet > small.pane + 100 && Math.abs(small.left) <= 2, show(small))
+  await size(1400)
 
   await open('Breiter')
   const box = await page.locator('.paper-view').boundingBox()

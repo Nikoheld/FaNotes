@@ -250,6 +250,8 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
   const noteTextRef = useRef<HTMLElement | null>(null)
   const noteTextMissRef = useRef(false)
   const commitZoomGestureRef = useRef(() => {})
+  /** Wheel steps that still wait for their frame become part of the zoom now. */
+  const flushPendingZoomRef = useRef(() => {})
   const liveZoomListenersRef = useRef(new Set<PaperLiveZoomListener>())
   const notifyLiveZoomRef = useRef((zoom: number, preview: boolean, settleMs = 0) => {
     for (const listener of [...liveZoomListenersRef.current]) listener(zoom, preview, settleMs)
@@ -454,7 +456,8 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       // The left edge was on screen when the camera was saved: a window of another width does not cut it off.
       if (remembered.viewWidth && remembered.centreX * zoom <= remembered.viewWidth / 2 + 1 && !remembered.rotation
         && pageRect.width > scroller.clientWidth + 1 && !scroller.querySelector('.pdf-note-view')) {
-        camera.scrollLeft = Math.min(camera.scrollLeft, pageStartScrollLeft(scroller, scrollerRect.left, pageRect) ?? scroller.scrollLeft)
+        const start = pageStartScrollLeft(scroller, scrollerRect.left, pageRect) ?? scroller.scrollLeft
+        camera.scrollLeft = Math.abs(remembered.viewWidth - scroller.clientWidth) > 1 ? start : Math.min(camera.scrollLeft, start)
       }
       scrollTo(camera)
       // A sheet that fits the pane never rests scrolled sideways: the remembered
@@ -941,6 +944,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     })
     const unregisterFlush = registerPaperViewMemoryFlush(saveNow)
     const unregisterSettle = registerPaperViewSettle(() => {
+      flushPendingZoomRef.current()
       const zooming = zoomGestureRef.current !== null
       if (zooming) commitZoomGestureRef.current()
       if (zooming || saveTimer) saveNow()
@@ -1283,6 +1287,11 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       // sheet and resizes the ink bitmap, runs once the burst has paused.
       pushZoomGestureRef.current(factor, origin)
     }
+    flushPendingZoomRef.current = () => {
+      if (!zoomFrame) return
+      window.cancelAnimationFrame(zoomFrame)
+      flushZoom()
+    }
     const onInterceptWheel = (event: WheelEvent) => {
       if (isSheetZoomWheel(event)) {
         if (event.cancelable) event.preventDefault()
@@ -1411,10 +1420,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       // scroll remap) landed in the middle of the pan, and until then the page
       // scrolled as a stretched compositor scale of the old raster.
       if (zoomGestureRef.current || pendingFactor !== 1) {
-        if (zoomFrame) {
-          window.cancelAnimationFrame(zoomFrame)
-          flushZoom()
-        }
+        flushPendingZoomRef.current()
         commitZoomGestureRef.current()
       }
       lastPanWheelAtRef.current = performance.now()
@@ -1457,6 +1463,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       window.removeEventListener('keyup', onKeyUp, true)
       window.removeEventListener('blur', onBlur)
       if (zoomFrame) window.cancelAnimationFrame(zoomFrame)
+      zoomFrame = 0
       if (strayTimer) window.clearTimeout(strayTimer)
       releaseIntercept()
       commitZoomGestureRef.current()
