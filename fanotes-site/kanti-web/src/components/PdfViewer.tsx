@@ -12,8 +12,12 @@ import { useKanti } from '../state'
 import { IconButton } from './ui'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
+/** Where the build puts what pdf.js fetches for some PDFs only (vite.config.ts). */
+const PDFJS_FILES = `/assets/pdfjs-${pdfjs.version}/`
 
 const PageCanvas = ({ document, number, zoom, width, frame, ink, box }: { document: PDFDocumentProxy; number: number; zoom: number; width: number; frame: PdfInkFrame; ink?: InkDoc | null; box?: PdfInkPage | null }) => {
+  const { t } = useKanti()
+  const [pictureMissing, setPictureMissing] = useState(false)
   const canvas = useRef<HTMLCanvasElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const holder = useRef<HTMLDivElement>(null)
@@ -49,6 +53,9 @@ const PageCanvas = ({ document, number, zoom, width, frame, ink, box }: { docume
       if (!context) return
       task = page.render({ canvas: target, canvasContext: context, viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] })
       try { await task.promise } catch { return /* cancelled by a zoom change */ }
+      // pdf.js draws the page without a picture it cannot decode, and keeps null in its place. (A picture used as a
+      // stencil or inside the page's content leaves nothing: those stay unnoticed.)
+      if (!cancelled) setPictureMissing([...page.objs, ...page.commonObjs].some(([id, data]) => data === null && String(id).includes('img_')))
       // The handwriting goes over the page canvas, at the same size and pixel ratio.
       const top = overlay.current
       if (cancelled || !top || !ink || !box) return
@@ -64,6 +71,7 @@ const PageCanvas = ({ document, number, zoom, width, frame, ink, box }: { docume
     <div ref={holder} className="pdf-page" style={size ? { width: size.width, height: size.height, position: 'relative' } : { minHeight: 200, position: 'relative' }}>
       <canvas ref={canvas} role="img" aria-label={`${number}`} />
       {ink && box ? <canvas ref={overlay} aria-hidden="true" style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none' }} /> : null}
+      {pictureMissing ? <p className="pdf-page-note" role="status">{t.pdfPictureFailed}</p> : null}
     </div>
   )
 }
@@ -84,7 +92,7 @@ export const PdfViewer = ({ bytes, ink, payload }: { bytes: Uint8Array; ink?: In
     let live = true
     // pdf.js takes ownership of the buffer it is given: pass a copy.
     // No WebAssembly: the site's CSP does not allow it, and pdf.js would only fail and report it.
-    const task = pdfjs.getDocument({ data: bytes.slice(), enableXfa: false, useWasm: false })
+    const task = pdfjs.getDocument({ data: bytes.slice(), enableXfa: false, useWasm: false, wasmUrl: `${PDFJS_FILES}wasm/`, cMapUrl: `${PDFJS_FILES}cmaps/` })
     task.promise.then((loaded) => { if (live) setDocument(loaded) }, () => { if (live) setError(true) })
     return () => { live = false; void task.destroy() }
   }, [bytes])
