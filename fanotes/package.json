@@ -226,6 +226,8 @@
     "check:ink-double-raster": "node scripts/check-ink-double-raster.mjs",
     "check:worksheet-followups": "node scripts/check-worksheet-followups.mjs",
     "check:pdf-render-perf": "node scripts/check-pdf-render-perf.mjs",
+    "check:pdf-render-queue": "node scripts/check-pdf-render-queue.mjs",
+    "check:pdf-quick-switch-electron": "node scripts/check-pdf-quick-switch-electron.mjs",
     "check:ocr-throttle": "node scripts/check-ocr-throttle.mjs",
     "check:zoom-max-migration": "node scripts/check-zoom-max-migration.mjs",
     "check:large-pdf-desktop": "node scripts/check-large-pdf-desktop.mjs",
