@@ -46,6 +46,10 @@ on:
       - 'fanotes/electron/preload.cjs'
       - 'fanotes/scripts/check-ink-sync-soon.mjs'
       - 'fanotes/scripts/check-typing-during-sync.mjs'
+      - 'fanotes/scripts/check-typing-during-save-electron.mjs'
+      - 'fanotes/scripts/lib/x-keys.py'
+      - 'fanotes/src/lib/useExternalTabChanges.ts'
+      - 'fanotes/src/lib/heldTyping.ts'
       - 'fanotes/scripts/check-sync-storm-desktop.mjs'
       - 'fanotes/src/styles.css'
       - 'fanotes/electron/main.cjs'
@@ -179,6 +183,11 @@ jobs:
           TYPING_SYNC_ROUNDS: '8'
         # No retry: a retry hid the word lost while both devices wrote (1 run in 4, 2026-12-14); a failure is a finding.
         run: npm run check:typing-during-sync
+      # A slow read of the note's own file overtaken by its saves (2026-12-25: the note was locked in the middle of a word).
+      - name: Typing and writing while the app saves (no key or stroke lost, no lock by the app's own save)
+        if: matrix.part == 'idle'
+        timeout-minutes: 8
+        run: npm run check:typing-during-save
       - name: A note open in pen mode that another device changed is not uploaded again and again (409 storm)
         if: matrix.part == 'idle'
         timeout-minutes: 8

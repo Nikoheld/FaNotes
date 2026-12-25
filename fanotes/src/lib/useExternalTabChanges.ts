@@ -45,6 +45,9 @@ export function useTabHolds() {
   const [holds, setHolds] = useState<TabHolds>({})
   const holdsRef = useRef<TabHolds>(holds)
   const ownWritesRef = useRef(new Map<string, string[]>())
+  /** Goes up with every save of a note that came through and when its tab is renamed or closed; never back (tabStamp). */
+  const savesRef = useRef(new Map<string, number>())
+  const noteSaved = useCallback((path: string) => { savesRef.current.set(path, (savesRef.current.get(path) ?? 0) + 1) }, [])
 
   const setHold = useCallback((path: string, hold: TabHold | null) => {
     const current = holdsRef.current
@@ -67,23 +70,26 @@ export function useTabHolds() {
     const own = ownWritesRef.current.get(from)
     ownWritesRef.current.delete(from)
     if (own) ownWritesRef.current.set(to, own)
+    noteSaved(from)
+    noteSaved(to)
     setHold(from, null)
     setHold(to, null)
-  }, [setHold])
+  }, [noteSaved, setHold])
 
   /** A closed tab, or a vault left behind, takes its state with it. */
   const pruneTabState = useCallback((open: ReadonlySet<string>) => {
     for (const path of Object.keys(holdsRef.current)) if (!open.has(path)) setHold(path, null)
-    for (const path of [...ownWritesRef.current.keys()]) if (!open.has(path)) ownWritesRef.current.delete(path)
-  }, [setHold])
+    for (const path of [...ownWritesRef.current.keys()]) if (!open.has(path)) { ownWritesRef.current.delete(path); noteSaved(path) }
+  }, [noteSaved, setHold])
 
-  return { holds, holdsRef, ownWritesRef, setHold, noteOwnWrite, moveTabState, pruneTabState }
+  return { holds, holdsRef, ownWritesRef, savesRef, setHold, noteOwnWrite, noteSaved, moveTabState, pruneTabState }
 }
 
 export type ExternalTabChangeDeps = {
   holdsRef: MutableRefObject<TabHolds>
   setHold: (path: string, hold: TabHold | null) => void
   ownWritesRef: MutableRefObject<Map<string, string[]>>
+  savesRef: MutableRefObject<Map<string, number>>
   tabsRef: MutableRefObject<NoteTab[]>
   setTabs: Dispatch<SetStateAction<NoteTab[]>>
   pendingWrites: MutableRefObject<Map<string, string>>
@@ -95,6 +101,8 @@ export type ExternalTabChangeDeps = {
   /** Hand the keystrokes the editors still buffer to the app, so that "nothing unsaved" is true. */
   flushEditors: () => void
   flushDocumentLayers: () => Promise<boolean>
+  /** Types what waits in a paused editor into its tab (lib/heldTyping.ts): before the tab's text is written elsewhere or its editor is made again. */
+  settleTyping: (path: string) => void
   /** Take the text from disk for a tab without unsaved text; also reloads ink and statistics when `famdTouched`. */
   reloadCleanTab: (path: string, famdTouched: boolean, content?: string) => Promise<boolean>
   /** Put `merged` (the typed text with the file's newer edits) into the tab; `disk` is what the file holds now. */
@@ -151,6 +159,8 @@ const snapshotTree = async (): Promise<TreeSnapshot | null> => {
 
 /** How long the watcher and the app's own rename, move or trash get before a vanished note is looked at. */
 const TREE_SETTLE_MS = 2000
+/** When a tab saved during every look at its file, the next look waits this long. */
+const LOOK_AGAIN_MS = 400
 const pathsIn = (entries: VaultEntry[]): string[] => entries.flatMap((entry) => (entry.kind === 'folder' ? pathsIn(entry.children ?? []) : [entry.relativePath]))
 
 const signaturesIn = (entries: VaultEntry[], wanted: ReadonlySet<string>) => {
@@ -173,6 +183,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   const busyRef = useRef<string | null>(null)
   const chainRef = useRef<Promise<void>>(Promise.resolve())
   const focusQueuedRef = useRef(false)
+  const enqueueRef = useRef<(job: Job) => Promise<void>>(async () => undefined)
   /** The text of a held tab that was already saved as a conflict copy, so closing twice does not write two copies. */
   const parkedRef = useRef(new Map<string, string>())
 
@@ -263,11 +274,38 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     // Ink and text fields still belong to the old path: save them there first; the companion then follows.
     if (d.activePathRef.current === from && !await d.flushDocumentLayers()) return false
     await followCompanion(from, to, snapshot)
+    d.settleTyping(from)
     const moved = d.retargetOpenNote(from, to)
     d.toast('Eine geöffnete Notiz wurde ausserhalb von FaNotes umbenannt. Der Tab folgt der Datei.', 'info')
     await d.refreshTree().catch(() => undefined)
     await Promise.all(moved.map(([path, content]) => d.saveContent(path, content)))
     return true
+  }
+
+  /** The same before and after a read: no save of the tab came through, and it is still the tab it was. */
+  const tabStamp = (path: string) => `${depsRef.current.savesRef.current.get(path) ?? 0} ${depsRef.current.tabsRef.current.find((tab) => tab.path === path)?.savedContent}`
+
+  /**
+   * What the file holds, read while no save of the tab came through. A read that a save overtook gives an older text of
+   * the tab itself, and that looks like someone else's edit of the words being typed: the note was paused in the middle
+   * of a word and the keys went nowhere (2026-12-25). Null when a save came through every time.
+   */
+  const readBetweenSaves = async (path: string, first?: { disk: TabDiskState; stamp: string | undefined }): Promise<{ disk: TabDiskState } | null> => {
+    if (first && tabStamp(path) === first.stamp) return { disk: first.disk }
+    for (let turn = 0; turn < 4; turn += 1) {
+      const stamp = tabStamp(path)
+      const disk = await readDisk(path)
+      if (tabStamp(path) === stamp) return { disk }
+    }
+    return null
+  }
+  /** Typing and saving went on all the time. Nothing is overwritten meanwhile: each of those saves checks the file itself. */
+  const lookAgain = (path: string, job: Job) => {
+    const session = depsRef.current.vaultSessionGenerationRef.current
+    window.setTimeout(() => {
+      if (session !== depsRef.current.vaultSessionGenerationRef.current) return
+      void enqueueRef.current({ ...job, change: job.change && { ...job.change, changed: [...new Set([...job.change.changed, path])], unreliable: false } })
+    }, LOOK_AGAIN_MS)
   }
 
   const isBusy = (path: string) => [...depsRef.current.mutatingEntryPathsRef.current].some((entry) => path === entry || path.startsWith(`${entry}/`))
@@ -297,9 +335,13 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     switch (decision.action) {
       case 'none':
         return
-      case 'release':
+      case 'release': {
         d.setHold(path, null)
+        // Text that was waiting while the note was paused: its save was called off, and the next key may be long in coming.
+        const waiting = d.pendingWrites.current.get(path)
+        if (waiting !== undefined && !d.saveTimers.current.has(path)) void d.saveContent(path, waiting)
         return
+      }
       case 'adopt': {
         // The typed text already is the file's text: nothing is unsaved any more.
         dropUnsaved(path)
@@ -319,7 +361,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
           return
         }
         // Text was typed (or saved) while the file was read: decide again with what is there now.
-        if (attempt < 2) await reconcileTab(path, await readDisk(path), job, snapshot, attempt + 1)
+        const seen = attempt < 2 ? await readBetweenSaves(path) : null
+        if (seen) await reconcileTab(path, seen.disk, job, snapshot, attempt + 1)
+        else lookAgain(path, job)
         return
       }
       case 'merge': {
@@ -355,9 +399,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
       return tree
     }
     const reads = new Map<string, TabDiskState>()
-    // What each tab was based on when its file was read: a save or a merge in between makes that read outdated.
-    const savedOf = (path: string) => d.tabsRef.current.find((tab) => tab.path === path)?.savedContent
-    const basedOn = new Map(targets.map((path) => [path, savedOf(path)]))
+    // A save, a merge or a rename while the files are read makes a read outdated (readBetweenSaves).
+    const stamps = new Map(targets.map((path) => [path, tabStamp(path)]))
     for (const path of targets) {
       if (isPdfNotePath(path)) {
         // A PDF note has no text to read. Only the tree can tell that it is gone, and only a change list can say it may be.
@@ -375,7 +418,12 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const vanished = [...reads.values()].some((disk) => disk && !disk.exists)
     const snapshot = vanished ? await snapshotOnce() : null
     if (session !== d.vaultSessionGenerationRef.current) return
-    for (const [path, disk] of reads) await reconcileTab(path, savedOf(path) === basedOn.get(path) ? disk : await readDisk(path), job, snapshot)
+    for (const [path, disk] of reads) {
+      const seen = await readBetweenSaves(path, { disk, stamp: stamps.get(path) })
+      if (session !== d.vaultSessionGenerationRef.current) return
+      if (seen) await reconcileTab(path, seen.disk, job, snapshot)
+      else lookAgain(path, job)
+    }
   }
   const runJobRef = useRef(runJob)
   runJobRef.current = runJob
@@ -385,6 +433,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     chainRef.current = run
     return run
   }, [])
+  enqueueRef.current = enqueue
 
   // The vault watcher: look at the open notes it names.
   useEffect(() => {
@@ -580,6 +629,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   /** Deleted: write the note again under its old name; its text is the tab's. */
   const restoreTab = (path: string) => withBusy(path, async () => {
     const d = depsRef.current
+    d.settleTyping(path)
     const tab = d.tabsRef.current.find((candidate) => candidate.path === path)
     const holdKind = d.holdsRef.current[path]?.kind
     // `archive`: the web shows a .fanote note read-only; its text can still be kept as an ordinary new note (not ink pages or PDFs).
@@ -618,6 +668,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   /** Deleted: write the note under a new name in the same folder; the tab becomes that note. */
   const saveTabAs = (path: string, name: string) => withBusy(path, async () => {
     const d = depsRef.current
+    d.settleTyping(path)
     const tab = d.tabsRef.current.find((candidate) => candidate.path === path)
     const holdKind = d.holdsRef.current[path]?.kind
     // `archive`: the web shows a .fanote note read-only; its text can still be kept as an ordinary new note (not ink pages or PDFs).
