@@ -73,7 +73,7 @@ const useNoteLayers = (state: NotePopoutState | null) => {
         Promise.allSettled((worksheetIds ? worksheetIds.split(',') : []).map((id) => window.fanotes.readWorksheet(id))),
       ])
       // The note's own companion first; the drawing library holds the ink of notes without one.
-      const ink = companion?.ink ?? (inkId ? await window.fanotes.readDrawing(inkId).catch(() => null) : null)
+      const ink = companion?.ink ?? (inkId ? await window.fanotes.readFamdInk(path).catch(() => null) ?? await window.fanotes.readDrawing(inkId).catch(() => null) : null)
       if (!alive) return
       setLayers((current) => {
         // A read that failed says nothing about the note: what is shown stays.

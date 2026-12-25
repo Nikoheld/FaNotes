@@ -322,7 +322,9 @@ import {
   type SubjectBookRecord,
 } from './lib/subjectBook'
 import {
+  isUnreadableInkRecord,
   noteInkDocument,
+  unreadableInkDocument,
   overlaySessionAfterInkReady,
   overlaySessionAfterNoteSwitch,
   overlaySessionForNote,
@@ -858,7 +860,9 @@ const readNoteInk = async (path: string, content: string, fresh = false): Promis
     try {
       const embedded = await window.fanotes.readFamdInk(path)
       if (embedded) return noteInkDocument(embedded, markerId)
-    } catch {
+    } catch (error) {
+      // Strokes are there that nobody could read: a board given this shows that and stays read-only, instead of an empty page to write on.
+      if (isUnreadableInkRecord(error)) return unreadableInkDocument(markerId)
       // Fall through to the drawing library.
     }
   }
