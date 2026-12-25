@@ -240,6 +240,39 @@ const grownInkRecord = (before: string | undefined, mine: Uint8Array | null, the
   return b?.ink && l?.ink && r?.ink && both?.ink && ids.length === 1 && pagesDiffer([b, l, r]) ? { id: ids[0], json: JSON.stringify(both.ink) } : null
 }
 
+/** Written while there is no rendered preview yet (electron/fanote-store.cjs, FanoteStore.kt). */
+const PLACEHOLDER_PREVIEW = /^0*$/u
+const hasPreview = (archive: FanoteArchive) => archive.has(ENTRY_PREVIEW_PDF) && Boolean(archive.manifest.preview)
+const hasRenderedPreview = (archive: FanoteArchive) => hasPreview(archive) && !PLACEHOLDER_PREVIEW.test(archive.manifest.preview!.source)
+
+/**
+ * The side whose preview is kept: a rendered one before a placeholder. The preview is most of a short note's bytes, so
+ * a merge without it would look like a note that was wiped (the size guards here and on the server).
+ */
+const previewSide = (left: FanoteArchive, local: Uint8Array, right: FanoteArchive, remote: Uint8Array) => {
+  const sides = [{ archive: left, bytes: local }, { archive: right, bytes: remote }]
+  return sides.find(({ archive }) => hasRenderedPreview(archive)) ?? sides.find(({ archive }) => hasPreview(archive)) ?? null
+}
+
+/** `local` with the rendered preview of `remote`, stale as it is; null when it has one itself or there is none. */
+export const withPreviewOf = async (local: Uint8Array, remote: Uint8Array, generator: FanoteGenerator): Promise<Uint8Array | null> => {
+  try {
+    const [left, right] = [openFanote(local), openFanote(remote)]
+    if (left.readOnly || !left.kind || hasRenderedPreview(left) || !hasRenderedPreview(right)) return null
+    const entries = new Map([...fingerprintsOf(left).keys()].map((name) => [name, extract(local, left, name)] as const))
+    entries.set(ENTRY_PREVIEW_PDF, extract(remote, right, ENTRY_PREVIEW_PDF))
+    const { title, created, modified, legacyExtension } = left.manifest
+    return (await writeFanote({
+      kind: left.kind, title, created, modified, generator, entries,
+      preview: { source: right.manifest.preview!.source },
+      ...(typeof legacyExtension === 'string' ? { legacyExtension } : {}),
+      unknownKeys: left.unknownKeys,
+    })).bytes
+  } catch {
+    return null
+  }
+}
+
 export type FanoteMergeInput = {
   /** Null: no common version is known. Then only the task list and the calendar can be merged (managedMerge.ts). */
   base: FanoteBase | null
@@ -329,7 +362,7 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
     why.reason = 'check-failed'
     if (fromLocal.size === 0 && [...merged.keys()].length === rightPrints.size) return { kind: 'remote' }
     // The preview is rendering, not content: either side's, kept with its old source so it stays stale.
-    const previewFrom = left.has(ENTRY_PREVIEW_PDF) && left.manifest.preview ? { archive: left, bytes: local } : right.has(ENTRY_PREVIEW_PDF) && right.manifest.preview ? { archive: right, bytes: remote } : null
+    const previewFrom = previewSide(left, local, right, remote)
     if (previewFrom) merged.set(ENTRY_PREVIEW_PDF, extract(previewFrom.bytes, previewFrom.archive, ENTRY_PREVIEW_PDF))
     const title = left.manifest.title !== base.title ? left.manifest.title : right.manifest.title
     const unknownKeys = { ...right.unknownKeys, ...left.unknownKeys }

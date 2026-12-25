@@ -616,6 +616,31 @@ try {
     assert.match(await readEntry(A.host.bytes('Vorschau.fanote'), 'note.md'), /B tippt weiter/u)
   }
 
+  // ── A short note: the rendered preview is most of its bytes. An archive without one is no wiped note ──
+  for (const alsoText of [false, true]) {
+    const name = alsoText ? 'Kurz zwei.fanote' : 'Kurz.fanote'
+    const body = '# Kurz\n\nEins\n\nZwei\n\nDrei\n'
+    const placeholder = { bytes: pdfBytes('Platzhalter'), source: '0'.repeat(64) }
+    const rendered = { bytes: Buffer.concat([pdfBytes('gerendert'), randomBytes(20_000)]) }
+    const original = await makeNote({ md: body, title: 'Kurz', preview: placeholder })
+    const { created } = manifestOf(original.bytes)
+    A.host.put(name, original.bytes)
+    await syncOk(A, 'A uploads a short note')
+    await syncOk(B, 'B pulls the short note')
+    const fromB = await makeNote({ md: alsoText ? body.replace('Drei', 'Drei von B') : body, title: 'Kurz', created, modified: alsoText ? '2026-12-01T16:20:00.000Z' : manifestOf(original.bytes).modified, preview: rendered })
+    B.host.put(name, fromB.bytes)
+    await syncOk(B, 'B uploads it with a rendered preview')
+    A.host.put(name, (await makeNote({ md: body.replace('Eins', 'Eins von A'), title: 'Kurz', created, modified: '2026-12-01T16:10:00.000Z', preview: placeholder })).bytes)
+    for (let round = 0; round < 2; round += 1) { await syncOk(A, "A's edit goes on top"); await syncOk(B, 'B pulls it') }
+    for (const device of [A, B]) {
+      assert.deepEqual(conflictCopies(device).filter((copy) => copy.startsWith('Kurz')), [], 'no conflict copy')
+      const text = await readEntry(device.host.bytes(name), 'note.md')
+      assert.match(text, /Eins von A/u, 'the edit is in the note')
+      if (alsoText) assert.match(text, /Drei von B/u, 'and the other one, too')
+      assert.ok(core.openFanote(device.host.bytes(name)).manifest.preview.stale, 'the rendered preview is kept, stale')
+    }
+  }
+
   // ── Guards: blank over content, unreadable, a removed PDF ──
   {
     const original = await makeNote({ md: '# Wichtig\n\n' + 'Inhalt, der nicht verloren gehen darf. '.repeat(200) + '\n', title: 'Wichtig' })
