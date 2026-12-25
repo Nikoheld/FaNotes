@@ -236,7 +236,7 @@ const mergeFirstInk = (base: FanoteBase, mineOf: (name: string) => Uint8Array | 
  */
 export const PLACEHOLDER_PREVIEWS: ReadonlySet<string> = new Set(['2188686895:820', '2004421409:615'])
 
-/** The tablet's placeholder page, byte for byte. */
+/** The tablet's placeholder page, byte for byte: a fixed file that readers know by its hash, so it is never translated. */
 const placeholderPage = (): Uint8Array => {
   const text = 'BT /F1 18 Tf 72 720 Td (Vorschau wird auf dem Computer erstellt.) Tj ET'
   const objects = [
