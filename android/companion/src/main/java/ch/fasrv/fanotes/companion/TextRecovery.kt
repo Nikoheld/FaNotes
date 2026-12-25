@@ -18,4 +18,15 @@ class TextRecovery(private val dir: File) {
     }
 
     fun read(path: String): String? = fileFor(path).takeIf { it.isFile }?.readText(Charsets.UTF_8)
+
+    /** The kept texts on this device. A copy is named after a hash of its file's path (see [fileFor]), not the path. */
+    fun list(): List<File> = dir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".txt") }
+
+    /** Deletes exactly the copy the user saw. False: it holds other text by now, or could not be deleted. */
+    fun delete(file: File, size: Long, modifiedAt: Long): Boolean {
+        if (file.parentFile != dir) return false
+        if (!file.exists()) return true
+        if (file.length() != size || file.lastModified() != modifiedAt) return false
+        return file.delete()
+    }
 }
