@@ -76,6 +76,7 @@ const strokesOf = (count, points = 4) => Array.from({ length: count }, (_, index
 let vaultCount = 0
 /** The vault the window has open (a switch changes it, as in the app). */
 let current = null
+let replacements = 0
 class Vault {
   constructor() {
     vaultCount += 1
@@ -120,6 +121,13 @@ class Vault {
     })
     await fsp.mkdir(path.dirname(this.abs(relative)), { recursive: true })
     await fsp.writeFile(this.abs(relative), bytes)
+  }
+  /** The same in one step, as the app saves: a pass that looks just then sees the old archive or the new one, never half of it. */
+  async replace(relative, text, created) {
+    const away = `Neu ${++replacements}.fanote`
+    const aside = new Vault()
+    await aside.create(away, text, created)
+    await fsp.rename(aside.abs(away), this.abs(relative))
   }
   /** The app's own conversion, as it runs in the background. */
   /** `during`: runs while the first note is being converted, between reading its files and writing its archive. */
@@ -3492,23 +3500,27 @@ try {
       const { note } = await anna.shares.openLive('Bio/X.md', () => SHARED)
       ok('person, live: Anna is in the session', Boolean(note))
       const { api } = anna.shares
-      const [upload, changes] = [api.shareUpload.bind(api), api.shareChanges.bind(api)]
+      const upload = api.shareUpload.bind(api)
       let refused = 0
       let sent = 0
-      api.shareUpload = async (...args) => { if (!refused) { refused += 1; throw new SyncApiError(409, 'stale') } sent += 1; return upload(...args) }
-      api.shareChanges = async (session, share, since) => {
-        const answer = await changes(session, share, since)
-        if (refused === 1 && since === 0) { refused += 1; await fsp.rm(anna.vault.abs('Bio/X.fanote')); await anna.vault.create('Bio/X.fanote', SECRET, OTHER) }
-        return answer
+      let inSession = false
+      // The note is replaced while the server refuses the upload: whatever goes out next was prepared before that.
+      api.shareUpload = async (...args) => {
+        if (refused) { sent += 1; return upload(...args) }
+        refused += 1
+        inSession = !note.closed && anna.shares.livePaths.size > 0
+        await anna.vault.replace('Bio/X.fanote', SECRET, OTHER)
+        throw new SyncApiError(409, 'stale')
       }
       const revisions = [...anna.shares.liveRevisions.values()][0]
       revisions.covers = () => true
-      await anna.vault.create('Bio/X.fanote', `${SHARED}Ribosom\n`, OWN)
+      await anna.vault.replace('Bio/X.fanote', `${SHARED}Ribosom\n`, OWN)
       await sync(id)
       await sync(id)
-      ok('person, live, replaced while an upload is written again: nothing is uploaded, the session is closed, the share says so', refused === 2 && sent === 0 && note.closed && isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), `${refused} ${sent} ${note.closed} ${problem(id)}`)
+      ok('person, live, replaced while an upload is written again: nothing is uploaded, the session is closed, the share says so', refused === 1 && inSession && sent === 0 && note.closed && isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), `${refused} ${inSession} ${sent} ${note.closed} ${problem(id)}`)
       // What waits for the end of a session, and its timer.
       anna.shares.waitingFiles.set(id, new Set(['Bio/X.fanote']))
+      sent = 0
       let passes = 0
       const { runShare } = anna.shares
       anna.shares.runShare = async function (...args) { await runShare.apply(this, args); passes += 1 }
