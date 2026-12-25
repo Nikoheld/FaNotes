@@ -27,6 +27,7 @@
 // device's recognition setting, the overlay quality stamp. They never decide whether the drawing can
 // be merged; each is settled on its own and no transcript line of either side is dropped.
 import type { MergeWhy } from './conflictInfo'
+import { managedKindOf, mergeManagedText } from './managedMerge'
 import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
 import { mergeNoteTextFieldParts } from '../../../electron/noteTextFieldMerge.mjs'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload, type FamdPayload } from '../famd'
@@ -473,6 +474,27 @@ const strokesOf = (payload: FamdPayload | null) => {
   return Array.isArray(ink?.strokes) ? (ink!.strokes as unknown[]).map(stable) : []
 }
 
+/** The prose of a note: by lines, or entry by entry when it holds the task list or the calendar (JSON, never by lines). */
+const mergeProse = (base: string | null, local: string, remote: string, why: MergeWhy): string | null => {
+  const managed = managedKindOf(local, remote)
+  why.reason = managed ? 'check-failed' : textReason(base ?? '', local, remote)
+  if (managed) return mergeManagedText(managed, base, local, remote)
+  return base === null ? null : mergeTextStrict(base, local, remote)
+}
+
+/** The task list or the calendar changed on both sides, with no common version known. Null: another note, or not certain. */
+export const mergeManagedWithoutBase = (local: Uint8Array, remote: Uint8Array, why: MergeWhy = {}): Uint8Array | null => {
+  why.reason = 'unparsable'
+  try {
+    const [localText, remoteText] = [decoder.decode(local), decoder.decode(remote)]
+    if (`${localText}${remoteText}`.includes('fanotes-famd:') || !managedKindOf(localText, remoteText)) return null
+    const merged = mergeProse(null, localText, remoteText, why)
+    return merged === null ? null : encoder.encode(merged)
+  } catch {
+    return null
+  }
+}
+
 /**
  * Three-way merge of a .md/.markdown/.famd note. Inputs are the canonical sync bytes (page statistics removed).
  * Returns the merged bytes, or null when the merge is not provably lossless.
@@ -499,14 +521,12 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
   if (withPayload === 0) {
     // Plain Markdown on all three sides: merge the exact bytes.
     if ([baseText, localText, remoteText].some((text) => text.includes('fanotes-famd:'))) return null
-    const merged = mergeTextStrict(baseText, localText, remoteText)
-    why.reason = textReason(baseText, localText, remoteText)
+    const merged = mergeProse(baseText, localText, remoteText, why)
     return merged === null ? null : encoder.encode(merged)
   }
   why.reason = 'payload-missing'
   if (withPayload !== 3) return null
-  const markdown = mergeTextStrict(pb.markdown, pl.markdown, pr.markdown)
-  why.reason = textReason(pb.markdown, pl.markdown, pr.markdown)
+  const markdown = mergeProse(pb.markdown, pl.markdown, pr.markdown, why)
   if (markdown === null) return null
   // v2 stores points packed (rounded); v1 keeps them as written. When the three copies are not stored the same way,
   // the same stroke would not compare equal, so all three are read as v2 stores them and the merge is saved as v2.

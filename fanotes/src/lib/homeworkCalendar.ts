@@ -96,5 +96,5 @@ export const applyHomeworkToCalendar = (calendar: CalendarDocument, homework: Ho
 export const calendarMarkdownWithHomework = (calendarMarkdown: string, homework: HomeworkDocument): string | null => {
   const loaded = loadCalendarMarkdown(calendarMarkdown)
   if (!loaded.ok) return null
-  return serializeCalendarMarkdown(applyHomeworkToCalendar(loaded.document, homework))
+  return serializeCalendarMarkdown(applyHomeworkToCalendar(loaded.document, homework), calendarMarkdown)
 }
