@@ -101,7 +101,8 @@ const batches = (profile) => { try { return fs.readdirSync(path.join(profile.use
 const storedItems = (profile, id) => JSON.parse(fs.readFileSync(path.join(profile.userData, 'unsaved', id, 'batch.json'), 'utf8')).items.map(({ kind, path: notePath, context }) => `${kind} ${notePath}${context ? ' (context)' : ''}`)
 const quitKeeping = async (app, page) => {
   app.ending = true
-  await button(page, DIALOG, 'Ohne Speichern beenden').click()
+  // The window may be gone before Playwright has finished its click; whether the app ended is what counts.
+  await button(page, DIALOG, 'Ohne Speichern beenden').click().catch((error) => { if (!/has been closed/u.test(error.message)) throw error })
   return gone(app)
 }
 const restoreAll = async (page) => {
