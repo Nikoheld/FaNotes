@@ -101,7 +101,8 @@ const batches = (profile) => { try { return fs.readdirSync(path.join(profile.use
 const storedItems = (profile, id) => JSON.parse(fs.readFileSync(path.join(profile.userData, 'unsaved', id, 'batch.json'), 'utf8')).items.map(({ kind, path: notePath, context }) => `${kind} ${notePath}${context ? ' (context)' : ''}`)
 const quitKeeping = async (app, page) => {
   app.ending = true
-  await button(page, DIALOG, 'Ohne Speichern beenden').click()
+  // The window may be gone before Playwright has finished its click; whether the app ended is what counts.
+  await button(page, DIALOG, 'Ohne Speichern beenden').click().catch((error) => { if (!/has been closed/u.test(error.message)) throw error })
   return gone(app)
 }
 const restoreAll = async (page) => {
@@ -174,6 +175,97 @@ section('vault', () => withProfile('vault', { 'Notiz.md': ORIGINAL, 'Andere.md':
   ok('closing afterwards asks nothing', await gone(second.app))
   ok('closing afterwards changed nothing', sameText(read(profile, 'Notiz.md'), EXPECTED))
 }, { theme: 'dark' }))
+
+// ---- The drive is unplugged: its mount point stays as an empty folder, which is not the vault ----
+section('mountpoint', () => withProfile('mountpoint', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
+  const first = await open()
+  await openNotiz(first.page)
+  unplug(profile)
+  fs.mkdirSync(profile.vault)
+  await type(first.page, ADDED)
+  await first.page.locator('.external-banner.is-deleted').first().waitFor({ timeout: 15_000 }).catch(() => {})
+  // The app checks the vault anew every five seconds. Reads that make their own folder must not slip in right after it.
+  for (const end = Date.now() + 6500; Date.now() < end; await sleep(60)) {
+    await first.page.evaluate(() => Promise.allSettled([window.fanotes.readAccountStats(), window.fanotes.readToolbarProfiles()]))
+  }
+  ok('empty mount point: reading makes no folder in it', fs.readdirSync(profile.vault).length === 0, fs.readdirSync(profile.vault, { recursive: true }).join(', '))
+  command(profile, 'close')
+  await asks('empty mount point', first, profile)
+  const said = await first.page.locator(DIALOG).first().innerText()
+  ok('empty mount point: the dialog says that the folder is not reachable', said.includes('Der Vault-Ordner ist nicht erreichbar'), said.replace(/\s+/gu, ' '))
+  ok('empty mount point: the app can be left', await quitKeeping(first.app, first.page))
+  ok('empty mount point: nothing was written into it', fs.readdirSync(profile.vault).length === 0, fs.readdirSync(profile.vault, { recursive: true }).join(', '))
+  ok('empty mount point: the text waits in the profile', batches(profile).length === 1)
+  fs.rmdirSync(profile.vault)
+  plugIn(profile)
+  const second = await open()
+  ok('empty mount point: restoring finishes', await restoreAll(second.page))
+  ok('empty mount point: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+}))
+
+// ---- The vault is opened through a linked folder, and the folder behind the link goes away ----
+section('linkedvault', () => withProfile('linkedvault', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
+  const real = `${profile.vault}-echt`
+  fs.renameSync(profile.vault, real)
+  fs.symlinkSync(real, profile.vault)
+  const first = await open()
+  await openNotiz(first.page)
+  await type(first.page, ' Durch den Link.')
+  const saved = `${ORIGINAL.trimEnd()} Durch den Link.`
+  for (let left = 60; left && !sameText(read(profile, 'Notiz.md'), saved); left -= 1) await sleep(250)
+  ok('linked vault: a save arrives in the folder behind the link', sameText(fs.readFileSync(path.join(real, 'Notiz.md'), 'utf8'), saved))
+  fs.renameSync(real, `${real}-weg`)
+  await type(first.page, ADDED)
+  command(profile, 'close')
+  await asks('linked vault away', first, profile)
+  ok('linked vault away: the app can be left', await quitKeeping(first.app, first.page))
+  ok('linked vault away: the folder behind the link was not created again', !fs.existsSync(real) && fs.lstatSync(profile.vault).isSymbolicLink())
+  ok('linked vault away: the text waits in the profile', batches(profile).length === 1)
+  fs.renameSync(`${real}-weg`, real)
+  const second = await open()
+  ok('linked vault: restoring finishes', await restoreAll(second.page))
+  ok('linked vault: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), `${saved}${ADDED}`), JSON.stringify(read(profile, 'Notiz.md')))
+}))
+
+// ---- The drive comes back while the note is still open: its text is saved, and nothing newer is overwritten ----
+section('mountback', () => withProfile('mountback', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
+  const { app, page } = await open()
+  await openNotiz(page)
+  const away = () => { unplug(profile); fs.mkdirSync(profile.vault) }
+  const back = () => {
+    const left = fs.readdirSync(profile.vault, { recursive: true })
+    fs.rmSync(profile.vault, { recursive: true })
+    plugIn(profile)
+    return left
+  }
+  let text = ORIGINAL.trimEnd()
+  // Before the autosave, around it and after it. The window never gets the focus: the watcher has to notice it.
+  for (const delay of [0, 500, 900, 1500]) {
+    const typed = ` Nach ${delay}.`
+    await type(page, typed)
+    text += typed
+    await sleep(delay)
+    away()
+    await sleep(2500)
+    const left = back()
+    ok(`drive back (${delay} ms): the text is saved`, await soon(() => sameText(read(profile, 'Notiz.md'), text), 'saved', 40_000), JSON.stringify([read(profile, 'Notiz.md'), left]))
+    await soon(async () => await page.locator('.external-banner').count() === 0, 'unlocked', 40_000)
+  }
+  // Another computer wrote the note while the drive was away from here.
+  const newer = '# Notiz\n\nGanz neu von einem anderen Gerät.\n'
+  await type(page, ' Zuletzt hier.')
+  away()
+  await sleep(1500)
+  fs.writeFileSync(path.join(`${profile.vault}-weg`, 'Notiz.md'), newer)
+  back()
+  await sleep(4000)
+  command(profile, 'close')
+  if (await dialogShown(page, 15_000)) await quitKeeping(app, page)
+  else ok('newer file: the app closes', await gone(app))
+  ok('newer file: its text is still there', read(profile, 'Notiz.md').includes('Ganz neu von einem anderen Gerät.'), read(profile, 'Notiz.md'))
+  const everywhere = [...fs.readdirSync(profile.vault).filter((name) => name.endsWith('.md')).map((name) => read(profile, name)), ...batches(profile).map((id) => fs.readFileSync(path.join(profile.userData, 'unsaved', id, 'batch.json'), 'utf8'))]
+  ok('newer file: the typed text is kept as well', everywhere.some((content) => content.includes('Zuletzt hier.')))
+}))
 
 // ---- Read-only note: retry works, and leaving it keeps the content as a copy ----
 section('readonly', () => withProfile('readonly', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
@@ -391,12 +483,15 @@ for (const route of ['sigterm', 'session-end']) section(route, () => withProfile
 section('hung', () => withProfile('hung', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const hang = async (page) => { void page.evaluate(() => { setTimeout(() => { for (;;) { /* hung */ } }, 50) }).catch(() => {}); await sleep(600) }
   const file = path.join(profile.vault, 'Notiz.md')
+  const TYPED = `${EXPECTED} Danach.`
   const first = await open()
   await openNotiz(first.page)
   unplug(profile)
   await type(first.page, ADDED)
   // The tab is paused because its file is gone; its text goes to the main process a second after the last key.
   await first.page.locator('.external-banner.is-deleted').first().waitFor({ timeout: 20_000 })
+  // Keys pressed now wait for the locked note: they are in no tab yet, and belong to the text all the same.
+  await first.page.keyboard.type(' Danach.')
   await sleep(2500)
   await hang(first.page)
   process.kill(mainPid(first.app), 'SIGTERM')
@@ -406,7 +501,7 @@ section('hung', () => withProfile('hung', { 'Notiz.md': ORIGINAL }, async (profi
   plugIn(profile)
   const second = await open()
   ok('hung window: restoring finishes', await restoreAll(second.page))
-  ok('hung window: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+  ok('hung window: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), TYPED), JSON.stringify(read(profile, 'Notiz.md')))
 
   // X on a hung window whose autosave failed before: the native question comes after its 12 s, and the app can be left.
   if (process.getuid?.() === 0) return
@@ -423,7 +518,7 @@ section('hung', () => withProfile('hung', { 'Notiz.md': ORIGINAL }, async (profi
   ok('hung window: restoring finishes again', await restoreAll(third.page))
   // Nobody can say any more what the note held before that edit, so it comes back as a copy.
   const copy = fs.readdirSync(profile.vault).find((name) => /wiederhergestellt/u.test(name))
-  ok('hung window: that text is a copy beside the untouched note', Boolean(copy) && sameText(read(profile, copy), `${EXPECTED} Und mehr.`) && sameText(read(profile, 'Notiz.md'), EXPECTED), copy ? JSON.stringify(read(profile, copy)) : 'no copy')
+  ok('hung window: that text is a copy beside the untouched note', Boolean(copy) && sameText(read(profile, copy), `${TYPED} Und mehr.`) && sameText(read(profile, 'Notiz.md'), TYPED), copy ? JSON.stringify(read(profile, copy)) : 'no copy')
 }))
 
 // ---- Restart into an update ----

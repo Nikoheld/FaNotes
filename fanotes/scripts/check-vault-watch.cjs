@@ -6,6 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { isIgnoredWatchPath, isIgnoredImportWatchPath, flattenTree, diffSignatures, createVaultWatcher } = require('../electron/vault-watch.cjs')
+const { watchFolders, isUnwatchedFolder } = require('../electron/folder-watch.cjs')
 const { importCandidateFolders, scanImportCandidates } = require('../electron/fanote-import.cjs')
 
 // Ignore rules
@@ -338,7 +339,7 @@ async function reconcileChecks() {
   console.log('open note reconciliation checks passed')
 }
 
-// Real recursive fs.watch (the periodic rescan is disabled, so only the OS watcher can report).
+// The real watch of a folder tree (the periodic rescan is disabled, so only the OS watcher can report).
 async function realWatch() {
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-real-'))
   const nested = path.join(dir, 'Physik', 'Optik')
@@ -357,13 +358,13 @@ async function realWatch() {
     return out
   }
   const events = []
-  const watcher = createVaultWatcher({ getRoots: () => [dir], scan, onChange: (d) => events.push(d), watch: fs.watch, debounceMs: 20, intervalMs: 3600000 })
+  const watcher = createVaultWatcher({ getRoots: () => [dir], scan, onChange: (d) => events.push(d), watch: watchFolders, debounceMs: 20, intervalMs: 3600000 })
   const waitFor = async (predicate, label) => {
     for (let i = 0; i < 200; i += 1) {
       if (predicate()) return
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
-    throw new Error(`fs.watch never reported: ${label}`)
+    throw new Error(`the watch never reported: ${label}`)
   }
   try {
     watcher.start()
@@ -374,12 +375,227 @@ async function realWatch() {
     await waitFor(() => events.some((e) => e.changed.includes('Physik/Optik/neu.md')), 'nested change')
     fs.unlinkSync(path.join(nested, 'neu.md'))
     await waitFor(() => events.some((e) => e.removed.includes('Physik/Optik/neu.md')), 'nested remove')
+    // Every save puts a new file in the old one's place. What happens to that one later is reported all the same.
+    const seen = async (kind, relative, change) => {
+      events.length = 0
+      change()
+      await waitFor(() => events.some((e) => e[kind].includes(relative)), `${kind} ${relative}`)
+    }
+    const at = (relative) => path.join(dir, relative)
+    const save = (relative, text) => { fs.writeFileSync(at(`${relative}.tmp`), text); fs.renameSync(at(`${relative}.tmp`), at(relative)) }
+    for (const note of ['Notiz.md', 'Physik/Optik/Notiz.md']) {
+      await seen('added', note, () => save(note, 'eins'))
+      await seen('changed', note, () => save(note, 'zwei Worte'))
+      await seen('changed', note, () => save(note, 'drei Worte hier'))
+      await seen('changed', note, () => fs.writeFileSync(at(note), 'von einem anderen Programm'))
+      await seen('removed', note, () => fs.unlinkSync(at(note)))
+    }
+    // Folders that are made, moved and made anew under their old name.
+    await seen('added', 'Neu/Tief/a.md', () => { fs.mkdirSync(at('Neu/Tief'), { recursive: true }); fs.writeFileSync(at('Neu/Tief/a.md'), 'a') })
+    await seen('changed', 'Neu/Tief/a.md', () => fs.writeFileSync(at('Neu/Tief/a.md'), 'a und b'))
+    await seen('added', 'Alt/Tief/a.md', () => fs.renameSync(at('Neu'), at('Alt')))
+    await seen('changed', 'Alt/Tief/a.md', () => fs.writeFileSync(at('Alt/Tief/a.md'), 'a, b und c'))
+    await seen('added', 'Neu/b.md', () => { fs.mkdirSync(at('Neu')); fs.writeFileSync(at('Neu/b.md'), 'b') })
+    await seen('removed', 'Neu/b.md', () => fs.unlinkSync(at('Neu/b.md')))
+    await seen('removed', 'Alt/Tief/a.md', () => fs.rmSync(at('Alt'), { recursive: true }))
   } finally {
     watcher.stop()
     fs.rmSync(dir, { recursive: true, force: true })
   }
-  console.log('real recursive fs.watch checks passed')
+  // A system that runs out of watches says so (the watcher then looks every 20 s), and no watch stays behind.
+  const crowded = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-crowded-'))
+  try {
+    for (const name of ['a', 'b', '.verborgen']) fs.mkdirSync(path.join(crowded, name))
+    let open = 0
+    const full = (limit) => () => {
+      if (open >= limit) throw Object.assign(new Error('no space left'), { code: 'ENOSPC' })
+      open += 1
+      return { close() { open -= 1 }, on() {} }
+    }
+    assert.throws(() => watchFolders(crowded, {}, () => {}, { platform: 'linux', watch: full(2) }), /no space left/)
+    assert.equal(open, 0, 'the watches made before are closed')
+    const roomy = watchFolders(crowded, {}, () => {}, { platform: 'linux', watch: full(3) })
+    assert.equal(open, 3, 'the folder and its two visible folders')
+    roomy.close()
+    assert.equal(open, 0)
+    let asked = null
+    watchFolders(crowded, { persistent: false }, () => {}, { platform: 'win32', watch: (_root, options) => { asked = options; return {} } })
+    assert.deepEqual(asked, { persistent: false, recursive: true }, 'Windows and macOS watch the tree themselves')
+  } finally { fs.rmSync(crowded, { recursive: true, force: true }) }
+  assert.deepEqual(['.fanotes', '.fanotes/pdf-side', '.fanotes/pdf-side/Fach', 'Fach/Unter'].filter(isUnwatchedFolder), [])
+  assert.deepEqual(['.git', '.fanotes/history', '.fanotes/pdf-side/.x', 'Fach/.x'].filter((name) => !isUnwatchedFolder(name)), [])
+  console.log('folder tree watch checks passed')
 }
+/** One vault with linked folders under a real watcher; `look` is the periodic look (off unless given). */
+async function watched(roots, run, { watch = watchFolders, look = 3600000 } = {}) {
+  const events = []
+  const scan = async () => {
+    const out = []
+    const walk = (root, base, rel) => {
+      for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+        const next = rel ? `${rel}/${entry.name}` : entry.name
+        if (isIgnoredWatchPath(next)) continue
+        const stat = fs.statSync(path.join(root, next))
+        if (entry.isDirectory()) { out.push({ relativePath: base + next, kind: 'folder' }); walk(root, base, next) }
+        else out.push({ relativePath: base + next, kind: 'file', modifiedAt: String(stat.mtimeMs), size: stat.size })
+      }
+    }
+    roots.forEach((root, index) => { if (fs.existsSync(root)) walk(root, index ? `Verknüpft ${index}/` : '', '') })
+    return out
+  }
+  const watcher = createVaultWatcher({ getRoots: () => roots, scan, onChange: (d) => events.push(d), watch, debounceMs: 20, intervalMs: look, healthyIntervalMs: look })
+  const seen = async (kind, names, change) => {
+    events.length = 0
+    await change()
+    for (let i = 0; i < 200; i += 1) {
+      if (names.every((name) => events.some((e) => e[kind].includes(name)))) return
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    throw new Error(`never reported: ${kind} ${names.join(', ')}`)
+  }
+  try { watcher.start(); await watcher.rescan(); await run({ watcher, seen, events }) } finally { watcher.stop() }
+}
+
+/** Linux: how many watches this process holds with the system. */
+const systemWatches = () => fs.readdirSync('/proc/self/fdinfo').reduce((sum, fd) => {
+  try { return sum + (fs.readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8').match(/^inotify /gm)?.length ?? 0) } catch { return sum }
+}, 0)
+
+async function foldersComeAndGo() {
+  const base = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-folders-'))
+  // Another drive where there is one (Linux keeps /dev/shm in memory).
+  const drive = fs.mkdtempSync(path.join(fs.existsSync('/dev/shm') ? '/dev/shm' : base, 'fanotes-watch-linked-'))
+  const vault = path.join(base, 'Tresor')
+  const at = (relative) => path.join(vault, relative)
+  const put = (absolute, text = 'x') => { fs.mkdirSync(path.dirname(absolute), { recursive: true }); fs.writeFileSync(absolute, text) }
+  put(at('a.md')); put(path.join(drive, 'Fach/b.md')); put(path.join(base, 'Woanders/Tief/c.md'))
+  try {
+    await watched([vault, drive], async ({ seen }) => {
+      const count = () => (process.platform === 'linux' ? systemWatches() : 0)
+      const start = count()
+      await seen('added', ['Voll', 'Voll/1.md', 'Voll/Tief/2.md'], () => { put(at('Voll/1.md')); put(at('Voll/Tief/2.md')) })
+      await seen('added', ['Umbenannt/1.md', 'Umbenannt/Tief/2.md'], () => fs.renameSync(at('Voll'), at('Umbenannt')))
+      await seen('changed', ['Umbenannt/Tief/2.md'], () => put(at('Umbenannt/Tief/2.md'), 'mehr Text'))
+      await seen('added', ['Woanders/Tief/c.md'], () => fs.renameSync(path.join(base, 'Woanders'), at('Woanders')))
+      await seen('changed', ['Woanders/Tief/c.md'], () => put(at('Woanders/Tief/c.md'), 'mehr Text'))
+      if (process.platform === 'linux') assert.equal(count(), start + 4, 'two folders with one inside each')
+      // Moved out of the vault and deleted: neither keeps a watch.
+      await seen('removed', ['Woanders/Tief/c.md'], () => fs.renameSync(at('Woanders'), path.join(base, 'Woanders')))
+      await seen('removed', ['Umbenannt/1.md'], () => fs.rmSync(at('Umbenannt'), { recursive: true }))
+      assert.equal(count(), process.platform === 'linux' ? start : 0, 'the watches of folders that left are closed')
+      // The linked folder: a save there, then an edit, a new folder with a file, a deletion.
+      const linked = path.join(drive, 'Fach/b.md')
+      await seen('changed', ['Verknüpft 1/Fach/b.md'], () => { fs.writeFileSync(`${linked}.tmp`, 'gesichert'); fs.renameSync(`${linked}.tmp`, linked) })
+      await seen('changed', ['Verknüpft 1/Fach/b.md'], () => fs.writeFileSync(linked, 'von aussen geändert'))
+      await seen('added', ['Verknüpft 1/Neu/d.md'], () => put(path.join(drive, 'Neu/d.md')))
+      await seen('removed', ['Verknüpft 1/Fach/b.md'], () => fs.unlinkSync(linked))
+    })
+    if (process.platform === 'linux') assert.equal(systemWatches(), 0, 'nothing is watched after the end')
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true }); fs.rmSync(drive, { recursive: true, force: true })
+  }
+  console.log('folders made, renamed, moved in and out, and a linked folder: passed')
+}
+
+async function withoutWatches() {
+  if (process.platform !== 'linux') return // the folder-by-folder watch is Linux only
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-limit-'))
+  const at = (relative) => path.join(dir, relative)
+  for (const name of ['A', 'B', 'C']) { fs.mkdirSync(at(name)); fs.writeFileSync(at(`${name}/n.md`), 'x') }
+  const linux = (watch) => (root, options, listener) => watchFolders(root, options, listener, { platform: 'linux', watch })
+  const changes = async ({ watcher, seen }, periodic) => {
+    assert.equal(watcher.currentIntervalMs(), periodic)
+    await seen('changed', ['C/n.md'], () => fs.writeFileSync(at('C/n.md'), 'geändert'))
+    await seen('added', ['D/neu.md'], () => { fs.mkdirSync(at('D')); fs.writeFileSync(at('D/neu.md'), 'x') })
+    await seen('removed', ['D/neu.md'], () => fs.rmSync(at('D'), { recursive: true }))
+    await seen('changed', ['C/n.md'], () => fs.writeFileSync(at('C/n.md'), 'x'))
+  }
+  const enospc = () => Object.assign(new Error('System limit for number of file watchers reached'), { code: 'ENOSPC' })
+  try {
+    // The limit is reached while the vault opens: no watch at all, the periodic look finds everything.
+    let made = 0
+    await watched([dir], (run) => changes(run, 60), { look: 60, watch: linux((...args) => { if (made >= 2) throw enospc(); made += 1; return fs.watch(...args) }) })
+    // It is reached later, by a new folder: the watcher turns to the fast periodic look by itself.
+    const left = { count: 4 }
+    const events = []
+    let files = [{ relativePath: 'x.md', kind: 'file', modifiedAt: '1', size: 1 }]
+    const late = createVaultWatcher({ getRoots: () => [dir], scan: async () => files, onChange: (d) => events.push(d), debounceMs: 5, intervalMs: 200, healthyIntervalMs: 3600000,
+      watch: linux((...args) => { if (left.count <= 0) throw enospc(); left.count -= 1; return fs.watch(...args) }) })
+    late.start(); await late.rescan()
+    assert.equal(late.currentIntervalMs(), 3600000, 'all watches stand: the slow look')
+    fs.mkdirSync(at('E'))
+    for (let i = 0; i < 100 && late.currentIntervalMs() !== 200; i += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(late.currentIntervalMs(), 200, 'no watch for the new folder: the fast look')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    files = [...files, { relativePath: 'E/still.md', kind: 'file', modifiedAt: '1', size: 1 }]
+    for (let i = 0; i < 100 && !events.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 20))
+    late.stop()
+    assert.deepEqual(events.map((e) => e.added), [['E/still.md']], 'and it reports what no watch saw')
+    fs.rmdirSync(at('E'))
+    // A network folder: the watches stand and never say a word about what another computer does.
+    await watched([dir], (run) => changes(run, 60), { look: 60, watch: linux(() => ({ close() {}, on() {} })) })
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  console.log('watch limit reached and a silent network folder: the periodic look finds everything')
+}
+
+/** The vault goes away and comes back as another folder: the look fails, then says so, also when nothing changed, and watches again. */
+async function vaultBack() {
+  if (process.platform === 'win32') return // a watched folder cannot be taken away there
+  const base = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-back-'))
+  const root = path.join(base, 'Tresor')
+  const fill = () => { fs.mkdirSync(root); fs.writeFileSync(path.join(root, 'n.md'), 'x') }
+  fill()
+  const events = []
+  const watcher = createVaultWatcher({ getRoots: () => [root], scan: async () => fs.readdirSync(root).map((name) => ({ relativePath: name, kind: 'file', modifiedAt: '1', size: fs.statSync(path.join(root, name)).size })), onChange: (diff) => events.push(diff), watch: watchFolders, debounceMs: 20, intervalMs: 100, healthyIntervalMs: 3600000 })
+  const until = async (done, what) => { for (let i = 0; i < 200; i += 1) { if (done()) return; await new Promise((resolve) => setTimeout(resolve, 25)) } throw new Error(`never: ${what}`) }
+  try {
+    watcher.start(); await watcher.rescan()
+    fs.rmSync(root, { recursive: true })
+    await until(() => watcher.currentIntervalMs() === 100, 'the fast look while the vault is away')
+    assert.deepEqual(events, [], 'a vault that is away is no list of deleted notes')
+    fill()
+    await until(() => events.some((diff) => diff.returned), 'the report that it is back')
+    events.length = 0
+    assert.equal(watcher.currentIntervalMs(), 3600000, 'watched again')
+    fs.writeFileSync(path.join(root, 'n.md'), 'länger')
+    await until(() => events.some((diff) => diff.changed.includes('n.md') && !diff.returned), 'a change in the vault that is back')
+  } finally { watcher.stop(); fs.rmSync(base, { recursive: true, force: true }) }
+  console.log('a vault that was away and came back: passed')
+}
+
+async function largeVault() {
+  if (process.platform !== 'linux') return
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-large-'))
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  try {
+    for (let i = 0; i < 1000; i += 1) {
+      const folder = path.join(dir, `Fach ${i % 40}`, `Thema ${i}`)
+      fs.mkdirSync(folder, { recursive: true })
+      for (let n = 0; n < 5; n += 1) fs.writeFileSync(path.join(folder, `${n}.md`), 'x')
+    }
+    const measure = async (name, open) => {
+      const before = performance.now()
+      let events = 0
+      // The app has two of them on the vault: the tree's and the one for files to take over.
+      const both = [open(() => { events += 1 }), open(() => { events += 1 })]
+      const ms = performance.now() - before
+      await wait(100)
+      const watches = systemWatches()
+      const cpu = process.cpuUsage(); const switches = process.resourceUsage().voluntaryContextSwitches; events = 0
+      await wait(1000)
+      const used = process.cpuUsage(cpu)
+      const idle = { events, cpuMs: Math.round((used.user + used.system) / 100) / 10, wakeUps: process.resourceUsage().voluntaryContextSwitches - switches }
+      for (const watcher of both) watcher.close()
+      console.log(`${name}: ${watches} watches, ready after ${Math.round(ms)} ms, idle for 1 s: ${JSON.stringify(idle)}`)
+      return { watches, idle }
+    }
+    if (process.env.WATCH_COMPARE === '1') await measure('Node, every file', (tell) => fs.watch(dir, { recursive: true, persistent: false }, tell))
+    const mine = await measure('every folder', (tell) => watchFolders(dir, { persistent: false }, tell))
+    assert.equal(mine.watches, 1041, '1000 folders in 40, and the vault: one watch each, however many files they hold')
+    assert.equal(mine.idle.events, 0, 'nothing happens in an idle vault')
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+}
+
 async function newArrivalStore() {
   const { loadArrivals, saveArrivals, externalArrivals, ARRIVAL_CAP, ARRIVAL_TTL_MS, SYNC_GRACE_MS } = await import('../src/lib/newArrivals.mjs')
   const mem = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => { m.set(k, v) }, removeItem: (k) => { m.delete(k) } } }
@@ -571,4 +787,4 @@ async function importArrivalWatcher() {
   console.log('import candidate and arrival watcher checks passed')
 }
 
-main().then(targetedScan).then(importArrivalWatcher).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).catch((error) => { console.error(error); process.exit(1) })
+main().then(targetedScan).then(importArrivalWatcher).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).then(foldersComeAndGo).then(withoutWatches).then(vaultBack).then(largeVault).catch((error) => { console.error(error); process.exit(1) })
