@@ -5,7 +5,7 @@ import { EventDialog } from '../vault/forms'
 import { useVault } from '../vault/store'
 import { dateLabel } from '../lib/i18n'
 import { useKanti } from '../state'
-import { Button, Card, Dialog, Empty, RoomPill, Toggle } from '../components/ui'
+import { Banner, Button, Card, Dialog, Empty, RoomPill, Toggle } from '../components/ui'
 import { homeworkList, type HomeworkItem } from '../lib/homework'
 import { EntryDetails, EntryTags, HomeworkDetails, HomeworkRow, kindLabel, relativeDay, useClock } from './common'
 
@@ -67,6 +67,7 @@ export const Agenda = () => {
           <Toggle checked={past} onChange={setPast} label={t.showPast} />
         </div>
       </div>
+      {vault.mode === 'ready' && !vault.own.calendarReadable ? <Banner tone="warning" icon="warning">{t.calendarUnreadable}</Banner> : null}
       <div className="agenda-layout">
         <div className="agenda-timeline">
           {list.length ? groupByWeek(list).map(([monday, items]) => (
