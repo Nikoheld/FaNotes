@@ -91,12 +91,13 @@ fun webPairBody(code: String, connectionId: String, label: String, provider: Sch
 }
 
 /** Body of PUT /link for a connection read on the device (TAM): no school secret, never polled. */
-fun deviceLinkBody(baseUrl: String, deviceId: String, displayName: String, hideGrades: Boolean = false): String = buildString {
+fun deviceLinkBody(baseUrl: String, deviceId: String, displayName: String, hideGrades: Boolean = false, signInAge: Long? = null): String = buildString {
     append("{\"mode\":\"device\",\"provider\":\"tam\"")
     append(",\"baseUrl\":").append(escapeJson(baseUrl))
     append(",\"deviceId\":").append(escapeJson(deviceId))
     append(",\"displayName\":").append(escapeJson(displayName.take(80)))
     if (hideGrades) append(",\"guessGrades\":true")
+    if (signInAge != null) append(",\"signInAge\":").append(signInAge)
     append('}')
 }
 

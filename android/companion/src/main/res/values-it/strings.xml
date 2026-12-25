@@ -907,6 +907,13 @@
     <string name="school_page_failed">La pagina della scuola non è stata caricata. Controlla la connessione e riprova.</string>
     <string name="schulnetz_connected">Schulnetz connesso.</string>
     <string name="schulnetz_disconnected">Schulnetz disconnesso.</string>
+    <string name="schulnetz_disconnect_waiting">Disconnesso su questo telefono. Il server non era ancora raggiungibile: forse conserva l’accesso alla scuola e continua a leggere. Kanti+ invia di nuovo la disconnessione finché il server la conferma.</string>
+    <string name="connection_removed_waiting">Rimossa da questo telefono. Il server non era ancora raggiungibile: forse conserva questa scuola e continua a leggere. Kanti+ invia di nuovo la rimozione finché il server la conferma.</string>
+    <string name="disconnect_waiting_title">Disconnessione non ancora confermata</string>
+    <string name="disconnect_waiting_body">Il server forse conserva l’accesso alla scuola e continua a leggere. Kanti+ invia di nuovo la disconnessione finché il server la conferma.</string>
+    <string name="disconnect_waiting_account_body">Una disconnessione appartiene al tuo account FaNotes. Accedi di nuovo perché possa essere inviata; fino ad allora il server forse continua a leggere.</string>
+    <string name="disconnect_superseded_title">Scuola ricollegata</string>
+    <string name="disconnect_superseded_body">La scuola è stata ricollegata su un altro dispositivo dopo che l’hai disconnessa qui. Lì resta collegata.</string>
     <string name="share_diagnostics">Condividi diagnostica</string>
     <string name="sign_in_failed">Accesso non riuscito.</string>
     <string name="signin_cancelled">Accesso alla scuola annullato.</string>
