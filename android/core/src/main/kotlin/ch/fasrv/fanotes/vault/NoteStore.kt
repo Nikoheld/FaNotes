@@ -1340,10 +1340,10 @@ class NoteStore(
         return if (folder) "$PDF_SIDE_ROOT/$normalized" else "$PDF_SIDE_ROOT/$normalized$FAMD_EXTENSION"
     }
 
-    /** The older versions of a note follow it; those of an archive are kept under the names its files have when it is open. */
+    /** The older versions of a note follow it; those of an archive under its own path, and under the names its files have when it is open. */
     private fun relocateHistory(from: String, to: String, folder: Boolean) {
         if (folder) return relocateNoteHistory(io, from, to, nested = true)
-        val names = if (extensionOf(from) == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) listOf(".md", ".markdown", FAMD_EXTENSION).map { companionPath(from, it) }
+        val names = if (extensionOf(from) == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) listOf(from) + listOf(".md", ".markdown", FAMD_EXTENSION).map { companionPath(from, it) }
         else listOf(from) + companionFiles(from)
         for (name in names) relocateNoteHistory(io, name, companionPath(to, extensionOf(name)))
     }
