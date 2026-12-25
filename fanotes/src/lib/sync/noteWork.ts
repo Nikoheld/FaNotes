@@ -4,7 +4,7 @@
 // either way, so the result never depends on where it ran. No DOM, no engine state, nothing is written from here.
 import { judgeNoteBytes, withLocalPageStats, type NoteSyncKind } from '../famd'
 import type { MergeWhy } from './conflictInfo'
-import { mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
+import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
 import { mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, type FanoteBaseParts } from './fanoteMerge'
@@ -81,10 +81,11 @@ export const noteWork = {
    * The three-way merge of canonical versions. `remote`: the merge is the remote version. `merged`: what to write
    * here, with the page statistics of `raw` (this device's file). Null: not provably lossless. `reason`: what the
    * merge left in its `MergeWhy` (for the diagnostics); it is returned, as an object filled in a worker stays there.
+   * Without a `base` only the task list and the calendar can be merged (managedMerge.ts).
    */
-  mergeNote({ base, local, remote, raw }: { base: Uint8Array; local: Uint8Array; remote: Uint8Array; raw: Uint8Array }): Merged {
+  mergeNote({ base, local, remote, raw }: { base: Uint8Array | null; local: Uint8Array; remote: Uint8Array; raw: Uint8Array }): Merged {
     const why: MergeWhy = {}
-    const merged = mergeNoteStrict(base, local, remote, why)
+    const merged = base ? mergeNoteStrict(base, local, remote, why) : mergeManagedWithoutBase(local, remote, why)
     if (!merged) return { result: null, reason: why.reason }
     if (equalBytes(merged, remote)) return { result: { kind: 'remote' }, reason: why.reason }
     return { result: { kind: 'merged', bytes: new TextEncoder().encode(withLocalPageStats(text(merged), text(raw))) }, reason: why.reason }
@@ -100,10 +101,13 @@ export const noteWork = {
     return sameFanoteContent(local, remote)
   },
 
-  /** `base` is the stored base of the archive with the hash `baseSha256`; null when it is not that. */
-  async mergeFanote({ base, baseSha256, local, remote, generator, now }: { base: Uint8Array; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number }): Promise<Merged> {
-    const record = parseFanoteBase(base, baseSha256)
-    if (!record) return { result: null, reason: 'base-unusable' }
+  /**
+   * `base` is the stored base of the archive with the hash `baseSha256`; null when it is not that. `managed`: the task
+   * list or the calendar, which can also be merged without a base (managedMerge.ts).
+   */
+  async mergeFanote({ base, baseSha256, managed = false, local, remote, generator, now }: { base: Uint8Array | null; managed?: boolean; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number }): Promise<Merged> {
+    const record = base && parseFanoteBase(base, baseSha256)
+    if (!record && !managed) return { result: null, reason: 'base-unusable' }
     const why: MergeWhy = {}
     const result = await mergeFanote({ base: record, local, remote, generator, now: new Date(now) }, why)
     return { result, reason: why.reason }

@@ -14,7 +14,7 @@
 import { trackActivity } from '../stallMonitor'
 import { ageWord, baseReason, baseWord, kindOfSyncPath, platformWord, sizeWord, syncErrorWord, type ConflictFacts, type MergeWhy, type SyncDiagnosticEvent } from './conflictInfo'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
-import { HOMEWORK_NOTE_PATH, mergeHomeworkMarkdownBytes } from '../homeworkStore'
+import { managedKindOfPath } from './managedMerge'
 import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
 import { fanoteBaseParts } from './fanoteMerge'
@@ -3079,28 +3079,8 @@ export class SyncEngine {
         return settled
       }
     }
-    if (path === HOMEWORK_NOTE_PATH && local && localChanged && local.kind === 'present' && remoteKind === 'present') {
-      // Task-by-task merge instead of a conflict copy. The base stays the remote revision, so the next push uploads the merge.
-      const merged = mergeHomeworkMarkdownBytes(local.bytes, plain)
-      if (merged) {
-        // The download took a while: an editor may have started on this file meanwhile (writing mode).
-        if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
-        await this.writeGuarded(path, merged, Date.now(), local)
-        // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
-        this.state.files[path] = {
-          id: entry.id,
-          revision: download.revision,
-          sha256: meta.sha256,
-          size: plain.byteLength,
-          mtimeMs: 0,
-          ...(plainIdentity ? { contentSha256: plainIdentity } : {}),
-        }
-        idIndex.set(entry.id, path)
-        this.log('info', `„${path}“ wurde Aufgabe für Aufgabe zusammengeführt.`)
-        report('merged', 'none')
-        return { result: 'written', path }
-      }
-    }
+    /** The task list and the calendar merge entry by entry, also when no common version is known (managedMerge.ts). */
+    const managed = managedKindOfPath(path) !== null
     let storyAdopt = false
     if (storyRoleOf(path) && local && localChanged && local.kind === 'present') {
       // Story files merge instead of becoming whole-file conflict copies (see src/writing/syncMerge.ts).
@@ -3153,7 +3133,7 @@ export class SyncEngine {
         return { result: 'noop', path, merged: true }
       }
       const baseBytes = await this.loadBase(path, base)
-      const merging = baseBytes && base ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base.sha256, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now() }) : null
+      const merging = (baseBytes && base) || managed ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base?.sha256 ?? '', managed, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now() }) : null
       const outcome = merging?.result ?? null
       why.base = baseWord(base, Boolean(baseBytes))
       if (merging) why.reason = merging.reason
@@ -3183,7 +3163,7 @@ export class SyncEngine {
         localChanged = false
       } else {
         const baseBytes = await this.loadBase(path, base)
-        const merging = baseBytes ? await runNoteWork('mergeNote', { base: baseBytes, local: localCanonical, remote: plainCanonical, raw: local.bytes }) : null
+        const merging = baseBytes || managed ? await runNoteWork('mergeNote', { base: baseBytes, local: localCanonical, remote: plainCanonical, raw: local.bytes }) : null
         const merged = merging?.result ?? null
         why.base = baseWord(base, Boolean(baseBytes))
         if (merging) why.reason = merging.reason

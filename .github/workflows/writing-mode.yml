@@ -9,6 +9,14 @@ on:
       - 'fanotes/src/writing/**'
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/scripts/check-sync*.mjs'
+      - 'fanotes/scripts/check-managed-notes.mjs'
+      - 'fanotes/scripts/fixtures/calendar-merge-cases.json'
+      - 'fanotes/src/lib/managedNoteStore.ts'
+      - 'fanotes/src/lib/homework*.ts'
+      - 'fanotes/src/lib/calendarModel.ts'
+      - 'fanotes/src/lib/embeddedJsonComment.ts'
+      - 'fanotes/electron/managed-note-versions.cjs'
+      - 'fanotes/electron/local-mcp-vault.cjs'
       - 'fanotes/folder-sync/**'
       - 'fanotes/scripts/check-folder-sync.mjs'
       - 'fanotes/scripts/lib/folder-sync-*.mjs'
@@ -150,6 +158,8 @@ jobs:
       - run: node scripts/check-sync-conflicts.mjs
       - run: node scripts/check-sync-fewer-conflicts.mjs
       - run: node scripts/check-sync-item-merge.mjs
+      # The task list and the calendar: merged entry by entry, never by lines (cases shared with the Kotlin tests).
+      - run: node scripts/check-managed-notes.mjs
       - run: node scripts/check-sync-write-cas.mjs
       # The editable share's merge: the desktop copy equals the server's twin and stays linear in strokes.
       - run: node scripts/check-sync-share-merge.mjs

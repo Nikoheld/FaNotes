@@ -8,6 +8,8 @@ on:
       - 'fanotes/src/lib/homework*.ts'
       - 'fanotes/src/lib/sync/api.ts'
       - 'fanotes/src/lib/sync/engine.ts'
+      - 'fanotes/src/lib/managedNoteStore.ts'
+      - 'fanotes/src/lib/sync/managedMerge.ts'
       - 'fanotes/scripts/check-homework-board-browser.mjs'
       - 'fanotes/scripts/*-harness/**'
       - 'fanotes/scripts/check-*-browser.mjs'
