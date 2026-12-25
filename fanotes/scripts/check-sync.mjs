@@ -478,7 +478,8 @@ try {
     assert.equal(tie.tasks.find((item) => item.id === 't').done, true)
     assert.equal(tie.tasks.find((item) => item.id === 'u').title, 'remote')
     assert.deepEqual([...tie.publishedIds].sort(), ['p1', 'p2'])
-    assert.equal(homework.mergeHomeworkMarkdownBytes(encoder.encode(doc()), encoder.encode('<!-- fanotes-homework-v1 {')), null)
+    const { mergeManagedText } = await vite.ssrLoadModule('/src/lib/sync/managedMerge.ts')
+    assert.equal(mergeManagedText('homework', null, doc(), '<!-- fanotes-homework-v1 {'), null)
   }
 
   // Delete on A → gone on B; delete + concurrent edit keeps the edit.

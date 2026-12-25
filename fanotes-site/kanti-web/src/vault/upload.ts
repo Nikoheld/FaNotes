@@ -7,7 +7,7 @@ import { VaultError } from './client'
 export const UPLOAD_MAX_BYTES = 96 * 1024 * 1024
 const MAX_NAME_BYTES = 255
 const NOT_LISTED = new Set(['thumbs.db', 'desktop.ini', '.ds_store'])
-const NOTE_FAMILY = ['md', 'markdown', 'pdf', 'famd']
+const NOTE_FAMILY = ['md', 'markdown', 'pdf', 'famd', 'fanote']
 
 const utf8 = new TextEncoder()
 const byteLength = (text: string) => utf8.encode(text).length
