@@ -132,7 +132,15 @@ const makeDevice = (id, name) => {
   const files = new Map()
   const store = { state: new Map(), secrets: new Map() }
   let clock = 1_700_000_000_000
-  const engine = new SyncEngine(new SyncApi(ORIGIN))
+  /** `beforeUpload`: runs once, right before the next upload reaches the server. `refused`: uploads answered with 409. */
+  const wire = { beforeUpload: null, refused: 0 }
+  const engine = new SyncEngine(new SyncApi(ORIGIN, async (input, init = {}) => {
+    const hook = init.method === 'PUT' ? wire.beforeUpload : null
+    if (hook) { wire.beforeUpload = null; await hook() }
+    const response = await fetch(input, init)
+    if (init.method === 'PUT' && response.status === 409) wire.refused += 1
+    return response
+  }))
   engine.attach({
     async vaultId() { return `vault-managed-${id}` },
     async scan() { return [...files].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
@@ -145,7 +153,7 @@ const makeDevice = (id, name) => {
     async writeSecrets(json, slot = 'account') { if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json) },
   }, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases: true, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
   return {
-    engine, files, store,
+    engine, files, store, wire,
     put: async (path, text, title) => { clock += 1000; files.set(path, { bytes: path.endsWith('.fanote') ? await archive(title, text, new Date(clock).toISOString()) : encoder.encode(text), mtimeMs: clock }) },
     text: (path) => textIn(path, files.get(path).bytes),
     sync: async () => { await engine.syncNow('manual'); await engine.flushMergeBases(); assert.equal(engine.getState().status, 'idle', `${name}: ${engine.getState().error}`) },
@@ -184,6 +192,49 @@ for (const list of Object.values(LISTS)) {
         assert.deepEqual(device.copies(), [])
       }
       assert.equal(a.text(path), b.text(path), 'both devices hold the same list')
+    })
+    // The layout the desktop writes, one field per line: a merge by lines can put two such lists together so that the
+    // result still reads as JSON and an entry of one device is gone, without a copy.
+    const indented = (text) => assert.match(text, /\n {2}"(?:tasks|events)": \[(?:\]|\n {4}\{\n {6}"id": )/u, 'the layout the desktop writes')
+    const bothThere = (devices, ids) => {
+      for (const device of devices) {
+        assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [ids, []])
+        for (const id of ids) assert.ok(device.text(path).includes(list.entry(id).title), 'and its title')
+      }
+      assert.equal(devices[0].text(path), devices[1].text(path), 'both devices hold the same list')
+    }
+    await check(`engine, desktop layout: both add to a list that is empty on both (${path})`, async () => {
+      const [a, b] = await pair()
+      for (const text of [doc(), doc('a')]) indented(text)
+      await a.put(path, doc(), list.name)
+      await settle(a, b)
+      await a.put(path, doc('a'), list.name)
+      await b.put(path, doc('b'), list.name)
+      await settle(a, b)
+      bothThere([a, b], ['a', 'b'])
+    })
+    await check(`engine, desktop layout: an empty list here, an entry there, never shared before (${path})`, async () => {
+      for (const [mine, theirs] of [[[], ['a']], [['a'], []]]) {
+        const [a, b] = await pair()
+        await a.put(path, doc(...mine), list.name)
+        await b.put(path, doc(...theirs), list.name)
+        await settle(a, b)
+        bothThere([a, b], ['a'])
+      }
+    })
+    for (const shared of [['x'], []]) await check(`engine, desktop layout: the other device is faster, the upload is refused (409) and tried again, ${shared.length ? 'one entry' : 'an empty list'} before (${path})`, async () => {
+      const [a, b] = await pair()
+      await a.put(path, doc(...shared), list.name)
+      await settle(a, b)
+      await b.put(path, doc(...shared, 'b'), list.name)
+      b.wire.beforeUpload = async () => {
+        await a.put(path, doc(...shared, 'a'), list.name)
+        await a.sync()
+      }
+      await b.sync()
+      assert.equal(b.wire.refused, 1, 'the server refused the first upload')
+      await settle(a, b)
+      bothThere([a, b], ['a', 'b', ...shared])
     })
     await check(`engine: an entry deleted here stays deleted while the other device adds one (${path})`, async () => {
       const [a, b] = await pair()
