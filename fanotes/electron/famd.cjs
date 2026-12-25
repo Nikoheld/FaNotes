@@ -611,6 +611,12 @@ function famdLogicalText(source) {
   }
 }
 
+/** Whether two versions of a note's bytes are the same note (`famdLogicalText`). */
+function sameFamdNote(left, right) {
+  const textOf = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+  return famdLogicalText(textOf(left)) === famdLogicalText(textOf(right))
+}
+
 /**
  * The next bytes of a `.famd` note after a text save: the new markdown, the
  * stored payload, and the ink exactly as it is on disk. The main thread runs
@@ -821,6 +827,7 @@ module.exports = {
   inkHasMarks,
   famdEncodingForSave: v2codec.famdEncodingForSave,
   famdLogicalText,
+  sameFamdNote,
   openFamdFile,
   parseFamd,
   readFamdCompanion,

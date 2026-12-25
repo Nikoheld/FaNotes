@@ -19,7 +19,7 @@ import {
   type ZipEntryInfo,
 } from '../fanote'
 import { logicalFamdBytes } from '../famd'
-import { mergeNoteStrict, sameNoteContent } from './autoMerge'
+import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent } from './autoMerge'
 import type { MergeWhy } from './conflictInfo'
 
 /** Entries that hold famd or markdown text and so can be merged line by line and stroke by stroke. */
@@ -70,6 +70,8 @@ const logicalOf = (bytes: Uint8Array) => {
   const logical = logicalFamdBytes(bytes)
   return logical ? decoder.decode(logical) : null
 }
+
+const sameBytes = (left: Uint8Array, right: Uint8Array) => left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index])
 
 const extract = (bytes: Uint8Array, archive: FanoteArchive, name: string) => {
   const entry = archive.directory.byName.get(name)
@@ -171,8 +173,25 @@ export const sameFanoteContent = (local: Uint8Array, remote: Uint8Array): boolea
   }
 }
 
+/** Stands in for an unknown common version: what both archives share is unchanged, everything else differs from it. */
+const unknownBase = (left: FanoteArchive, right: FanoteArchive): FanoteBase | null => {
+  const [mine, theirs] = [fingerprintsOf(left), fingerprintsOf(right)]
+  if (mine.size !== theirs.size || [...mine.keys()].some((name) => !theirs.has(name))) return null
+  return {
+    v: BASE_VERSION,
+    archiveSha256: '',
+    kind: left.manifest.kind,
+    title: left.manifest.title,
+    created: left.manifest.created < right.manifest.created ? left.manifest.created : right.manifest.created,
+    contentHash: '',
+    fingerprints: Object.fromEntries([...mine].filter(([name, print]) => theirs.get(name) === print)),
+    texts: {},
+  }
+}
+
 export type FanoteMergeInput = {
-  base: FanoteBase
+  /** Null: no common version is known. Then only the task list and the calendar can be merged (managedMerge.ts). */
+  base: FanoteBase | null
   local: Uint8Array
   remote: Uint8Array
   generator: FanoteGenerator
@@ -186,11 +205,13 @@ export type FanoteMergeInput = {
  */
 export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): Promise<{ kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null> => {
   try {
-    const { base, local, remote } = input
+    const { local, remote } = input
     why.reason = 'archive-unreadable'
     const left = openFanote(local)
     const right = openFanote(remote)
     why.reason = 'archive-kind'
+    const base = input.base ?? unknownBase(left, right)
+    if (!base) return null
     if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.kind !== base.kind) return null
     why.reason = 'archive-entry'
     const leftPrints = fingerprintsOf(left)
@@ -211,6 +232,13 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
       } else if (theirs === before) {
         fromLocal.add(name)
         if (mine !== undefined) merged.set(name, extract(local, left, name))
+      } else if (!input.base && MERGEABLE.has(name) && mine !== undefined && theirs !== undefined) {
+        const theirBytes = extract(remote, right, name)
+        const result = mergeManagedWithoutBase(extract(local, left, name), theirBytes, why)
+        if (!result) return null
+        why.reason = 'archive-entry'
+        if (!sameBytes(result, theirBytes)) fromLocal.add(name)
+        merged.set(name, result)
       } else if (MERGEABLE.has(name) && mine !== undefined && theirs !== undefined && base.texts[name] !== undefined) {
         const baseBytes = fromBase64(base.texts[name])
         const mineBytes = extract(local, left, name)
