@@ -191,6 +191,7 @@ fun paletteCommands(
         PaletteCommand("duplicate", "Notiz duplizieren", "Dateien", "Text, Handschrift und Verlinkungen als neue Notiz", keywords = "duplizieren kopie copy duplicate klonen"),
         PaletteCommand("copy-wiki-link", "Wiki-Link kopieren", "Dateien", "[[Titel]] in die Zwischenablage", keywords = "wiki link kopieren verweis"),
         PaletteCommand("trash", "Papierkorb", "Dateien", "Gelöschte Notizen wiederherstellen oder endgültig entfernen", keywords = "löschen trash wiederherstellen undo papierkorb"),
+        PaletteCommand("recovery-copies", "Sicherungskopien", "Dateien", "Arbeit, die nicht gespeichert werden konnte, als neue Notiz öffnen", keywords = "sicherung sicherungskopie recovery backup wiederherstellen verloren"),
         PaletteCommand("insert-date", "Datum einfügen", "Werkzeuge", "Setzt das Datumsformat an der Schreibmarke ein", "Ctrl ⇧ D", keywords = "datum date stempel"),
         PaletteCommand("insert-date-time", "Datum und Uhrzeit einfügen", "Werkzeuge", "Datum plus Stunde und Minute", keywords = "datum uhrzeit date time stempel"),
         PaletteCommand("toggle-task", "Aufgabe umschalten", "Schreiben", "Die Aufgabe der aktuellen Zeile umschalten", "Ctrl Enter", keywords = "aufgabe checkbox todo erledigt task"),
