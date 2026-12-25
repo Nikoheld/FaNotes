@@ -44,7 +44,12 @@ try {
   browser = connected.browser
   const page = connected.page
   await page.setViewportSize({ width: 1360, height: 900 }).catch(() => {})
-  await page.evaluate(([key, list]) => { localStorage.setItem(key, JSON.stringify(list)) }, [`fanotes.treeExpanded.v1:${profile.vault}`, Array.from({ length: folders }, (_, index) => folderName(index + 1))])
+  // As an init script: the app writes its own folder state when the page goes away, after anything stored here before.
+  await page.addInitScript(([key, list]) => {
+    if (sessionStorage.getItem('note-switch-open')) return
+    sessionStorage.setItem('note-switch-open', '1')
+    localStorage.setItem(key, JSON.stringify(list))
+  }, [`fanotes.treeExpanded.v1:${profile.vault}`, Array.from({ length: folders }, (_, index) => folderName(index + 1))])
   await page.reload()
   await page.waitForSelector('.file-tree__row', { timeout: 60_000 })
   await until(() => page.evaluate((count) => document.querySelectorAll('.file-tree__entry-button').length === count, allRows), 'the whole tree', 60_000)
