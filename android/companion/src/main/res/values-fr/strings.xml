@@ -861,6 +861,7 @@
     <string name="could_not_save_again">Échec de l\'enregistrement. Réessaie.</string>
     <string name="could_not_save_draft">Échec de l\'enregistrement. Ton brouillon est toujours ouvert.</string>
     <string name="note_changed_elsewhere">Cette note a été modifiée entre-temps sur un autre appareil. Ta version a été conservée sous «%1$s», la note affiche maintenant l\'autre version.</string>
+    <string name="note_name_taken_by_another">Une autre note porte maintenant ce nom. Tes modifications ne sont pas encore enregistrées.</string>
     <string name="note_too_large_to_save">Cette note est trop volumineuse pour être enregistrée (plus de 32 MB). Rien n\'a été écrasé ; tes modifications sont toujours ouvertes ici et sauvegardées sur ce téléphone. Annule une action ou efface de l\'écriture manuscrite pour pouvoir enregistrer à nouveau.</string>
     <string name="could_not_save_event">Impossible d\'enregistrer le rendez-vous</string>
     <string name="could_not_save_prefs">Impossible d\'enregistrer tes paramètres.</string>

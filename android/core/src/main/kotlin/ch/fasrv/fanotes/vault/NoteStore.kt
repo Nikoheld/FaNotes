@@ -331,6 +331,8 @@ data class OpenNote(
     val diskStamp: NoteDiskStamp? = null,
     /** [document] was found in the note's drawing record, its own file has no page ([InkCopies]). The next save writes it there. */
     val inkFromCopy: Boolean = false,
+    /** Of a `.fanote`: when the note was made. It tells this note from another one that gets its name later ([FanoteWorkspace.saving]). */
+    val created: String? = null,
 )
 
 /** SHA-256 (hex) of a note's `.famd` sidecar and of its Markdown file; null when that file was missing. */
@@ -819,7 +821,7 @@ class NoteStore(
         }
         return workspaceFor().editing(path) { session ->
             val opened = session.store.readNote(session.mainTreePath, limit, exact)
-            opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN)
+            opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN, created = session.meta.created)
         }
     }
 
@@ -840,9 +842,9 @@ class NoteStore(
     ): OpenNote {
         val workspace = workspaceFor()
         // Under the note's lock: no pack can replace the working copy while this save writes into it.
-        return workspace.editing(note.path) { session ->
+        return workspace.saving(note.path, note.created) { session, guarded ->
             if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
-            val inner = note.copy(path = session.mainTreePath)
+            val inner = note.copy(path = session.mainTreePath, diskStamp = note.diskStamp.takeIf { guarded })
             val saved = try {
                 session.store.saveFiles(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, own, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } })
             } catch (changed: NoteChangedOnDiskException) {

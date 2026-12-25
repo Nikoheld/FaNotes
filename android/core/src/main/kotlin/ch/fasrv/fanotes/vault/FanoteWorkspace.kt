@@ -50,6 +50,9 @@ const val FANOTE_DAMAGED_COPY_MESSAGE = "Diese Notiz ist beschädigt und wurde n
 /** The message for a `.fanote` that a newer FaNotes wrote (minReaderVersion) and that has no preview to show. */
 const val FANOTE_NEEDS_UPDATE_MESSAGE = "Diese Notiz wurde mit einer neueren FaNotes-Version erstellt. Bitte aktualisiere FaNotes, um sie zu öffnen."
 
+/** A save of a note whose name another one has, with nothing left to put it into: the editor keeps the edit. */
+const val FANOTE_OTHER_NOTE_MESSAGE = "Unter diesem Namen liegt jetzt eine andere Notiz. Deine Änderungen sind noch nicht gespeichert."
+
 /** A save into a working copy that was packed and closed meanwhile: the editor saves again into a fresh one. */
 const val FANOTE_SESSION_CLOSED_MESSAGE = "Die Notiz wurde inzwischen gespeichert und neu geöffnet. Bitte noch einmal speichern."
 
@@ -103,6 +106,9 @@ fun <T : Any> ifFileUnchanged(io: VaultIo, workspace: FanoteWorkspace?, path: St
 /** `Kalender.fanote` for `Kalender.md`, the same for the task list; null for every other file. */
 private fun listArchiveOf(path: String): String? =
     normalize(path).let { clean -> ch.fasrv.fanotes.sync.ManagedKind.entries.firstOrNull { it.path == clean }?.let { fanoteTwinOf(it.path) } }
+
+private fun isListArchive(path: String): Boolean =
+    normalize(path).let { clean -> ch.fasrv.fanotes.sync.ManagedKind.entries.any { clean == it.path || clean == fanoteTwinOf(it.path) } }
 
 class FanoteWorkspaceOptions(
     val generator: FanoteGenerator,
@@ -454,8 +460,72 @@ class FanoteWorkspace(
     }
 
     private fun reopen(session: FanoteSession): FanoteSession {
-        discard(session)
+        if (takenByAnother(session)) keepOld(session) else discard(session)
         return unpack(session.path)
+    }
+
+    /** Whether the file of [session] holds another note by now ([isAnotherNote]). A file that cannot be read says nothing. */
+    private fun takenByAnother(session: FanoteSession): Boolean = !session.readOnly && try {
+        io.exists(session.path) && openArchive(session.path).use { isAnotherNote(session, it.manifest.created) }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun oldDir(path: String, created: String): File = File(root, "${sessionDir(path).name}-note-${sha256HexOf(created).take(12)}")
+
+    /**
+     * Another note has the name of [session]'s note. An editor can still hold strokes and text of the old one, so its
+     * working copy moves aside: [saving] puts them in there and from there into a conflict copy with all of the old note.
+     * [recover] packs or removes it at the next start, like any working copy.
+     */
+    private fun keepOld(session: FanoteSession) {
+        val aside = oldDir(session.path, session.meta.created)
+        if (session.dir == aside) return discard(session)
+        // One of an earlier time goes, unless it still holds edits.
+        if (runCatching { !SessionMeta.parse(File(aside, "session.json").readText()).dirty }.getOrDefault(false)) aside.deleteRecursively() else setAside(aside)
+        session.closed = true
+        sessions.remove(session.path)
+        if (!session.dir.renameTo(aside)) {
+            if (session.dirty) throw java.io.IOException("The working copy ${session.dir.name} could not be moved aside")
+            session.dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Runs the save [block] of an editor whose note was made at [created] (null: not known), under the note's lock as
+     * [editing]. When another note has the name by now, nothing of the save may reach that one, whatever the editor does:
+     * it goes into the old note's working copy and as a whole into a conflict copy, which [NoteChangedOnDiskException]
+     * names. Throws without a change when the old working copy is gone. [block] hears whether that copy may hold edits
+     * the editor has not seen.
+     */
+    internal fun <T> saving(path: String, created: String?, block: (FanoteSession, Boolean) -> T): T {
+        val normalized = normalize(path)
+        synchronized(lockOf(normalized)) {
+            if (created.isNullOrEmpty() || isListArchive(normalized)) return block(open(normalized), true)
+            // What was saved before and not packed yet goes into the same copy.
+            sessions[normalized]?.let { if (it.dirty && it.meta.created == created && takenByAnother(it)) keepOld(it) }
+            val live = open(normalized)
+            if (!ch.fasrv.fanotes.sync.isLaterNote(live.meta.created, created)) return block(live, true)
+            val dir = oldDir(normalized, created)
+            val old = runCatching { SessionMeta.parse(File(dir, "session.json").readText()) }.getOrNull()
+                ?.let { FanoteSession(normalized, dir, it, io, noteReadLimit, options.deviceName, ::edited) }
+                ?: throw IllegalStateException(FANOTE_OTHER_NOTE_MESSAGE)
+            block(old, old.dirty)
+            throw NoteChangedOnDiskException(packOld(old))
+        }
+    }
+
+    /** Writes all of [old] into a conflict copy. Its working copy stays, without edits, for what the editor may still bring. */
+    private fun packOld(old: FanoteSession): String {
+        runCatching { importReferencedWorksheets(old) }
+        checkTreeIntegrity(old)
+        val (hashes, stamps) = stampTree(old)
+        val copy = freeConflictCopy(old.path)
+        writeArchive(old, copy, treeEntries(old).mapValues { streamOf(it.value) }, hashes, useCurrentPreview = false)
+        old.meta = old.meta.copy(baseHashes = hashes, stamps = stamps, dirty = false)
+        writeMeta(old)
+        options.onPacked(copy)
+        return copy
     }
 
     private fun discard(session: FanoteSession) {
@@ -851,6 +921,10 @@ class FanoteWorkspace(
         return manifest.contentHash to size
     }
 
+    /** Whether the file made at [created] is another note than the one [session] was opened from. The two lists stay what they are. */
+    private fun isAnotherNote(session: FanoteSession, created: String): Boolean =
+        !isListArchive(session.path) && ch.fasrv.fanotes.sync.isLaterNote(created, session.meta.created)
+
     private fun mergeWithArchive(session: FanoteSession, files: Map<String, File>, local: Map<String, String>): FanotePackResult {
         val base = session.meta.baseHashes
         val opened = try {
@@ -866,6 +940,13 @@ class FanoteWorkspace(
             writeArchive(session, copy, files.mapValues { streamOf(it.value) }, local, useCurrentPreview = false)
             options.onPacked(copy)
             discard(session)
+            return FanotePackResult.Conflict(copy)
+        }
+        // Another note stands under this name now (its date is later): the two are never one, whatever could be merged.
+        if (isAnotherNote(session, opened.manifest.created)) {
+            opened.close()
+            val copy = packOld(session)
+            keepOld(session)
             return FanotePackResult.Conflict(copy)
         }
         opened.use { remoteArchive ->
