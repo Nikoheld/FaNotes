@@ -1625,7 +1625,7 @@ export function SettingsModal({
 
             {active === 'sync' && (
               syncEngine && syncState
-                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} page={syncPage} onPage={setWantedSyncPage} onOpenConflicts={() => openSection('conflicts')} onOpenFormat={() => { void fanoteMigration.retry(); openSection('experimental') }} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
+                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} page={syncPage} onPage={setWantedSyncPage} onOpenConflicts={() => openSection('conflicts')} onOpenFormat={() => { if (settings.experimentalFanoteFormat || window.fanotes.fanoteFormatForced) void fanoteMigration.retry(); openSection('experimental') }} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
                 : (
                   <>
                     <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Konto & Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>

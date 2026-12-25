@@ -18,10 +18,10 @@ const describe = (row: StorageRow) => {
   const size = { p1: row.count, p2: formatBytes(row.free) }
   switch (row.id) {
     case 'history': return row.free
-      ? uiFormat('Löschbar: {p1} Versionen, die älter als 90 Tage sind ({p2}). Du kannst sie danach nicht mehr ansehen oder zurückholen. Die neueste Version jeder Notiz und alles von gelöschten Notizen bleibt.', 'Can be deleted: {p1} versions older than 90 days ({p2}). You cannot view or restore them afterwards. The newest version of every note and everything of deleted notes stays.', size)
+      ? uiFormat('Löschbar: Versionen, die älter als 90 Tage sind (Anzahl: {p1}, {p2}). Du kannst sie danach nicht mehr ansehen oder zurückholen. Die neueste Version jeder Notiz und alles von gelöschten Notizen bleibt.', 'Can be deleted: versions older than 90 days (count: {p1}, {p2}). You cannot view or restore them afterwards. The newest version of every note and everything of deleted notes stays.', size)
       : uiText('Nichts zu löschen: Versionen lassen sich nach 90 Tagen löschen.', 'Nothing to delete: versions can be deleted after 90 days.')
     case 'kept': return row.free
-      ? uiFormat('Nach einem Absturz beiseitegelegt. Löschbar: {p1} Kopien, deren Inhalt vollständig in deinen Notizen steht ({p2}). Alle anderen bleiben.', 'Set aside after a crash. Can be deleted: {p1} copies whose content is completely in your notes ({p2}). All others stay.', size)
+      ? uiFormat('Nach einem Absturz beiseitegelegt. Löschbar: Kopien, deren Inhalt vollständig in deinen Notizen steht (Anzahl: {p1}, {p2}). Alle anderen bleiben.', 'Set aside after a crash. Can be deleted: copies whose content is completely in your notes (count: {p1}, {p2}). All others stay.', size)
       : uiText('Nach einem Absturz beiseitegelegt. Sie enthalten vielleicht etwas, das in keiner Notiz steht, und bleiben deshalb.', 'Set aside after a crash. They may hold something that is in no note, so they stay.')
     case 'onenote': return uiText('Keine Notizen. Beim nächsten OneNote-Import wird es neu entpackt.', 'No notes. The next OneNote import unpacks it again.')
     case 'backups': return uiText('Die Originale aus der Umwandlung ins neue Format. Jede Sicherung lässt sich einzeln löschen.', 'The originals from the conversion to the new format. Each backup can be deleted on its own.')
