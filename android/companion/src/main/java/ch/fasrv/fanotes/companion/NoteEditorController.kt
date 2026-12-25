@@ -110,6 +110,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         var atMs = 0L
     }
     private var recovery = RecoveryCopy()
+    /** The recovery copy this reading writes to, if any: its note is open, so it is not lost work (see [RecoveryList]). */
+    val openRecoveryFile: File? get() = recovery.file
     /** Runs on IO right before a save writes (tests make it fail as a full disk or memory would). */
     internal var beforeSave: () -> Unit = {}
 
