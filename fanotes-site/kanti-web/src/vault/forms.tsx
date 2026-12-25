@@ -6,7 +6,7 @@ import { markLabel } from '../lib/i18n'
 import { collectiveValue, type CourseMark } from '../lib/grades'
 import { zurichToday } from '@shared/schulnetz-logic'
 import { newId, parseGradeDate, type CalendarEvent, type CollectiveGrade, type CollectivePart, type GradeAdjustment, type HomeworkTask, type OwnGrade, type Recurrence } from './files'
-import { dayMs, monthShift, shiftTo, wallMs, type EventSession } from './calendar'
+import { dayMs, detachesOneDay, monthShift, shiftTo, wallMs, type EventSession } from './calendar'
 import { formSession } from './edits'
 import { useVault, useVaultHold } from './store'
 import { prepareTask, taskFields, type TaskSession } from './tasks'
@@ -257,16 +257,19 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
   const startMs = allDay ? dayMs(start) : wallMs(start)
   const endMs = allDay ? dayMs(end) : wallMs(end)
   const endOk = startMs !== null && endMs !== null && (allDay ? endMs >= startMs : endMs > startMs)
-  const detached = Boolean(event && occurrence && recurrence !== 'none' && event.start.slice(0, 10) !== occurrence)
+  // A change of this day leaves the other days alone, unless the repeat rule itself is changed: that counts from here on.
+  const oneDay = Boolean(event && occurrence && detachesOneDay(event, occurrence))
+  const ruleChanged = Boolean(event) && (recurrence !== event?.recurrence || until !== (event?.recurrenceUntil || ''))
+  const untilOk = recurrence === 'none' || !until || until === (event?.recurrenceUntil || '') || until >= start.slice(0, 10)
   const next: CalendarEvent = {
     id, calendarId, title, start, end, allDay, location, notes, notePath: event?.notePath || '', recurrence, recurrenceUntil: until || null, exceptionDates: event?.exceptionDates || [],
   }
-  const [session] = useState((): EventSession => ({ ...formSession({ ...next, extra: event?.extra }, Boolean(event)), oneDay: detached }))
+  const [session] = useState((): EventSession => ({ ...formSession({ ...next, extra: event?.extra }, Boolean(event)), oneDay }))
   return (
     <FormDialog
       title={event ? t.editEvent : t.newEvent}
       onClose={onClose}
-      ready={title.trim() !== '' && endOk}
+      ready={title.trim() !== '' && endOk && untilOk}
       saveLabel={t.saveEvent}
       onSave={() => actions.saveEvent(next, event ? `${event.id}@${occurrence || event.start.slice(0, 10)}` : null, detachedId, session)}
     >
@@ -295,8 +298,9 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
         </Field>
         {recurrence !== 'none' ? <Field label={t.repeatUntil}><input type="date" value={until} onChange={(event_) => setUntil(event_.target.value)} /></Field> : null}
       </div>
-      {event && recurrence !== 'none' && !detached ? <p className="muted small">{t.repeatNote(repeatLabel(recurrence, t))}</p> : null}
-      {detached ? <p className="muted small">{t.repeatDetach}</p> : null}
+      {!untilOk ? <p className="field-error">{t.untilBeforeStart}</p> : null}
+      {event && recurrence !== 'none' && !oneDay ? <p className="muted small">{t.repeatNote(repeatLabel(recurrence, t))}</p> : null}
+      {oneDay ? <p className="muted small">{!ruleChanged ? t.repeatDetach : recurrence === 'none' ? t.repeatEnds : t.repeatFollowing}</p> : null}
       <Field label={t.taskNotes}><textarea rows={3} value={notes} maxLength={4000} onChange={(event_) => setNotes(event_.target.value)} /></Field>
     </FormDialog>
   )
