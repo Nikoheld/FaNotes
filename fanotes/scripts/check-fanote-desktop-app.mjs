@@ -208,6 +208,10 @@ try {
 
   // ---- crash recovery: edit, SIGKILL before the idle pack, restart --------------------------------------------
   process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 600_000, maxDirtyMs: 600_000, previewIdleMs: 600_000 })
+  // Working copies of the first run nobody edited may still lie there; everything was packed. Only what this start unpacks counts.
+  const leftOver = fs.readdirSync(path.join(userData, 'fanote-work'), { recursive: true }).filter((name) => String(name).endsWith('anhang.bin'))
+  console.log(`  left over by the first run: ${leftOver.join(', ') || 'nothing'}`)
+  fs.rmSync(path.join(userData, 'fanote-work'), { recursive: true, force: true })
   await relaunch()
 
   // The next start knows the tags without opening the notes. No tab holds this one, and the document search begins later.
