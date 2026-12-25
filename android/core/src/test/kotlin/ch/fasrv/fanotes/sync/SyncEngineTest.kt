@@ -563,7 +563,7 @@ class SyncEngineTest {
             val b = engine(SyncApi(server), hostB, "Kanti+")
             val first = if (fanote) ch.fasrv.fanotes.vault.newMarkdownFanote(name, plain.encodeToByteArray(), generator, "2026-12-01T00:00:00.000Z") else plain.encodeToByteArray()
             fun file(text: String) = if (fanote) ch.fasrv.fanotes.vault.replaceFanoteEntries(first, mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to text.encodeToByteArray()), generator, "2026-12-02T00:00:00.000Z")!! else text.encodeToByteArray()
-            fun text(host: MemoryHost, at: String) = if (fanote) ch.fasrv.fanotes.fanote.openFanote(host.read(at)).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD) else host.read(at).decodeToString()
+            suspend fun text(host: MemoryHost, at: String) = if (fanote) ch.fasrv.fanotes.fanote.openFanote(host.read(at)).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD) else host.read(at).decodeToString()
             try {
                 a.registerAndSettle("ada@example.com", "correct horse")
                 hostA.put(path, first, 1_000)
