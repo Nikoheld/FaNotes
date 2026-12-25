@@ -91,6 +91,7 @@ on:
       - 'fanotes/src/components/TabletStage.tsx'
       - 'fanotes/scripts/check-pen-marker-electron.mjs'
       - 'fanotes/scripts/check-sidebar-calm-electron.mjs'
+      - 'fanotes/scripts/check-note-switch-electron.mjs'
       - 'fanotes/scripts/check-calm-hints-electron.mjs'
       - 'fanotes/src/lib/sidebarCalm.ts'
       - 'fanotes/src/lib/briefHint.ts'
