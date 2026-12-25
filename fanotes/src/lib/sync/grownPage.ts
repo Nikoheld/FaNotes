@@ -3,19 +3,22 @@
 // other strokes. Here all three versions are put on one page and every old stroke gets one spelling, so that the
 // ordinary three-way merge can tell added, kept and erased strokes apart. The rule is shared with the tablet, its cases
 // are in scripts/fixtures/grown-page-cases.json. Null always means: not certain, keep both notes.
-import { SAME_PX, finite, samePlace, signature, type MatchStroke, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
+import { SAME_PX, samePlace, type MatchStroke, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
 import type { FamdPayload } from '../famd'
 import { commonPage, filled, holdsOtherPlaces, pageOf, PAGE_KEYS, samePage, strokesOnPage, type Ink, type Page } from './firstInk'
+import { pointForms, seedOf, strokeFields } from './strokeForm'
 
 const frameOf = (page: Page): PageFrame => ({ w: page.width, h: page.height, ox: page.originX, oy: page.originY })
-const timesOf = (stroke: MatchStroke) => (stroke.points as Array<{ t?: unknown }>).map((point) => point.t)
+const timesOf = (stroke: MatchStroke) => pointForms(stroke).map(([time]) => time as number)
 /** The pen's own times; made strokes (figures, imports) have none, or start at 0. */
-const timed = (stroke: MatchStroke) => { const times = timesOf(stroke); return times.every(finite) && (times[0] as number) >= 1 }
+const timed = (stroke: MatchStroke) => timesOf(stroke)[0] >= 1
 /** Whose stroke it is, wherever it lies and however it looks: its id, or the times and the seed the pen gave it. */
-const handOf = (stroke: MatchStroke) => (typeof stroke.id === 'string' ? `id ${stroke.id}` : JSON.stringify([stroke.textureSeed ?? null, ...timesOf(stroke)]))
+const handOf = (stroke: MatchStroke) => (typeof stroke.id === 'string' ? `id ${stroke.id}` : JSON.stringify([seedOf(stroke), ...timesOf(stroke)]))
 
 /** `[index in from] = index in to`, or -1 where `to` has no such stroke. Null: one fits several, or was changed. */
-const pair = (from: readonly MatchStroke[], fromPage: Page, to: readonly MatchStroke[], toPage: Page): number[] | null => {
+const pair = (from: readonly MatchStroke[], fromPage: Page, to: readonly MatchStroke[], toPage: Page, stable: (value: unknown) => string): number[] | null => {
+  /** What a stroke is without its place. */
+  const signature = (stroke: MatchStroke) => `${stable(strokeFields(stroke))} ${JSON.stringify(pointForms(stroke))}`
   const byHand = new Map<string, number[]>()
   to.forEach((stroke, index) => { const key = handOf(stroke); byHand.set(key, [...(byHand.get(key) ?? []), index]) })
   const signatures = new Map<number, string>()
@@ -42,7 +45,7 @@ const isEmpty = (value: unknown) => value === undefined || value === null || (Ar
 export const shareGrownPage = (
   sides: readonly [FamdPayload, FamdPayload, FamdPayload],
   isDerived: (key: string) => boolean,
-  same: (left: unknown, right: unknown) => boolean,
+  stable: (value: unknown) => string,
 ): [Ink, Ink, Ink] | null => {
   const inks = sides.map((side) => side.ink as Ink)
   const [b, l, r] = inks
@@ -60,7 +63,7 @@ export const shareGrownPage = (
   const [base, mine, theirs] = placed as Ink[][]
   const [sb, sl, sr] = inks.map((ink) => ink.strokes as MatchStroke[])
 
-  const [inMine, inTheirs] = [pair(sb, pb, sl, pl), pair(sb, pb, sr, pr)]
+  const [inMine, inTheirs] = [pair(sb, pb, sl, pl, stable), pair(sb, pb, sr, pr, stable)]
   if (!inMine || !inTheirs) return null
   const [oldMine, oldTheirs] = [new Set(inMine), new Set(inTheirs)]
   const [newMine, newTheirs] = [sl.map((_, index) => index).filter((index) => !oldMine.has(index)), sr.map((_, index) => index).filter((index) => !oldTheirs.has(index))]
@@ -72,7 +75,7 @@ export const shareGrownPage = (
     if (lost.some((stroke) => !timed(stroke) || (timesOf(stroke).some((time) => here.has(time)) && timesOf(stroke).some((time) => there.has(time))))) return null
   }
   // A stroke that came to both on another way (written live together) counts once.
-  const inBoth = pair(newMine.map((index) => sl[index]), pl, newTheirs.map((index) => sr[index]), pr)
+  const inBoth = pair(newMine.map((index) => sl[index]), pl, newTheirs.map((index) => sr[index]), pr, stable)
   if (!inBoth) return null
 
   // One spelling for each: R's, else L's.
@@ -94,7 +97,7 @@ export const shareGrownPage = (
       out[index][key] = ink[key]
     })
   }
-  return out.every((ink, index) => (ink.strokes as Ink[]).length === (inks[index].strokes as Ink[]).length) && same(l.id, r.id) ? out : null
+  return out.every((ink, index) => (ink.strokes as Ink[]).length === (inks[index].strokes as Ink[]).length) && l.id === r.id ? out : null
 }
 
 /** Whether the versions stand on more than one page. */

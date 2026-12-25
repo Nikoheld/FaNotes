@@ -1,5 +1,6 @@
 // The first ink of a note, drawn on two devices before either synced (FN-26): one note with the strokes of both.
 //   - rule: the shared cases (scripts/fixtures/first-ink-cases.json, the Kotlin tests read the same file);
+//   - a page the other app saved again (scripts/fixtures/same-page-cases.json): its strokes are the same strokes;
 //   - engine: two devices against the real server module, in both directions, and the device that only reads settles
 //     without a merge or a copy of its own.
 import assert from 'node:assert/strict'
@@ -88,6 +89,32 @@ for (const { id, title, local, remote, expected } of cases) {
     })
   }
 }
+
+// ── One page, saved again by the other app ──────────────────────────────────
+const { readSavedInkStrokes } = await load('/src/lib/inkDocument.ts')
+const samePage = JSON.parse(readFileSync(new URL('./fixtures/same-page-cases.json', import.meta.url), 'utf8')).cases
+assert.ok(samePage.length >= 11)
+const catalogs = { symbolIds: new Set(), brushIds: new Set(), effectIds: new Set(['solid']) }
+/** The page as the desktop hands it on after reading it. */
+const savedAgain = (strokes) => JSON.parse(JSON.stringify(readSavedInkStrokes(strokes, '#000000', {}, catalogs)))
+for (const { id, title, base, local, remote, expected } of samePage) {
+  for (const encoding of ['v1', 'v2']) {
+    await check(`saved again ${id}: ${title} (${encoding})`, async () => {
+      // The side the desktop saved is what its reader makes of the page today, so the cases stay true.
+      const desktopSide = local.ink.strokes[0].colorEffect ? local : remote
+      assert.deepEqual(savedAgain(desktopSide.ink.strokes), desktopSide.ink.strokes, 'nothing left to fill in')
+      assert.ok(savedAgain(base.ink.strokes).filter((stroke) => desktopSide.ink.strokes.some((other) => JSON.stringify(other) === JSON.stringify(stroke))).length >= 1, 'strokes of the common page as the desktop saves them')
+      assert.ok(!base.ink.strokes.some((stroke) => desktopSide.ink.strokes.some((other) => JSON.stringify(other) === JSON.stringify(stroke))), 'and none of them is spelled as before')
+      const merged = await merge(await archive('Text\n', base, { id: 'ink-r', encoding }), await archive('Text\n', local, { id: 'ink-r', encoding }), await archive('Text\n', remote, { id: 'ink-r', encoding }))
+      assert.equal(merged?.kind, 'merged')
+      const strokes = payloadIn(merged.bytes).ink.strokes
+      near({ ...base.ink, strokes }, { ...base.ink, sourceOriginX: 0, sourceOriginY: 0, ...expected })
+      const plain = (list) => list.map((stroke) => ({ ...stroke, points: stroke.points.map(({ x: _x, y: _y, ...point }) => point) }))
+      assert.deepEqual(plain(strokes), plain(expected.strokes), 'as the remote side spells them')
+    })
+  }
+}
+
 const [first, second] = [cases[0].local.ink, cases[0].remote.ink]
 await check('rule: text typed on both sides is merged as well, and other data of the page stays', async () => {
   const base = await archive('Eins\nZwei\nDrei\n', null)
@@ -119,7 +146,7 @@ await check('rule: one stroke id for two strokes, sections on both sides, an ear
 
 // ── The page grew on one side, both drew ────────────────────────────────────
 const { cases: grown } = JSON.parse(readFileSync(new URL('./fixtures/grown-page-cases.json', import.meta.url), 'utf8'))
-assert.ok(grown.length >= 24)
+assert.ok(grown.length >= 28)
 /** The strokes as places on the paper, whatever their order. */
 const onPaper = (ink) => ink.strokes.map((stroke) => stroke.points.map(({ x, y }) => [x * ink.sourceWidth - ink.sourceOriginX, y * ink.sourceHeight - ink.sourceOriginY]).flat()).sort((left, right) => left[0] - right[0] || left[1] - right[1])
 const samePaper = (got, expected) => {
@@ -137,6 +164,8 @@ for (const { id, title, base, local, remote, expected } of grown) {
       const ink = payloadIn(merged.bytes).ink
       assert.deepEqual([ink.sourceWidth, ink.sourceHeight, ink.sourceOriginX, ink.sourceOriginY], [expected.sourceWidth, expected.sourceHeight, expected.sourceOriginX, expected.sourceOriginY])
       assert.deepEqual(ink.strokes.map((stroke) => stroke.textureSeed), expected.strokes.map((stroke) => stroke.textureSeed), 'order')
+      const fields = (list) => list.map((stroke) => ({ ...stroke, points: stroke.points.map(({ x: _x, y: _y, ...point }) => point) }))
+      assert.deepEqual(fields(ink.strokes), fields(expected.strokes), 'spelled as the remote side has them')
       samePaper(ink, expected)
       samePaper(payloadIn(swapped.bytes).ink, expected)
       if (merged.inkRecord) assert.deepEqual([merged.inkRecord.id, JSON.parse(merged.inkRecord.json).strokes.length], ['ink-1', expected.strokes.length])

@@ -17,7 +17,7 @@ import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
 import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
-import { fanoteBaseParts } from './fanoteMerge'
+import { fanoteBaseParts, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
@@ -3093,18 +3093,18 @@ export class SyncEngine {
         // beats a real edit. The local archive stays, on top of the new revision, and is uploaded next.
         // Without a preview of its own it takes that one: the preview is most of a short note's bytes, and an archive
         // that suddenly is a tenth of the size looks like a wiped note to the size guards here and on the server.
-        const previewed = await runNoteWork('keepPreview', { local: local.bytes, remote: plain, generator: this.fanoteGenerator() })
+        const previewed = await runNoteWork('keepPreview', { local: local.bytes, remote: plain, generator: this.fanoteGenerator(), maxBytes: this.maxFileBytes() })
         if (previewed) {
           if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
           await this.writeGuarded(path, previewed, Date.now(), local)
         }
-        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, contentSha256: plainIdentity }
+        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, contentSha256: plainIdentity, ...fanoteFacts(path, plain) }
         this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
         idIndex.set(entry.id, path)
         return { result: previewed ? 'written' : 'noop', path, merged: true }
       }
       const baseBytes = await this.loadBase(path, base)
-      const merging = (baseBytes && base) || managed ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base?.sha256 ?? '', managed, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now() }) : null
+      const merging = (baseBytes && base) || managed ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base?.sha256 ?? '', managed, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now(), maxBytes: this.maxFileBytes() }) : null
       const outcome = merging?.result ?? null
       why.base = baseWord(base, Boolean(baseBytes))
       if (merging) why.reason = merging.reason
@@ -3113,7 +3113,7 @@ export class SyncEngine {
         await this.writeGuarded(path, outcome.bytes, Date.now(), local)
         if (outcome.inkRecord) this.mergedInkRecords.set(`.fanotes/assets/${outcome.inkRecord.id}.json`, outcome.inkRecord.json)
         // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
-        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
+        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}), ...fanoteFacts(path, plain) }
         this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
         idIndex.set(entry.id, path)
         this.log('info', `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
@@ -3844,7 +3844,11 @@ export class SyncEngine {
       return 'unchanged'
     }
     const clearing = this.cleared.has(entry.path)
-    const severeShrink = Boolean(base) && !base?.blank && ((base!.size >= 4096 && (raw.byteLength <= 1024 || raw.byteLength * 4 < base!.size)) || (Boolean(base!.pdf) && isFanoteSyncPath(entry.path) && !fanoteHoldsPdf(raw)))
+    const lostPdf = Boolean(base?.pdf) && isFanoteSyncPath(entry.path) && !fanoteHoldsPdf(raw)
+    let severeShrink = Boolean(base) && !base?.blank && (muchSmaller(raw.byteLength, base!.size) || lostPdf)
+    // An archive that lost its preview only (a placeholder in its place, or none) is as much of a note as before.
+    const previewGone = severeShrink && !lostPdf && !clearing && kind === 'present' && isFanoteSyncPath(entry.path) ? await this.judgePreviewLoss(base!, raw) : 'guard'
+    if (previewGone !== 'guard') severeShrink = false
     const baseHoldsContent = Boolean(base) && !base?.blank && (base!.size > raw.byteLength + 64 || kind === 'blank' || severeShrink)
     // A scene or manifest that shrank a lot is checked against the server's version:
     // a cut the writer made (every paragraph still there, deleted ones as tombstones)
@@ -3891,7 +3895,7 @@ export class SyncEngine {
     // upload would be refused on every cycle and the note would never sync.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
+        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear || previewGone === 'lost' }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
         if (isInkNote(entry.path)) this.inkBytes += blob.byteLength
         if (isInkRecord(entry.path)) this.inkRecords.set(entry.path, { at: Date.now(), bytes: blob.byteLength })
         this.cleared.delete(entry.path)
@@ -4029,6 +4033,18 @@ export class SyncEngine {
       }
     }
     return 'conflict'
+  }
+
+  /**
+   * Whether a much smaller `.fanote` lost only its preview, by the server's version: 'lost' uploads with the clear flag,
+   * 'stale' (a newer version exists) without it, is refused as stale and merged, 'guard' is the size guard as ever.
+   */
+  private async judgePreviewLoss(base: LocalBase, raw: Uint8Array): Promise<'lost' | 'stale' | 'guard'> {
+    if (!this.session || !this.keys) return 'guard'
+    const download = await this.api.download(this.session, base.id)
+    if ('deleted' in download || download.revision !== base.revision) return 'stale'
+    if (await sha256Hex(download.blob) !== download.sha256) return 'guard'
+    return lostOnlyItsPreview(raw, await decryptBytes(this.keys, base.id, download.blob)) ? 'lost' : 'guard'
   }
 
   /** What the server's version says about a much smaller story file (see `judgeStoryShrink`). */

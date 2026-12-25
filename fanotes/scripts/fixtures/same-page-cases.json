@@ -1,0 +1,5835 @@
+{
+  "about": "A page of one size: one app saved it again (the desktop writes the defaults and limits of docs/INK_MERGE.md into every stroke), the other one changed it. local is merged into remote. expected.strokes: the strokes in their order and spelling, x and y within one stored step (1/65535).",
+  "cases": [
+    {
+      "id": "1",
+      "title": "the desktop saved the page, the tablet erased a stroke: it stays erased",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1.4
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 120
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 60,
+            "pressureEnabled": true,
+            "opacity": 0.01,
+            "textureSeed": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "2",
+      "title": "the desktop saved the page and drew, the tablet erased a stroke",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            },
+            {
+              "id": "n",
+              "points": [
+                {
+                  "x": 0.6103608758678569,
+                  "y": 0.6103608758678569,
+                  "t": 9000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6210421911955444,
+                  "y": 0.6149385824368658,
+                  "t": 9008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6317235065232318,
+                  "y": 0.6195162890058747,
+                  "t": 9016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 90,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 48,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 0.08,
+            "textureSeed": 1
+          },
+          {
+            "id": "n",
+            "points": [
+              {
+                "x": 0.6103608758678569,
+                "y": 0.6103608758678569,
+                "t": 9000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6210421911955444,
+                "y": 0.6149385824368658,
+                "t": 9008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6317235065232318,
+                "y": 0.6195162890058747,
+                "t": 9016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "3",
+      "title": "the desktop saved the page and drew, the tablet moved a stroke: it is there once",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.3814755474174105,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.39215686274509803,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.40283817807278555,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            },
+            {
+              "id": "n",
+              "points": [
+                {
+                  "x": 0.6103608758678569,
+                  "y": 0.6103608758678569,
+                  "t": 9000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6210421911955444,
+                  "y": 0.6149385824368658,
+                  "t": 9008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6317235065232318,
+                  "y": 0.6195162890058747,
+                  "t": 9016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "b",
+            "points": [
+              {
+                "x": 0.3814755474174105,
+                "y": 0.30518043793392846,
+                "t": 2000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.39215686274509803,
+                "y": 0.30975814450293737,
+                "t": 2008
+              },
+              {
+                "x": 0.40283817807278555,
+                "y": 0.3143358510719463,
+                "t": 2016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 90,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 48,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 0.08,
+            "textureSeed": 1
+          },
+          {
+            "id": "n",
+            "points": [
+              {
+                "x": 0.6103608758678569,
+                "y": 0.6103608758678569,
+                "t": 9000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6210421911955444,
+                "y": 0.6149385824368658,
+                "t": 9008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6317235065232318,
+                "y": 0.6195162890058747,
+                "t": 9016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "4",
+      "title": "the desktop saved the page and drew, the tablet drew",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            },
+            {
+              "id": "m",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.762951094834821,
+                  "t": 9500,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.7675288014038301,
+                  "t": 9508
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.772106507972839,
+                  "t": 9516,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            },
+            {
+              "id": "n",
+              "points": [
+                {
+                  "x": 0.6103608758678569,
+                  "y": 0.6103608758678569,
+                  "t": 9000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6210421911955444,
+                  "y": 0.6149385824368658,
+                  "t": 9008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6317235065232318,
+                  "y": 0.6195162890058747,
+                  "t": 9016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "b",
+            "points": [
+              {
+                "x": 0.30518043793392846,
+                "y": 0.30518043793392846,
+                "t": 2000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.3158617532616159,
+                "y": 0.30975814450293737,
+                "t": 2008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.32654306858930343,
+                "y": 0.3143358510719463,
+                "t": 2016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 90,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 48,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 0.08,
+            "textureSeed": 1
+          },
+          {
+            "id": "m",
+            "points": [
+              {
+                "x": 0.30518043793392846,
+                "y": 0.762951094834821,
+                "t": 9500,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.3158617532616159,
+                "y": 0.7675288014038301,
+                "t": 9508
+              },
+              {
+                "x": 0.32654306858930343,
+                "y": 0.772106507972839,
+                "t": 9516,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "n",
+            "points": [
+              {
+                "x": 0.6103608758678569,
+                "y": 0.6103608758678569,
+                "t": 9000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6210421911955444,
+                "y": 0.6149385824368658,
+                "t": 9008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6317235065232318,
+                "y": 0.6195162890058747,
+                "t": 9016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "5",
+      "title": "the desktop saved the page and erased a stroke, the tablet drew",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            },
+            {
+              "id": "m",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.762951094834821,
+                  "t": 9500,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.7675288014038301,
+                  "t": 9508
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.772106507972839,
+                  "t": 9516,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 90,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 48,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 0.08,
+            "textureSeed": 1
+          },
+          {
+            "id": "m",
+            "points": [
+              {
+                "x": 0.30518043793392846,
+                "y": 0.762951094834821,
+                "t": 9500,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.3158617532616159,
+                "y": 0.7675288014038301,
+                "t": 9508
+              },
+              {
+                "x": 0.32654306858930343,
+                "y": 0.772106507972839,
+                "t": 9516,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "6",
+      "title": "the other way round: the desktop is the merging device, the tablet erased a stroke",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            },
+            {
+              "id": "n",
+              "points": [
+                {
+                  "x": 0.6103608758678569,
+                  "y": 0.6103608758678569,
+                  "t": 9000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6210421911955444,
+                  "y": 0.6149385824368658,
+                  "t": 9008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6317235065232318,
+                  "y": 0.6195162890058747,
+                  "t": 9016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1.4
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 120
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 60,
+            "pressureEnabled": true,
+            "opacity": 0.01,
+            "textureSeed": 0
+          },
+          {
+            "id": "n",
+            "points": [
+              {
+                "x": 0.6103608758678569,
+                "y": 0.6103608758678569,
+                "t": 9000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6210421911955444,
+                "y": 0.6149385824368658,
+                "t": 9008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6317235065232318,
+                "y": 0.6195162890058747,
+                "t": 9016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "7",
+      "title": "strokes without an id: a missing seed and seed 1 are the same",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "textureSeed": 1
+            },
+            {
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "textureSeed": 1
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "n",
+              "points": [
+                {
+                  "x": 0.6103608758678569,
+                  "y": 0.6103608758678569,
+                  "t": 9000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6210421911955444,
+                  "y": 0.6149385824368658,
+                  "t": 9008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6317235065232318,
+                  "y": 0.6195162890058747,
+                  "t": 9016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "n",
+            "points": [
+              {
+                "x": 0.6103608758678569,
+                "y": 0.6103608758678569,
+                "t": 9000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6210421911955444,
+                "y": 0.6149385824368658,
+                "t": 9008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6317235065232318,
+                "y": 0.6195162890058747,
+                "t": 9016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "8",
+      "title": "a field neither app knows makes another stroke: the changed one stays, the erased one goes",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "laterField": 7,
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "b",
+            "laterField": 7,
+            "points": [
+              {
+                "x": 0.30518043793392846,
+                "y": 0.30518043793392846,
+                "t": 2000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.3158617532616159,
+                "y": 0.30975814450293737,
+                "t": 2008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.32654306858930343,
+                "y": 0.3143358510719463,
+                "t": 2016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "9",
+      "title": "the desktop only saved the page, the tablet did nothing else than draw",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            },
+            {
+              "id": "m",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.762951094834821,
+                  "t": 9500,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.7675288014038301,
+                  "t": 9508
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.772106507972839,
+                  "t": 9516,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            }
+          ],
+          "sourceOriginX": 0,
+          "sourceOriginY": 0,
+          "sections": []
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "b",
+            "points": [
+              {
+                "x": 0.30518043793392846,
+                "y": 0.30518043793392846,
+                "t": 2000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.3158617532616159,
+                "y": 0.30975814450293737,
+                "t": 2008
+              },
+              {
+                "x": 0.32654306858930343,
+                "y": 0.3143358510719463,
+                "t": 2016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1.4
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 120
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 60,
+            "pressureEnabled": true,
+            "opacity": 0.01,
+            "textureSeed": 0
+          },
+          {
+            "id": "m",
+            "points": [
+              {
+                "x": 0.30518043793392846,
+                "y": 0.762951094834821,
+                "t": 9500,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.3158617532616159,
+                "y": 0.7675288014038301,
+                "t": 9508
+              },
+              {
+                "x": 0.32654306858930343,
+                "y": 0.772106507972839,
+                "t": 9516,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "10",
+      "title": "only the strokes are spelled differently: the desktop drew, the tablet erased a stroke",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            },
+            {
+              "id": "n",
+              "points": [
+                {
+                  "x": 0.6103608758678569,
+                  "y": 0.6103608758678569,
+                  "t": 9000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6210421911955444,
+                  "y": 0.6149385824368658,
+                  "t": 9008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6317235065232318,
+                  "y": 0.6195162890058747,
+                  "t": 9016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            }
+          ]
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 90,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 48,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 0.08,
+            "textureSeed": 1
+          },
+          {
+            "id": "n",
+            "points": [
+              {
+                "x": 0.6103608758678569,
+                "y": 0.6103608758678569,
+                "t": 9000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6210421911955444,
+                "y": 0.6149385824368658,
+                "t": 9008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6317235065232318,
+                "y": 0.6195162890058747,
+                "t": 9016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "11",
+      "title": "only the strokes are spelled differently: the desktop drew, the tablet moved a stroke",
+      "base": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.3814755474174105,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.39215686274509803,
+                  "y": 0.30975814450293737,
+                  "t": 2008
+                },
+                {
+                  "x": 0.40283817807278555,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1.4
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 120
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 60,
+              "pressureEnabled": true,
+              "opacity": 0.01,
+              "textureSeed": 0
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "id": "a",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.1373311970702678,
+                  "t": 1000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.14190890363927672,
+                  "t": 1008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.14648661020828566,
+                  "t": 1016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "b",
+              "points": [
+                {
+                  "x": 0.30518043793392846,
+                  "y": 0.30518043793392846,
+                  "t": 2000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.3158617532616159,
+                  "y": 0.30975814450293737,
+                  "t": 2008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.32654306858930343,
+                  "y": 0.3143358510719463,
+                  "t": 2016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "c",
+              "points": [
+                {
+                  "x": 0.45777065690089264,
+                  "y": 0.1373311970702678,
+                  "t": 3000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.46845197222858015,
+                  "y": 0.14190890363927672,
+                  "t": 3008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.47913328755626766,
+                  "y": 0.14648661020828566,
+                  "t": 3016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            },
+            {
+              "id": "d",
+              "points": [
+                {
+                  "x": 0.1373311970702678,
+                  "y": 0.45777065690089264,
+                  "t": 4000,
+                  "pressure": 1,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.1480125123979553,
+                  "y": 0.4623483634699016,
+                  "t": 4008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.15869382772564278,
+                  "y": 0.4669260700389105,
+                  "t": 4016,
+                  "pressure": 0.5,
+                  "tiltX": 90,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 48,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 0.08,
+              "textureSeed": 1
+            },
+            {
+              "id": "n",
+              "points": [
+                {
+                  "x": 0.6103608758678569,
+                  "y": 0.6103608758678569,
+                  "t": 9000,
+                  "pressure": 0.25,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6210421911955444,
+                  "y": 0.6149385824368658,
+                  "t": 9008,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                },
+                {
+                  "x": 0.6317235065232318,
+                  "y": 0.6195162890058747,
+                  "t": 9016,
+                  "pressure": 0.5,
+                  "tiltX": 0,
+                  "tiltY": 0,
+                  "pointerType": "pen"
+                }
+              ],
+              "baseWidth": 2,
+              "pressureEnabled": true,
+              "color": "#000000",
+              "purpose": "handwriting",
+              "colorEffect": "solid",
+              "opacity": 1,
+              "textureSeed": 1
+            }
+          ]
+        }
+      },
+      "expected": {
+        "strokes": [
+          {
+            "id": "a",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.1373311970702678,
+                "t": 1000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.14190890363927672,
+                "t": 1008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.14648661020828566,
+                "t": 1016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "b",
+            "points": [
+              {
+                "x": 0.3814755474174105,
+                "y": 0.30518043793392846,
+                "t": 2000,
+                "pressure": 0.25
+              },
+              {
+                "x": 0.39215686274509803,
+                "y": 0.30975814450293737,
+                "t": 2008
+              },
+              {
+                "x": 0.40283817807278555,
+                "y": 0.3143358510719463,
+                "t": 2016,
+                "pressure": 0.5
+              }
+            ],
+            "color": "#000000",
+            "baseWidth": 2,
+            "pressureEnabled": true
+          },
+          {
+            "id": "c",
+            "points": [
+              {
+                "x": 0.45777065690089264,
+                "y": 0.1373311970702678,
+                "t": 3000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.46845197222858015,
+                "y": 0.14190890363927672,
+                "t": 3008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.47913328755626766,
+                "y": 0.14648661020828566,
+                "t": 3016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          },
+          {
+            "id": "d",
+            "points": [
+              {
+                "x": 0.1373311970702678,
+                "y": 0.45777065690089264,
+                "t": 4000,
+                "pressure": 1,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.1480125123979553,
+                "y": 0.4623483634699016,
+                "t": 4008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.15869382772564278,
+                "y": 0.4669260700389105,
+                "t": 4016,
+                "pressure": 0.5,
+                "tiltX": 90,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 48,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 0.08,
+            "textureSeed": 1
+          },
+          {
+            "id": "n",
+            "points": [
+              {
+                "x": 0.6103608758678569,
+                "y": 0.6103608758678569,
+                "t": 9000,
+                "pressure": 0.25,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6210421911955444,
+                "y": 0.6149385824368658,
+                "t": 9008,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              },
+              {
+                "x": 0.6317235065232318,
+                "y": 0.6195162890058747,
+                "t": 9016,
+                "pressure": 0.5,
+                "tiltX": 0,
+                "tiltY": 0,
+                "pointerType": "pen"
+              }
+            ],
+            "baseWidth": 2,
+            "pressureEnabled": true,
+            "color": "#000000",
+            "purpose": "handwriting",
+            "colorEffect": "solid",
+            "opacity": 1,
+            "textureSeed": 1
+          }
+        ]
+      }
+    }
+  ]
+}

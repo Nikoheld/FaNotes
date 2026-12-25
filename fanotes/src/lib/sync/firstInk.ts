@@ -88,25 +88,28 @@ export const holdsOtherPlaces = (payload: FamdPayload) => (
 
 /**
  * Both inks on one page, and an empty page as their common version. `isDerived` names the keys that are no drawing (they
- * are settled by the merge itself), `same` compares two values.
+ * are settled by the merge itself), `same` compares two values, `strokeKey` is a stroke's text for comparing it.
  */
 export const shareFirstInkPage = (
   local: FamdPayload,
   remote: FamdPayload,
   isDerived: (key: string) => boolean,
   same: (left: unknown, right: unknown) => boolean,
+  strokeKey: (stroke: unknown) => string,
 ): { base: Ink; local: Ink; remote: Ink } | null => {
   const [l, r] = [local.ink, remote.ink]
   if (!l || !r || !Array.isArray(l.strokes) || !Array.isArray(r.strokes)) return null
   const [here, there] = [pageOf(l), pageOf(r)]
   if (!here || !there) return null
   if (!samePage(here, there) && (holdsOtherPlaces(local) || holdsOtherPlaces(remote))) return null
+  // A placed picture is moved with the page's origin; the list names pictures and worksheets alike, so all of them count.
+  if ((here.originX !== there.originX || here.originY !== there.originY) && (filled(local.worksheets) || filled(remote.worksheets))) return null
   const page = commonPage(here, there)
   const [mine, theirs] = [strokesOnPage(l.strokes as Ink[], here, page), strokesOnPage(r.strokes as Ink[], there, page)]
   if (!mine || !theirs) return null
   // One id for two different strokes: which of them it means is not known.
   const known = new Map(mine.filter((stroke) => typeof stroke?.id === 'string').map((stroke) => [stroke.id, stroke]))
-  if (theirs.some((stroke) => known.has(stroke?.id) && !same(known.get(stroke.id), stroke))) return null
+  if (theirs.some((stroke) => known.has(stroke?.id) && strokeKey(known.get(stroke.id)) !== strokeKey(stroke))) return null
 
   const shared: Ink = { sourceWidth: page.width, sourceHeight: page.height }
   if (l.sourceOriginX !== undefined || r.sourceOriginX !== undefined) shared.sourceOriginX = page.originX
