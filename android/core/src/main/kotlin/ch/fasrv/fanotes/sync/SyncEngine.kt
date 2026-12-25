@@ -2083,7 +2083,6 @@ class SyncEngine(
                         val previewed = if (!ch.fasrv.fanotes.vault.isFanotePath(path) || local.bytes.size > MAX_FANOTE_MERGE_BYTES || plain.size > MAX_FANOTE_MERGE_BYTES) null
                         else withPreviewOf(local.bytes, plain, ch.fasrv.fanotes.fanote.openFanote(local.bytes).manifest.generator)
                         if (previewed != null) currentHost.writeIfUnchanged(path, previewed, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
-                        meantShorterPreview(table, path, plain, previewed ?: local.bytes)
                         table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                         keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
                         idIndex[entry.id] = path
@@ -2124,7 +2123,6 @@ class SyncEngine(
                         if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
                         currentHost.writeIfUnchanged(path, mergedBytes, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
                         // The base is the remote revision with the remote size and no mtime, so the push uploads the merge.
-                        meantShorterPreview(table, path, plain, mergedBytes)
                         table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                         keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
                         idIndex[entry.id] = path
@@ -3084,8 +3082,13 @@ class SyncEngine(
         }
         val clearing = entry.path in cleared
         // The user cut the note down in the editor: meant, not a file that lost its content.
-        val cut = entry.path in table.edited && kind == NoteSyncKind.PRESENT
+        val cutHere = entry.path in table.edited && kind == NoteSyncKind.PRESENT
         val severeShrink = base != null && !base.blank && base.size >= SHRINK_GUARD_BYTES && (raw.size <= 1024 || raw.size * 4 < base.size)
+        // Or only the preview is smaller (the size limit, another device's rendering): compared, entry by entry, with the
+        // very revision this upload replaces. Without that version at hand it is not claimed.
+        val previewCut = severeShrink && !cutHere && kind == NoteSyncKind.PRESENT && ch.fasrv.fanotes.vault.isFanotePath(entry.path) &&
+            loadNoteBase(entry.path, base, syncKeys, currentHost)?.let { parseFanoteBase(it, base!!.sha256) }?.let { shorterOnlyByPreview(it, raw) } == true
+        val cut = cutHere || previewCut
         val baseHoldsContent = base != null && !base.blank && (base.size > raw.size + 64 || kind == NoteSyncKind.BLANK || severeShrink)
         val storyRole = storyRoleOf(entry.path)
         val storyShrinkable = kind == NoteSyncKind.PRESENT && (storyRole == StoryRole.SCENE || storyRole == StoryRole.MANIFEST)
@@ -3117,7 +3120,7 @@ class SyncEngine(
             try {
                 phase = "upload"
                 val revision = sendBody(
-                    entry.path, id, sentBase, meta, BytesUploadPlain(bytes), hash, { blob }, blank, (clearing && blank) || storyClear || (cut && base != null && raw.size < base.size),
+                    entry.path, id, sentBase, meta, BytesUploadPlain(bytes), hash, { blob }, blank, (clearing && blank) || storyClear || (cut && base != null && raw.size < base.size && (!previewCut || sentBase == base.revision)),
                     syncKeys, active, table,
                 )
                 cleared.remove(entry.path)
@@ -3244,15 +3247,6 @@ class SyncEngine(
         val subject = path?.let { "“$it”" } ?: "A note"
         log("warn", "$subject changed on the server, but that copy could not be applied (${error.message ?: "unknown"}). The local copy stays.", "not-applied", path, safeLogToken(error.javaClass.simpleName))
         "conflict"
-    }
-
-    /**
-     * An archive that is much shorter than the server's only because its preview had to go (the size limit) is meant,
-     * like a cut in the editor: the size guards here and on the server would take it for a wiped note.
-     */
-    private fun meantShorterPreview(table: EngineState, path: String, server: ByteArray, next: ByteArray) {
-        if (!ch.fasrv.fanotes.vault.isFanotePath(path) || server.size > MAX_FANOTE_MERGE_BYTES || next.size > MAX_FANOTE_MERGE_BYTES) return
-        if (shorterOnlyByPreview(server, next)) table.edited += path
     }
 
     private suspend fun restoreInstead(

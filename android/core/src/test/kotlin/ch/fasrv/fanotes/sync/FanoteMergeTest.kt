@@ -133,12 +133,31 @@ class FanoteMergeTest {
         assertEquals(noteText.replace("two", "TWO").replace("six", "SIX"), opened.readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD))
         assertEquals(null, withPreviewOf(mine, theirs, FanoteGenerator("FaNotes", "2026.12.3", "android"), 10_000))
         assertEquals(null, merge(mine, theirs, 500), "too large even so: both are kept")
-        // Only the preview went: not a wiped note. A note that lost its text is one, with or without a preview.
-        val long = noteText.repeat(40)
-        assertTrue(shorterOnlyByPreview(note(long, picture), note(long, ownPlaceholder)))
-        assertTrue(!shorterOnlyByPreview(note(long, picture), note("# Zelle\n", ownPlaceholder)))
-        assertTrue(!shorterOnlyByPreview(note(noteText, picture), note("x\n", ownPlaceholder)), "a short note as well")
-        assertTrue(!shorterOnlyByPreview(note(noteText, picture), note(noteText, picture)), "not shorter: nothing to say")
-        assertTrue(!shorterOnlyByPreview(note(noteText, picture), ByteArray(10)))
+    }
+
+    @Test
+    fun onlyAMissingPreviewIsNoWipedNote() {
+        val text = ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+        val ink = ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
+        val photo = "${ch.fasrv.fanotes.fanote.DIR_PICTURES}a.png"
+        fun archive(entries: Map<String, ByteArray>, preview: ByteArray) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z",
+                generator = FanoteGenerator("FaNotes", "2026.12.3", "android"), entries = entries + (ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source("a".repeat(64)),
+            ),
+        ).bytes
+        val full = mapOf(text to noteText.encodeToByteArray(), ink to ByteArray(4_000) { 'x'.code.toByte() }, photo to ByteArray(50_000))
+        val server = archive(full, picture)
+        val sha = ch.fasrv.fanotes.sync.sha256Hex(server)
+        val base = parseFanoteBase(buildFanoteBase(server, sha)!!, sha)!!
+        fun ok(entries: Map<String, ByteArray>) = shorterOnlyByPreview(base, archive(entries, ownPlaceholder))
+        assertTrue(ok(full))
+        assertTrue(ok(full + (text to noteText.replace("two", "TWO").encodeToByteArray())), "edited")
+        assertTrue(!ok(full + (text to "x\n".encodeToByteArray())), "the text is gone, however short it was")
+        assertTrue(!ok(full + (ink to ByteArray(900) { 'x'.code.toByte() })), "lost ink beside a large picture")
+        assertTrue(!ok(full - ink), "an entry is missing")
+        assertTrue(!ok(full - photo), "the picture is missing")
+        assertTrue(!shorterOnlyByPreview(base, ByteArray(10)), "damaged")
     }
 }

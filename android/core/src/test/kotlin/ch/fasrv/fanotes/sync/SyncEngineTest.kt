@@ -598,6 +598,45 @@ class SyncEngineTest {
         }
     }
 
+    /** The server's size guard is passed only for a note that is shorter by its preview, never for one that lost its text. */
+    @Test
+    fun aShorterPreviewIsUploadedButALostTextKeepsBoth() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val path = "Bio/Zelle.fanote"
+        val text = "# Zelle\n\n" + "Every cell has a membrane.\n".repeat(20)
+        val picture = "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(1).nextBytes(20_000)
+        fun archive(note: String, preview: ByteArray) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z", generator = generator,
+                entries = mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to note.encodeToByteArray(), ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source("a".repeat(64)),
+            ),
+        ).bytes
+        for ((next, kept) in listOf("$text\nMore.\n" to true, "# Zelle\n" to false)) for (withBase in listOf(true, false)) {
+            val server = MemorySyncServer()
+            server.fanoteFormat = "converted"
+            val host = MemoryHost("vault-a")
+            val engine = engine(SyncApi(server), host, "Tablet")
+            try {
+                engine.registerAndSettle("ada@example.com", "correct horse")
+                host.put(path, archive(text, picture), 1_000)
+                engine.syncNow()
+                if (!withBase) synchronized(host.mergeBases) { host.mergeBases.clear() }
+                val local = archive(next, ch.fasrv.fanotes.vault.placeholderPreviewPdf())
+                host.put(path, local, 2_000)
+                engine.syncNow()
+                val meant = kept && withBase
+                assertEquals(if (meant) 1 else 2, host.files.keys.size, "kept $kept, version at hand $withBase")
+                assertEquals(if (meant) 0 else 1, engine.state.value.conflicts.size)
+                // Nothing is lost either way: the short archive is there, and the server's too unless it was meant.
+                assertTrue(host.files.keys.any { host.read(it).contentEquals(local) })
+                assertEquals(!meant, host.files.keys.any { host.read(it).contentEquals(archive(text, picture)) })
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
     @Test
     fun aFanoteEditedOnTwoDevicesIsMergedEntryWise() = runBlocking {
         val server = MemorySyncServer()

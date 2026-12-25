@@ -171,15 +171,22 @@ private fun hasRenderedPreview(archive: FanoteArchive): Boolean =
     hasPreview(archive) && !(archive.sizeOf(ENTRY_PREVIEW_PDF) in PLACEHOLDER_PREVIEWS.values && archive.sha256Of(ENTRY_PREVIEW_PDF) in PLACEHOLDER_PREVIEWS)
 
 /**
- * [next] is so much shorter than [previous] that the size guard takes it for a wiped note, but only its preview is
- * smaller: what the note holds is there, measured by the guard's own quarter.
+ * [next] is much shorter than the version [base] was taken from, but only by its preview: every entry of that version is
+ * still there, no text or drawing is under a quarter of its size there, and neither is the whole without the previews.
+ * Lost ink beside a large picture is not "only the preview", so the entries are looked at one by one. In doubt false.
  */
-fun shorterOnlyByPreview(previous: ByteArray, next: ByteArray): Boolean = try {
-    if (next.size.toLong() * 4 >= previous.size && next.size > 1024) false else {
-        fun content(bytes: ByteArray) = openFanote(bytes).directory.entries.filter { !it.directory && isContentEntry(it.name) }.sumOf { it.size }
-        val kept = content(next)
-        kept > 0 && kept * 4 >= content(previous)
-    }
+fun shorterOnlyByPreview(base: FanoteBase, next: ByteArray): Boolean = try {
+    val archive = openFanote(next)
+    val before = base.fingerprints.mapValues { it.value.substringAfter(':').toLong() }
+    val now = fingerprintsOf(archive).mapValues { it.value.substringAfter(':').toLong() }
+    val written = listOf(".md", ".famd", ".json")
+    !archive.readOnly && archive.manifest.kind == base.kind && before.isNotEmpty() && now.values.sum() * 4 >= before.values.sum() &&
+        before.all { (name, size) ->
+            val kept = now[name]
+            kept != null && (written.none { name.endsWith(it, ignoreCase = true) } || kept * 4 >= size)
+        }
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
 } catch (_: Exception) {
     false
 }
