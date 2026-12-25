@@ -1222,7 +1222,6 @@ export type DrawingBoardProps = {
     | 'experimentalHandwritingToText'
     | 'viewZoomSpeed'
     | 'viewZoomMax'
-    | 'autoOpenConversion'
     | 'keepDrawingAfterInsert'
     | 'marginTranscript'
   >

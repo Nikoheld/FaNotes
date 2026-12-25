@@ -46,11 +46,11 @@ export const resetSettingKeys = (settings: AppSettings, defaults: AppSettings, k
  */
 export const RESETTABLE_SETTING_KEYS: ReadonlyArray<keyof AppSettings> = [
   // Editor behaviour
-  'readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'vimMode',
+  'readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect',
   'showWordCount', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'showOutline', 'autosaveDelay', 'pdfFormFields',
   // Pen and handwriting tuning
   'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees',
-  'recognitionMode', 'marginTranscript', 'keepDrawingAfterInsert', 'autoOpenConversion',
+  'recognitionMode', 'marginTranscript', 'keepDrawingAfterInsert',
   // Performance
   'memoryBudgetMb', 'ocrThreadLimit', 'desktopOcrModel', 'ocrModelKeepAliveSeconds', 'backgroundTaskLimit',
   // Update behaviour (not the channel) and add-on updates

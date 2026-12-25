@@ -420,6 +420,8 @@
     "check:i18n-user-content": "node scripts/check-i18n-user-content.mjs",
     "i18n:sort": "node scripts/sort-i18n.cjs",
     "check:fast": "node scripts/run-fast-checks.mjs",
+    "check:ui-study": "node scripts/check-ui-study.mjs",
+    "check:ui-study-electron": "node scripts/check-ui-study-electron.mjs",
     "check:qol-shell": "node scripts/check-qol-shell.mjs",
     "check:qol-night-onboarding": "node scripts/check-qol-night-onboarding.mjs",
     "check:qol-night-onboarding-desktop": "cross-env FANOTES_QOL_ONBOARDING_DESKTOP=1 node scripts/check-qol-night-onboarding.mjs",

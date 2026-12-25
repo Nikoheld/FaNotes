@@ -190,6 +190,7 @@ import {
   recordInkSnapshot,
   recordInkStroke,
   snapshotPageStats,
+  IDLE_AFTER_MS,
   tickPageStats,
   touchPageModified,
   type EditActivity,
@@ -3613,12 +3614,16 @@ export default function App({ startupBootstrap }: AppProps) {
 
   useEffect(() => {
     let ticks = 0
+    let lastSign = Date.now()
+    const sign = () => { lastSign = Date.now() }
+    const signs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll', 'focus'] as const
+    for (const name of signs) window.addEventListener(name, sign, { capture: true, passive: true })
     const id = window.setInterval(() => {
       // Hidden window: the visibilitychange handler below already closed the visible span.
       if (typeof document !== 'undefined' && document.hidden) return
       const path = activePathRef.current
       if (!path) return
-      flushPageStats(path, Date.now(), true)
+      flushPageStats(path, Date.now(), Date.now() - lastSign < IDLE_AFTER_MS)
       ticks += 1
       if (ticks % PAGE_STATS_PERSIST_TICKS === 0) persistPageStatsQuietly(path, 0)
     }, 1000)
@@ -3632,6 +3637,7 @@ export default function App({ startupBootstrap }: AppProps) {
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.clearInterval(id)
+      for (const name of signs) window.removeEventListener(name, sign, { capture: true })
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [flushPageStats, persistPageStatsQuietly])
