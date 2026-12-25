@@ -19,6 +19,7 @@ import {
   type FanoteGenerator,
   type ZipEntryInfo,
 } from '../fanote'
+import { placeholderPage } from '../fanote/placeholderPreview'
 import { FAMD_SCHEMA, famdEncodingForSave, logicalFamdBytes, parseFamd, serializeFamd, type FamdPayload } from '../famd'
 import { linkFirstInk } from './firstInk'
 import { mergeManagedNote, mergeNoteStrict, sameNoteContent } from './autoMerge'
@@ -236,27 +237,6 @@ const mergeFirstInk = (base: FanoteBase, mineOf: (name: string) => Uint8Array | 
  * placeholder can carry the source of an earlier real preview, and a rendered one the tablet's "never rendered" source.
  */
 export const PLACEHOLDER_PREVIEWS: ReadonlySet<string> = new Set(['2188686895:820', '2004421409:615'])
-
-/** The tablet's placeholder page, byte for byte: a fixed file that readers know by its hash, so it is never translated. */
-const placeholderPage = (): Uint8Array => {
-  const text = 'BT /F1 18 Tf 72 720 Td (Vorschau wird auf dem Computer erstellt.) Tj ET'
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ]
-  let out = '%PDF-1.4\n'
-  const offsets = objects.map((body, index) => {
-    const at = out.length
-    out += `${index + 1} 0 obj\n${body}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  const table = offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')
-  return encoder.encode(`${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`)
-}
 
 const hasPreview = (archive: FanoteArchive) => archive.has(ENTRY_PREVIEW_PDF) && Boolean(archive.manifest.preview)
 const hasRenderedPreview = (archive: FanoteArchive) => {
