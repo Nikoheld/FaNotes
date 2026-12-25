@@ -772,14 +772,17 @@ class AppGraph(context: Context) {
     }
 
     /** Bound to the vault of this moment: a cycle that runs while the vault changes finishes on its own vault (B-18). */
-    private fun host(): IoSyncHost {
+    /** The sync's view of the vault (internal for the tests). */
+    internal fun host(): IoSyncHost {
         val boundVault = baseVault
         val boundId = vaultId
+        val boundWorkspace = fanoteWorkspace
         return IoSyncHost(
             io = { boundVault },
             currentVaultId = { boundId },
             stateFile = { ch.fasrv.fanotes.vault.syncStateFile(stateDir, it) },
             secrets = secrets,
+            workspace = { boundWorkspace },
         )
     }
 }

@@ -79,6 +79,26 @@ fun placeholderPreviewPdf(): ByteArray {
     return out.toString().toByteArray(Charsets.US_ASCII)
 }
 
+/**
+ * The sync's last look at the file [path] and its [change] (a write, a delete) in one step: [change] runs only while the
+ * file still has the SHA-256 [expected] (null: while there is none), else null. For a `.fanote` both happen under the
+ * lock of its note, which every save and pack of the working copy takes: neither side writes over what the other just
+ * put there. The task list and the calendar share one lock under their old and their new name, as their writer
+ * ([writeManagedNoteClosing]) does. Hold no lock of your own that a save or a pack could wait for, and download or merge before.
+ */
+fun <T : Any> ifFileUnchanged(io: VaultIo, workspace: FanoteWorkspace?, path: String, expected: String?, change: () -> T): T? {
+    fun look(): T? {
+        val current = if (io.exists(path)) io.openInput(path)?.use { streamSha256(it).first } ?: return null else null
+        return if (current == expected) change() else null
+    }
+    val locked = if (isFanotePath(path)) path else listArchiveOf(path)
+    return if (workspace != null && locked != null) workspace.locked(locked, ::look) else look()
+}
+
+/** `Kalender.fanote` for `Kalender.md`, the same for the task list; null for every other file. */
+private fun listArchiveOf(path: String): String? =
+    normalize(path).let { clean -> ch.fasrv.fanotes.sync.ManagedKind.entries.firstOrNull { it.path == clean }?.let { fanoteTwinOf(it.path) } }
+
 class FanoteWorkspaceOptions(
     val generator: FanoteGenerator,
     /** Names this device in a conflict copy, as the sync does. */
@@ -206,6 +226,11 @@ private class SessionTreeIo(
     override fun readHead(path: String, maxBytes: Int) = if (history(path)) vault.readHead(path, maxBytes) else tree.readHead(path, maxBytes)
     override fun freeBytes(): Long = vault.freeBytes()
 }
+
+/** No file has this time: the archive is compared by its content at the next look. */
+private const val ARCHIVE_TIME_UNKNOWN = -1L
+
+private class WrittenArchive(val contentHash: String, val size: Long, val sha256: String)
 
 /** session.json: what the working copy was opened from. Written atomically after every change. */
 internal data class SessionMeta(
@@ -636,6 +661,7 @@ class FanoteWorkspace(
         if (!mayWrite) return FanotePackResult.ReadOnly
         checkTreeIntegrity(session)
         val files = treeEntries(session)
+        var archiveSha: String? = null
         val result = if (isGone(session.path)) {
             // The note was removed or renamed elsewhere while this device still had edits: keep them beside it. Never
             // under its own name again: the folder there can be another one by now.
@@ -646,7 +672,8 @@ class FanoteWorkspace(
             return FanotePackResult.Conflict(copy)
         } else if (!archiveChanged(session)) {
             val written = writeArchive(session, session.path, files.mapValues { streamOf(it.value) }, localHashes)
-            FanotePackResult.Written(written.second, written.first)
+            archiveSha = written.sha256
+            FanotePackResult.Written(written.size, written.contentHash)
         } else {
             mergeWithArchive(session, files, localHashes)
         }
@@ -660,9 +687,11 @@ class FanoteWorkspace(
                 synchronized(session) {
                     val changedMeanwhile = after.first != localHashes || session.edits.get() != editsBefore || writtenHash != result.contentHash
                     session.meta = session.meta.copy(
-                        archiveSha256 = io.openInput(session.path)?.use { streamSha256(it).first },
-                        archiveSize = io.size(session.path),
-                        archiveMtime = io.mtime(session.path),
+                        // What this pack wrote, not what lies there now: another app may have replaced it already, and
+                        // that version is a change to merge. No time either, so the next look compares the content.
+                        archiveSha256 = archiveSha,
+                        archiveSize = result.size,
+                        archiveMtime = ARCHIVE_TIME_UNKNOWN,
                         baseHashes = localHashes,
                         baseContentHash = writtenHash,
                         dirty = changedMeanwhile,
@@ -743,7 +772,6 @@ class FanoteWorkspace(
     /**
      * Streams the archive to a temp file in the session, reads it back (directory, manifest, CRC of every entry, the
      * content hash), then replaces [target] through the vault, which checks the bytes again before the swap.
-     * Returns the content hash and the size.
      */
     private fun writeArchive(
         session: FanoteSession,
@@ -754,7 +782,7 @@ class FanoteWorkspace(
         useCurrentPreview: Boolean = true,
         created: String = session.meta.created,
         unknownKeys: Map<String, JsonValue> = session.meta.unknownKeys,
-    ): Pair<String, Long> {
+    ): WrittenArchive {
         val current = if (previewFrom == null && useCurrentPreview && io.exists(session.path)) runCatching { openArchive(session.path) }.getOrNull() else null
         try {
             val source = previewFrom ?: current
@@ -786,7 +814,7 @@ class FanoteWorkspace(
                 verifyArchiveFile(temp, written.first)
                 val sha = fileSha256(temp)
                 io.writeVerified(target, { FileInputStream(temp) }, temp.length(), sha)
-                return written.first to temp.length()
+                return WrittenArchive(written.first, temp.length(), sha)
             } finally {
                 temp.delete()
             }
@@ -854,10 +882,10 @@ class FanoteWorkspace(
                 // Lossless: every entry changed on one side only. The remote preview is kept (stale).
                 // The file stays the note it is (as on the desktop): the working copy may be of one that had this name
                 // before, and a folder link knows its notes by this date and the manifest's own keys.
-                val (hash, _) = writeArchive(
+                val hash = writeArchive(
                     session, session.path, merged, mergedHashes, previewFrom = remoteArchive,
                     created = remoteArchive.manifest.created, unknownKeys = remoteArchive.manifest.unknownKeys,
-                )
+                ).contentHash
                 options.onPacked(session.path)
                 discard(session)
                 return FanotePackResult.Merged(hash)
