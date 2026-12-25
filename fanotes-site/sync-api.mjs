@@ -30,7 +30,7 @@ import { hashFile, inspectSyncAccount } from './sync-integrity.mjs'
 import { announceVaultRevision, handleUserShareRoute, pushToAccount, removeAccountShares, userShareLimits } from './user-shares.mjs'
 import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
 import { diskHasRoom, reserveSpool } from './disk-guard.mjs'
-import { ClientHeaderError, accountFanoteSummary, applyFanoteAction, clientHasFanote, clientRecord, fanoteGateActive, fanoteNow, fanoteState, parseClientHeader, publicFanote, releaseMissingLeader, sameClient } from './fanote-migration.mjs'
+import { ClientHeaderError, accountFanoteSummary, applyFanoteAction, clientHasFanote, clientRecord, fanoteGateActive, fanoteNow, fanoteRecord, fanoteState, parseClientHeader, publicFanote, releaseMissingLeader, sameClient } from './fanote-migration.mjs'
 import { rateClientKey } from './rate-limit.mjs'
 
 const syncRoot = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
@@ -893,7 +893,7 @@ const corsHeaders = (request) => {
   return {
     ...(allowed ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match, Upload-Offset, X-Request-Id, X-FaNotes-Account, X-FaNotes-Client, X-Kanti-Guest, X-FaNotes-Meta, X-FaNotes-Sha256, X-FaNotes-Blank, X-FaNotes-Clear, X-FaNotes-Delete',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match, Upload-Offset, X-Request-Id, X-FaNotes-Account, X-FaNotes-Client, X-Kanti-Guest, X-FaNotes-Meta, X-FaNotes-Sha256, X-FaNotes-Blank, X-FaNotes-Clear, X-FaNotes-Exact-Base, X-FaNotes-Delete',
     'Access-Control-Expose-Headers': 'ETag, Upload-Offset, X-Request-Id, X-FaNotes-Meta, X-FaNotes-Revision, X-FaNotes-Deleted, X-FaNotes-Rejected',
     'Access-Control-Max-Age': '600',
   }
@@ -1463,11 +1463,18 @@ const handleChanges = async (request, response, auth, url) => {
   }
   const table = await loadTable(auth.account.id)
   const page = changesSince(table.entries.values(), since, table.revision)
+  // Read after the table, so a conversion that began meanwhile is never reported as `none`. A client behind a proxy
+  // that lets only a few sync paths through (Kanti+ web) learns the state here, in the same answer as its file list.
+  const account = await loadAccountById(auth.account.id)
+  if (!account) fail(401, 'Bitte erneut anmelden.')
   sendJson(request, response, 200, {
     revision: table.revision,
     entries: page.entries.map(publicEntry),
     more: page.more,
     nextSince: page.nextSince,
+    fanote: { state: fanoteState(account), epoch: fanoteRecord(account).epoch },
+    // This server knows X-FaNotes-Exact-Base.
+    exactBase: true,
   })
 }
 
@@ -1483,6 +1490,8 @@ const parseIfMatch = (request) => {
   if (!Number.isInteger(value) || value < 0) fail(400, 'If-Match muss eine Revisionsnummer sein.')
   return value
 }
+
+const exactBase = (request) => request.headers['x-fanotes-exact-base'] === '1'
 
 const parseMeta = (request) => {
   const raw = request.headers['x-fanotes-meta']
@@ -1693,9 +1702,12 @@ export const newestArchivedBytes = (files) => {
  * collapse of the live note — or of the archived note a tombstone still points
  * at. Client clocks never enter this decision; only the revision and the sizes do.
  * `archivedSize` is the newest archived blob and is consulted only for a tombstone.
+ * `exact` (X-FaNotes-Exact-Base): the client wants no resurrection from an older base. It chose this file because it
+ * was there, and has to choose again when it was deleted or converted meanwhile (Kanti+ web).
  */
-export const evaluateSyncWrite = ({ current, base, nextSize, blank, clear, archivedSize = 0 }) => {
+export const evaluateSyncWrite = ({ current, base, nextSize, blank, clear, exact = false, archivedSize = 0 }) => {
   const currentRevision = current ? Number(current.revision) || 0 : 0
+  if (exact && currentRevision !== base) return 'stale'
   if (current?.deleted) {
     const protectedSize = Number(archivedSize) || 0
     // An empty or blank body must not turn a deletion back into a live note.
@@ -2240,6 +2252,7 @@ const handlePutFile = async (request, response, auth, fileId) => {
     if (incoming.sha256 !== declaredSha) fail(400, 'Die Datei kam beschädigt an. Bitte erneut versuchen.')
     const blank = headerFlag(request.headers['x-fanotes-blank'])
     const clear = request.headers['x-fanotes-clear'] === '1'
+    const exact = exactBase(request)
     await withAccountLock(auth.account.id, async () => {
     // The upload was spooled before this lock. A delete may have run in between: never write into (or recreate) that account.
     if (!await loadAccountById(auth.account.id)) fail(401, 'Bitte erneut anmelden.')
@@ -2271,7 +2284,7 @@ const handlePutFile = async (request, response, auth, fileId) => {
       ? newestArchivedBytes(await listRevisionFiles(revisionsDirectory(auth.account.id, fileId)))
       : 0
     const judged = await heldAwareJudgement(auth.account.id, fileId, current, base)
-    const decision = decisionForHeldMeta(evaluateSyncWrite({ current: judged.current ?? null, base: judged.base, nextSize: incoming.size, blank, clear, archivedSize }), current, incoming.size, declaredSha, blank, clear)
+    const decision = decisionForHeldMeta(evaluateSyncWrite({ current: judged.current ?? null, base: judged.base, nextSize: incoming.size, blank, clear, exact, archivedSize }), current, incoming.size, declaredSha, blank, clear)
     if (decision === 'stale') return conflict(request, response, current ?? { id: fileId, revision: 0, deleted: true, updatedAt: null, deviceId: null })
     if (decision === 'guard') {
       if (await quarantineHasRoom(auth.account, table, fileId, base, incoming.size)) committed = await moveToQuarantine(auth.account.id, fileId, base, incoming.path)
@@ -2746,6 +2759,7 @@ const partialDecision = async (accountId, table, meta) => {
     nextSize: size,
     blank: meta.blank === true || meta.blank === false ? meta.blank : null,
     clear: meta.clear === true,
+    exact: meta.exact === true,
     archivedSize,
   })
   return { decision, current, size }
@@ -2868,6 +2882,7 @@ const handleCreateUpload = async (request, response, auth, fileId) => {
   if (size > MAX_BLOB_BYTES) fail(413, 'Die Datei ist zu groß für den Sync.')
   const blank = headerFlag(request.headers['x-fanotes-blank'])
   const clear = request.headers['x-fanotes-clear'] === '1'
+  const exact = exactBase(request)
   await withAccountLock(auth.account.id, async () => {
     const table = await loadTable(auth.account.id)
     await sweepStalePartials(auth.account.id)
@@ -2878,7 +2893,7 @@ const handleCreateUpload = async (request, response, auth, fileId) => {
     const archivedSize = current?.deleted
       ? newestArchivedBytes(await listRevisionFiles(revisionsDirectory(auth.account.id, fileId)))
       : 0
-    const decision = evaluateSyncWrite({ current, base, nextSize: size, blank, clear, archivedSize })
+    const decision = evaluateSyncWrite({ current, base, nextSize: size, blank, clear, exact, archivedSize })
     // A refused body stays beside the live note, so that note is not free space.
     // An accepted replace only reserves the archive bytes that are not kept yet.
     const replaces = decision === 'accept' && current && !current.deleted
@@ -2897,6 +2912,7 @@ const handleCreateUpload = async (request, response, auth, fileId) => {
       base,
       blank,
       clear,
+      ...(exact ? { exact } : {}),
       meta: metaHeader,
       received: 0,
       deviceId: auth.deviceId,
@@ -2965,7 +2981,7 @@ const handleUploadPatch = async (request, response, auth, fileId, uploadId) => {
 
 // The partial is already gone and the live blob is the uploaded body. Record
 // the revision without copying that body onto the archive slot.
-const finishRenamedUpload = async (request, response, auth, fileId, uploadId, base, metaHeader, declaredSha, blank, clear) => {
+const finishRenamedUpload = async (request, response, auth, fileId, uploadId, base, metaHeader, declaredSha, blank, clear, exact) => {
   const table = await loadTable(auth.account.id)
   const current = table.entries.get(fileId) ?? null
   const blobPath = safeJoin(accountDirectory(auth.account.id), 'blobs', fileId)
@@ -2975,7 +2991,7 @@ const finishRenamedUpload = async (request, response, auth, fileId, uploadId, ba
   const archivedSize = current?.deleted
     ? newestArchivedBytes(await listRevisionFiles(revisionsDirectory(auth.account.id, fileId)))
     : 0
-  const decision = decisionForHeldMeta(evaluateSyncWrite({ current, base, nextSize: stat.size, blank, clear, archivedSize }), current, stat.size, declaredSha, blank, clear)
+  const decision = decisionForHeldMeta(evaluateSyncWrite({ current, base, nextSize: stat.size, blank, clear, exact, archivedSize }), current, stat.size, declaredSha, blank, clear)
   if (decision === 'stale') return conflict(request, response, current ?? { id: fileId, revision: 0, deleted: true, updatedAt: null, deviceId: null })
   if (decision === 'guard') return guardRejected(request, response, current)
   if (current && !current.deleted && current.sha256 === declaredSha && Number(current.size) === stat.size) {
@@ -3011,13 +3027,14 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
   if (typeof declaredSha !== 'string' || !FILE_ID_PATTERN.test(declaredSha)) fail(400, 'Die Prüfsumme der Datei fehlt.')
   const requestBlank = headerFlag(request.headers['x-fanotes-blank'])
   const requestClear = request.headers['x-fanotes-clear'] === '1'
+  const requestExact = exactBase(request)
   await withAccountLock(auth.account.id, async () => {
     const stored = await readPartial(auth.account.id, uploadId)
     // Another device's upload is not this session's to commit.
     if (stored && stored.fileId === fileId && stored.deviceId && stored.deviceId !== auth.deviceId) fail(404, 'Dieser Upload ist nicht bekannt.')
     const meta = stored ? await openPartial(auth, fileId, uploadId) : null
     if (!meta) {
-      await finishRenamedUpload(request, response, auth, fileId, uploadId, requestBase, requestMeta, declaredSha, requestBlank, requestClear)
+      await finishRenamedUpload(request, response, auth, fileId, uploadId, requestBase, requestMeta, declaredSha, requestBlank, requestClear, requestExact)
       return
     }
     if (meta.received !== meta.size) fail(409, 'Der Upload ist noch nicht vollständig.', { offset: meta.received, size: meta.size, reason: 'incomplete' })
@@ -3029,7 +3046,7 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
       // before the response so a retry cannot reserve its bytes again, then
       // record the revision from the live file.
       await removePartial(auth.account.id, uploadId)
-      await finishRenamedUpload(request, response, auth, fileId, uploadId, requestBase, requestMeta, declaredSha, requestBlank, requestClear)
+      await finishRenamedUpload(request, response, auth, fileId, uploadId, requestBase, requestMeta, declaredSha, requestBlank, requestClear, requestExact)
       return
     }
     const actual = await hashFile(bodyPath)
@@ -3040,6 +3057,7 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
     const base = Number.isInteger(openedBase) && openedBase >= 0 ? openedBase : requestBase
     const blank = meta.blank === true || meta.blank === false ? meta.blank : requestBlank
     const clear = meta.clear === true
+    const exact = meta.exact === true || requestExact
     const table = await loadTable(auth.account.id)
     let current = table.entries.get(fileId)
     const settled = await settleDivergentLiveBlob(auth.account.id, table, fileId, current, {
@@ -3064,7 +3082,7 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
       ? newestArchivedBytes(await listRevisionFiles(revisionsDirectory(auth.account.id, fileId)))
       : 0
     const judged = await heldAwareJudgement(auth.account.id, fileId, current, base)
-    const decision = decisionForHeldMeta(evaluateSyncWrite({ current: judged.current ?? null, base: judged.base, nextSize: meta.size, blank, clear, archivedSize }), current, Number(meta.size) || 0, declaredSha, blank, clear)
+    const decision = decisionForHeldMeta(evaluateSyncWrite({ current: judged.current ?? null, base: judged.base, nextSize: meta.size, blank, clear, exact, archivedSize }), current, Number(meta.size) || 0, declaredSha, blank, clear)
     if (decision === 'stale') return conflict(request, response, current ?? { id: fileId, revision: 0, deleted: true, updatedAt: null, deviceId: null })
     if (decision === 'guard') {
       // The live blob stays. Drop the partial only after the rejected body is

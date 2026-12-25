@@ -162,7 +162,7 @@ try {
   // ---- Deep links: every search entry of the page, and the gear in Kanti+ ----------------------------------------------
   const source = fs.readFileSync(path.join(root, 'src/components/SettingsModal.tsx'), 'utf8')
   const entries = [...source.matchAll(/\{ label: '([^']+)', detail: 'Konto & Sync', section: 'sync', target: '([^']+)'/gu)].map((match) => ({ label: match[1], target: match[2] }))
-  const landing = { 'settings-sync-account': 'overview', 'settings-sync-status': 'overview', 'settings-sync-options': 'options', 'settings-sync-security': 'security', 'settings-profile': 'profile', 'settings-school': 'school', 'settings-sync-devices': 'devices', 'settings-sync-shares': 'shares', 'settings-sync-password': 'security', 'settings-sync-delete': 'security', 'settings-sync-log': 'log' }
+  const landing = { 'settings-sync-account': 'overview', 'settings-sync-status': 'overview', 'settings-sync-options': 'options', 'settings-sync-deleted': 'options', 'settings-sync-security': 'security', 'settings-profile': 'profile', 'settings-school': 'school', 'settings-sync-devices': 'devices', 'settings-sync-shares': 'shares', 'settings-sync-password': 'security', 'settings-sync-delete': 'security', 'settings-sync-log': 'log' }
   ok('every search entry of the page has a known landing page', entries.length >= 11 && entries.every((entry) => landing[entry.target]), entries.map((entry) => entry.target).join(' '))
   const landed = (target) => page.evaluate((id) => {
     const node = document.getElementById(id)
