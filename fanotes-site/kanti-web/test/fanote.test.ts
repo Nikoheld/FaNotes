@@ -27,6 +27,8 @@ interface Merge {
   buildFanoteBase: (archive: Uint8Array, sha256: string) => Uint8Array | null
   parseFanoteBase: (bytes: Uint8Array, sha256: string) => unknown
   mergeFanote: (input: { base: unknown; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: Date }) => Promise<{ kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null>
+  PLACEHOLDER_PREVIEWS: ReadonlySet<string>
+  withPreviewOf: (local: Uint8Array, remote: Uint8Array, generator: FanoteGenerator) => Promise<Uint8Array | null>
 }
 const merging = () => import(/* @vite-ignore */ new URL('../../../fanotes/src/lib/sync/fanoteMerge.ts', import.meta.url).pathname) as Promise<Merge>
 
@@ -52,19 +54,44 @@ const contents = async (bytes: Uint8Array) => {
   return { manifest: archive.manifest, names: archive.names, unknownKeys: archive.unknownKeys, entries: new Map([...entries].map(([name, data]) => [name, Buffer.from(data).toString('base64')])) }
 }
 
+/** The tablet's placeholder page of FANOTE_FORMAT.md 6.2a: 615 bytes, not rendered from anything. */
+const PLACEHOLDER_SHA256 = '69a0ef702cc45fc559ea46f7618c36f27a8f574901290443b11b2e5f2c7614a7'
+const UNRENDERED = '0'.repeat(64)
+const expectPlaceholder = async (bytes: Uint8Array) => {
+  const archive = openFanote(bytes)
+  const page = (await archive.readAll()).get('preview.pdf')!
+  expect([page.byteLength, await sha256Hex(page)]).toEqual([615, PLACEHOLDER_SHA256])
+  expect(archive.manifest.preview).toEqual({ path: 'preview.pdf', source: UNRENDERED, stale: true })
+  // The desktop's own reader, and its merge: by the bytes this is no rendered preview.
+  expect((await desktopRead(bytes)).warnings).toEqual([])
+  const entry = archive.directory.byName.get('preview.pdf')!
+  expect((await merging()).PLACEHOLDER_PREVIEWS.has(`${entry.crc32}:${entry.size}`)).toBe(true)
+}
+
 /** What a save may change and what it must not. */
 const expectOnlyNoteChanged = async (before: Uint8Array, after: Uint8Array) => {
   const [old, now] = [await contents(before), await contents(after)]
-  expect(now.names).toEqual(old.names)
+  // A preview that is there stays byte for byte, with what it was rendered from; only an archive without one gets the placeholder.
+  const added = old.names.includes('preview.pdf') ? [] : ['preview.pdf']
+  expect([...now.names].sort()).toEqual([...old.names, ...added].sort())
   for (const name of old.names) if (name !== 'note.md') expect(now.entries.get(name), name).toBe(old.entries.get(name))
   expect(now.unknownKeys).toEqual(old.unknownKeys)
   expect([now.manifest.title, now.manifest.created, now.manifest.kind, now.manifest.legacyExtension]).toEqual([old.manifest.title, old.manifest.created, old.manifest.kind, old.manifest.legacyExtension])
-  expect(now.manifest.preview?.source).toBe(old.manifest.preview?.source)
+  if (added.length) await expectPlaceholder(after)
+  else expect(now.manifest.preview?.source).toBe(old.manifest.preview?.source)
   expect(now.manifest.generator).toEqual({ app: 'kanti-web', version: '1.0.0', platform: 'web' })
   // The desktop's reader and its checks of a written archive, and the manifest's own hashes.
   const desktop = await desktopRead(after)
   expect(desktop.readOnly).toBe(false)
   expect(desktop.warnings).toEqual([])
+}
+
+/** `bytes` as another device stores it after rendering `page` from its content. */
+const desktopRendered = async (bytes: Uint8Array, page: Uint8Array) => {
+  const archive = openFanote(bytes)
+  const { title, created, modified, generator, contentHash } = archive.manifest
+  const entries = new Map(await archive.readAll()).set('preview.pdf', page)
+  return (await writeFanote({ kind: 'markdown', title, created, modified, generator, entries, preview: { source: contentHash }, unknownKeys: archive.unknownKeys })).bytes
 }
 
 const actionsOn = (backend: VaultBackend, failures: unknown[] = []) => {
@@ -98,6 +125,34 @@ describe('a save in a task list kept as an archive', () => {
     const before = fixture(name)
     const after = await changeArchiveNote(before, (text) => `${text}\nNoch eine Zeile.\n`, new Date())
     await expectOnlyNoteChanged(before, after!)
+  })
+
+  it('an archive without a preview gets the placeholder with its next save, and the desktop takes a rendered one over it', async () => {
+    const before = await newArchiveNote('Hausaufgaben', TASKS, new Date())
+    const bare = (await writeFanote({ kind: 'markdown', title: 'Hausaufgaben', created: '2026-03-02T07:00:00.000Z', modified: '2026-03-02T07:00:00.000Z', generator: openFanote(before).manifest.generator, entries: new Map([['note.md', utf8(TASKS)]]), preview: null })).bytes
+    const memory = converted({ 'Hausaufgaben.fanote': bare })
+    expect(await actionsOn(guardWrites(memory)).saveTask({ title: 'Neu' })).toBe(true)
+    const after = bytesAt(memory, 'Hausaufgaben.fanote')
+    await expectOnlyNoteChanged(bare, after)
+    await expectPlaceholder(after)
+    // Another device has rendered this note: the desktop's sync puts that page in place of the placeholder.
+    const page = utf8('%PDF-1.4 made-up rendered page')
+    const rendered = await desktopRendered(after, page)
+    const taken = await (await merging()).withPreviewOf(after, rendered, { app: 'FaNotes', version: '1.2.3', platform: 'linux' })
+    expect(textFrom((await openFanote(taken!).readAll()).get('preview.pdf')!)).toBe(textFrom(page))
+  })
+
+  it('never puts the placeholder over a rendered preview, a current one or a stale one', async () => {
+    const page = utf8('%PDF-1.4 made-up rendered page')
+    const current = await desktopRendered(await rich(), page)
+    const once = (await changeArchiveNote(current, () => markdown([{ ...TASK, title: 'Eins' }]), new Date()))!
+    const twice = (await changeArchiveNote(once, () => markdown([{ ...TASK, title: 'Zwei' }]), new Date()))!
+    for (const [before, after] of [[current, once], [once, twice]]) {
+      await expectOnlyNoteChanged(before, after)
+      const kept = openFanote(after)
+      expect(textFrom((await kept.readAll()).get('preview.pdf')!)).toBe(textFrom(page))
+      expect(kept.manifest.preview).toEqual({ path: 'preview.pdf', source: openFanote(current).manifest.contentHash, stale: true })
+    }
   })
 
   it('shows the list and writes nothing when nothing changes', async () => {
@@ -162,7 +217,7 @@ describe('which file holds the data', () => {
     expect(names(memory)).toEqual(['Hausaufgaben.md'])
   })
 
-  it('no list yet in a converted account: the first one is an archive without a preview', async () => {
+  it('no list yet in a converted account: the first one is an archive with the placeholder preview', async () => {
     const memory = converted()
     expect(await loadOwn(guardWrites(memory), '')).toMatchObject({ tasks: [], tasksReadable: true })
     const actions = actionsOn(guardWrites(memory))
@@ -170,9 +225,9 @@ describe('which file holds the data', () => {
     expect(await actions.saveEvent(event, null)).toBe(true)
     expect(names(memory)).toEqual(['Hausaufgaben.fanote', 'Kalender.fanote'])
     const written = await contents(bytesAt(memory, 'Hausaufgaben.fanote'))
-    expect(written.manifest).toMatchObject({ kind: 'markdown', title: 'Hausaufgaben', preview: null })
-    expect(written.names).toEqual(['note.md'])
-    expect((await desktopRead(bytesAt(memory, 'Hausaufgaben.fanote'))).warnings).toEqual([])
+    expect(written.manifest).toMatchObject({ kind: 'markdown', title: 'Hausaufgaben' })
+    expect([...written.names].sort()).toEqual(['note.md', 'preview.pdf'])
+    for (const path of ['Hausaufgaben.fanote', 'Kalender.fanote']) await expectPlaceholder(bytesAt(memory, path))
     expect(await readArchiveNote(await newArchiveNote('Kalender', 'x', new Date()))).toBe('x')
   })
 

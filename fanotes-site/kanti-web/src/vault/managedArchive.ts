@@ -3,6 +3,7 @@
 import { DEFAULT_FANOTE_LIMITS, openFanote, writeFanote, type FanoteArchive, type FanoteLimits } from '@fanote/archive'
 import { FanoteError } from '@fanote/errors'
 import { ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, FANOTE_FORMAT_VERSION, type FanoteGenerator } from '@fanote/manifest'
+import { placeholderPage } from '@fanote/placeholderPreview'
 import pkg from '../../package.json' with { type: 'json' }
 
 /** `other`: a note of another kind (a converted `Kalender.pdf`) has the name the list or calendar would have. */
@@ -19,7 +20,7 @@ export class ManagedArchiveError extends Error {
 export const MANAGED_LIMITS: FanoteLimits = { ...DEFAULT_FANOTE_LIMITS, maxArchiveBytes: 32 * 1024 * 1024, maxEntryBytes: 32 * 1024 * 1024, maxTotalBytes: 64 * 1024 * 1024 }
 
 const GENERATOR: FanoteGenerator = { app: 'kanti-web', version: pkg.version, platform: 'web' }
-/** `preview.source` of a preview that was not rendered from any content (desktop placeholder). */
+/** `preview.source` of a preview that was not rendered from any content. */
 const UNRENDERED = '0'.repeat(64)
 
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -67,21 +68,24 @@ export const changeArchiveNote = async (bytes: Uint8Array, change: (text: string
   if (next === null || next === text) return null
   const { manifest } = archive
   entries.set(ENTRY_NOTE_MD, encoder.encode(next))
+  // Every archive holds a preview. One that is there stays, marked stale (a browser renders none); only one without gets
+  // the placeholder, as not rendered from anything.
+  const hadPreview = entries.has(ENTRY_PREVIEW_PDF)
+  if (!hadPreview) entries.set(ENTRY_PREVIEW_PDF, placeholderPage())
   try {
     const written = await writeFanote({
       kind: 'markdown', title: manifest.title, created: manifest.created, modified: now.toISOString(), generator: GENERATOR, entries,
-      // The old preview stays and is marked stale: a browser renders none.
-      preview: entries.has(ENTRY_PREVIEW_PDF) ? { source: manifest.preview?.source ?? UNRENDERED } : null,
+      preview: { source: (hadPreview ? manifest.preview?.source : undefined) ?? UNRENDERED },
       legacyExtension: manifest.legacyExtension, unknownKeys: archive.unknownKeys,
     })
     return await verified(written.bytes, entries)
   } catch (error) { throw problemOf(error) }
 }
 
-/** A new task list or calendar in a converted account. Without a preview, as 6.3 allows where none can be rendered. */
+/** A new task list or calendar in a converted account, with the placeholder preview: a browser renders none. */
 export const newArchiveNote = async (title: string, text: string, now: Date): Promise<Uint8Array> => {
-  const entries = new Map([[ENTRY_NOTE_MD, encoder.encode(text)]])
+  const entries = new Map([[ENTRY_NOTE_MD, encoder.encode(text)], [ENTRY_PREVIEW_PDF, placeholderPage()]])
   const stamp = now.toISOString()
-  const written = await writeFanote({ kind: 'markdown', title, created: stamp, modified: stamp, generator: GENERATOR, entries, preview: null })
+  const written = await writeFanote({ kind: 'markdown', title, created: stamp, modified: stamp, generator: GENERATOR, entries, preview: { source: UNRENDERED } })
   return verified(written.bytes, entries)
 }
