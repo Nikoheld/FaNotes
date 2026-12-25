@@ -2,12 +2,13 @@
 // compare the tab with the file (useExternalTabChanges.ts). On a busy computer the answer is older than the tab's last save.
 // The app took its own older text for someone else's edit, paused the note for a moment, the editor lost the focus and every
 // key after that went nowhere (2026-12-25). The delay is made on purpose here (FANOTES_TEST_READ_DELAY), so no load is needed.
-// Parts (TYPING_SAVE_PARTS=saves,tabs,outside,lock,kept,dead,close,pen; all by default):
+// Parts (TYPING_SAVE_PARTS=saves,tabs,outside,lock,kept,conflict,dead,close,pen; all by default):
 //   saves    .md, .famd and .fanote: nothing is lost or locked by the app's own saves
 //   tabs     the same when the note is closed and opened again, renamed, and in the second pane
 //   outside  another program really changes the words being typed: the note pauses, neither version is overwritten
 //   lock     keys typed while a note is locked wait in order (Enter, Backspace, Ctrl+Z, paste), and none follows the user elsewhere
 //   kept     a note deleted outside is restored or saved under a new name with what was typed meanwhile
+//   conflict typing goes on for seconds while a real conflict is open; then either version is chosen, or the note goes to the trash
 //   dead     the same for ^ and ¨ on a Swiss keyboard (real key presses, lib/x-keys.py)
 //   close    a pause ends and the window closes at once: the waiting text is in the file
 //   pen      a stroke drawn and saved while an older page of ink is read stays, on screen and in the file
@@ -25,7 +26,7 @@ const require = createRequire(import.meta.url)
 const { serializeFamd, parseFamd, emptyFamdPayload, stripFamdPayload } = require('../electron/famd.cjs')
 const store = require('../electron/fanote-store.cjs')
 const { ok, failed } = createReporter()
-const PARTS = (process.env.TYPING_SAVE_PARTS || 'saves,tabs,outside,lock,kept,dead,close,pen').split(',')
+const PARTS = (process.env.TYPING_SAVE_PARTS || 'saves,tabs,outside,lock,kept,conflict,dead,close,pen').split(',')
 const AT = '2026-11-01T08:00:00.000Z'
 const START = '# Tippen\n\nHier schreiben\n\nLetzte Zeile\n'
 const strokeAt = (y) => ({ color: '#1d3557', baseWidth: 3, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 20 }, (_, k) => ({ x: 0.1 + k * 0.02, y, t: k * 8, pressure: 0.5 })) })
@@ -258,6 +259,53 @@ const parts = {
     ok('kept: "Speichern unter" writes what was typed during the pause', await holds('Neu.md', 'Hier schreiben eins zwei'), JSON.stringify(await s.line()))
     ok('kept: the note shows it', (await s.line()) === 'Hier schreiben eins zwei', JSON.stringify(await s.line()))
   }),
+
+  conflict: () => session(async (s) => {
+    const other = START.replace(/Hier.*/u, 'Hier schreibt ein anderes Programm')
+    const names = ['Fremde', 'Meine', 'Papierkorb']
+    for (const name of names) fs.writeFileSync(s.file(`${name}.md`), START)
+    fs.writeFileSync(s.file('Andere.md'), '# Tippen\n\nAndere Notiz\n')
+    await s.start()
+    const copies = (name) => fs.readdirSync(s.profile.vault).filter((file) => file.startsWith(name) && file !== `${name}.md`).map((file) => fs.readFileSync(s.file(file), 'utf8'))
+    const paused = async (name) => {
+      await s.open(`${name}.md`)
+      await s.type(' eins')
+      fs.writeFileSync(s.file(`${name}.md`), other)
+      await s.back()
+      await until(async () => (await s.page.locator('.external-banner.is-conflict').count()) > 0 && await s.locked(), 'the conflict', 12_000)
+      await s.type(' zwei drei vier', 200)
+    }
+    const mine = 'Hier schreiben eins zwei drei vier'
+    const settled = () => until(async () => !await s.locked(), 'the note can be edited again', 12_000).then(() => sleep(1500))
+
+    await paused('Fremde')
+    await s.page.locator('.external-banner button', { hasText: 'Externe Fassung laden' }).click()
+    await settled()
+    ok('conflict, the other version: it is shown as it is', (await s.text()).trimEnd() === other.trimEnd(), JSON.stringify(await s.line()))
+    ok('conflict, the other version: the file holds it', (await s.textOf('Fremde.md')) === other.trimEnd(), JSON.stringify(await s.textOf('Fremde.md')))
+    ok('conflict, the other version: all that was typed is in the copy', copies('Fremde').filter((text) => text.includes(`${mine}\n`)).length === 1, JSON.stringify(copies('Fremde')))
+
+    await paused('Meine')
+    await s.page.locator('.external-banner button', { hasText: 'Meine Fassung behalten' }).click()
+    await settled()
+    ok('conflict, my version: every key once', (await s.line()) === mine, JSON.stringify(await s.line()))
+    ok('conflict, my version: the file holds it', await until(async () => (await s.textOf('Meine.md')).includes(`${mine}\n`), 'file', 8000).catch(() => false), JSON.stringify(await s.textOf('Meine.md')))
+    ok('conflict, my version: the other one is in the copy', copies('Meine').some((text) => text.includes('ein anderes Programm')), JSON.stringify(copies('Meine')))
+
+    await openFile(s.page, 'Andere')
+    await until(async () => (await s.text()).includes('Andere Notiz'), 'the other note')
+    await paused('Papierkorb')
+    await s.page.locator('.file-tree__row:not([data-kind="folder"])', { has: s.page.locator('.file-tree__name', { hasText: /^Papierkorb$/u }) }).first().click({ button: 'right' })
+    await s.page.locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).click()
+    await s.page.locator('[role=dialog] button, [role=alertdialog] button', { hasText: /Papierkorb|Verschieben|Löschen/u }).last().click()
+    await sleep(3000)
+    const everywhere = ['Fremde.md', 'Meine.md', 'Andere.md'].map((name) => fs.readFileSync(s.file(name), 'utf8'))
+    ok('conflict, moved to the trash: no other note gets the waiting keys', everywhere[0].trimEnd() === other.trimEnd() && everywhere[1].split('vier').length === 2 && everywhere[2].trimEnd() === '# Tippen\n\nAndere Notiz', JSON.stringify(everywhere))
+    // Not judged: where the text of the note itself went (its file and copies, the app's trash, the history).
+    const held = fs.readdirSync(s.profile.temporary, { recursive: true }).map(String).filter((name) => /\.(?:md|famd|json)$/u.test(name) && !name.endsWith('Meine.md') && !name.includes('Fremde'))
+      .filter((name) => { try { return fs.readFileSync(path.join(s.profile.temporary, name), 'utf8').includes(mine) } catch { return false } })
+    console.log(`     after the trash: file ${fs.existsSync(s.file('Papierkorb.md')) ? 'still there' : 'gone'}, its typed text in ${JSON.stringify(held)}`)
+  }, { autosaveDelay: 4000 }),
 
   dead: () => session(async (s) => {
     fs.writeFileSync(s.file('Text.md'), START)

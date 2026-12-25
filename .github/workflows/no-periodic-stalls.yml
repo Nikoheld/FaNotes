@@ -186,7 +186,7 @@ jobs:
       # A slow read of the note's own file overtaken by its saves (2026-12-25: the note was locked in the middle of a word).
       - name: Typing and writing while the app saves (no key or stroke lost, no lock by the app's own save)
         if: matrix.part == 'idle'
-        timeout-minutes: 8
+        timeout-minutes: 14
         run: npm run check:typing-during-save
       - name: A note open in pen mode that another device changed is not uploaded again and again (409 storm)
         if: matrix.part == 'idle'

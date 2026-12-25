@@ -575,6 +575,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   /** Conflict: the typed text stays; the file's version is kept next to it as a conflict copy. */
   const keepMine = (path: string) => withBusy(path, async () => {
     const d = depsRef.current
+    // The waiting keys belong to the typed version, not to whichever text is shown afterwards.
+    if (d.holdsRef.current[path]?.kind === 'conflict') d.settleTyping(path)
     const hold = d.holdsRef.current[path]
     const tab = d.tabsRef.current.find((candidate) => candidate.path === path)
     if (!tab || hold?.kind !== 'conflict') return
@@ -600,6 +602,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   /** Conflict: the file's version is loaded; the typed text is kept next to it as a conflict copy. */
   const loadExternal = (path: string) => withBusy(path, async () => {
     const d = depsRef.current
+    // The waiting keys belong to the typed version, not to whichever text is shown afterwards.
+    if (d.holdsRef.current[path]?.kind === 'conflict') d.settleTyping(path)
     const hold = d.holdsRef.current[path]
     const tab = d.tabsRef.current.find((candidate) => candidate.path === path)
     if (!tab || hold?.kind !== 'conflict') return
