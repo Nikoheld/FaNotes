@@ -2,8 +2,9 @@
 // missing right after a note switch"). The note that leaves stays on the screen while the next one is read.
 //   1. strokes one after the other from the click on: every one is in one of the two files afterwards, none twice
 //   2. the pen is on the sheet when the switch would happen: the stroke is whole
-//   3. the way back, where the picture of the note is shown before its board: a stroke made on that picture is that note's
-// Rounds 3 and 4 and part 3 run in a slowed-down window (CPU throttling), as on a busy machine.
+//   3. a stroke that takes longer than any wait of the app (12 s): the note changes only after it, and it is whole
+//   4. the way back, where the picture of the note is shown before its board: a stroke made on that picture is that note's
+// Rounds 3 and 4 and part 4 run in a slowed-down window (CPU throttling), as on a busy machine.
 // Real Electron under Xvfb, temp profile. Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -34,6 +35,11 @@ NOTES.forEach((name, seed) => {
 })
 /** The strokes this check has drawn, as the file holds them. */
 const own = (name) => (parseFamd(fs.readFileSync(path.join(profile.vault, `${name}.famd`), 'utf8')).payload?.ink?.strokes ?? []).filter((stroke) => !/^s\d+-/u.test(stroke.id ?? ''))
+/** The strokes a note had before: all of its own, none of the other's. A save that goes to the wrong note shows here. */
+const strangers = () => NOTES.map((name, seed) => {
+  const ids = (parseFamd(fs.readFileSync(path.join(profile.vault, `${name}.famd`), 'utf8')).payload?.ink?.strokes ?? []).map((stroke) => stroke.id ?? '')
+  return [ids.filter((id) => id.startsWith(`s${seed}-`)).length, ids.filter((id) => id.startsWith(`s${1 - seed}-`)).length].join('+')
+}).join(' ')
 const counts = () => NOTES.map((name) => own(name).length)
 const sum = (list) => list.reduce((total, count) => total + count, 0)
 const spanOf = (stroke) => Math.max(...stroke.points.map(({ x }) => x)) - Math.min(...stroke.points.map(({ x }) => x))
@@ -99,13 +105,24 @@ try {
     made = sum(counts())
   }
 
-  // ---- 3. a stroke on the picture of the next note ---------------------------------------------------------------
+  // ---- 3. a stroke longer than the app waits -----------------------------------------------------------------------
+  {
+    const before = counts()
+    await go('Rechts')
+    await stroke()
+    await stroke(60, 200)
+    await settle()
+    const [left, right] = NOTES.map(own)
+    ok('a stroke of 12 s is whole and no stroke is in both notes', left.length + right.length === sum(before) + 2 && spanOf((left.length > before[0] ? left : right).at(-1)) > 0.97 * spanOf(right[0]), `${before} -> ${left.length},${right.length}`)
+    ok('the switch happens after it', await openNow() === 'Rechts')
+    made = sum(counts())
+  }
+
+  // ---- 4. a stroke on the picture of the next note ---------------------------------------------------------------
   {
     let hit = false
     // The app takes the picture of a note once it has been quiet for a while: both notes need one.
     const pictures = (count) => page.waitForFunction((n) => Number(document.documentElement.dataset.tabSnapshots) >= n, count, { timeout: 12_000 }).then(() => true, () => false)
-    await go('Rechts')
-    await settle()
     await pictures(2)
     for (let attempt = 0; attempt < 4 && !hit; attempt += 1) {
       const target = await openNow() === 'Links' ? 'Rechts' : 'Links'
@@ -123,6 +140,7 @@ try {
   }
   const last = sum(counts())
   await quit(app, page)
+  ok('each note still has its own earlier strokes and none of the other', strangers() === '900+0 900+0', strangers())
   ok('closing the app changes nothing about it', sum(counts()) === last, `${counts()} of ${last}`)
 } catch (error) {
   ok('the check ran to its end', false, error?.stack ?? error)

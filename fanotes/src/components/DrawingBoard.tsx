@@ -10810,18 +10810,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     dirtyRef.current = true
   }, [carryStroke])
 
-  // The board can also go with the pen down (a note switch that waited long enough): what is written so far is ink of this
-  // note. Only at unmount and before the save below, like the dot above.
-  useEffect(() => () => {
-    const under = activeStrokeRef.current
-    if (!under?.points.length || handedOverRef.current || gestureToolRef.current !== 'pen' || inkLoadBlocksSave()) return
-    const part = resumedInkRef.current
-    activeStrokeRef.current = null
-    resumedInkRef.current = null
-    strokesRef.current = [...strokesRef.current.filter((stroke) => stroke !== part && stroke !== under), under]
-    dirtyRef.current = true
-  }, [inkLoadBlocksSave])
-
   useEffect(() => () => {
     if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
     if (handedOverRef.current) {

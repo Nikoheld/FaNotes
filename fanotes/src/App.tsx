@@ -516,6 +516,8 @@ const CONFLICT_FRAME_WAIT_MS = 250
 /** Longest wait for a running conflict resolution to release its tabs before the app quits or the vault closes. */
 const CONFLICT_QUIT_WAIT_MS = 10_000
 const STARTUP_DOCUMENT_LAYER_DELAY_MS = 160
+/** A pen that is down this long without a lift: the note stays open and the switch does not happen. */
+const LEAVING_PEN_LIMIT_MS = 60_000
 /**
  * Opening a document keeps the previous one on screen while the next one's
  * PDF and handwriting load, at most this long. Then the switch is one commit:
@@ -2882,18 +2884,28 @@ export default function App({ startupBootstrap }: AppProps) {
     window.clearTimeout(timer)
   }, [])
 
+  /** Waits for the end of the stroke under the pen, however long it is. False: `wanted` ended, or the pen never lifted. */
+  const penUp = useCallback(async (wanted: () => boolean) => {
+    const until = performance.now() + LEAVING_PEN_LIMIT_MS
+    while (drawingBoardRef.current?.penDown()) {
+      if (!wanted() || performance.now() > until) return false
+      await new Promise((resolve) => { window.setTimeout(resolve, 40) })
+    }
+    return wanted()
+  }, [])
   /**
    * The note that leaves stays on the screen, and its board under the pen, while the next one is read: what was written on it
-   * since the save at the start is saved as well, and a stroke under way is finished first. False: it could not be saved.
+   * since the save at the start is saved as well. True only when the pen is up and nothing is unsaved; the note may not go
+   * before. The caller changes the note in the same turn, so no stroke can begin in between. `wanted`: this switch is still
+   * the latest one.
    */
-  const settleLeavingInk = useCallback(async (path: string) => {
+  const settleLeavingInk = useCallback(async (path: string, wanted: () => boolean) => {
     if (!activePathRef.current || activePathRef.current === path) return true
-    for (let round = 0; round < 4 && (drawingDirtyRef.current || drawingBoardRef.current?.penDown()); round += 1) {
-      await penLifted()
-      if (!await flushLayersNow()) return false
+    while (drawingDirtyRef.current || drawingBoardRef.current?.penDown()) {
+      if (!await penUp(wanted) || !await flushLayersNow() || !wanted()) return false
     }
     return true
-  }, [flushLayersNow, penLifted])
+  }, [flushLayersNow, penUp])
   /** Pen strokes made when the screen shows the next note already (its picture, or its sheet without a board) go onto that note. */
   const keepStrokesFor = useCallback((path: string) => {
     if (isPdfNotePath(path) || !(readDocInputMode(path) ?? drawingOpenRef.current)) return null
@@ -2919,11 +2931,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const request = ++openRequestRef.current
     if (activePathRef.current && activePathRef.current !== path) {
       // Saving ends the stroke under the pen, so a stroke under way is finished first.
-      if (drawingBoardRef.current?.penDown()) {
-        await penLifted()
-        // Another note was chosen meanwhile: that one opens.
-        if (request !== openRequestRef.current) return false
-      }
+      // Another note was chosen meanwhile: that one opens.
+      if (drawingBoardRef.current?.penDown() && !await penUp(() => request === openRequestRef.current)) return false
       // Book the last keystrokes under the note that is leaving before its editor unmounts.
       editorRef.current?.settleHeldTyping()
       // Activating the split note swaps the panes. Its buffer has to land first,
@@ -3030,7 +3039,7 @@ export default function App({ startupBootstrap }: AppProps) {
         await new Promise<void>((resolve) => { requestAnimationFrame(() => { window.setTimeout(resolve, 0) }) })
         if (session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) { hideTabSnapshot(); early?.end(); return false }
       }
-      if (!await settleLeavingInk(path) || session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) {
+      if (!await settleLeavingInk(path, () => sequence === openSequenceRef.current) || session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) {
         if (snapshotShown) hideTabSnapshot()
         early?.end()
         return false
@@ -3066,7 +3075,7 @@ export default function App({ startupBootstrap }: AppProps) {
         structureRevision !== vaultStructureRevisionRef.current ||
         opening.sequence !== openSequenceRef.current
       ) return false
-      if (!await settleLeavingInk(path)) return false
+      if (!await settleLeavingInk(path, () => opening.sequence === openSequenceRef.current)) return false
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
@@ -3106,7 +3115,7 @@ export default function App({ startupBootstrap }: AppProps) {
       openingNotesRef.current.delete(requestKey)
       settle(activePathRef.current === path)
     }
-  }, [closeMainViews, flushLayersNow, keepStrokesFor, penLifted, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, settleLeavingInk, toast])
+  }, [closeMainViews, flushLayersNow, keepStrokesFor, penUp, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, settleLeavingInk, toast])
   const openNote = useCallback((path: string) => {
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
     return insertStepDone().then((done) => {
