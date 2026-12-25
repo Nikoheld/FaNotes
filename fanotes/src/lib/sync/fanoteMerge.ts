@@ -18,7 +18,8 @@ import {
   type FanoteGenerator,
   type ZipEntryInfo,
 } from '../fanote'
-import { logicalFamdBytes } from '../famd'
+import { FAMD_SCHEMA, famdEncodingForSave, logicalFamdBytes, parseFamd, serializeFamd, type FamdPayload } from '../famd'
+import { linkFirstInk } from './firstInk'
 import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent } from './autoMerge'
 import type { MergeWhy } from './conflictInfo'
 
@@ -189,6 +190,45 @@ const unknownBase = (left: FanoteArchive, right: FanoteArchive): FanoteBase | nu
   }
 }
 
+export type InkRecord = { id: string; json: string }
+
+/**
+ * The first ink of a note, drawn on both devices (firstInk.ts): the merged text and ink entries, and the ink for the
+ * drawing record that the note's link names. Null: this is another case, or not certain.
+ */
+const mergeFirstInk = (base: FanoteBase, mineOf: (name: string) => Uint8Array | null, theirsOf: (name: string) => Uint8Array | null, why: MergeWhy): { entries: Map<string, Uint8Array>; record: InkRecord | null } | null => {
+  try {
+    const read = (bytes: Uint8Array | null) => (bytes ? decoder.decode(bytes) : null)
+    const before = (name: string) => (base.texts[name] === undefined ? null : decoder.decode(fromBase64(base.texts[name])))
+    const [mine, theirs] = [read(mineOf(ENTRY_NOTE_FAMD)), read(theirsOf(ENTRY_NOTE_FAMD))]
+    if (mine === null || theirs === null || (base.fingerprints[ENTRY_NOTE_FAMD] !== undefined && before(ENTRY_NOTE_FAMD) === null)) return null
+    const [l, r] = [parseFamd(mine).payload, parseFamd(theirs).payload]
+    const old = before(ENTRY_NOTE_FAMD) === null ? { schema: FAMD_SCHEMA, updatedAt: base.created, ink: null, worksheets: [] } satisfies FamdPayload : parseFamd(before(ENTRY_NOTE_FAMD)!).payload
+    if (!old || old.ink || !l?.ink || !r?.ink) return null
+    const entries = new Map<string, Uint8Array>()
+    const [baseText, mineText, theirText] = [before(ENTRY_NOTE_MD), read(mineOf(ENTRY_NOTE_MD)), read(theirsOf(ENTRY_NOTE_MD))]
+    let text = ''
+    let id: string | null = null
+    if (baseText !== null && mineText !== null && theirText !== null) {
+      const linked = linkFirstInk(baseText, mineText, theirText)
+      const merged = linked?.id ? mergeNoteStrict(encoder.encode(linked.base), encoder.encode(linked.local), encoder.encode(theirText), why) : null
+      if (!merged) return null
+      text = decoder.decode(merged)
+      id = linked!.id
+      entries.set(ENTRY_NOTE_MD, merged)
+    } else if (baseText !== null || mineText !== null || theirText !== null) return null
+    // The ink entry repeats the text; all three get the merged one, so only the ink is left to merge.
+    const encodings = [mine, theirs].map(famdEncodingForSave)
+    const [b, m, t] = [old, l, r].map((payload, index) => encoder.encode(serializeFamd(text, payload, encodings[Math.max(0, index - 1)])))
+    const ink = mergeNoteStrict(b, m, t, why)
+    if (!ink) return null
+    entries.set(ENTRY_NOTE_FAMD, ink)
+    return { entries, record: id ? { id, json: JSON.stringify(parseFamd(decoder.decode(ink)).payload!.ink) } : null }
+  } catch {
+    return null
+  }
+}
+
 export type FanoteMergeInput = {
   /** Null: no common version is known. Then only the task list and the calendar can be merged (managedMerge.ts). */
   base: FanoteBase | null
@@ -203,7 +243,7 @@ export type FanoteMergeInput = {
  * one already (no merge needed). Null: something cannot be merged losslessly (an entry changed differently on
  * both sides, a deletion against an edit, another kind, an archive this build cannot edit): keep both archives.
  */
-export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): Promise<{ kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null> => {
+export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): Promise<{ kind: 'merged'; bytes: Uint8Array; inkRecord?: InkRecord } | { kind: 'remote' } | null> => {
   try {
     const { local, remote } = input
     why.reason = 'archive-unreadable'
@@ -220,6 +260,14 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
     const merged = new Map<string, Uint8Array>()
     /** Entries of the result that only this device's archive has (or changed): the merge is not just the remote archive. */
     const fromLocal = new Set<string>()
+    const entryOf = (bytes: Uint8Array, archive: FanoteArchive) => (name: string) => (archive.has(name) ? extract(bytes, archive, name) : null)
+    const firstInk = input.base && leftPrints.get(ENTRY_NOTE_FAMD) !== rightPrints.get(ENTRY_NOTE_FAMD) ? mergeFirstInk(input.base, entryOf(local, left), entryOf(remote, right), why) : null
+    why.reason = 'archive-entry'
+    for (const [name, bytes] of firstInk?.entries ?? []) {
+      merged.set(name, bytes)
+      fromLocal.add(name)
+      names.delete(name)
+    }
     for (const name of [...names].sort()) {
       const before = base.fingerprints[name]
       const mine = leftPrints.get(name)
@@ -286,6 +334,7 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
       ...(legacyExtension ? { legacyExtension } : {}),
       unknownKeys,
     })
+    const record = firstInk?.record ? { inkRecord: firstInk.record } : {}
     // Keep the timestamp of a side whose content the merge did not change: `modified` moves only with the content.
     for (const side of [left, right]) {
       if (side.manifest.contentHash === written.manifest.contentHash && side.manifest.modified !== written.manifest.modified) {
@@ -300,10 +349,10 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
           ...(legacyExtension ? { legacyExtension } : {}),
           unknownKeys,
         })
-        return { kind: 'merged', bytes: again.bytes }
+        return { kind: 'merged', bytes: again.bytes, ...record }
       }
     }
-    return { kind: 'merged', bytes: written.bytes }
+    return { kind: 'merged', bytes: written.bytes, ...record }
   } catch {
     return null
   }

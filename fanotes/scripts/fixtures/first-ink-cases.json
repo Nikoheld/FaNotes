@@ -1,0 +1,1450 @@
+{
+  "about": "The first ink of a note, drawn on two devices (FirstInkMerge.kt and its desktop counterpart). local is merged into remote; the common version has no ink. expected: the page and the strokes in their order, each point within one stored step (1/65535), or \"refuse\" (both notes are kept).",
+  "cases": [
+    {
+      "id": "1",
+      "title": "same page, a stroke on each side",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1273,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.2356637863315004
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2513747054202671
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.7069913589945012
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.8641005498821681
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "2",
+      "title": "same page, the same stroke on both sides counts once",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1273,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.2356637863315004
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2513747054202671
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.7069913589945012
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.8641005498821681
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "3",
+      "title": "the remote page is higher",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1440,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.20833333333333334
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2222222222222222
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.625
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.7638888888888888
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "4",
+      "title": "the local page is higher",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.20833333333333334,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2222222222222222,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1440,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.20833333333333334
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2222222222222222
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.625
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.7638888888888888
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "5",
+      "title": "the remote page is wider",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 1080,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.37037037037037035,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.46296296296296297,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 1080,
+        "sourceHeight": 1273,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.09259259259259259,
+                "y": 0.2356637863315004
+              },
+              {
+                "x": 0.23148148148148148,
+                "y": 0.2513747054202671
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.37037037037037035,
+                "y": 0.7069913589945012
+              },
+              {
+                "x": 0.46296296296296297,
+                "y": 0.8641005498821681
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "6",
+      "title": "one page is wider, the other higher",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 1080,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.09259259259259259,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.23148148148148148,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 1080,
+        "sourceHeight": 1440,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.09259259259259259,
+                "y": 0.20833333333333334
+              },
+              {
+                "x": 0.23148148148148148,
+                "y": 0.2222222222222222
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.37037037037037035,
+                "y": 0.625
+              },
+              {
+                "x": 0.46296296296296297,
+                "y": 0.7638888888888888
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "7",
+      "title": "paper added on the left and top of the remote page",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 1008,
+          "sourceHeight": 1417,
+          "sourceOriginX": 108,
+          "sourceOriginY": 144,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.503968253968254,
+                  "y": 0.7367678193366267,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.6031746031746031,
+                  "y": 0.8779110797459422,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 1008,
+        "sourceHeight": 1417,
+        "sourceOriginX": 108,
+        "sourceOriginY": 144,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.20634920634920634,
+                "y": 0.31333803810868033
+              },
+              {
+                "x": 0.3551587301587302,
+                "y": 0.3274523641496119
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.503968253968254,
+                "y": 0.7367678193366267
+              },
+              {
+                "x": 0.6031746031746031,
+                "y": 0.8779110797459422
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "8",
+      "title": "paper added on the left here, page higher there",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 1008,
+          "sourceHeight": 1273,
+          "sourceOriginX": 108,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.20634920634920634,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.3551587301587302,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 1008,
+        "sourceHeight": 1440,
+        "sourceOriginX": 108,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.20634920634920634,
+                "y": 0.20833333333333334
+              },
+              {
+                "x": 0.3551587301587302,
+                "y": 0.2222222222222222
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.503968253968254,
+                "y": 0.625
+              },
+              {
+                "x": 0.6031746031746031,
+                "y": 0.7638888888888888
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "9",
+      "title": "same size, but paper added on the left on one side only",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 1008,
+          "sourceHeight": 1273,
+          "sourceOriginX": 108,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.20634920634920634,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.3551587301587302,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 1008,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.3968253968253968,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.49603174603174605,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 1116,
+        "sourceHeight": 1273,
+        "sourceOriginX": 108,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1863799283154122,
+                "y": 0.2356637863315004
+              },
+              {
+                "x": 0.3207885304659498,
+                "y": 0.2513747054202671
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4551971326164875,
+                "y": 0.7069913589945012
+              },
+              {
+                "x": 0.5448028673835126,
+                "y": 0.8641005498821681
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "10",
+      "title": "another paper style and time on each side",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "grid",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T09:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1440,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.20833333333333334
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2222222222222222
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.625
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.7638888888888888
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "11",
+      "title": "same page, a text box on one side",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        },
+        "textFields": [
+          {
+            "id": "t1",
+            "page": 1,
+            "x": 0.1,
+            "y": 0.1,
+            "w": 0.3,
+            "h": 0.1,
+            "text": "Feld",
+            "updatedAt": 1000
+          }
+        ]
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.7069913589945012,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.8641005498821681,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1273,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.2356637863315004
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2513747054202671
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.7069913589945012
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.8641005498821681
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "12",
+      "title": "different sizes and a text box",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        },
+        "textFields": [
+          {
+            "id": "t1",
+            "page": 1,
+            "x": 0.1,
+            "y": 0.1,
+            "w": 0.3,
+            "h": 0.1,
+            "text": "Feld",
+            "updatedAt": 1000
+          }
+        ]
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": "refuse"
+    },
+    {
+      "id": "13",
+      "title": "different sizes and a note link",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        },
+        "noteLinks": [
+          {
+            "id": "k1",
+            "path": "Andere.md",
+            "title": "Andere",
+            "x": 0.2,
+            "y": 0.2
+          }
+        ]
+      },
+      "expected": "refuse"
+    },
+    {
+      "id": "14",
+      "title": "different sizes and folded sections",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ],
+          "sections": [
+            {
+              "id": "s1",
+              "title": "Teil",
+              "top": 0.1,
+              "bodyTop": 0.15,
+              "collapsed": true
+            }
+          ]
+        }
+      },
+      "expected": "refuse"
+    },
+    {
+      "id": "15",
+      "title": "different sizes and a stroke without points",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            },
+            {
+              "color": "#000000",
+              "future": 1
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "expected": "refuse"
+    }
+  ]
+}

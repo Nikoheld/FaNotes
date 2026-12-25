@@ -20,13 +20,14 @@
 // result is the local list minus what the remote side erased, plus what the remote side added, in
 // order. Any other part of the payload must be changed on one side only (or identically on both).
 // Duplicate strokes in one list, an unparseable side, or anything both sides changed differently
-// means null.
+// means null. The first ink of a note, drawn on both devices, is put on one page before that (firstInk.ts).
 //
 // An ink page also carries data that is no drawing (INK_DERIVED): the invisible search transcript
 // and its time, which the editor rewrites in a second save a few seconds after every ink edit, each
 // device's recognition setting, the overlay quality stamp. They never decide whether the drawing can
 // be merged; each is settled on its own and no transcript line of either side is dropped.
 import type { MergeWhy } from './conflictInfo'
+import { linkFirstInk, shareFirstInkPage } from './firstInk'
 import { managedKindOf, mergeManagedText } from './managedMerge'
 import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
 import { mergeNoteTextFieldParts } from '../../../electron/noteTextFieldMerge.mjs'
@@ -474,6 +475,28 @@ const strokesOf = (payload: FamdPayload | null) => {
   return Array.isArray(ink?.strokes) ? (ink!.strokes as unknown[]).map(stable) : []
 }
 
+type Parsed = ReturnType<typeof parseFamd>
+
+/**
+ * The three versions of a note; one that got its first ink on both sides, with one ink link and one page (firstInk.ts).
+ * Null: such a note, and it is not certain.
+ */
+const withOneFirstInk = (sides: Parsed[]): Parsed[] | null => {
+  const [base, local, remote] = sides
+  const [b, l, r] = [base.payload!, local.payload!, remote.payload!]
+  if (b.ink || !l.ink || !r.ink || stable(l.ink) === stable(r.ink)) return sides
+  const linked = linkFirstInk(base.markdown, local.markdown, remote.markdown)
+  if (!linked) return sides
+  const inks = shareFirstInkPage(l, r, (key) => INK_DERIVED.has(key), (left, right) => stable(left) === stable(right))
+  if (!inks) return null
+  return [
+    // Another paper on each side: this device's, as for the one in the ink.
+    { markdown: linked.base, payload: { ...b, ...(l.paperStyle && r.paperStyle ? { paperStyle: r.paperStyle } : {}), ink: inks.base } },
+    { markdown: linked.local, payload: { ...l, ink: inks.local } },
+    { markdown: remote.markdown, payload: { ...r, ink: inks.remote } },
+  ]
+}
+
 /** The prose of a note: by lines, or entry by entry when it holds the task list or the calendar (JSON, never by lines). */
 const mergeProse = (base: string | null, local: string, remote: string, why: MergeWhy): string | null => {
   const managed = managedKindOf(local, remote)
@@ -516,8 +539,11 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
     try { return parseFamd(text) } catch { return null }
   })
   if (parsed.some((item) => item === null)) return null
-  const [pb, pl, pr] = parsed as Array<ReturnType<typeof parseFamd>>
-  const withPayload = [pb, pl, pr].filter((item) => item.payload).length
+  const withPayload = parsed.filter((item) => item!.payload).length
+  why.reason = 'ink-frame'
+  const sides = withPayload === 3 ? withOneFirstInk(parsed as Parsed[]) : parsed as Parsed[]
+  if (!sides) return null
+  const [pb, pl, pr] = sides
   if (withPayload === 0) {
     // Plain Markdown on all three sides: merge the exact bytes.
     if ([baseText, localText, remoteText].some((text) => text.includes('fanotes-famd:'))) return null

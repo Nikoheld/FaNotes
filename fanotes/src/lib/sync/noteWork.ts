@@ -7,7 +7,7 @@ import type { MergeWhy } from './conflictInfo'
 import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
-import { mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, type FanoteBaseParts } from './fanoteMerge'
+import { mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
 import type { FanoteGenerator } from '../fanote'
 import { canonicalMetaBytes, mergeMetaJson, type MetaMergeTie } from './metaMerge'
 
@@ -53,7 +53,7 @@ export const equalBytes = (left: Uint8Array, right: Uint8Array) => {
 }
 
 /** What a three-way merge came to, and the fixed word for why it gave up. */
-type Merged = { result: { kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null; reason: string | undefined }
+type Merged = { result: { kind: 'merged'; bytes: Uint8Array; inkRecord?: InkRecord } | { kind: 'remote' } | null; reason: string | undefined }
 type BaseRecord = { id: string; revision: number; sha256: string }
 
 export const noteWork = {
