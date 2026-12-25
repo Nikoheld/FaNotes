@@ -156,23 +156,36 @@ try {
     await until(async () => (await look()).focus === `${folderName(15)}/Umbenannt.md`, 'the focus on the renamed row').catch(() => undefined)
     await expectFocus('the renamed row has the focus', `${folderName(15)}/Umbenannt.md`)
 
+    // The refresh of the tree that the rename brings is over before anything is grabbed.
+    await until(async () => await button(notePath(15, 10)).count() === 0 && await button(`${folderName(15)}/Umbenannt.md`).count() === 1, 'the refreshed tree')
     // Drag and drop with the real mouse: the list scrolls during the drag until the grabbed row is far out of view.
     await button(notePath(1, 7)).scrollIntoViewIfNeeded()
     const centre = async (target) => { const box = await button(target).boundingBox(); return [box.x + 60, box.y + box.height / 2] }
     const from = await centre(notePath(1, 7))
     await page.mouse.move(...from)
     await page.mouse.down()
-    await page.mouse.move(from[0] + 8, from[1] + 12, { steps: 4 })
+    // Like a hand that keeps moving: the list scrolls only once the note is really in the hand.
+    let nudge = 0
+    const dragging = () => page.evaluate(() => document.querySelector('.file-tree__item.is-dragging > .file-tree__row [data-path]')?.dataset.path ?? '')
+    await until(async () => {
+      nudge += 1
+      await page.mouse.move(from[0] + 8 + nudge % 2, from[1] + 12, { steps: 4 })
+      return await dragging() === notePath(1, 7)
+    }, 'the drag of the note')
+    // Another device adds a note meanwhile: the tree is read again, and the note stays in the hand.
+    fs.writeFileSync(path.join(profile.vault, folderName(18), 'Von aussen.md'), '# Von aussen\n')
+    await until(async () => await button(`${folderName(18)}/Von aussen.md`).count() === 1, 'the note from outside in the tree')
+    reporter.ok('a refresh of the tree does not end the drag', await dragging() === notePath(1, 7), await dragging())
     await page.evaluate((target) => document.querySelector(`[data-path="${target}"]`).scrollIntoView({ block: 'center' }), folderName(18))
-    await sleep(300)
-    await page.mouse.move(...await centre(folderName(18)), { steps: 5 })
-    // The simulated mouse sends `dragenter` for the first move over a row and `dragover`, which marks it, from the second on.
-    const [dropX, dropY] = await centre(folderName(18))
-    await page.mouse.move(dropX + 6, dropY)
-    await page.mouse.move(dropX + 10, dropY)
     const marked = () => page.evaluate(() => [...document.querySelectorAll('.file-tree__row.is-drop-target [data-path]')].map((item) => item.dataset.path).join())
-    await until(async () => (await marked()) === folderName(18), 'the drop target', 3000).catch(() => undefined)
-    reporter.ok('the folder under the pointer is marked as the target', (await marked()) === folderName(18), await marked())
+    // The simulated mouse sends `dragenter` for the first move over a row and `dragover`, which marks it, from the second on.
+    await until(async () => {
+      nudge += 1
+      const [x, y] = await centre(folderName(18))
+      await page.mouse.move(x + nudge % 8, y)
+      return await marked() === folderName(18)
+    }, 'the drop target').catch(() => undefined)
+    reporter.ok('the folder under the pointer is marked as the target', (await marked()) === folderName(18), `marked "${await marked()}", dragged "${await dragging()}"`)
     await page.mouse.up()
     const moved = path.join(profile.vault, folderName(18), 'Thema 01-07.md')
     await until(() => fs.existsSync(moved), 'the dropped note').catch(() => undefined)
