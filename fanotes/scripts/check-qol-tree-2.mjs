@@ -26,7 +26,7 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   assert.match(app, /inTree\(event\)/u, 'the window picture drop ignores drops on the tree')
   assert.match(app, /multiSelect=\{isDesktopShell\}/u, 'web build has no multi-select')
   assert.match(app, /touchTreeEntry\(treeRef\.current, path, written\.modifiedAt\)/u, 'a save updates the tree time, so the "geändert" order (folders too) follows')
-  assert.match(read('electron/main.cjs'), /note\.modifiedAt = entry\.modifiedAt/u, 'a companion file counts for its note')
+  assert.match(read('electron/tree-reader.cjs'), /note\.modifiedAt = entry\.modifiedAt/u, 'a companion file counts for its note')
   console.log('qol tree 2: static wiring checks passed')
 }
 
@@ -186,8 +186,10 @@ try {
     content.dispatchEvent(new DragEvent('drop', init))
   })
   await pause(600)
-  const editorText = await page.locator('.cm-editor .cm-content').first().innerText()
-  ok('dropping a note into an open note inserts its wiki link, not its path', /\[\[Gamma\]\]/u.test(editorText) && !/Gamma\.md/u.test(editorText), editorText.slice(0, 120))
+  // The editor shows a link without its brackets: the file has the text itself.
+  for (let tries = 0; tries < 40 && !fs.readFileSync(v('Alpha.md'), 'utf8').includes('Gamma'); tries += 1) await pause(200)
+  const alpha = fs.readFileSync(v('Alpha.md'), 'utf8')
+  ok('dropping a note into an open note inserts its wiki link, not its path', /\[\[Gamma\]\]/u.test(alpha) && !/Gamma\.md/u.test(alpha), alpha.slice(0, 120))
   // Folder rename keeps open folders open; focus returns to the tree (N1-TR3, N1-TR4).
   const folderRow = (name) => page.locator(`.file-tree__entry-button[data-path="${name}"]`)
   const activePath = () => page.evaluate(() => document.activeElement?.dataset?.path ?? '')
