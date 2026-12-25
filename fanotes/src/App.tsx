@@ -333,7 +333,7 @@ import {
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
-import { fileNameFromHeading } from './lib/autoHeading'
+import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
 import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
@@ -6421,13 +6421,11 @@ export default function App({ startupBootstrap }: AppProps) {
   nameFreshNoteRef.current = async (path, stem) => {
     const text = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content
       ?? await window.fanotes.readFile(path).catch(() => null)
-    const name = text === null ? null : fileNameFromHeading(text, stem)
-    if (!name || tabHoldsRef.current[path]) return
-    const folder = path.slice(0, path.length - fileName(path).length)
-    const wanted = `${folder}${name}.md`
+    const wanted = text === null ? null : ownPathForNewNote(path, stem, text, bootstrap?.vaultPath ?? '')
+    if (!wanted || tabHoldsRef.current[path]) return
     // Taken already: the note keeps its first name.
     if (collectNotePaths(treeRef.current).some((entry) => entry.toLocaleLowerCase() === wanted.toLocaleLowerCase())) return
-    await renameEntry(path, `${name}.md`).catch((error) => console.warn('FaNotes: a new note could not take its title as its name:', error))
+    await renameEntry(path, fileName(wanted)).catch((error) => console.warn('FaNotes: a new note could not take its title as its name:', error))
   }
 
   /** After an import of old notes: open notes and the sidebar first, then the notice, so it never speaks of a state the sidebar does not show. */

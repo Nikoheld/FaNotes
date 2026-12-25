@@ -50,6 +50,21 @@ await uiFlow('ui tabs electron', { 'Kurz.md': '# Kurz\n' }, async ({ page, vault
     const text = fs.readFileSync(file(named()), 'utf8')
     ok('it takes that title as its name when it is left', text.startsWith('# Optik\n') && text.includes('Licht bricht sich.'), JSON.stringify(text.slice(0, 80)))
     ok('and no copy under the old name stays', !fs.readdirSync(vault, { recursive: true }).some((name) => /Unbenannt/u.test(String(name))))
+
+    // Names a note does not take by itself: the calendar's in the main folder, a conflict copy's. No message either.
+    for (const title of ['Kalender', 'Optik (Konflikt Laptop 2026-12-25 20-15)']) {
+      const before = new Set(fs.readdirSync(vault, { recursive: true }).map(String))
+      await page.locator('.cm-content').click()
+      await page.keyboard.press('Control+n')
+      const added = () => fs.readdirSync(vault, { recursive: true }).map(String).find((name) => /(?:^|\/)Unbenannt[^/]*\.md$/u.test(name) && !before.has(name))
+      await until(() => Boolean(added()), 'another new note')
+      await until(async () => /Unbenannt/u.test(await editorText()), 'it in the editor'); await sleep(700)
+      const first = added()
+      await page.keyboard.type(title); await sleep(300)
+      await row('Beta').click(); await until(async () => /Ein Satz in Beta/u.test(await editorText()), 'the next note'); await sleep(2500)
+      ok(`a new note titled "${title}" keeps its first name`, !first.includes('/') && fs.readFileSync(file(first), 'utf8').startsWith(`# ${title}`) && await page.locator('.toast.error').count() === 0, fs.readdirSync(vault).join(', '))
+      fs.rmSync(file(first)); await until(async () => await row(first.replace(/\.md$/u, '')).count() === 0, 'its row is gone')
+    }
   })
 
   await step('FN-53', async () => {

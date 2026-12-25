@@ -24,13 +24,23 @@ try {
   assert.equal(nav.normalizeWorkspaceMemory({ tabs: ['a.md'], pinned: [], active: null, split: null }).preview, undefined, 'a workspace saved by an earlier version')
 
   // ── FN-43: the name of a new note ───────────────────────────────────────
-  const { fileNameFromHeading } = await load('/src/lib/autoHeading.ts')
+  const { fileNameFromHeading, ownPathForNewNote } = await load('/src/lib/autoHeading.ts')
   assert.equal(fileNameFromHeading('# Optik\n\nText', 'Unbenannte Notiz'), 'Optik')
   assert.equal(fileNameFromHeading('# Unbenannte Notiz\n\nText', 'Unbenannte Notiz'), null, 'the first title gives no new name')
   assert.equal(fileNameFromHeading('Text ohne Titel', 'Unbenannte Notiz'), null)
   assert.equal(fileNameFromHeading('# \n\nText', 'Unbenannte Notiz'), null)
   assert.equal(fileNameFromHeading('# **Kraft** / Weg: [[Physik|heute]]?\n', 'x'), 'Kraft Weg heute')
   assert.equal(fileNameFromHeading('# ../..\n', 'x'), null, 'no name that leaves the folder')
+  const own = (title, folder = '', vault = '/home/x/Notizen') => ownPathForNewNote(`${folder}Unbenannte Notiz.md`, 'Unbenannte Notiz', `# ${title}\n`, vault)
+  assert.equal(own('Optik', 'Fach/'), 'Fach/Optik.md')
+  // The task list and the calendar own these names in the main folder; a note becomes neither by itself.
+  for (const title of ['Kalender', 'kalender', 'KALENDER', 'Hausaufgaben', 'hausAufgaben', '**Kalender**', 'Kalender.md', 'Kalender.fanote', 'Kalender.']) assert.equal(own(title), null, title)
+  assert.equal(own('Kalender', 'Fach/'), 'Fach/Kalender.md', 'an ordinary name in another folder')
+  assert.equal(own('Kalender 2027'), 'Kalender 2027.md')
+  for (const title of ['Physik (Konflikt Laptop 2026-12-25 20-15)', 'Physik (Konflikt 2026-12-25 20-15 2)', 'Physik (Konflikt Laptop 2026-12-25 20:15)']) assert.equal(own(title, 'Fach/'), null, title)
+  // Too long for Windows, or for a file name: the first name stays.
+  assert.equal(own('Ein langer Titel '.repeat(5), 'Fach/', `/home/${'x'.repeat(170)}`), null)
+  assert.equal(own('🌳'.repeat(70)), null)
 
   console.log('ui tabs ok')
 } finally {
