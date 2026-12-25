@@ -24,11 +24,13 @@ const SUMMARY = {
   'POST /email': 'Add or replace the optional recovery e-mail. The current auth key is required.',
   'POST /userkey': 'Publish the sharing public key once for an account that has a username but no key.',
   'POST /logout': 'End this session.',
-  'POST /password': 'Replace the auth key and sign out every other session.',
+  'POST /password': 'Replace the auth key and sign out every other session, unless keepSessions is true.',
   'GET /changes': 'List file-table entries newer than a revision.',
+  'GET /deleted': 'List deleted files whose archived versions still take space.',
   'GET /integrity': 'Report ciphertext hashes and orphans. Reads only.',
   'DELETE /devices/{deviceId}': 'Remove one device and its sessions.',
   'GET /files/{fileId}/revisions': 'List archived revisions of one file.',
+  'DELETE /files/{fileId}/revisions': 'Delete the archived versions of a deleted file for good. The mark that it is deleted stays.',
   'POST /files/{fileId}/restore': 'Put an archived revision back as the live blob.',
   'POST /files/{fileId}/uploads': 'Start a resumable upload. The live note is unchanged.',
   'GET /files/{fileId}/uploads/{uploadId}': 'Return how many bytes a partial upload has stored.',
@@ -95,12 +97,12 @@ const operationObject = (operation) => {
   const key = `${operation.method} ${operation.path}`
   const parameters = [...pathParameters(operation.path), parameter('requestId'), parameter('client')]
   if (operation.path === '/changes') parameters.push(parameter('since'))
-  if (['PUT', 'DELETE'].includes(operation.method) && operation.path === '/files/{fileId}') parameters.push(parameter('ifMatch'))
+  if (['PUT', 'DELETE'].includes(operation.method) && ['/files/{fileId}', '/files/{fileId}/revisions'].includes(operation.path)) parameters.push(parameter('ifMatch'))
   if (operation.method === 'POST' && (operation.path.endsWith('/restore') || operation.path.endsWith('/complete'))) parameters.push(parameter('ifMatch'))
   if (operation.method === 'PUT' || operation.path.endsWith('/complete') || operation.path === '/files/{fileId}/uploads') {
     parameters.push(parameter('meta'), parameter('sha256'), parameter('blank'), parameter('clear'))
   }
-  if (operation.method === 'DELETE' && operation.path === '/files/{fileId}') parameters.push(parameter('confirmDelete'))
+  if (operation.method === 'DELETE' && ['/files/{fileId}', '/files/{fileId}/revisions'].includes(operation.path)) parameters.push(parameter('confirmDelete'))
   if (['GET', 'HEAD'].includes(operation.method) && operation.path === '/files/{fileId}') parameters.push(parameter('range'), parameter('ifRange'))
   if (operation.method === 'PATCH') parameters.push(parameter('uploadOffset'), parameter('chunkSha256'))
   const spec = {
@@ -149,7 +151,7 @@ const operationObject = (operation) => {
     }
     spec.responses['416'] = { description: 'START is at or past the end of the blob. Content-Range is bytes */<size>. The body is empty.', headers: rangeHeaders }
   }
-  if (operation.path === '/changes' || operation.path.startsWith('/files/')) {
+  if (['/changes', '/deleted'].includes(operation.path) || operation.path.startsWith('/files/')) {
     spec.responses['426'] = {
       description: 'format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.',
       headers: { 'X-FaNotes-Rejected': { schema: { type: 'string', enum: ['format'] } } },
@@ -162,7 +164,7 @@ const operationObject = (operation) => {
       content: { 'application/json': { schema: { $ref: '#/components/schemas/FanoteRefused' } } },
     }
   }
-  if (operation.method === 'PUT' || operation.method === 'PATCH' || operation.path.endsWith('/complete') || operation.path.endsWith('/restore') || operation.method === 'DELETE' && operation.path === '/files/{fileId}') {
+  if (operation.method === 'PUT' || operation.method === 'PATCH' || operation.path.endsWith('/complete') || operation.path.endsWith('/restore') || operation.method === 'DELETE' && ['/files/{fileId}', '/files/{fileId}/revisions'].includes(operation.path)) {
     spec.responses['409'] = {
       description: 'stale: the base revision is not current. guard: the body would replace a note with an empty or collapsed one. The live blob is unchanged.',
       headers: { 'X-FaNotes-Rejected': { schema: { type: 'string', enum: ['guard'] } } },
@@ -173,6 +175,12 @@ const operationObject = (operation) => {
 }
 
 const successResponse = (operation) => {
+  if (operation.path === '/deleted') {
+    return { status: '200', body: { description: 'Deleted files with archived versions. Names are only in the encrypted metadata.', content: { 'application/json': { schema: { $ref: '#/components/schemas/DeletedList' } } } } }
+  }
+  if (operation.method === 'DELETE' && operation.path.endsWith('/revisions')) {
+    return { status: '200', body: { description: 'The bytes that were freed.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Freed' } } } } }
+  }
   if (operation.method === 'GET' && operation.path === '/files/{fileId}') {
     return { status: '200', body: { description: 'The ciphertext.', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } } }
   }
@@ -332,6 +340,7 @@ export const buildSyncOpenApi = (operations) => {
             newAuthKey: { type: 'string' },
             kdf: { $ref: '#/components/schemas/Kdf' },
             vaultKeyWrap: { $ref: '#/components/schemas/KeyWrap' },
+            keepSessions: { type: 'boolean', default: false, description: 'Only the literal true counts: the other sessions and devices stay signed in. For renewing the key derivation of the same password. The current key is required either way.' },
           },
         },
         Session: { type: 'object', properties: { accountId: { type: 'string' }, deviceId: { type: 'string' }, token: { type: 'string' }, expiresAt: { type: 'string' }, revision: { type: 'integer' }, kdf: { $ref: '#/components/schemas/Kdf' }, vaultKeyWrap: { $ref: '#/components/schemas/KeyWrap' } } },
@@ -401,6 +410,8 @@ export const buildSyncOpenApi = (operations) => {
         UploadCreate: { type: 'object', required: ['size'], properties: { size: { type: 'integer', minimum: 28 } } },
         Upload: { type: 'object', properties: { uploadId: { type: 'string' }, fileId: { type: 'string' }, offset: { type: 'integer' }, size: { type: 'integer' }, chunkBytes: { type: 'integer' }, maxChunkBytes: { type: 'integer' }, expiresAt: { type: 'string' } } },
         RestoreRequest: { type: 'object', required: ['revision'], properties: { revision: { type: 'integer', minimum: 0 } } },
+        DeletedList: { type: 'object', properties: { bytes: { type: 'integer' }, deleted: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, revision: { type: 'integer' }, deletedAt: { type: 'string' }, meta: { type: 'string', nullable: true }, bytes: { type: 'integer' } } } } } },
+        Freed: { type: 'object', properties: { freedBytes: { type: 'integer' } } },
         RevisionList: { type: 'object', properties: { revisions: { type: 'array', items: { type: 'object', properties: { revision: { type: 'integer' }, size: { type: 'integer' }, collapse: { type: 'boolean' } } } } } },
         IntegrityReport: {
           type: 'object',
