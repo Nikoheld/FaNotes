@@ -762,6 +762,44 @@ class VanishedFilesTest {
         }
     }
 
+    /** The other device trashes the old note while this one has a new note of that name. [marked]: this device renamed the old one itself. */
+    private fun deletedElsewhere(path: String, written: String, marked: Boolean = true) {
+        val w = World()
+        if (path.endsWith(".fanote")) w.a.sync.convertAccount()
+        w.a.sync.put(path, bytesFor(path, template))
+        w.share()
+        if (marked) w.a.rename(path, "Neu")
+        val fresh = template + written
+        w.a.sync.put(path, if (path.endsWith(".fanote")) archive(fresh, later) else fresh.toByteArray())
+        val mine = w.a.sync.bytes(path)!!
+        w.a.told()
+        w.b.trash(path)
+        w.b.sync.sync()
+        w.exchange()
+        w.exchange()
+        assertEquals(true, mine.contentEquals(w.a.sync.bytes(path)), "the new note, byte for byte")
+        for (device in listOf(w.a, w.b, w.fresh())) {
+            val texts = device.files().associateWith { textOf(device, it) }
+            assertEquals(fresh, texts[path], "${device.name}: the new note under its name")
+            assertEquals(if (marked) listOf(template) else emptyList<String>(), texts.filterKeys { it != path }.values.toList(), "${device.name}: beside it ${texts.keys}")
+        }
+    }
+
+    @Test
+    fun aDeleteOfTheOldNoteElsewhereDoesNotTakeTheNewOne() = deletedElsewhere("Heft.md", "new\n")
+
+    @Test
+    fun aDeleteOfTheOldNoteElsewhereDoesNotTakeANewOneThatIsStillTheTemplate() = deletedElsewhere("Heft.md", "")
+
+    @Test
+    fun aDeleteOfTheOldArchiveElsewhereDoesNotTakeTheNewOne() = deletedElsewhere("Heft.fanote", "new\n")
+
+    @Test
+    fun aDeleteOfTheOldArchiveElsewhereDoesNotTakeANewOneThatIsStillTheTemplate() = deletedElsewhere("Heft.fanote", "")
+
+    @Test
+    fun aDeleteElsewhereDoesNotTakeAnArchiveWithALaterDate() = deletedElsewhere("Heft.fanote", "", marked = false)
+
     @Test
     fun anEditOfTheOldArchiveIsNotMergedIntoTheNewOne() = newNoteSyncsFirst("new\n")
 

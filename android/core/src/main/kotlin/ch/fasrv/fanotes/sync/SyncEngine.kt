@@ -1947,8 +1947,12 @@ class SyncEngine(
                 idIndex.remove(entry.id)
                 return ApplyResult("noop", knownPath)
             }
+            // The delete means the note both devices had. One the user wrote in its place since stays, also while it is still the
+            // same template: known from the mark of the rename or trash here, or from its later date.
+            if (isPendingDelete(table, knownPath)) table.replaced += knownPath
+            val another = knownPath in table.replaced || isLaterArchive(knownPath, base, local.bytes, syncKeys, currentHost)
             // Unchanged here, apart from what never counts as an edit (a new timestamp, a re-rendered preview): the delete applies.
-            if (local.kind != NoteSyncKind.UNREADABLE && (local.sha256 == base.sha256 || local.rawSha256 == base.sha256 ||
+            if (!another && local.kind != NoteSyncKind.UNREADABLE && (local.sha256 == base.sha256 || local.rawSha256 == base.sha256 ||
                     (base.contentSha256.isNotEmpty() && local.identity == base.contentSha256))
             ) {
                 currentHost.remove(knownPath)
@@ -2564,6 +2568,13 @@ class SyncEngine(
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** Whether [archive] was made later than the version of [path] both sides had ([isLaterNote]). The lists are exempt. */
+    private suspend fun isLaterArchive(path: String, base: LocalBase, archive: ByteArray, syncKeys: SyncKeys, currentHost: SyncHost): Boolean {
+        if (!ch.fasrv.fanotes.vault.isFanotePath(path) || isListArchivePath(path)) return false
+        val common = loadNoteBase(path, base, syncKeys, currentHost)?.let { parseFanoteBase(it, base.sha256) } ?: return false
+        return isLaterNote(fanoteCreated(archive), common.created)
     }
 
     /** Two first `.famd` files of one text note (FirstInkMerge.kt), with the text of the note beside it. */

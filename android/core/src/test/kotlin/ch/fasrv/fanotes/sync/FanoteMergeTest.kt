@@ -61,6 +61,28 @@ class FanoteMergeTest {
         assertEquals(false, merges(base, "2026-12-01T09:30:00.000+01:00"), "compared as times, not as text")
     }
 
+    /** The desktop's own cases of "another note under one name" (`node scripts/check-another-note-cases.mjs`). */
+    @Test
+    fun anotherNoteOfTheSameNameIsToldAsOnTheDesktop() {
+        val file = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
+            .map { File(it, "fanotes/scripts/fixtures/fanote-another-note-cases.json") }.first { it.isFile }
+        val shared = (parseJson(file.readText(Charsets.UTF_8)) as JsonValue.Arr).items.map { it as JsonValue.Obj }
+        assertTrue(shared.size >= 16)
+        val sha = "a".repeat(64)
+        val generator = FanoteGenerator("FaNotes", "1.0.0", "test")
+        var checked = 0
+        // The lists have a merge of their own here (ManagedMergeTest); mergeFanote never sees them.
+        for (case in shared.filter { it.bool("managed") != true }) {
+            val name = case.string("name")!!
+            val base = assertNotNull(parseFanoteBase(buildFanoteBase(bytes(case, "base"), sha)!!, sha), name)
+            val got = mergeFanote(base, bytes(case, "local"), bytes(case, "remote"), generator, "2026-12-08T12:00:00.000Z")
+            assertEquals(case.bool("merged"), got != null, name)
+            if (got is FanoteMergeOutcome.Merged) assertEquals(case.string("baseCreated"), fanoteCreated(got.bytes), "$name: a merge keeps the date of the common version")
+            checked++
+        }
+        assertTrue(checked >= 15)
+    }
+
     private fun check(recordFromDesktop: Boolean) {
         assertTrue(cases.size >= 10)
         val failures = ArrayList<String>()
