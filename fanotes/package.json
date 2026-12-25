@@ -607,6 +607,7 @@
     "check:conflict-queue": "node scripts/check-conflict-queue.mjs",
     "check:conflict-busy-flush": "node scripts/check-conflict-busy-flush.mjs",
     "check:conflict-busy-flush-app": "node scripts/check-conflict-busy-flush-app.mjs",
+    "check:sync-nothing-dropped": "node scripts/check-sync-nothing-dropped.mjs",
     "check:managed-notes": "node scripts/check-managed-notes.mjs",
     "check:sync-item-merge": "node scripts/check-sync-item-merge.mjs",
     "check:sync-session-live": "node scripts/check-sync-session-live.mjs",

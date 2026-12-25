@@ -3519,6 +3519,8 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!prose && !inkHasMarks(parsed.payload) && !fieldText) {
           syncEngine.markCleared(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path)
         }
+        // `expect` held: the tab was made from the whole file on the disk, so a much shorter text is a real cut.
+        if (expect && !options?.untyped) syncEngine.markEdited(path)
         syncEngine.notifyLocalChange()
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
@@ -4279,8 +4281,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote, reloadCleanTab, syncPathNotes])
 
   const openSharesRef = useRef<() => void>(() => undefined)
-  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict })
-  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict }
+  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') })
+  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') }
   // Test-only: a check writes a file into the vault and reports it here, as the sync layer does when a change is applied
   // (the sync layer itself holds a change back while the note is busy). Does nothing unless the check set `__beautifyTest`.
   useEffect(() => {
@@ -4359,7 +4361,12 @@ export default function App({ startupBootstrap }: AppProps) {
         // Old-format files that arrive from another device are converted in place, silently, a few seconds later.
         fanoteMigration.noteApplied(change)
       },
-      onConflict: (conflict) => syncDepsRef.current.toast(`Sync-Konflikt bei „${fileName(conflict.path)}“ – beide Fassungen sind gesichert. Vergleichen unter Einstellungen → Konflikte.`, 'info'),
+      onNewConflicts: (groups) => syncDepsRef.current.toast(
+        groups.length === 1
+          ? uiFormat('„{p1}“ hat zwei Fassungen. Beide sind gesichert.', '“{p1}” has two versions. Both are kept.', { p1: groups[0].title })
+          : uiFormat('{p1} Notizen haben zwei Fassungen. Alle sind gesichert.', '{p1} notes have two versions. All are kept.', { p1: String(groups.length) }),
+        'info', { label: uiText('Vergleichen', 'Compare'), run: () => syncDepsRef.current.openConflicts() }),
+      onNotice: (text) => syncDepsRef.current.toast(text, 'info', undefined, 'stay'),
       onSignedOut: (reason) => syncDepsRef.current.toast(reason, 'error'),
       onDiagnostic: createSyncDiagnostics({
         platform: window.fanotes.platform,

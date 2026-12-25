@@ -473,7 +473,7 @@ export class SyncApi {
     return this.json<void>(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE', session })
   }
 
-  changePassword(session: SyncSession, body: { authKey: string; newAuthKey: string; kdf: SyncKdf; vaultKeyWrap: SyncKeyWrap }) {
+  changePassword(session: SyncSession, body: { authKey: string; newAuthKey: string; kdf: SyncKdf; vaultKeyWrap: SyncKeyWrap; /** The same password with a new derivation: the server leaves the other devices signed in. Older servers ignore it. */ keepSessions?: true }) {
     return this.json<void>('/password', this.post('/password', body, session))
   }
 

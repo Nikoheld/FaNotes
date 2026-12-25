@@ -50,9 +50,9 @@ const formatWhen = (iso: string | null) => {
 const statusLine = (state: SyncPublicState) => {
   if (state.vaultSync === false) return translateUiText('Cloud-Sync ist aus – das Konto bleibt für Freigaben angemeldet.')
   const age = state.lastSyncAt ? shareAgeLabel(state.lastSyncAt) : ''
-  const calm = state.status === 'idle' && state.failed.length === 0 && state.heldRemote === 0
+  const calm = state.status === 'idle' && state.failed.length === 0 && state.heldRemote === 0 && (state.formatHeld ?? 0) === 0
   if (calm) return age ? `${uiText('Synchronisiert', 'Synced')} · ${age}` : uiText('Noch nicht synchronisiert', 'Not synced yet')
-  const label = state.status === 'idle' && state.failed.length > 0
+  const label = state.status === 'idle' && (state.failed.length > 0 || (state.formatHeld ?? 0) > 0)
     ? translateUiText('Nicht alles synchronisiert')
     : translateUiText(syncStatusLabel({ ...state, formatHeld: 0 }))
   if (age && state.status === 'idle') return `${label} · ${age}`
@@ -257,7 +257,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
       <Page id="overview" current={page}>
         {unavailable && <div className="setting-card"><div className="setting-row"><div className="setting-copy"><span><CloudOff size={14} /> Sync steht in dieser Umgebung nicht zur Verfügung.</span><small>Die Anwendung stellt keinen Dateizugriff für den Sync bereit.</small></div></div></div>}
 
-        {!unavailable && !signedIn && syncState.error && <div className="backup-notice is-error" role="alert"><TriangleAlert size={14} /><span>{syncState.error}</span></div>}
+        {!unavailable && !signedIn && syncState.error && <div className="backup-notice is-error" role="alert"><TriangleAlert size={14} /><span>{syncState.error}</span>{syncState.status === 'error' && <button type="button" className="secondary-button" data-sync-restore disabled={busy !== null} onClick={() => void run('restore', () => engine.restoreSession())}><RefreshCw size={14} /> Erneut versuchen</button>}</div>}
 
         {!unavailable && !signedIn && (
           <div id="settings-sync-account" className="setting-card sync-account-card">
@@ -327,7 +327,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
             {foreignVault !== null && <Problem page="foreign" action="Details" onAction={() => onPage?.('foreign')}><span data-i18n-ignore>{foreignVault ? uiFormat('Die Notizen hier gehören zum Konto „{p1}“', 'The notes here belong to the account “{p1}”', { p1: foreignVault }) : uiText('Die Notizen hier gehören zu einem anderen Konto', 'The notes here belong to another account')}</span></Problem>}
             {(failedCount > 0 || storageFull) && <Problem page={failedCount > 0 ? 'failed' : 'options'} action="Ansehen" onAction={() => onPage?.(failedCount > 0 ? 'failed' : 'options')}>{storageFull && <>Speicher voll</>}{storageFull && failedCount > 0 && ' · '}{failedCount > 0 && <span data-i18n-ignore>{translateUiText(failedLabel(failedCount))}</span>}</Problem>}
             {syncState.openConflicts > 0 && <Problem id="settings-sync-conflicts" action="Vergleichen" onAction={onOpenConflicts}>{syncState.openConflicts === 1 ? 'Eine Datei hat zwei Fassungen' : `${syncState.openConflicts} Dateien haben zwei Fassungen`}</Problem>}
-            {formatHeld > 0 && <Problem action="Umwandeln" onAction={onOpenFormat}><span data-i18n-ignore title={uiText('Notizen im neuen Format (.fanote) und das Löschen der alten Dateien, die sie ersetzen, warten, bis das Konto umgewandelt ist (Einstellungen → Experimentell) und die umgewandelte Notiz auf dem Server ist. Bis dahin bleiben sie auf diesem Gerät.', 'Notes in the new format (.fanote), and deleting the old files they replace, wait until the account is converted (Settings → Experimental) and the converted note is on the server. Until then they stay on this device.')}>{translateUiText(formatHeldLabel(formatHeld))}</span></Problem>}
+            {formatHeld > 0 && <Problem action="Umwandeln" onAction={onOpenFormat}><span data-i18n-ignore title={uiText('Notizen im neuen Format (.fanote) und das Löschen der alten Dateien, die sie ersetzen, warten, bis das Konto umgewandelt ist (Einstellungen → Experimentell) und die umgewandelte Notiz auf dem Server ist. Bis dahin bleiben sie auf diesem Gerät.', 'Notes in the new format (.fanote), and deleting the old files they replace, wait until the account is converted (Settings → Experimental) and the converted note is on the server. Until then they stay on this device.')}>{translateUiText(formatHeldLabel(formatHeld))}</span><small>Sie bleiben auf diesem Gerät, bis das Konto umgewandelt ist.</small></Problem>}
             {!account.username && <Problem page="security" action="Festlegen" onAction={() => onPage?.('security')}>Ohne Benutzernamen kann niemand direkt mit dir teilen</Problem>}
             {deviceKeyAccount && <Problem page="security" action="Passwort hinzufügen" onAction={() => onPage?.('security')}>Ohne Passwort verlierst du das Konto mit diesem Gerät</Problem>}
           </div>

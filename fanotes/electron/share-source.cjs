@@ -97,7 +97,7 @@ const locateLinked = ({ links, root, locate, samePlace }) => async (logical, exp
 const HELD_NOTES = 64
 const NOTE_FILE = /\.(?:fanote|md|markdown|pdf|famd)$/iu
 /** Conflict copies of the app, the sync and the importer (src/lib/sync/conflictNames.ts). */
-const CONFLICT_COPY = / \(Konflikt [^/]*\)\.fanote$/iu
+const CONFLICT_COPY = / \((?:Konflikt|Conflict|Conflit|Conflitto) [^/]*\)\.fanote$/iu
 const PICTURE_FILE = /\.(?:png|jpe?g|webp|gif)$/iu
 /** With the same hash the window takes the app's own renames and deletions along (`movedInFolder` in shareSource.ts). */
 const placeOf = (relative) => hashText(relative.normalize('NFC'))
