@@ -20,7 +20,8 @@ function forgetRootsInside(vault) {
   for (const root of [...roots.keys()]) if (root.startsWith(inside)) roots.delete(root)
 }
 
-const awayError = (root) => Object.assign(new Error(`ENOENT: Der Ordner ist nicht erreichbar: ${root}`), { code: 'ENOENT' })
+// The system's own wording: the interface goes by the code and has its own sentence for a vault that is away.
+const awayError = (root) => Object.assign(new Error(`ENOENT: no such file or directory, lstat '${root}'`), { code: 'ENOENT' })
 
 /**
  * Whether the folder is there and not only the empty mount point its drive left behind: that is another folder than the
