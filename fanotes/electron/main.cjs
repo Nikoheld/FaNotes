@@ -9604,7 +9604,9 @@ function registerIpcHandlers() {
     const image = await event.sender.capturePage({ x, y, width, height })
     const size = image.getSize()
     if (!size.width || !size.height) return null
-    return { png: image.toPNG(), width: size.width, height: size.height }
+    // Compressed in the worker: this runs 1.2 s after every stroke, and the main thread must be free for the next one.
+    const png = await fanoteZipPool.pngOf(image.toBitmap(), size.width, size.height).catch(() => image.toPNG())
+    return { png, width: size.width, height: size.height }
   })
   handle(IPC.fanotePreviewAck, async (_event, requestId) => {
     const waiter = fanotePreviewWaiters.get(requestId)

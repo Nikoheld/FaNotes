@@ -137,6 +137,9 @@ async function sameFamdNote(a, b) {
   }
 }
 
+/** A PNG of a window picture (bitmap-png.cjs). Rejects when the worker cannot make it: the caller has another way. */
+const pngOf = (pixels, width, height) => askWith([pixels], (parts) => ({ kind: 'png', pixels: parts[0], width, height }))
+
 function close() {
   closings += 1
   const current = worker
@@ -149,4 +152,4 @@ function close() {
   return current ? current.terminate() : Promise.resolve(0)
 }
 
-module.exports = { writeZip, writeFanote, sameFamdNote, close, INLINE_BELOW_BYTES }
+module.exports = { writeZip, writeFanote, sameFamdNote, pngOf, close, INLINE_BELOW_BYTES }

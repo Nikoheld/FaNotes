@@ -5,6 +5,7 @@
 // pen or a mouse, one after the other while the app saves and packs. Checked: the longest pause of the main process, how many
 // of a stroke's moves reach the page, and that every stroke is in the archive with its points.
 //   FANOTES_INK_SAVE_BASELINE=1   report only
+//   FANOTES_INK_SAVE_PROFILE=<file>   also write the .cpuprofile of the main process (it slows the app down a little)
 // Real Electron under Xvfb (X11), temp profile. Needs `vite build` (dist/), xvfb-run, python3, libXtst, playwright-core.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -67,10 +68,8 @@ try {
   let nextId = 0
   const pending = new Map()
   inspector.onmessage = (message) => { const data = JSON.parse(message.data); pending.get(data.id)?.(data); pending.delete(data.id) }
-  const inMain = async (expression) => {
-    const answer = await new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); inspector.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } })) })
-    return answer.result?.result?.value
-  }
+  const ask = (method, params = {}) => new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve); inspector.send(JSON.stringify({ id, method, params })) })
+  const inMain = async (expression) => (await ask('Runtime.evaluate', { expression, returnByValue: true })).result?.result?.value
 
   await openFile(page, 'Heft', 'Handschrift')
   await page.locator('button[aria-label="Stift"]').first().waitFor({ timeout: 60_000 })
@@ -94,6 +93,8 @@ try {
   })
   const mtimes = new Set()
   const watching = setInterval(() => { try { mtimes.add(fs.statSync(file).mtimeMs) } catch { /* between two versions */ } }, 50)
+  const profileTo = process.env.FANOTES_INK_SAVE_PROFILE
+  if (profileTo) { await ask('Profiler.enable'); await ask('Profiler.setSamplingInterval', { interval: 500 }); await ask('Profiler.start'); await sleep(500) }
   await inMain('globalThis.__loop = process.mainModule.require("perf_hooks").monitorEventLoopDelay({ resolution: 2 }); __loop.enable(); 1')
   const drawing = spawn('python3', [path.join(root, 'scripts', 'lib', 'x-strokes.py')], { env, stdio: ['pipe', 'pipe', 'inherit'] })
   let drawn = ''
@@ -102,6 +103,7 @@ try {
   const code = await new Promise((resolve) => { drawing.on('exit', resolve) })
   assert.equal(code, 0, 'the strokes were drawn')
   const pause = JSON.parse(await inMain('__loop.disable(); JSON.stringify({ max: Math.round(__loop.max / 1e6), p999: Math.round(__loop.percentile(99.9) / 1e6) })'))
+  if (profileTo) fs.writeFileSync(profileTo, JSON.stringify((await ask('Profiler.stop')).result.profile))
   await sleep(1500)
   clearInterval(watching)
   const moves = await page.evaluate(() => window.__moves)
