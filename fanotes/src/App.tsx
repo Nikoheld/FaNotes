@@ -1160,6 +1160,8 @@ export default function App({ startupBootstrap }: AppProps) {
     setStudyOpen(false)
     setHtmlActivePath(null)
   }, [])
+  const mainViewOpenRef = useRef(false)
+  mainViewOpenRef.current = overviewOpen || homeworkOpen || calendarOpen || kantiOpen || glyphenWerkOpen || studyOpen || htmlActivePath !== null
   const [cardsOpen, setCardsOpen] = useState(false)
   const [searchLoading, setSearchLoading] = useState(false)
   const [focusToken, setFocusToken] = useState(0)
@@ -3305,7 +3307,8 @@ export default function App({ startupBootstrap }: AppProps) {
               nextNote = created.relativePath
             }
             if (!sync.accept(freshTicket, nextTree)) nextTree = treeRef.current
-            if (nextNote && !activePathRef.current) await openNote(nextNote)
+            // This runs up to 48 s after the start: a page the user opened meanwhile is not replaced by a note.
+            if (nextNote && !activePathRef.current && !mainViewOpenRef.current) await openNote(nextNote)
             if (alive) await restoreWorkspace(data.vaultPath, nextTree)
           }
 
