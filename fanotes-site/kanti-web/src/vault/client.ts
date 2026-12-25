@@ -12,11 +12,18 @@ import type { KeyStore, StoredVault } from './keystore'
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
+/** nginx of schulnetz.fasrv.ch takes this much per upload (deploy/schulnetz-fasrv.conf, `client_max_body_size 16m`). */
+export const UPLOAD_BODY_MAX_BYTES = 16 * 1024 * 1024
+/** What encryption adds to a file (sync `encryptBytes`): the AES-GCM nonce in front and the tag behind. */
+const SEAL_BYTES = 12 + 16
+/** The largest file that reaches the server from the browser. */
+export const UPLOAD_MAX_BYTES = UPLOAD_BODY_MAX_BYTES - SEAL_BYTES
+
 /** How often one change is re-applied to a newer remote version before the page gives up. */
 export const MAX_WRITE_ATTEMPTS = 3
 
 export class VaultError extends Error {
-  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'converting' | 'unconfirmed' | 'gone' | 'failed', message: string) {
+  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'converting' | 'unconfirmed' | 'gone' | 'too-large' | 'failed', message: string) {
     super(message)
     this.name = 'VaultError'
   }
@@ -32,6 +39,7 @@ const fromApiError = (error: unknown): VaultError => {
     if (error.status === 507) return new VaultError('quota', error.message)
     // The account keeps its files in the new note format and this page may not sync them (426).
     if (error.status === 426) return new VaultError('refused', error.message)
+    if (error.status === 413) return new VaultError('too-large', error.message)
     if (error.status === 404 || error.status === 502 || error.status === 503) return new VaultError('unavailable', error.message)
     return new VaultError('failed', error.message)
   }
@@ -284,6 +292,8 @@ export class VaultClient {
         if (attempt === MAX_WRITE_ATTEMPTS) throw new VaultError('conflict', 'The account kept changing. Nothing was overwritten.')
         continue
       }
+      // Said before the bytes are hashed, encrypted and sent for nothing.
+      if (next.byteLength > UPLOAD_MAX_BYTES) throw new VaultError('too-large', `The file “${path}” is too large for the browser.`)
       const sha256 = await sha256Hex(next)
       const meta = await encryptMeta(this.keys, id, { path, mtimeMs: (this.options.now ?? Date.now)(), size: next.byteLength, sha256 })
       const blob = await encryptBytes(this.keys, id, next)

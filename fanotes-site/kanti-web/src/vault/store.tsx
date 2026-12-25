@@ -240,6 +240,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     if (problem instanceof VaultError && problem.code === 'converting') { fail(problem); setWriteError(kanti.t.vaultConvertingSave); return }
     // The reload says it on the page; an open form stays as it is.
     if (problem instanceof VaultError && problem.code === 'unconfirmed') { setWriteError(kanti.t.vaultSavingOffSave); void reload(); return }
+    if (problem instanceof VaultError && problem.code === 'too-large') { setWriteError(kanti.t.vaultTooLargeSave); return }
     if (problem instanceof ManagedArchiveError) { setWriteError(kanti.t.archiveNotSaved(problem.problem)); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
   }, [fail, reload, kanti.t])

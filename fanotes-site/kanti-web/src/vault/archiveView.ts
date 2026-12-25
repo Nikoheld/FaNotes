@@ -3,7 +3,7 @@ import { DEFAULT_FANOTE_LIMITS, openFanote, type FanoteArchive } from '@fanote/a
 import { ENTRY_DOCUMENT_PDF, ENTRY_MANIFEST, ENTRY_MIMETYPE, ENTRY_NOTE_FAMD, ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, FANOTE_FORMAT_VERSION } from '@fanote/manifest'
 import { sharedEntryName } from '@fanote/webArchives'
 
-/** What a tab can hold: the largest upload is 96 MB, a note with a scanned book is larger. */
+/** What a tab can hold. Far above what the browser uploads: the apps write larger notes, such as one with a scanned book. */
 const LIMITS = { ...DEFAULT_FANOTE_LIMITS, maxArchiveBytes: 256 * 1024 * 1024, maxEntryBytes: 256 * 1024 * 1024, maxTotalBytes: 512 * 1024 * 1024 }
 
 const decoder = new TextDecoder('utf-8')
