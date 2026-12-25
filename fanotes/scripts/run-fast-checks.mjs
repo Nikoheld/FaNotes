@@ -5,6 +5,9 @@
 // hand, and by hand they rotted: a refactor renamed a symbol, nobody ran the check, and the next person found a red
 // script that guarded nothing. CI runs this runner on every change to the app (see .github/workflows/ink-stable.yml).
 //
+// A check that could not run (no browser, a missing tool) exits with 77. Such a check guarded nothing, so it counts as a
+// failure here: either the list is the wrong place for it or the runner misses something.
+//
 // Usage: node scripts/run-fast-checks.mjs [name-filter]
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -34,9 +37,10 @@ for (const entry of checks) {
     console.log(`ok    ${entry} (${seconds}s)`)
     continue
   }
+  const skipped = result.status === 77
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.split('\n').filter((line) => line.trim()).slice(-25).join('\n')
-  console.log(`FAIL  ${entry} (${seconds}s)${result.error ? ` ${result.error.message}` : ''}\n${output}\n`)
-  failures.push(entry)
+  console.log(`${skipped ? 'SKIP ' : 'FAIL '} ${entry} (${seconds}s)${result.error ? ` ${result.error.message}` : ''}\n${output}\n`)
+  failures.push(skipped ? `${entry} (skipped, nothing was checked)` : entry)
 }
 console.log(`\n${checks.length - failures.length}/${checks.length} checks passed in ${((Date.now() - started) / 1000).toFixed(0)}s`)
 if (failures.length) {

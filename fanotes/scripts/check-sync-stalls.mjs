@@ -18,7 +18,7 @@ import { buildVault } from './lib-latency-vault.mjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skip) { console.log(`sync stalls: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`sync stalls: skipped (${skip})`); process.exit(77) }
 const baseline = process.env.FANOTES_SYNC_STALLS_BASELINE === '1'
 const report = process.env.FANOTES_SYNC_STALLS_REPORT === '1'
 const MAX_TASK_MS = Number(process.env.FANOTES_SYNC_STALLS_MAX_TASK_MS || 400)

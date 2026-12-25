@@ -1,0 +1,62 @@
+name: Nightly app checks
+
+# The real desktop app through the slow cases that guard notes: trash, sharing between two people, notes changed from outside,
+# leaving a note while it loads. Too slow for a pull request, so they run every night on main and on demand, and block nothing.
+# The checks are in fanotes/scripts/nightly-flows.json, in the form of desktop-flows.json. A pull request runs them only when it
+# changes that list or this file.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/scripts/nightly-flows.json'
+      - '.github/workflows/nightly-checks.yml'
+  schedule:
+    - cron: '41 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flows:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Renderer
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          command -v xclip || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xclip) || echo "::warning::no xclip: the X11 clipboard part of the PDF pictures check is skipped"
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Browser (the runner's Chrome)
+        # Some checks take the browser from FANOTES_CHROMIUM, others start `chromium` or /usr/bin/chromium.
+        run: |
+          chrome="$(command -v google-chrome)"
+          test -x /usr/bin/chromium || sudo ln -s "$chrome" /usr/bin/chromium
+          { echo "FANOTES_CHROMIUM=$chrome"; echo "CHROMIUM=$chrome"; echo "PLAYWRIGHT_CORE=$PWD/node_modules/playwright-core/index.mjs"; } >> "$GITHUB_ENV"
+      - name: Checks of this shard
+        run: node scripts/run-desktop-flows.mjs --file nightly-flows.json --shard ${{ matrix.shard }} --of ${{ strategy.job-total }}

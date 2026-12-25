@@ -218,10 +218,16 @@ test('header scanning is linear in the number of typed header lines', () => {
     return line.repeat(Math.ceil(size / line.length))
   }
   const time = (source) => {
-    const started = process.hrtime.bigint()
-    assert.equal(famd.stripFamdPayload(source), source.trimEnd())
-    famd.parseFamd(source)
-    return Number(process.hrtime.bigint() - started) / 1e6
+    // The work itself: processor time of this process, the best of three. Waiting for a busy computer does not count.
+    let best = Infinity
+    for (let run = 0; run < 3; run += 1) {
+      const started = process.cpuUsage()
+      assert.equal(famd.stripFamdPayload(source), source.trimEnd())
+      famd.parseFamd(source)
+      const { user, system } = process.cpuUsage(started)
+      best = Math.min(best, (user + system) / 1000)
+    }
+    return best
   }
   time(build(100000))
   const half = time(build(1000000))

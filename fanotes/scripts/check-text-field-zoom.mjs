@@ -29,7 +29,7 @@ const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER
         : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
 if (missing) {
   console.log(`text field zoom: skipped (${missing})`)
-  process.exit(0)
+  process.exit(77)
 }
 
 const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tf-zoom-'))

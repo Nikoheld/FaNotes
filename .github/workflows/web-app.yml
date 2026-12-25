@@ -9,6 +9,7 @@ on:
     paths:
       - 'fanotes/src/**'
       - 'fanotes/scripts/check-web-app.cjs'
+      - 'fanotes/scripts/check-i18n.cjs'
       - 'fanotes/scripts/check-fanote-web.mjs'
       - 'fanotes/scripts/check-pwa-sw.mjs'
       - 'fanotes/scripts/build-web-pwa.mjs'
@@ -54,3 +55,7 @@ jobs:
         run: |
           export FANOTES_CHROMIUM="$(command -v google-chrome || command -v chromium)"
           node scripts/check-web-app.cjs
+      - name: Every interface language in Chromium
+        run: |
+          export FANOTES_CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          npm run check:i18n

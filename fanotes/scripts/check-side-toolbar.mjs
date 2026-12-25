@@ -42,7 +42,7 @@ try {
 } catch {
   if (process.env.CI) throw new Error('playwright-core is required in CI')
   console.log('side toolbar check skipped (playwright-core is not installed)')
-  process.exit(0)
+  process.exit(77)
 }
 const browserBinary = process.env.FANOTES_CHROMIUM ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 

@@ -1,0 +1,18 @@
+{
+  "check-chrome-compact-launch.mjs": "takes a picture of the compact toolbar for a person to look at (needs a folder for it)",
+  "check-connected-recognition.mjs": "measures the quality of handwriting recognition for many minutes: run it when the recognition changes",
+  "check-context-storage-browser.mjs": "talks to a Chromium that is already open on a given port",
+  "check-correction-learn.mjs": "measures the quality of handwriting recognition: run it when the recognition changes",
+  "check-glyphenwerk-browser.mjs": "talks to a FaNotes window that is already open on a given port",
+  "check-glyphenwerk-integration.cjs": "needs the built GlyphenWerk pages (npm run build:web first)",
+  "check-glyphenwerk-visible-recognition.mjs": "measures the quality of handwriting recognition: run it when the recognition changes",
+  "check-ink-recognizer-module.mjs": "measures the quality of handwriting recognition: run it when the recognition changes",
+  "check-letter-holdout.mjs": "measures the quality of handwriting recognition and rewrites its report in docs/: run it when the recognition changes",
+  "check-neural-guided-personal-segmentation.mjs": "measures the quality of handwriting recognition: run it when the recognition changes",
+  "check-neural-text-recognition.mjs": "measures the quality of handwriting recognition: run it when the recognition changes",
+  "check-packaged-native-ocr-startup.cjs": "needs the finished Linux package in release/ (npm run check:packaged-native-ocr before a release)",
+  "check-packaged-native-ocr.cjs": "needs the finished Linux package in release/ (npm run check:packaged-native-ocr before a release)",
+  "check-packaged-neural-text-recognition.mjs": "needs the finished Linux package in release/",
+  "check-release-delta.cjs": "needs two published packages and the update between them as arguments",
+  "check-visual-rendering.cjs": "needs the finished Linux package in release/ (npm run check:visual before a release)"
+}

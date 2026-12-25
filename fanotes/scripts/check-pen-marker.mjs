@@ -87,6 +87,7 @@ try {
   const executablePath = ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'].find((candidate) => existsSync(candidate))
   if (!chromium || (!executablePath && !process.env.PLAYWRIGHT_BROWSERS_PATH)) {
     console.log('pen marker: canvas seam test skipped (no browser)')
+    process.exitCode = 77
   } else {
     console.log(`pen marker: canvas seam test in ${executablePath ?? 'the bundled browser'}`)
     const browser = await chromium.launch({ executablePath, args: ['--no-sandbox', '--disable-gpu'], timeout: 30_000 })

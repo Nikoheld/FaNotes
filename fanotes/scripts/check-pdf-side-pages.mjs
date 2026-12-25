@@ -309,14 +309,14 @@ const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }
 const builtRenderer = fs.existsSync(path.join(root, 'dist', 'index.html'))
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !xvfb || !fs.existsSync(electron) || !builtRenderer) {
   console.log(`pdf side pages: desktop part skipped (${process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !builtRenderer ? 'no dist/ (run vite build)' : 'no electron'})`)
-  process.exit(0)
+  process.exit(77)
 }
 let playwright
 try {
   playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 } catch {
   console.log('pdf side pages: desktop part skipped (no playwright-core; set PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(77)
 }
 const chromium = playwright.chromium ?? playwright.default.chromium
 

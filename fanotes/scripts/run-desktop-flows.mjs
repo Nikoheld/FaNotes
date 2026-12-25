@@ -3,10 +3,12 @@
 //   node scripts/run-desktop-flows.mjs --shard 1 --of 8      the checks of one shard
 //   node scripts/run-desktop-flows.mjs --only <text>         the checks whose name contains the text
 //   node scripts/run-desktop-flows.mjs --list --of 8         how the checks are divided
+//   … --file nightly-flows.json                              the slow ones (.github/workflows/nightly-checks.yml)
 //
 // The checks are in desktop-flows.json, sorted by name: { name, run, seconds, env? }. `run` is a bash script, started in
 // fanotes/. `seconds` is the usual time on a runner and only balances the shards; a wrong number costs time, never a
 // check. To add a check, insert its line at its place in the alphabet: the shards rebalance themselves.
+// A check that could not run (no browser, no desktop) exits with 77. It guarded nothing, so it counts as not passed.
 // A failed check does not stop the others, so one run shows everything that is broken.
 
 import { spawnSync } from 'node:child_process'
@@ -15,7 +17,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-export const CHECKS = JSON.parse(fs.readFileSync(path.join(root, 'scripts/desktop-flows.json'), 'utf8'))
+
+const listed = (file) => JSON.parse(fs.readFileSync(path.join(root, 'scripts', path.basename(file)), 'utf8'))
+export const CHECKS = listed('desktop-flows.json')
 
 /** The longest check first, always into the emptiest shard. Every check ends up in exactly one shard. */
 export const divide = (checks, count) => {
@@ -31,34 +35,37 @@ export const divide = (checks, count) => {
 export const runChecks = (checks, { start, log = console.log, now = Date.now }) => checks.map((check) => {
   log(`::group::${check.name}`)
   const began = now()
-  const ok = start(check)
+  const status = start(check)
+  const ok = status === 0
+  const skipped = status === 77
   const seconds = Math.round((now() - began) / 1000)
   log('::endgroup::')
-  log(ok ? `ok ${seconds} s  ${check.name}` : `::error title=Desktop flows::${check.name} failed after ${seconds} s`)
-  return { name: check.name, ok, seconds, planned: check.seconds }
+  log(ok ? `ok ${seconds} s  ${check.name}` : `::error title=Desktop flows::${check.name} ${skipped ? 'was skipped, nothing was checked' : `failed after ${seconds} s`}`)
+  return { name: check.name, ok, skipped, seconds, planned: check.seconds }
 })
 
 const main = () => {
   const argument = (name) => { const index = process.argv.indexOf(name); return index === -1 ? '' : process.argv[index + 1] ?? '' }
+  const list = argument('--file') ? listed(argument('--file')) : CHECKS
   const count = Number(argument('--of') || 1)
   const shard = Number(argument('--shard') || 1)
   if (!Number.isInteger(count) || count < 1 || !Number.isInteger(shard) || shard < 1 || shard > count) throw new Error('--shard 1 to N --of N')
   if (process.argv.includes('--list')) {
-    divide(CHECKS, count).forEach((item, index) => console.log(`\n${index + 1}: ${(item.seconds / 60).toFixed(1)} min\n${item.checks.map((check) => `  ${String(check.seconds).padStart(4)} s  ${check.name}`).join('\n')}`))
+    divide(list, count).forEach((item, index) => console.log(`\n${index + 1}: ${(item.seconds / 60).toFixed(1)} min\n${item.checks.map((check) => `  ${String(check.seconds).padStart(4)} s  ${check.name}`).join('\n')}`))
     return
   }
   const only = argument('--only')
-  const checks = only ? CHECKS.filter((check) => check.name.toLowerCase().includes(only.toLowerCase())) : divide(CHECKS, count)[shard - 1].checks
+  const checks = only ? list.filter((check) => check.name.toLowerCase().includes(only.toLowerCase())) : divide(list, count)[shard - 1].checks
   if (!checks.length) throw new Error('No check to run.')
   const results = runChecks(checks, {
     // The options GitHub uses for `shell: bash`.
-    start: (check) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', check.run], { cwd: root, stdio: 'inherit', env: { ...process.env, ...check.env } }).status === 0,
+    start: (check) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', check.run], { cwd: root, stdio: 'inherit', env: { ...process.env, ...check.env } }).status,
   })
   if (process.env.GITHUB_STEP_SUMMARY) {
-    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `| Result | Seconds | Planned | Check |\n| --- | ---: | ---: | --- |\n${results.map((item) => `| ${item.ok ? 'ok' : '**failed**'} | ${item.seconds} | ${item.planned} | ${item.name.replaceAll('|', '\\|')} |`).join('\n')}\n`)
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `| Result | Seconds | Planned | Check |\n| --- | ---: | ---: | --- |\n${results.map((item) => `| ${item.ok ? 'ok' : item.skipped ? '**skipped**' : '**failed**'} | ${item.seconds} | ${item.planned} | ${item.name.replaceAll('|', '\\|')} |`).join('\n')}\n`)
   }
   const failed = results.filter((item) => !item.ok)
-  console.log(`\n${results.length - failed.length} of ${results.length} checks passed.${failed.map((item) => `\nFAILED: ${item.name}`).join('')}`)
+  console.log(`\n${results.length - failed.length} of ${results.length} checks passed.${failed.map((item) => `\n${item.skipped ? 'SKIPPED' : 'FAILED'}: ${item.name}`).join('')}`)
   if (failed.length) process.exitCode = 1
 }
 

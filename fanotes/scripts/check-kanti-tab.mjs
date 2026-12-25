@@ -96,7 +96,7 @@ let playwright = null
 if (process.env.FANOTES_KANTI_DESKTOP === '1' && fs.existsSync(join(root, 'dist', 'index.html'))) {
   try { playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { /* skipped below */ }
 }
-if (!playwright || !xvfb || !fs.existsSync(electron)) { console.log('kanti tab: desktop part skipped'); process.exit(0) }
+if (!playwright || !xvfb || !fs.existsSync(electron)) { console.log('kanti tab: desktop part skipped'); process.exit(process.env.FANOTES_KANTI_DESKTOP === '1' ? 77 : 0) }
 const chromium = playwright.chromium ?? playwright.default.chromium
 const temporary = fs.mkdtempSync(join(process.env.TMPDIR || os.tmpdir(), 'fanotes-kanti-'))
 process.on('exit', () => { try { fs.rmSync(temporary, { recursive: true, force: true }) } catch { /* best effort */ } })

@@ -26,7 +26,7 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   assert.match(app, /inTree\(event\)/u, 'the window picture drop ignores drops on the tree')
   assert.match(app, /multiSelect=\{isDesktopShell\}/u, 'web build has no multi-select')
   assert.match(app, /touchTreeEntry\(treeRef\.current, path, written\.modifiedAt\)/u, 'a save updates the tree time, so the "geändert" order (folders too) follows')
-  assert.match(read('electron/main.cjs'), /note\.modifiedAt = entry\.modifiedAt/u, 'a companion file counts for its note')
+  assert.match(read('electron/tree-reader.cjs'), /note\.modifiedAt = entry\.modifiedAt/u, 'a companion file counts for its note')
   console.log('qol tree 2: static wiring checks passed')
 }
 
@@ -38,7 +38,7 @@ if (process.env.FANOTES_QOL_TREE_DESKTOP === '1' && fs.existsSync(path.join(root
 }
 if (!playwright || !xvfb || !fs.existsSync(electron)) {
   console.log('qol tree: desktop part skipped (set FANOTES_QOL_TREE_DESKTOP=1, run vite build, and provide xvfb-run + PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(process.env.FANOTES_QOL_TREE_DESKTOP === '1' ? 77 : 0) // asked for and not run: skipped
 }
 
 // ---- Part 2: the real app ------------------------------------------------------------------------------------------

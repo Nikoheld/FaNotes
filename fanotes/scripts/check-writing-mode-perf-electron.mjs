@@ -56,7 +56,7 @@ const MAX_RATIO = Number(option('max-ratio', process.env.WRITING_PERF_MAX_RATIO 
 // Time between keystrokes, from one key to the next (a fast typist: ~11 keys per second).
 const CADENCE_MS = 90
 
-const skip = (why) => { console.log(`writing mode perf: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`writing mode perf: skipped (${why})`); process.exit(77) }
 if (!fs.existsSync(electron)) skip('no electron')
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')

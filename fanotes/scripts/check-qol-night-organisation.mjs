@@ -75,7 +75,7 @@ if (process.env.FANOTES_QOL_ORG_DESKTOP === '1' && fs.existsSync(join(root, 'dis
 }
 if (!playwright || !xvfb || !fs.existsSync(electron)) {
   console.log('qol night organisation: desktop part skipped')
-  process.exit(0)
+  process.exit(process.env.FANOTES_QOL_ORG_DESKTOP === '1' ? 77 : 0)
 }
 const chromium = playwright.chromium ?? playwright.default.chromium
 const temporary = fs.mkdtempSync(join(process.env.TMPDIR || os.tmpdir(), 'fanotes-qol-org-'))

@@ -1,7 +1,7 @@
 // The real desktop app (Electron under Xvfb, temp profile, synthetic vault, fanotes-site run locally): handwriting on a
 // note with a live link reaches the link some seconds after the pen rests, on small and on very large pages, and also
 // when the server refuses an upload for a moment.
-// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-share-live-ink-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && node scripts/check-share-live-ink-e2e.mjs
 // STROKES=8000,19000 picks the page sizes.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'

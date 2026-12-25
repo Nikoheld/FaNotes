@@ -73,7 +73,7 @@ const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER
         : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
 if (missing) {
   console.log(`open lag positions: skipped (${missing})`)
-  process.exit(0)
+  process.exit(77)
 }
 const chromium = playwright.chromium ?? playwright.default.chromium
 const rounds = Math.max(1, Number(process.env.OPEN_LAG_ROUNDS) || 3)

@@ -1,7 +1,7 @@
 // The real desktop app with links made by an earlier version (the share list plain in config.json), against fanotes-site
 // run locally with temp data: the list moves into its protected form, nothing readable stays behind, and the links keep
 // working after restarts (a live link follows the note, stopping one and making a new one work).
-// Not in CI (needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=… node scripts/check-share-secret-app.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=… node scripts/check-share-secret-app.mjs
 // With a real keyring (never yours: HOME and XDG_DATA_HOME of the daemon must be temporary): FANOTES_KEYRING=1 under
 // dbus-run-session after `gnome-keyring-daemon --unlock --components=secrets`.
 import { randomBytes } from 'node:crypto'

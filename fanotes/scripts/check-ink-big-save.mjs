@@ -32,7 +32,7 @@ const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER
         : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
 if (missing) {
   console.log(`ink big save: skipped (${missing})`)
-  process.exit(0)
+  process.exit(77)
 }
 
 // `refused`: a note so full that one more stroke does not fit a note file (32 Mi chars): the save must say so.

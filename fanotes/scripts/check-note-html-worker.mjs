@@ -17,7 +17,7 @@ const worker = fs.existsSync(assets) ? fs.readdirSync(assets).find((name) => /^h
 if (!worker) {
   if (process.env.CI) throw new Error('dist/assets has no htmlWorker chunk: run `vite build` first')
   console.log('note html worker: skipped (no dist/ build)')
-  process.exit(0)
+  process.exit(77)
 }
 for (const name of ['document', 'window', 'DOMParser']) assert.equal(typeof globalThis[name], 'undefined', `${name} must not exist here`)
 

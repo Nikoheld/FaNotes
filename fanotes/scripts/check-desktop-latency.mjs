@@ -20,7 +20,7 @@ import { buildVault, UNICODE_NOTE, todayStem } from './lib-latency-vault.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
-const skip = (why) => { console.log(`desktop latency: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`desktop latency: skipped (${why})`); process.exit(77) }
 if (process.env.FANOTES_SKIP_BROWSER === '1') skip('FANOTES_SKIP_BROWSER=1')
 if (!xvfb) skip('no xvfb-run')
 if (!fs.existsSync(electron)) skip('no electron')

@@ -25,7 +25,7 @@ import { Page } from './lib/recognition-bench-pages.mjs'
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : ''
-if (skip) { console.log(`conversion undo: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`conversion undo: skipped (${skip})`); process.exit(77) }
 
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')

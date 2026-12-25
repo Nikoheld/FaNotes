@@ -95,7 +95,7 @@ const chromiumCandidates = [process.env.FANOTES_CHROMIUM, '/usr/bin/chromium', '
 const chromium = chromiumCandidates.find((path) => existsSync(path))
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !chromium) {
   console.log('ink-stable: browser part skipped (no chromium)')
-  process.exit(0)
+  process.exit(77)
 }
 const only = process.env.INK_STABLE_ONLY ? new Set(process.env.INK_STABLE_ONLY.split(',')) : null
 const verbose = process.env.INK_STABLE_VERBOSE === '1'

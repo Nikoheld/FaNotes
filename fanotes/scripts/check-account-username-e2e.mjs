@@ -6,7 +6,7 @@
 //      devices with the account name (proven by the sync session); the owner sees that name as presence.
 //   4. Signing out brings the device name back; nothing is lost.
 //   5. The merged page has no repeated elements; old page names find it.
-// Not in CI (needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=…/playwright-core/index.js node scripts/check-account-username-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=…/playwright-core/index.js node scripts/check-account-username-e2e.mjs
 // FANOTES_ACCOUNT_SHOTS=<dir> writes the screenshots of the page (light and dark).
 import fs from 'node:fs'
 import path from 'node:path'

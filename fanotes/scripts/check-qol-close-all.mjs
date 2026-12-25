@@ -31,7 +31,7 @@ if (process.env.FANOTES_QOL_CLOSE_ALL_DESKTOP === '1' && fs.existsSync(path.join
 }
 if (!playwright || !xvfb || !fs.existsSync(electron)) {
   console.log('qol close-all: desktop part skipped (set FANOTES_QOL_CLOSE_ALL_DESKTOP=1, run vite build, and provide xvfb-run + PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(process.env.FANOTES_QOL_CLOSE_ALL_DESKTOP === '1' ? 77 : 0) // asked for and not run: skipped
 }
 
 const chromium = playwright.chromium ?? playwright.default.chromium

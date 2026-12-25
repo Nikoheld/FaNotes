@@ -2,7 +2,7 @@
 // profiles, synthetic vaults) against fanotes-site run locally with temp data.
 //   owner: a converted .fanote note (and a PDF note, a handwriting page) is shared with a username; the other side
 //   accepts, edits, the owner sees it; declining/removing works. Also the link-share route for the same notes.
-// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-user-share-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && node scripts/check-user-share-e2e.mjs
 // FANOTES_USERSHARE_SHOTS=<dir> writes screenshots. FANOTES_USERSHARE_FLAG=0 keeps the owner's notes legacy.
 import fs from 'node:fs'
 import path from 'node:path'

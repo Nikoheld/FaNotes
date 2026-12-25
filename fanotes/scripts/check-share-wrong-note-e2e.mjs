@@ -2,7 +2,7 @@
 // converted note never publishes another note that gets its old name, the settings say when a share is paused, and the
 // link goes on once the shared note is back. A full handwritten page goes out with all its strokes, a damaged one is not
 // sent, and "Ordner duplizieren" gives every copied note an identity of its own. The rule itself, with every other case: check-share-wrong-note.mjs.
-// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-share-wrong-note-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && node scripts/check-share-wrong-note-e2e.mjs
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'

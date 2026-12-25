@@ -41,6 +41,7 @@ try {
   const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
   if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
     console.log('linux editor pure checks ok; browser part skipped')
+    process.exitCode = 77
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     const base = `http://127.0.0.1:${server.httpServer.address().port}/scripts/table-harness/index.html`

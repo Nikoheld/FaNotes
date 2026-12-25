@@ -189,7 +189,7 @@ const { createProfile, electronBinary, sleep, until } = await import('./lib/desk
 const { spawn } = await import('node:child_process')
 if (process.env.FANOTES_BUGHUNT_DESKTOP !== '1' || !fs.existsSync(path.join(root, 'dist', 'index.html')) || !fs.existsSync(electronBinary)) {
   console.log('bughunt 1: desktop part skipped (set FANOTES_BUGHUNT_DESKTOP=1, run vite build, and provide xvfb-run)')
-  process.exit(0)
+  process.exit(process.env.FANOTES_BUGHUNT_DESKTOP === '1' ? 77 : 0) // asked for and not run: skipped
 }
 // A test hook loaded into the main process (-r): once the app window has loaded, it opens a plain page in a second
 // window (the app's own page already claims Ctrl+Plus/Minus/0 in the renderer, which would hide the menu) and sends

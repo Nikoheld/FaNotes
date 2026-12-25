@@ -7,7 +7,7 @@
 //      second instance), has no username yet, sets one (claimed on the server), picks a folder, gets the note.
 //   3. Typing in one app appears in the other and in the browser page within about a second; both typing at the
 //      same moment in different places keeps both; the owner's file on disk ends with the merged text.
-// Not in CI (needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=… node scripts/check-public-share-live-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=… node scripts/check-public-share-live-e2e.mjs
 // FANOTES_COLLAB_SHOTS=<dir> writes the screenshot pair (owner and joiner window).
 import fs from 'node:fs'
 import path from 'node:path'

@@ -1,11 +1,14 @@
 name: Component browser checks
 
-# Real-Chromium checks of older React components on harness pages (homework save queue, share settings, margin transcript, flashcards).
+# Real-Chromium checks of older React components on harness pages (live editing together, homework save queue, share settings, margin transcript, flashcards).
 on:
   pull_request:
     paths:
       - 'fanotes/src/components/**'
       - 'fanotes/src/lib/homework*.ts'
+      - 'fanotes/src/lib/collab/**'
+      - 'fanotes/src/lib/heldTyping.ts'
+      - 'fanotes/scripts/check-live-collab-*.mjs'
       - 'fanotes/scripts/check-homework-board-browser.mjs'
       - 'fanotes/scripts/*-harness/**'
       - 'fanotes/scripts/check-*-browser.mjs'
@@ -37,13 +40,18 @@ jobs:
       - name: Root packages the renderer imports (hershey)
         working-directory: .
         run: npm ci --no-audit --no-fund
-      - run: npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+      - run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          echo "PLAYWRIGHT_CORE=$PWD/node_modules/playwright-core/index.mjs" >> "$GITHUB_ENV"
       - name: Browser (the runner's Chrome)
         # The runner's Google Chrome (installed with its libraries) instead of `playwright-core install --with-deps`: that ran
         # apt-get update, which failed the job whenever a third-party apt source answered 403 (packages.microsoft.com,
         # 2026-12-11). Playwright's own Chromium (no apt) only where the image has no Chrome.
         run: |
           if chrome="$(command -v google-chrome)"; then echo "FANOTES_CHROMIUM=$chrome" >> "$GITHUB_ENV"; else npx playwright-core install chromium; fi
+      # Two people in one note: text, cursors and ink. In writing-mode.yml they had no browser and skipped every time.
+      - run: node scripts/check-live-collab-editor.mjs
+      - run: node scripts/check-live-collab-ink.mjs
       - run: npm run check:homework-board-browser
       - run: npm run check:share-settings-browser
       - run: npm run check:small-components-browser

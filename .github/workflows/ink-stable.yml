@@ -17,6 +17,10 @@ on:
       - 'fanotes/resources/**'
       - 'fanotes/scripts/run-fast-checks.mjs'
       - 'fanotes/scripts/ci-fast-checks.txt'
+      # A new check that no workflow runs is found here (check-checks-run.mjs).
+      - 'fanotes/scripts/check-*'
+      - 'fanotes/scripts/checks-by-hand.json'
+      - 'fanotes/scripts/*-flows.json'
       - 'fanotes/scripts/i18n-catalog-allow.json'
       - 'fanotes/scripts/lib/**'
       - 'fanotes/scripts/gen-merge-golden.mjs'
@@ -81,7 +85,7 @@ jobs:
           node scripts/check-midstroke-grow.mjs
           node scripts/check-stay-put.mjs
           node scripts/check-note-canvas.mjs
-      # About 130 source-contract and logic checks that need no browser, no Electron, no built site and no network
+      # About 280 source-contract and logic checks that need no browser, no Electron, no built site and no network
       # (list: fanotes/scripts/ci-fast-checks.txt). They guard the pen, paper, PDF, menu, settings and surface contracts and
       # used to run by hand only, which is how they went stale. Needs the staged main-process i18n catalog.
       # Every part builds on the same tree as before the split: staged main-process catalog and spelling dictionaries.

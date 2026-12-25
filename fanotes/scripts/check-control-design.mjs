@@ -16,7 +16,7 @@ try {
 }
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !chromium) {
   console.log('control design check skipped (no playwright)')
-  process.exit(0)
+  process.exit(77)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({ root, appType: 'spa', logLevel: 'error', server: { host: '127.0.0.1', port: 5394, strictPort: false, fs: { strict: false } } })
