@@ -764,6 +764,7 @@ class FanoteSessions {
    */
   async knownArchive(session) {
     if (session.needsRewrite || !session.archiveIdentity || !session.unpacked) return null
+    if (!Object.entries(session.unpacked).some(([name, file]) => core.isStoredByName(name) && file.size >= this.copyStoredBytes)) return null
     const known = await store.outlineOfKnown(session.archivePath, { identity: session.archiveIdentity, sha256: session.archiveSha256 }).catch(() => null)
     if (!known || known.archive.manifest.contentHash !== session.manifest.contentHash) return null
     return known.archive.directory.entries.some((entry) => core.isStoredByName(entry.name) && entry.size >= this.copyStoredBytes) ? known : null
