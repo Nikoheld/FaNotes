@@ -284,6 +284,9 @@ section('midstroke', () => withProfile('midstroke', { 'Notiz.md': ORIGINAL }, as
   await sleep(1500)
   await draw(page, '.unified-paper', 1, () => {}, async () => {
     for (const name of ['Notiz.md', 'Notiz.famd']) fs.renameSync(path.join(profile.vault, name), path.join(profile.home, name))
+    // The folder watcher can miss a file that goes away right after the app's own save; coming back to the window looks again.
+    await sleep(1000)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     ok('mid-stroke: the pen is put away while it draws', await soon(async () => !await page.locator('.lw-drawing-board.is-input-active').count(), 'pen away'))
   })
   command(profile, 'close')
