@@ -219,15 +219,26 @@ try {
   assert.match(read('src/components/SyncConflictsPage.tsx'), /Beide behalten/)
   assert.match(read('src/components/CalendarView.tsx'), /exportIcs/)
   assert.match(read('src/components/HomeworkBoard.tsx'), /calendarMarkdownWithHomework/)
-  assert.match(read('src/components/HomeworkBoard.tsx'), /skipCalendarWrite/)
-  assert.match(read('src/components/CalendarView.tsx'), /canWriteCalendar/)
-  assert.match(read('src/components/HomeworkBoard.tsx'), /canWriteHomework/)
+  // A list whose file cannot be read right now is never written: not by its page, not by a change made on top of it.
+  {
+    const { createManagedNoteStore, rewriteManagedNote } = await load('/src/lib/managedNoteStore.ts')
+    const before = globalThis.window
+    let writes = 0
+    globalThis.window = { ...before, fanotes: { readFile: async () => { throw new Error('EIO: i/o error') }, writeFile: async () => { writes += 1 }, createNote: async () => { writes += 1; return { relativePath: 'x.md' } } } }
+    const list = createManagedNoteStore({ path: 'x.md', title: 'x', marker: 'x', empty: () => '', load: (text) => ({ ok: true, document: text }), serialize: (text) => text, merge: (_base, edited) => edited }, () => undefined)
+    await assert.rejects(list.open(), /EIO/)
+    assert.equal(await list.edit('new'), false)
+    await assert.rejects(rewriteManagedNote('x.md', 'x', () => 'new'), /EIO/)
+    assert.equal(writes, 0)
+    globalThis.window = before
+  }
+  for (const page of ['HomeworkBoard', 'CalendarView']) assert.match(read(`src/components/${page}.tsx`), /createManagedNoteStore\(/)
   // A failed read of the server's list (offline, 429, 5xx) must not be followed by a publish that wipes API-created tasks (C4).
   assert.match(read('src/App.tsx'), /if \(!remote\.ok && \(remote\.status === 0 \|\| remote\.status === 429 \|\| remote\.status >= 500\)\) return\n\s+if \(remote\.ok && remote\.payload\)/u)
   // Quick edits build on the latest requested list, not on the one of the last finished save (C2).
   {
     const board = read('src/components/HomeworkBoard.tsx')
-    assert.equal(board.match(/persistTracker\.pending\(\) \?\? document/gu)?.length, 3, 'add, update and remove start from the pending list')
+    assert.equal(board.match(/store\.pending\(\)/gu)?.length, 3, 'add, update and remove start from the pending list')
     assert.doesNotMatch(board, /\.\.\.document,\s*version/u)
     assert.doesNotMatch(board, /tasks: document\.tasks\.(filter|map)/u)
   }
