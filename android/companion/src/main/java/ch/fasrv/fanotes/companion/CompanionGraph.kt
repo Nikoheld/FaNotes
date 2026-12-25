@@ -1352,7 +1352,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val loaded = existing?.let(::loadHomeworkMarkdown)
         if (loaded is NoteMarkdownLoad.Unreadable) error("${t(R.string.task_file_unreadable)}")
         val document = (loaded as? NoteMarkdownLoad.Ready)?.document ?: HomeworkDocument(emptyList())
-        val now = isoNow()
+        val now = ch.fasrv.fanotes.desk.homeworkStamp(document, id)
         val tasks = document.tasks.map { task ->
             if (task.id == id) edit(task).copy(updatedAt = now) else task
         }
@@ -1402,13 +1402,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             location = ch.fasrv.fanotes.schulnetz.cleanSchulnetzText(event.room),
             notes = event.comment,
         )
-        writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(CalendarDocument(calendars, document.events + added)))
+        writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(document.copy(calendars = calendars, events = document.events + added)))
         engine.notifyLocalChange()
     }
 
     fun saveHomeworkTask(task: HomeworkTask): Unit = noteGate.holding(HOMEWORK_NOTE_PATH) {
         val current = homework()
-        val now = isoNow()
+        val now = ch.fasrv.fanotes.desk.homeworkStamp(current, task.id)
         val next = task.copy(updatedAt = now, createdAt = task.createdAt.ifBlank { now })
         val tasks = if (current.tasks.any { it.id == task.id }) current.tasks.map { if (it.id == task.id) next else it } else current.tasks + next
         writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = tasks)))

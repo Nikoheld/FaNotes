@@ -1,0 +1,174 @@
+package ch.fasrv.fanotes.sync
+
+import ch.fasrv.fanotes.desk.CalendarDocument
+import ch.fasrv.fanotes.desk.CalendarEvent
+import ch.fasrv.fanotes.desk.HomeworkDocument
+import ch.fasrv.fanotes.desk.HomeworkTask
+import ch.fasrv.fanotes.desk.emptyCalendar
+import ch.fasrv.fanotes.desk.mergeCalendarMarkdownText
+import ch.fasrv.fanotes.desk.parseCalendarMarkdown
+import ch.fasrv.fanotes.desk.parseHomeworkMarkdown
+import ch.fasrv.fanotes.desk.planManagedNoteWrite
+import ch.fasrv.fanotes.desk.loadCalendarMarkdown
+import ch.fasrv.fanotes.desk.ManagedNoteWrite
+import ch.fasrv.fanotes.desk.serializeCalendarMarkdown
+import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+/** The calendar and the task list are merged by entry, never by line: nothing one side added or changed is lost. */
+class ManagedMergeTest {
+    private fun event(id: String, title: String = id, hour: Int = 10, calendar: String = "school") =
+        CalendarEvent(id, calendar, title, "2026-05-04T$hour:00", "2026-05-04T${hour + 1}:00", allDay = false)
+
+    private fun note(vararg events: CalendarEvent, document: CalendarDocument = emptyCalendar()) = serializeCalendarMarkdown(document.copy(events = events.toList()))
+
+    private fun merge(base: String?, local: String, remote: String) = mergeManagedText(ManagedKind.CALENDAR, base, local, remote)
+
+    private fun events(text: String?) = parseCalendarMarkdown(assertNotNull(text, "merged")).events
+
+    private fun ids(text: String?) = events(text).map { it.id }
+
+    /** The cases the desktop's tests read too: both apps must merge the same way. */
+    @Test
+    fun theSharedCasesGiveTheSameResultAsOnTheDesktop() {
+        val root = parseJson(File("../../fanotes/scripts/fixtures/calendar-merge-cases.json").readText()) as JsonValue.Obj
+        val cases = root.array("cases")!!.items.map { it as JsonValue.Obj }
+        assertTrue(cases.size >= 15, "${cases.size} cases")
+        val wrong = cases.mapNotNull { case ->
+            val merged = merge(case.string("base"), case.string("local")!!, case.string("remote")!!)
+            val expected = (case["expected"] as? JsonValue.Obj)?.let { parseCalendarMarkdown("<!-- fanotes-calendar-v1\n${it.stringify()}\n-->\n").copy(around = null) }
+            val got = merged?.let(::parseCalendarMarkdown)
+            if (got == expected) null else "${case.string("id")} ${case.string("title")}\n  expected $expected\n  got      $got"
+        }
+        assertEquals(emptyList(), wrong)
+    }
+
+    @Test
+    fun eventsOfBothDevicesAreKeptAndDeletionsHold() {
+        val x = event("x")
+        val y = event("y")
+        val (a, b) = event("a") to event("b")
+        assertEquals(listOf("x", "b", "a"), ids(merge(note(x), note(x, a), note(x, b))))
+        assertEquals(listOf("x", "b"), ids(merge(note(x, y), note(x), note(x, y, b))), "deleted here, unchanged there")
+        assertEquals(12, events(merge(note(x, y), note(x), note(x, event("y", hour = 12)))).single { it.id == "y" }.start.substring(11, 13).toInt(), "deleted here, moved there: kept")
+        assertEquals(listOf("x", "b", "y"), ids(merge(null, note(x, y), note(x, b))), "no common version: nothing counts as deleted")
+        for (empty in listOf("", "  \n", "# Kalender\n")) {
+            assertEquals(listOf("x", "y", "b"), ids(merge(note(x, y), empty, note(x, y, b))))
+            assertEquals(listOf("x", "y", "b"), ids(merge(note(x, y), note(x, y, b), empty)))
+        }
+    }
+
+    @Test
+    fun oneEventChangedOnBothSidesIsUnitedOrKeptTwice() {
+        val x = event("x", "Test")
+        val renamed = events(merge(note(x), note(x.copy(title = "Test Mathe")), note(event("x", "Test", 11)))).single()
+        assertEquals("Test Mathe" to "2026-05-04T11:00", renamed.title to renamed.start)
+        assertEquals(listOf("x" to "2026-05-04T12:00", "x-2" to "2026-05-04T11:00"), events(merge(note(x), note(event("x", "Test", 11)), note(event("x", "Test", 12)))).map { it.id to it.start })
+        assertEquals(listOf("x" to "2026-05-04T11:00", "x-2" to "2026-05-04T10:00"), events(merge(null, note(x), note(event("x", "Test", 11)))).map { it.id to it.start })
+        val weekly = x.copy(recurrence = "weekly", exceptionDates = listOf("2026-05-01"))
+        fun skip(day: String) = note(weekly.copy(exceptionDates = weekly.exceptionDates + day))
+        assertEquals(listOf("2026-05-01", "2026-05-08", "2026-05-15"), events(merge(note(weekly), skip("2026-05-08"), skip("2026-05-15"))).single().exceptionDates)
+        // Made from a task: never a second one.
+        val hw = event("hw:1")
+        assertEquals(listOf("✓" to "2026-05-04T12:00"), events(merge(note(hw), note(hw.copy(title = "✓")), note(event("hw:1", hour = 12)))).map { it.title to it.start })
+        assertEquals(listOf("2026-05-04T12:00"), events(merge(note(hw), note(event("hw:1", hour = 11)), note(event("hw:1", hour = 12)))).map { it.start })
+        // An exam both devices imported on their own.
+        val exam = event("schulnetz-1")
+        assertEquals(listOf("14" to "Formelblatt"), events(merge(null, note(exam.copy(location = "12", notes = "Formelblatt")), note(exam.copy(location = "14")))).map { it.location to it.notes })
+        assertEquals("R\nL", events(merge(note(), note(exam.copy(notes = "L")), note(exam.copy(notes = "R")))).single().notes)
+    }
+
+    @Test
+    fun calendarsFollowTheirEvents() {
+        val own = emptyCalendar().let { it.copy(calendars = it.calendars + ch.fasrv.fanotes.desk.CalendarDef("c", "Chor", "#123456")) }
+        val x = event("x", calendar = "c")
+        val z = event("z", calendar = "c")
+        val merged = merge(note(x, document = own), note(), note(x, z, document = own))
+        assertEquals(listOf("z"), ids(merged))
+        assertTrue(parseCalendarMarkdown(merged!!).calendars.any { it.id == "c" })
+        fun named(name: String) = own.copy(calendars = own.calendars.map { if (it.id == "c") it.copy(name = name) else it })
+        assertNull(merge(note(x, document = own), note(x, document = named("Eins")), note(x, document = named("Zwei"))), "renamed differently")
+    }
+
+    @Test
+    fun whatCannotBeReadWholeIsNeverMerged() {
+        val x = event("x")
+        val good = note(x, event("b"))
+        val broken = listOf(
+            note(x, event("a")).replace("\"id\":\"a\",", ""),
+            note(x, event("a")).replace("\"id\":\"a\",", "\"id\":\"x\","),
+            note(x, event("a")).replace("\"title\":\"a\"", "\"title\":\" \""),
+            note(x, event("a", calendar = "gone")),
+            note(x, event("a")).replace("\"start\":\"2026-05-04T10:00\"", "\"start\":\"morgen\""),
+            note(x).dropLast(40),
+            "Meine Termine\n",
+        )
+        for (bad in broken) {
+            assertNull(merge(note(x), bad, good), bad)
+            assertNull(merge(note(x), good, bad), bad)
+        }
+        // A damaged common version is none.
+        assertEquals(listOf("x", "b"), ids(merge(note(x).dropLast(40), note(x), good)))
+    }
+
+    @Test
+    fun fieldsOfANewerAppAndTheTextAroundTheListStay() {
+        val x = event("x").copy(extra = mapOf("f" to "1", "g" to """{"k":[1,"a-->b"]}"""))
+        val plain = event("x")
+        val merged = merge(note(x), note(plain.copy(title = "neu")), note(x))
+        assertEquals("neu" to x.extra, events(merged).single().let { it.title to it.extra })
+        assertTrue("a-->b" !in merged!!, "a field never ends the block")
+        assertEquals(mapOf("f" to "3"), events(merge(note(plain.copy(extra = mapOf("f" to "1"))), note(plain.copy(extra = mapOf("f" to "2"))), note(plain.copy(extra = mapOf("f" to "3"))))).single().extra)
+        // Reading and saving on this device keeps both.
+        val own = "Mein Text\n\n" + note(x).replace("\"visible\":true}", "\"visible\":true,\"icon\":\"stern\"}") + "\nDarunter\n"
+        val read = parseCalendarMarkdown(own)
+        assertEquals(own, serializeCalendarMarkdown(read))
+        val saved = serializeCalendarMarkdown(read.copy(events = read.events + event("a")))
+        assertTrue(saved.startsWith("Mein Text\n\n# Kalender") && saved.endsWith("-->\n\nDarunter\n") && "\"icon\":\"stern\"" in saved, saved)
+        // An older app put its fixed heading over it: that is no edit.
+        assertEquals("Mein Text", merge(own, note(plain, event("b")), own)!!.substringBefore('\n'))
+        assertNull(merge(own, own.replace("Mein", "Dein"), own.replace("Mein", "Sein")), "text changed on both sides")
+        // A task note the user wrote by hand keeps its text when the first task is saved.
+        val tasks = serializeHomeworkMarkdown(parseHomeworkMarkdown("# Hausaufgaben\n\n- [ ] Lesen\n").copy(tasks = listOf(HomeworkTask("t", "T"))))
+        assertTrue(tasks.startsWith("# Hausaufgaben\n\n- [ ] Lesen\n\n<!-- fanotes-homework-v1\n"), tasks)
+        assertEquals(listOf("t"), parseHomeworkMarkdown(tasks).tasks.map { it.id })
+    }
+
+    @Test
+    fun theTaskListRefusesTheSameWay() {
+        fun tasks(vararg ids: String) = serializeHomeworkMarkdown(HomeworkDocument(ids.map { HomeworkTask(it, it, createdAt = "2026-12-01T10:00:00Z", updatedAt = "2026-12-01T10:00:00Z") }))
+        fun merged(local: String, remote: String) = mergeManagedText(ManagedKind.HOMEWORK, null, local, remote)
+        assertEquals(listOf("b", "a"), parseHomeworkMarkdown(merged(tasks("a"), tasks("b"))!!).tasks.map { it.id })
+        assertNull(merged(tasks("a", "c").replace("\"id\":\"c\",", ""), tasks("b")))
+        assertNull(merged(tasks("a", "c").replace("\"title\":\"c\"", "\"title\":\"\""), tasks("b")))
+        assertEquals(tasks("b"), merged("# Hausaufgaben\n", tasks("b")))
+        assertEquals(tasks("a"), merged(tasks("a"), ""))
+    }
+
+    @Test
+    fun theLineMergeNeverTouchesAList() {
+        val base = note(event("x"), event("y")).toByteArray()
+        val mine = note(event("x"), event("y"), event("a")).toByteArray()
+        val theirs = note(event("b"), event("x"), event("y")).toByteArray()
+        assertEquals(listOf("b", "x", "y", "a"), ids(mergeNoteStrict(base, mine, theirs)?.decodeToString()))
+        val same = note(event("x")).toByteArray()
+        assertSame(theirs, mergeManagedNote(ManagedKind.CALENDAR, base, base, theirs))
+        assertSame(theirs, mergeManagedNote(ManagedKind.CALENDAR, same, same, theirs))
+    }
+
+    @Test
+    fun aScreenSavesItsEventOverAChangedFile() {
+        val base = note(event("x"), event("y"))
+        val plan = planManagedNoteWrite(note(event("x"), event("y"), event("b")), base, note(event("x"), event("a")), ::loadCalendarMarkdown) { local, disk -> mergeCalendarMarkdownText(base, local, disk) }
+        assertEquals(listOf("x", "b", "a"), ids((plan as ManagedNoteWrite.Write).text))
+    }
+}

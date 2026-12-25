@@ -520,6 +520,8 @@ private fun mergeNoteStrictOrThrow(base: ByteArray, local: ByteArray, remote: By
     val withPayload = listOf(pb, pl, pr).count { it.payload != null }
     if (withPayload == 0) {
         if (listOf(baseText, localText, remoteText).any { it.contains("fanotes-famd:") }) return null
+        // The task list and the calendar are merged by entry, never by line (ManagedMerge.kt), wherever they lie.
+        managedKindOf(baseText, localText, remoteText)?.let { return mergeManagedNote(it, base, local, remote) }
         return mergeTextStrict(baseText, localText, remoteText)?.toByteArray(Charsets.UTF_8)
     }
     if (withPayload != 3) return null
