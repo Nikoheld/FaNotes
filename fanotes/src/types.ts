@@ -1213,6 +1213,8 @@ export type FaNotesApi = {
   deleteWorksheet: (id: string) => Promise<{ id: string }>
   /** Desktop only: journal of pictures removed with an undo toast (add / remove an id, sweep leftovers at start). */
   worksheetJournal?: (request: { op: 'add' | 'remove'; id: string; notePath: string } | { op: 'sweep' }) => Promise<{ count: number; deleted?: string[] }>
+  /** Desktop only: every readable saved text of the task list or the calendar, newest first (both names of the file). */
+  managedNoteVersions?: (relativePath: string) => Promise<Array<{ createdAt: string; content: string }>>
   listNoteHistory?: (relativePath: string) => Promise<NoteHistorySnapshot[]>
   /** Desktop only: keeps the note's current state (text and handwriting) as a history entry before a restore replaces it. */
   keepNoteHistoryPoint?: (relativePath: string) => Promise<boolean>

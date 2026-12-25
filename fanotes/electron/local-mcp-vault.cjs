@@ -175,9 +175,11 @@ const isIsoTime = (value) => {
 const sanitizeTask = (raw) => {
   if (!raw || typeof raw !== 'object') return null
   const title = typeof raw.title === 'string' ? raw.title.trim() : ''
-  if (!title || title.length > 240) return null
+  if (!title) return null
   const now = new Date().toISOString()
   return {
+    // The lesson link and fields of newer apps stay with the task.
+    ...raw,
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 80) : crypto.randomUUID(),
     title: title.slice(0, 240),
     notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 4000) : '',
@@ -201,16 +203,19 @@ const loadHomework = (markdown) => {
   const ids = Array.isArray(parsed.value.publishedIds)
     ? parsed.value.publishedIds.filter((entry) => typeof entry === 'string' && entry.trim()).map((entry) => entry.trim().slice(0, 80)).slice(0, 2000)
     : []
-  return { ok: true, tasks, publishedIds: ids.length ? ids : undefined }
+  return { ok: true, tasks, publishedIds: ids.length ? ids : undefined, deletedTasks: Array.isArray(parsed.value.deletedTasks) ? parsed.value.deletedTasks : undefined }
 }
 
-const serializeHomework = (document) => {
+/** `previous`: the file as it stands; what the user wrote around the list in it stays. */
+const serializeHomework = (document, previous = '') => {
   const payload = {
     version: 1,
     tasks: document.tasks.map(sanitizeTask).filter(Boolean),
     ...(document.publishedIds?.length ? { publishedIds: document.publishedIds } : {}),
+    // Without its marks another device would bring deleted tasks back.
+    ...(document.deletedTasks?.length ? { deletedTasks: document.deletedTasks } : {}),
   }
-  return [
+  const text = [
     '# Hausaufgaben',
     '',
     'Diese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.',
@@ -222,6 +227,9 @@ const serializeHomework = (document) => {
     '-->',
     '',
   ].join('\n')
+  const old = locateEmbeddedJsonComment(previous, HOMEWORK_MARKER)
+  const fresh = locateEmbeddedJsonComment(text, HOMEWORK_MARKER)
+  return old ? previous.slice(0, old.start) + text.slice(fresh.start, fresh.end) + previous.slice(old.end) : text
 }
 
 // ── Calendar ────────────────────────────────────────────────────────────────
@@ -1365,7 +1373,7 @@ const createVault = ({ root, excluded = [], folders = {}, now = () => new Date()
       const loaded = file ? loadHomework(file.text) : { ok: true, tasks: [], publishedIds: undefined }
       if (!loaded.ok) throw new McpError('Hausaufgaben.md is damaged; FaNotes will not overwrite it.', 'unavailable')
       const result = mutate(loaded)
-      const data = serializeHomework({ tasks: loaded.tasks, publishedIds: loaded.publishedIds })
+      const data = serializeHomework(loaded, file?.text)
       try {
         if (file) await replaceIfUnchanged(HOMEWORK_PATH, file.info, data)
         else if (await archiveFor(HOMEWORK_PATH)) throw new McpError(ARCHIVE_READ_ONLY, 'unavailable')

@@ -16,3 +16,6 @@ export const crc32 = (data: Uint8Array): number => {
   for (let i = 0; i < data.length; i += 1) crc = TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8)
   return (crc ^ 0xffffffff) >>> 0
 }
+
+/** The same checksum for code that may wait; the Electron main process computes a big one in pieces. */
+export const crc32Async = async (data: Uint8Array): Promise<number> => crc32(data)
