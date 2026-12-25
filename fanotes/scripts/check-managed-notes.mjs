@@ -236,6 +236,59 @@ for (const list of Object.values(LISTS)) {
       await settle(a, b)
       bothThere([a, b], ['a', 'b', ...shared])
     })
+    // In sync, then the stored common version is gone (or damaged) on both devices; both add, and one deletes. Nothing
+    // added is lost. A task stays deleted by its mark. An event has no mark: without the common version it comes back.
+    for (const [state, damage] of [['lost', () => null], ['damaged', (json) => json.slice(0, json.length / 2)]]) for (const deleter of [0, 1]) {
+      await check(`engine, desktop layout: the common version is ${state}, both add, the ${deleter ? 'second' : 'first'} deletes one (${path})`, async () => {
+        const devices = await pair()
+        const [a, b] = devices
+        await a.put(path, doc('x', 'y'), list.name)
+        await settle(a, b)
+        for (const device of devices) {
+          const slots = [...device.store.state.keys()].filter((key) => !key.startsWith('vault-'))
+          assert.ok(slots.length > 0, 'a common version was stored')
+          for (const slot of slots) { const left = damage(device.store.state.get(slot)); if (left === null) device.store.state.delete(slot); else device.store.state.set(slot, left) }
+        }
+        const ids = ['a', 'b']
+        for (const [index, device] of devices.entries()) {
+          const gone = index === deleter
+          const mine = ['x', ...(gone ? [] : ['y']), ids[index]]
+          await device.put(path, list.entry === task && gone ? tasksText(mine.map((id) => task(id)), { deletedTasks: [{ id: 'y', deletedAt: at(1) }] }) : doc(...mine), list.name)
+        }
+        await settle(a, b)
+        bothThere(devices, list.entry === task ? ['a', 'b', 'x'] : ['a', 'b', 'x', 'y'])
+      })
+    }
+    for (const writer of [0, 1]) await check(`engine, desktop layout: text beside the block, written by the ${writer ? 'second' : 'first'} device, is kept while both add (${path})`, async () => {
+      const devices = await pair()
+      const [a, b] = devices
+      await a.put(path, doc('x'), list.name)
+      await settle(a, b)
+      await a.put(path, `${doc('x', 'a')}${writer ? '' : 'Eine Zeile\n'}`, list.name)
+      await b.put(path, `${doc('x', 'b')}${writer ? 'Eine Zeile\n' : ''}`, list.name)
+      await settle(a, b)
+      bothThere(devices, ['a', 'b', 'x'])
+      assert.equal(a.text(path).split('Eine Zeile\n').length, 2, 'the line is there once')
+    })
+    /** Not certain: the list is the first device's, the second one's stands beside it, both as they were written. */
+    const bothKept = async (mine, theirs) => {
+      const [a, b] = await pair()
+      await a.put(path, doc('x'), list.name)
+      await settle(a, b)
+      await a.put(path, mine, list.name)
+      await b.put(path, theirs, list.name)
+      await settle(a, b)
+      for (const device of [a, b]) {
+        assert.equal(device.text(path), mine)
+        assert.deepEqual(device.copies().map((copy) => device.text(copy)), [theirs])
+      }
+    }
+    await check(`engine, desktop layout: other text beside the block on each side: both files stay whole (${path})`, () => bothKept(`${doc('x', 'a')}Zeile eins\n`, `${doc('x', 'b')}Zeile zwei\n`))
+    const nameless = (id) => { const text = doc('x', id).replace(`      "id": "${id}",\n`, ''); assert.ok(!text.includes(`"id": "${id}"`) && text.includes(list.entry(id).title)); return text }
+    await check(`engine, desktop layout: an entry without an id on either side: both files stay whole (${path})`, async () => {
+      await bothKept(doc('x', 'a'), nameless('b'))
+      await bothKept(nameless('a'), doc('x', 'b'))
+    })
     await check(`engine: an entry deleted here stays deleted while the other device adds one (${path})`, async () => {
       const [a, b] = await pair()
       const gone = tasksText([task('x')], { deletedTasks: [{ id: 'y', deletedAt: at(1) }] })
