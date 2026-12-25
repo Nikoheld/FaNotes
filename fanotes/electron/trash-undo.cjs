@@ -7,6 +7,7 @@
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 
 const MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024
 const KEEP_MS = 60 * 60 * 1000
@@ -115,7 +116,7 @@ async function restoreEntries(baseDir, dir, manifest, locate, onRestored) {
   const done = []
   try {
     for (const { entry, destination } of plan) {
-      await fsp.mkdir(path.dirname(destination), { recursive: true })
+      await makeFolders(path.dirname(destination))
       const temporary = `${destination}.restoring-${crypto.randomBytes(4).toString('hex')}`
       try {
         await fsp.cp(path.join(dir, 'files', String(entry.index)), temporary, { recursive: true, force: false, errorOnExist: true })

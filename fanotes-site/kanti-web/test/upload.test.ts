@@ -65,7 +65,7 @@ describe('uploading several files', () => {
       expect(mixed).toContain('2')
       expect(mixed).toContain('a.zip')
     }
-    expect(uploadMessage({ uploaded: 2, tooLarge: ['a.zip'], failed: ['b'] }, vaultEn)).toBe('2 uploaded, 1 too large (over 96 MB: a.zip), 1 could not be uploaded')
+    expect(uploadMessage({ uploaded: 2, tooLarge: ['a.zip'], failed: ['b'] }, vaultEn)).toBe('2 uploaded, 1 too large (over 16 MB: a.zip; add them in the FaNotes app), 1 could not be uploaded')
   })
 })
 

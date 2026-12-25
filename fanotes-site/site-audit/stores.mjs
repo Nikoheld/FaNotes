@@ -472,7 +472,8 @@ export const disk = async (ctx) => {
   let added30 = 0
   for (const name of STORE_NAMES) {
     if (late(ctx.deadline)) break
-    const found = walk(root(folders[name]), { each: (size, mtimeMs) => {
+    // The days of the sync backup share unchanged files.
+    const found = walk(root(folders[name]), { once: name === 'syncBackups', each: (size, mtimeMs) => {
       // Backups repeat the store: they are not growth of their own.
       if (name === 'syncBackups') return
       if (now - mtimeMs < 7 * DAY * 1000) added7 += size

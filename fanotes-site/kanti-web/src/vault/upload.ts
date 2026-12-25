@@ -1,10 +1,9 @@
 // Uploading files into a vault folder: safe names, numbering on a clash, the size cap, and one summary.
 // The rules mirror the Android app (android/core vault/UploadFiles.kt) so both name a file the same way.
 import type { VaultBackend } from './backend'
-import { VaultError } from './client'
+import { UPLOAD_MAX_BYTES, VaultError } from './client'
 
-/** One uploaded file is at most this large (96 MB). */
-export const UPLOAD_MAX_BYTES = 96 * 1024 * 1024
+export { UPLOAD_MAX_BYTES }
 const MAX_NAME_BYTES = 255
 const NOT_LISTED = new Set(['thumbs.db', 'desktop.ini', '.ds_store'])
 const NOTE_FAMILY = ['md', 'markdown', 'pdf', 'famd', 'fanote']
@@ -89,7 +88,10 @@ export const uploadFiles = async (
         }
       }
       summary.uploaded += 1
-    } catch { summary.failed.push(file.name) }
+    } catch (error) {
+      if (error instanceof VaultError && error.code === 'too-large') summary.tooLarge.push(file.name)
+      else summary.failed.push(file.name)
+    }
   }
   onProgress(files.length, files.length)
   return summary

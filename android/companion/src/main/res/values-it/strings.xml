@@ -222,6 +222,7 @@
     <string name="eraser">Gomma</string>
     <string name="event">Evento</string>
     <string name="event_deleted">Evento eliminato</string>
+    <string name="event_deleted_elsewhere">Questo appuntamento è stato eliminato su un altro dispositivo. Salva di nuovo per rimetterlo.</string>
     <string name="event_noun">evento</string>
     <string name="event_title">Titolo dell’evento</string>
     <string name="events_messages">Eventi e comunicazioni</string>
@@ -716,6 +717,7 @@
     <string name="target_grade_calculator">Calcolatore voto desiderato</string>
     <string name="task">Attività</string>
     <string name="task_deleted">Attività eliminata</string>
+    <string name="task_deleted_elsewhere">Questo compito è stato eliminato su un altro dispositivo. Salva di nuovo per rimetterlo.</string>
     <string name="task_details">Dettagli attività</string>
     <string name="tasks">Attività</string>
     <string name="tasks_2">Attività · %1$s</string>

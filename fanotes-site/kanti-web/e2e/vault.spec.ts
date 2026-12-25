@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { EVENT_TITLE, NOTE_PATH, OWN_MARK_TITLE, PASSWORD, STORY_TEXT, TASK_TITLE, appIdentity, noteFiles, vaultAccount } from './seed'
+import { CALENDAR_NOTE_PATH, GRADE_BOOK_PATH, HOMEWORK_NOTE_PATH, emptyCalendar, loadCalendar, loadHomework, parseGradeBook, serializeCalendar, serializeGradeBook, serializeHomework } from '../src/vault/files'
+import { syncBodyLimit } from './nginx.mjs'
 
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
 
@@ -390,4 +392,190 @@ test('notes: a picture is read when it comes near the screen', async ({ page }) 
   await page.getByText('Absatz 149').scrollIntoViewIfNeeded()
   await expect(page.locator('img.md-image')).toHaveCount(1)
   expect(files).toBe(before + 1)
+})
+
+/** One page: a rectangle in a spot colour (red, through a PostScript function) and a line of text. */
+const spotColourPdf = () => {
+  const stream = (dictionary: string, data: string) => `<< ${dictionary} /Length ${data.length} >>\nstream\n${data}\nendstream`
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 7 0 R >> /ColorSpace << /CS0 5 0 R >> >> /Contents 4 0 R >>',
+    stream('', '/CS0 cs 1 scn 0 421 595 421 re f 0 g BT /F1 24 Tf 60 200 Td (E2E Sonderfarbe) Tj ET'),
+    '[ /Separation /E2ESpot /DeviceRGB 6 0 R ]',
+    stream('/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]', '{ 0 0 }'),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let out = '%PDF-1.4\n'
+  const offsets = objects.map((body, index) => { const at = out.length; out += `${index + 1} 0 obj\n${body}\nendobj\n`; return at })
+  const xref = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return new TextEncoder().encode(out)
+}
+
+test('notes: a PDF is drawn under the live CSP, without a message that something was blocked', async ({ page }) => {
+  const messages: string[] = []
+  page.on('console', (message) => { if (message.type() === 'error' || message.text().includes('Content Security Policy')) messages.push(message.text()) })
+  page.on('pageerror', (error) => messages.push(error.message))
+  // What the CSP blocks inside a worker reaches no console by itself, and pdf.js catches the error: both the page and
+  // the PDF worker say it here.
+  const report = "addEventListener('securitypolicyviolation', (event) => console.error(`Content Security Policy: ${event.violatedDirective} ${event.blockedURI}`));"
+  await page.addInitScript(report)
+  let listening = 0
+  await page.route('**/assets/pdf.worker.min-*.js', async (route) => {
+    const response = await route.fetch()
+    listening += 1
+    await route.fulfill({ response, body: `${report}\n${await response.text()}` })
+  })
+  const { email } = await vaultAccount(base(), { 'E2E Fach/Farbe.pdf': spotColourPdf() })
+  await signIn(page, email)
+  const drawing = page.waitForEvent('worker')
+  await page.goto(`/notizen?ordner=${encodeURIComponent('E2E Fach')}&notiz=${encodeURIComponent('E2E Fach/Farbe.pdf')}`)
+  // The worker is a file of the site.
+  expect((await drawing).url()).toMatch(/\/assets\/pdf\.worker\.min-[^/]+\.js$/u)
+  const canvas = page.locator('.pdf-page canvas').first()
+  await expect(canvas).toBeVisible({ timeout: 15_000 })
+  // Red above (the spot colour), dark letters below.
+  await expect.poll(() => canvas.evaluate((node: HTMLCanvasElement) => [...node.getContext('2d')!.getImageData(node.width / 2, node.height / 4, 1, 1).data])).toEqual([255, 0, 0, 255])
+  await expect.poll(() => canvas.evaluate((node: HTMLCanvasElement) => {
+    const { data } = node.getContext('2d')!.getImageData(0, node.height * 0.7, node.width, node.height * 0.12)
+    return data.some((value, index) => index % 4 === 0 && value < 80 && data[index + 3] === 255)
+  })).toBe(true)
+  await page.waitForLoadState('networkidle')
+  expect(listening).toBeGreaterThan(0)
+  expect(messages).toEqual([])
+})
+
+const NOT_SAVED_LARGE = 'Nicht gespeichert: Die Datei würde damit grösser als 16 MB'
+
+test('a file of the largest size is uploaded, one byte more is refused before it is sent', async ({ page }) => {
+  const largest = syncBodyLimit() - 28
+  const { email } = await vaultAccount(base())
+  const sent: number[] = []
+  page.on('request', (request) => { if (request.method() === 'PUT' && request.url().includes('/api/v1/sync/files/')) sent.push(Number(request.headers()['content-length'] ?? request.postDataBuffer()?.length)) })
+  await signIn(page, email)
+  await page.goto('/notizen')
+  const picker = page.locator('input[type=file]')
+  await picker.setInputFiles({ name: 'zuviel.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(largest + 1) })
+  await expect(page.getByText('«zuviel.bin» ist grösser als 16 MB und wurde nicht hochgeladen. Grössere Dateien kannst du in der FaNotes-App hinzufügen.')).toBeVisible()
+  expect(sent).toEqual([])
+  await picker.setInputFiles({ name: 'voll.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(largest) })
+  await expect(page.getByText('1 Datei hochgeladen')).toBeVisible({ timeout: 30_000 })
+  // The server, limited as nginx is, took it.
+  expect(sent).toHaveLength(1)
+})
+
+test('a task list that would grow over the limit, and a 413: said clearly, what was typed stays', async ({ page }) => {
+  const { email, client } = await vaultAccount(base(), { 'E2E Fach/Kurz.md': 'E2E kurz' })
+  // The list is just under the limit: long text beside the entries.
+  await client.update('Hausaufgaben.md', (current) => new Uint8Array(Buffer.concat([Buffer.from(current!), Buffer.alloc(syncBodyLimit() - 28 - current!.length - 20, 'x')])))
+  await signIn(page, email)
+  await page.getByRole('button', { name: /Neue Aufgabe/ }).click()
+  const title = page.getByLabel('Was ist zu tun?')
+  await title.fill('E2E zu viel')
+  await page.getByRole('button', { name: 'Aufgabe speichern' }).click()
+  await expect(page.getByRole('dialog').getByText(NOT_SAVED_LARGE)).toBeVisible({ timeout: 30_000 })
+  await expect(title).toHaveValue('E2E zu viel')
+
+  await page.route(/\/api\/v1\/sync\/files\//u, (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 413, contentType: 'text/html', body: '<h1>413</h1>' }) : route.fallback()))
+  await page.goto(`/notizen?ordner=${encodeURIComponent('E2E Fach')}&notiz=${encodeURIComponent('E2E Fach/Kurz.md')}`)
+  await page.getByRole('button', { name: 'Bearbeiten' }).click()
+  const editor = page.locator('textarea.note-editor')
+  await editor.fill('E2E mein Entwurf')
+  await page.getByRole('button', { name: 'Notiz speichern' }).click()
+  await expect(page.getByText(NOT_SAVED_LARGE)).toBeVisible()
+  await expect(editor).toHaveValue('E2E mein Entwurf')
+})
+
+/** What another device of the account does with one file: read, change the text, write. */
+const elsewhere = async (client: Awaited<ReturnType<typeof vaultAccount>>['client'], path: string, change: (text: string) => string) => {
+  await client.sync()
+  await client.update(path, (current) => new TextEncoder().encode(change(new TextDecoder().decode(current!))))
+  return async () => { await client.sync(); return new TextDecoder().decode((await client.read(path)).bytes!) }
+}
+/** A day some days from now, far enough ahead that it is in the agenda whenever the test runs. */
+const inDays = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
+const weeklyCalendar = () => serializeCalendar({ ...emptyCalendar(), events: [{ id: 'e2e-series', calendarId: 'personal', title: 'E2E Serie My', start: `${inDays(2)}T16:00`, end: `${inDays(2)}T17:00`, allDay: false, location: 'Raum 1', notes: 'vorher', notePath: '', recurrence: 'weekly', recurrenceUntil: null, exceptionDates: [] }] })
+
+test('a form that was open while the phone changed the entry writes only what was changed in it', async ({ page }) => {
+  const problems = watch(page)
+  const { email, client } = await vaultAccount(base(), { [CALENDAR_NOTE_PATH]: weeklyCalendar() })
+  await signIn(page, email)
+  const save = async (name: string) => {
+    await page.getByRole('dialog').getByRole('button', { name, exact: true }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+
+  // An event: the tab has the form open, the phone changes notes, place and skips a day, the tab changes the title.
+  await page.goto('/termine')
+  await page.locator('.tl-item', { hasText: 'E2E Serie My' }).first().click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Bearbeiten' }).click()
+  await expect(page.getByLabel('Titel des Termins')).toHaveValue('E2E Serie My')
+  const calendarNow = await elsewhere(client, CALENDAR_NOTE_PATH, (text) => serializeCalendar({ ...loadCalendar(text)!, events: loadCalendar(text)!.events.map((event) => ({ ...event, notes: 'vom Handy', location: 'Halle 3', exceptionDates: [inDays(16)] })) }, text))
+  await page.getByLabel('Titel des Termins').fill('E2E Serie neu')
+  await save('Termin speichern')
+  expect(loadCalendar(await calendarNow())!.events).toMatchObject([{ title: 'E2E Serie neu', notes: 'vom Handy', location: 'Halle 3', exceptionDates: [inDays(16)] }])
+
+  // A task.
+  await page.goto('/')
+  await page.locator('.vault-tasks').getByRole('button', { name: new RegExp(TASK_TITLE) }).filter({ has: page.locator('.task-title') }).click()
+  const tasksNow = await elsewhere(client, HOMEWORK_NOTE_PATH, (text) => serializeHomework({ ...loadHomework(text)!, tasks: loadHomework(text)!.tasks.map((task) => ({ ...task, notes: 'vom Handy', priority: 'high' as const })) }, text))
+  await page.getByLabel('Was ist zu tun?').fill('E2E Aufgabe neu')
+  await save('Aufgabe speichern')
+  expect(loadHomework(await tasksNow())!.tasks).toMatchObject([{ title: 'E2E Aufgabe neu', notes: 'vom Handy', priority: 'high' }])
+
+  // An own mark, then a school mark's adjustment.
+  await page.goto('/noten?fach=ALPHA-1')
+  await page.getByRole('button', { name: 'Deine Note bearbeiten' }).click()
+  const bookNow = await elsewhere(client, GRADE_BOOK_PATH, (text) => serializeGradeBook({ ...parseGradeBook(text), own: parseGradeBook(text).own.map((mark) => ({ ...mark, weight: 2 })) }))
+  await page.getByLabel('Name', { exact: true }).fill('E2E Note neu')
+  await save('Speichern')
+  expect(parseGradeBook(await bookNow()).own).toMatchObject([{ title: 'E2E Note neu', weight: 2 }])
+  await page.getByRole('button', { name: 'Schulnote anpassen' }).click()
+  await page.getByLabel('Deine Note', { exact: true }).fill('4')
+  await save('Speichern')
+  await page.getByRole('button', { name: 'Schulnote anpassen' }).click()
+  await elsewhere(client, GRADE_BOOK_PATH, (text) => serializeGradeBook({ ...parseGradeBook(text), adjustments: parseGradeBook(text).adjustments.map((item) => ({ ...item, weight: 3 })) }))
+  await page.getByLabel('Deine Note', { exact: true }).fill('3')
+  await save('Speichern')
+  expect(parseGradeBook(await bookNow()).adjustments).toMatchObject([{ mark: 3, weight: 3 }])
+  expect(problems).toEqual([])
+})
+
+test('an entry deleted elsewhere while its form is open: said so, the form and its text stay, a second save adds it back', async ({ page }) => {
+  const problems = watch(page)
+  const { email, client } = await vaultAccount(base(), { [CALENDAR_NOTE_PATH]: weeklyCalendar() })
+  await signIn(page, email)
+  await page.goto('/termine')
+  await page.locator('.tl-item', { hasText: 'E2E Serie My' }).first().click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Bearbeiten' }).click()
+  const stored = await elsewhere(client, CALENDAR_NOTE_PATH, (text) => serializeCalendar({ ...loadCalendar(text)!, events: [] }, text))
+  await page.getByLabel('Titel des Termins').fill('E2E Serie zurück')
+  const form = page.getByRole('dialog')
+  await form.getByRole('button', { name: 'Termin speichern' }).click()
+  await expect(form.getByText('auf einem anderen Gerät gelöscht', { exact: false })).toBeVisible()
+  // The list no longer has the entry; the form stays with what was typed.
+  await expect(page.locator('.tl-item', { hasText: 'E2E Serie' })).toHaveCount(0)
+  await expect(page.getByLabel('Titel des Termins')).toHaveValue('E2E Serie zurück')
+  expect(loadCalendar(await stored())!.events).toEqual([])
+  await form.getByRole('button', { name: 'Termin speichern' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(loadCalendar(await stored())!.events).toMatchObject([{ id: 'e2e-series', title: 'E2E Serie zurück', notes: 'vorher', recurrence: 'weekly' }])
+  await expect(page.locator('.tl-item', { hasText: 'E2E Serie zurück' }).first()).toBeVisible()
+  expect(problems).toEqual([])
+})
+
+test('notes: a file with a time no date can hold is listed without a date, the page stays', async ({ page }) => {
+  const problems = watch(page)
+  const { email, client } = await vaultAccount(base())
+  const options = (client as unknown as { options: { now?: () => number } }).options
+  options.now = () => 1e20
+  await client.update('E2E Zeitlos.pdf', () => new TextEncoder().encode('%PDF-1.4 made-up'))
+  options.now = undefined
+  await signIn(page, email)
+  await page.goto('/notizen')
+  const row = page.locator('.note-row-main', { hasText: 'E2E Zeitlos' })
+  await expect(row).toBeVisible()
+  await expect(row.locator('small')).toHaveText('PDF')
+  expect(problems).toEqual([])
 })

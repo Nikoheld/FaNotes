@@ -222,6 +222,7 @@
     <string name="eraser">Eraser</string>
     <string name="event">Event</string>
     <string name="event_deleted">Event deleted</string>
+    <string name="event_deleted_elsewhere">This event was deleted on another device. Save again to add it back.</string>
     <string name="event_noun">event</string>
     <string name="event_title">Event title</string>
     <string name="events_messages">Events &amp; messages</string>
@@ -714,6 +715,7 @@
     <string name="target_grade_calculator">Target-grade calculator</string>
     <string name="task">Task</string>
     <string name="task_deleted">Task deleted</string>
+    <string name="task_deleted_elsewhere">This task was deleted on another device. Save again to add it back.</string>
     <string name="task_details">Task details</string>
     <string name="tasks">Tasks</string>
     <string name="tasks_2">Tasks · %1$s</string>

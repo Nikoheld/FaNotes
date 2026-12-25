@@ -154,4 +154,37 @@ describe('vault client against the real sync API', () => {
     await Promise.all([slow, later])
     expect(text((await page.read(path)).bytes)).toBe('zwei')
   }, 60_000)
+
+  it.each([['a download that says "deleted"', 'GET'], ['its own removal', 'DELETE']])('a late answer to %s does not hide a file that was made again', async (_name, method) => {
+    const other = await signIn()
+    const path = `Spaet/Wieder-${method}.md`
+    await other.create(path, enc('eins'))
+    let armed = false
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let answered = () => {}
+    const there = new Promise<void>((resolve) => { answered = resolve })
+    const slowly: typeof fetch = async (input, init) => {
+      if (!armed || !String(input).includes('/files/') || (init?.method || 'GET') !== method) return fetch(input, init)
+      armed = false
+      // The file is gone when this request is answered, and the answer takes a while.
+      if (method === 'GET') await other.remove(path)
+      const answer = await fetch(input, init)
+      answered()
+      await held
+      return answer
+    }
+    const { authKey, wrappingKey } = await derive(server.origin, EMAIL, PASSWORD)
+    const page = await VaultClient.login({ email: EMAIL, authKey, wrappingKey, deviceName: 'Test' }, { origin: server.origin, store: createMemoryStore(), fetchImpl: slowly })
+    await page.sync()
+    armed = true
+    const slow = method === 'GET' ? page.read(path) : page.remove(path)
+    await there
+    await other.create(path, enc('zwei'))
+    await page.sync()
+    release()
+    await slow
+    expect(text((await page.read(path)).bytes)).toBe('zwei')
+    expect((await page.list()).map((entry) => entry.path)).toContain(path)
+  }, 60_000)
 })

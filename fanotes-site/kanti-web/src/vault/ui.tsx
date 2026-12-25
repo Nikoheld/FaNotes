@@ -1,6 +1,6 @@
 // The pieces of the own-data features that several views share: the hint where the vault is not
 // open, the unlock form and the task list.
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { SyncApiError } from '@sync/api'
 import type { Entry } from '../lib/agenda'
 import type { View } from '../lib/shortcuts'
@@ -13,7 +13,7 @@ import { Banner, Button, Card, Dialog, Empty, Icon, IconButton, SectionLabel, Ta
 import { useProvisional } from './planned'
 import { useVault, useVaultHold } from './store'
 import { classifyTask, sortTasks } from './tasks'
-import type { HomeworkTask } from './files'
+import type { CalendarEvent, HomeworkTask } from './files'
 import { EventDialog, TaskDialog } from './forms'
 import { hidingRules, plannedFor } from './school'
 import { loadCalendarEvent } from './calendarLookup'
@@ -183,13 +183,32 @@ export const HomeworkCopy = ({ item, t }: { item: { title: string; courseName: s
   )
 }
 
+type Editing = { type: 'task'; task: HomeworkTask } | { type: 'event'; event: CalendarEvent; day: string }
+const EditorContext = createContext<(editing: Editing) => void>(() => {})
+
+/**
+ * The forms opened from an entry's details live here, outside the views: the entry can leave the list while its form
+ * is open (deleted on another device), and the form and what was typed into it have to stay.
+ */
+export const EditorHost = ({ children }: { children: ReactNode }) => {
+  const [editing, setEditing] = useState<Editing | null>(null)
+  const close = () => setEditing(null)
+  return (
+    <EditorContext.Provider value={setEditing}>
+      {children}
+      {editing?.type === 'task' ? <TaskDialog task={editing.task} onClose={close} /> : null}
+      {editing?.type === 'event' ? <EventDialog event={editing.event} occurrence={editing.day} onClose={close} /> : null}
+    </EditorContext.Provider>
+  )
+}
+
 /**
  * What can be done with one entry beyond reading it: hide or plan an absence for a lesson, copy an exam into the
  * own calendar, edit or delete an own task or event. Shown inside the details of an entry.
  */
 export const EntryActions = ({ entry, t, onDone }: { entry: Omit<Entry, 'event'> & { event?: AgendaEvent }; t: Strings; onDone?: () => void }) => {
   const vault = useVault()
-  const [editing, setEditing] = useState<'task' | 'event' | null>(null)
+  const openEditor = useContext(EditorContext)
   const [deleting, setDeleting] = useState<'task' | 'event' | 'series' | null>(null)
   const [note, setNote] = useState('')
   if (vault.mode !== 'ready' || !vault.actions.writable) return null
@@ -201,10 +220,9 @@ export const EntryActions = ({ entry, t, onDone }: { entry: Omit<Entry, 'event'>
     if (!task) return null
     return (
       <div className="entry-actions">
-        <Button tone="outline" icon="edit" onClick={() => setEditing('task')}>{t.edit}</Button>
+        <Button tone="outline" icon="edit" onClick={() => { openEditor({ type: 'task', task }); onDone?.() }}>{t.edit}</Button>
         <Button tone="outline" icon="check" onClick={() => void actions.setTaskDone(task.id, true).then(done)}>{t.taskDone}</Button>
         <Button tone="quiet" icon="delete" onClick={() => setDeleting('task')}>{t.deleteTask}</Button>
-        {editing ? <TaskDialog task={task} onClose={() => { setEditing(null); onDone?.() }} /> : null}
         {deleting ? <ConfirmDelete title={t.deleteTaskTitle} body={t.deleteTaskBody} confirm={t.deleteTask} onConfirm={() => actions.deleteTask(task.id).then(done)} onClose={() => setDeleting(null)} /> : null}
       </div>
     )
@@ -216,10 +234,9 @@ export const EntryActions = ({ entry, t, onDone }: { entry: Omit<Entry, 'event'>
     const recurring = stored.recurrence !== 'none'
     return (
       <div className="entry-actions">
-        <Button tone="outline" icon="edit" onClick={() => setEditing('event')}>{t.edit}</Button>
+        <Button tone="outline" icon="edit" onClick={() => { openEditor({ type: 'event', event: stored, day }); onDone?.() }}>{t.edit}</Button>
         <Button tone="quiet" icon="delete" onClick={() => setDeleting('event')}>{recurring ? t.deleteOne : t.delete}</Button>
         {recurring ? <Button tone="quiet" icon="delete" onClick={() => setDeleting('series')}>{t.deleteSeries}</Button> : null}
-        {editing ? <EventDialog event={stored} occurrence={day} onClose={() => { setEditing(null); onDone?.() }} /> : null}
         {deleting ? <ConfirmDelete title={t.deleteEventTitle} body={t.deleteEventBody} confirm={deleting === 'series' ? t.deleteSeries : t.delete} onConfirm={() => (deleting === 'series' ? actions.deleteEvent(stored.id) : actions.skipOccurrence(stored.id, day)).then(done)} onClose={() => setDeleting(null)} /> : null}
       </div>
     )

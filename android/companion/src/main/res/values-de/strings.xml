@@ -222,6 +222,7 @@
     <string name="eraser">Radierer</string>
     <string name="event">Termin</string>
     <string name="event_deleted">Termin gelöscht</string>
+    <string name="event_deleted_elsewhere">Dieser Termin wurde auf einem anderen Gerät gelöscht. Speichere noch einmal, um ihn wieder hinzuzufügen.</string>
     <string name="event_noun">Termin</string>
     <string name="event_title">Titel des Termins</string>
     <string name="events_messages">Termine und Mitteilungen</string>
@@ -714,6 +715,7 @@
     <string name="target_grade_calculator">Wunschnotenrechner</string>
     <string name="task">Aufgabe</string>
     <string name="task_deleted">Aufgabe gelöscht</string>
+    <string name="task_deleted_elsewhere">Diese Aufgabe wurde auf einem anderen Gerät gelöscht. Speichere noch einmal, um sie wieder hinzuzufügen.</string>
     <string name="task_details">Aufgabendetails</string>
     <string name="tasks">Aufgaben</string>
     <string name="tasks_2">Aufgaben · %1$s</string>

@@ -281,3 +281,4 @@ check-sync-stop.mjs
 check-update-flow.cjs
 check-handwriting-learning-worker.mjs
 check-ink-width-choice.mjs
+check-vault-watch.cjs

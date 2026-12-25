@@ -12,8 +12,7 @@ import { VaultError } from '../vault/client'
 import { bytesOf, textOf } from '../vault/files'
 import {
   buildTextIndex, bytesToDataUrl, countIn, folderContents, libraryNotes, mimeOf, readTrash, resolveVaultPath, resolveWikiLink, searchNotes, sortNotes,
-  type LibNote, type NoteSort, type TrashItem,
-} from '../vault/notes'
+  type LibNote, type NoteSort, type TrashItem, fileDay } from '../vault/notes'
 import { useVault, useVaultHold } from '../vault/store'
 import { uploadFiles, uploadMessage } from '../vault/upload'
 import { VaultHint, useVaultDown } from '../vault/ui'
@@ -158,7 +157,7 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, o
     } catch (problem) {
       const code = problem instanceof VaultError ? problem.code : ''
       setStatus(code === 'conflict' ? 'conflict' : 'failed')
-      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'refused' ? t.vaultRefusedSave : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
+      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'refused' ? t.vaultRefusedSave : code === 'too-large' ? t.vaultTooLargeSave : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
       // The page learns of the refusal; it switches once the editor is closed.
       if (code === 'refused') void reload()
     }
@@ -323,7 +322,7 @@ export const Notes = () => {
   const row = (note: LibNote) => (
     <button type="button" key={note.path} className={`note-row${note.path === selectedPath ? ' selected' : ''}`} onClick={() => go({ notiz: note.path }, false)}>
       <Icon name={kindIcon(note.kind)} size={18} />
-      <span className="note-row-main"><span className="note-row-title">{note.name}</span><small className="muted">{[note.folder, note.kind === 'markdown' ? '' : kindName(note.kind, t), note.mtimeMs ? dateLabel(new Date(note.mtimeMs).toISOString().slice(0, 10), language, { day: 'numeric', month: 'short', year: 'numeric' }) : ''].filter(Boolean).join(' · ')}</small></span>
+      <span className="note-row-main"><span className="note-row-title">{note.name}</span><small className="muted">{[note.folder, note.kind === 'markdown' ? '' : kindName(note.kind, t), fileDay(note.mtimeMs) ? dateLabel(fileDay(note.mtimeMs), language, { day: 'numeric', month: 'short', year: 'numeric' }) : ''].filter(Boolean).join(' · ')}</small></span>
     </button>
   )
   const searching = query.trim().length >= 2

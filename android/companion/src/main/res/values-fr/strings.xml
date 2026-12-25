@@ -222,6 +222,7 @@
     <string name="eraser">Gomme</string>
     <string name="event">Événement</string>
     <string name="event_deleted">Événement supprimé</string>
+    <string name="event_deleted_elsewhere">Ce rendez-vous a été supprimé sur un autre appareil. Enregistre à nouveau pour le remettre.</string>
     <string name="event_noun">événement</string>
     <string name="event_title">Titre de l\'événement</string>
     <string name="events_messages">Événements et messages</string>
@@ -716,6 +717,7 @@
     <string name="target_grade_calculator">Calculateur de note visée</string>
     <string name="task">Tâche</string>
     <string name="task_deleted">Tâche supprimée</string>
+    <string name="task_deleted_elsewhere">Cette tâche a été supprimée sur un autre appareil. Enregistre à nouveau pour la remettre.</string>
     <string name="task_details">Détails de la tâche</string>
     <string name="tasks">Tâches</string>
     <string name="tasks_2">Tâches · %1$s</string>

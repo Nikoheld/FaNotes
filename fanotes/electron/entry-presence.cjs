@@ -38,6 +38,17 @@ async function isStillFolder(recorded, directory) {
   return Boolean(info?.isDirectory()) && sameFolder(recorded, identityOf(info))
 }
 
+/**
+ * A network drive may hand out other numbers after a reconnect, or none (0). Such a folder is the recorded one when it was
+ * made at the same moment, and cannot be told from it without a number.
+ */
+async function isSameAfterReconnect(recorded, directory, lstat = fs.lstat) {
+  const info = await lstat(directory, { bigint: true }).catch(() => null)
+  if (!info?.isDirectory()) return false
+  if (recorded.node.endsWith(':0') || info.ino === 0n) return true
+  return recorded.born !== null && recorded.born === identityOf(info).created
+}
+
 /** Mount points below `root` from a Linux mount table (/proc/self/mountinfo: field 5, spaces and the like as octal). */
 function mountPointsBelow(table, root) {
   return table.split('\n')
@@ -70,4 +81,4 @@ function createMountMemory(readTable = () => (process.platform === 'linux' ? fs.
   }
 }
 
-module.exports = { createMountMemory, folderIdentity, isStillFolder, mountPointsBelow, sameFolder, showsEntries }
+module.exports = { createMountMemory, folderIdentity, isSameAfterReconnect, isStillFolder, mountPointsBelow, sameFolder, showsEntries }

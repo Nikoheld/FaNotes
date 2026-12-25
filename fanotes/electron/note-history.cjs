@@ -3,6 +3,7 @@
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
 const {
   MAX_FORCED_SNAPSHOT_BYTES,
@@ -99,7 +100,7 @@ const readIndex = async (directory) => {
 }
 
 const writeIndex = async (directory, index) => {
-  await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+  await makeFolders(directory, { mode: 0o700 })
   const temporary = path.join(directory, `.index-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`)
   try {
     if (index[DAMAGED]) {
@@ -161,7 +162,7 @@ const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, op
   if (options.force && (bytes > limit || companionBytes > limit)) throw new Error('Diese Notiz ist zu groß für den Verlauf.')
   if (bytes > limit) return
   if (!exists && bytes <= 0 && companionBytes === 0) return
-  await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+  await makeFolders(directory, { mode: 0o700 })
   const index = await readIndex(directory)
   const { kept, removed } = await applyRetention(directory, index, nowMs)
   const ext = snapshotExtension(relativePath)

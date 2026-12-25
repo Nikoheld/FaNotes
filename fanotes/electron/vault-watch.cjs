@@ -126,6 +126,8 @@ function createVaultWatcher(options) {
   // Folders the watcher events named since the last pass; `fullNeeded` once an event cannot be placed.
   const hintFolders = new Set()
   let fullNeeded = false
+  // The last look failed: the vault was away. Watches of a drive that comes back belong to the old one.
+  let away = false
 
   // 20 s only while fs.watch is missing or failing; healthy watchers are only a hint, so back off.
   const wantedInterval = () => (healthy ? Math.max(healthyIntervalMs, intervalMs) : intervalMs)
@@ -225,11 +227,12 @@ function createVaultWatcher(options) {
       const raw = diffSignatures(signature, next)
       const diff = fileChangesOnly ? diffFileChanges(signature, next, raw) : raw
       signature = next
-      if (isEmptyDiff(diff)) return null
+      if (away) { away = false; diff.returned = true } else if (isEmptyDiff(diff)) return null
       onChange(diff)
       return diff
     } catch {
       fullNeeded = true
+      if (signature !== null && !stopped) { away = true; closeWatchers(); armInterval() }
       return null
     } finally {
       running = false

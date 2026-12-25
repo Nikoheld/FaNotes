@@ -87,6 +87,8 @@ const { isTransientConfigReadError, preserveUnreadableConfig } = require('./conf
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
+const { watchFolders } = require('./folder-watch.cjs')
+const { awayError, forgetRootsInside, guardRoot, makeFolders, rootIsThere } = require('./folder-guard.cjs')
 const { createMountMemory, folderIdentity, isStillFolder, sameFolder, showsEntries } = require('./entry-presence.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
@@ -196,7 +198,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
@@ -1635,6 +1637,8 @@ function setCurrentVaultPath(nextVaultPath, { reopened = false } = {}) {
     setTimeout(() => auditAccess.check(), 1000).unref()
   }
   currentVaultPath = nextVaultPath
+  if (opening && nextVaultPath) forgetRootsInside(nextVaultPath)
+  if (nextVaultPath) guardRoot(nextVaultPath, () => (nextVaultPath === currentVaultPath ? vaultRootIdentity : null))
   // A vault the user opens (also the same folder again) is recorded anew, and only from a folder that holds something:
   // an empty mount point records nothing, so nothing is ever called "certainly missing" there.
   if (opening) {
@@ -1761,9 +1765,8 @@ async function ensureInternalVaultDirectory(root) {
       if (legacyError?.code !== 'ENOENT' && legacyError?.code !== 'EEXIST') throw legacyError
     }
     if (!migrated) {
-      await fsp.mkdir(internalDirectory, { mode: 0o700 }).catch((mkdirError) => {
-        if (mkdirError?.code !== 'EEXIST') throw mkdirError
-      })
+      // Not into the empty folder a drive leaves behind.
+      await makeFolders(internalDirectory, { mode: 0o700 })
     }
   }
   const realInternalDirectory = await fsp.realpath(internalDirectory)
@@ -1921,7 +1924,7 @@ function mutateSchoolSubjects(root, vaultGeneration, mutation) {
     const snapshot = schoolSubjects.serializeSubjects(updated)
     if (Buffer.byteLength(snapshot, 'utf8') > MAX_SCHOOL_SUBJECTS_BYTES) throw new Error('Zu viele Fächer für diesen Vault.')
     const directory = path.join(await ensureInternalVaultDirectory(root), 'schulnetz')
-    await fsp.mkdir(directory, { recursive: true })
+    await makeFolders(directory)
     // A file that does not parse is someone's data: keep it beside the new one instead of overwriting it.
     if (corrupt !== null) await fsp.writeFile(path.join(directory, schoolSubjects.corruptBackupName()), corrupt, { encoding: 'utf8', flag: 'wx' })
     await writeDataFileIfChanged(path.join(directory, schoolSubjects.SUBJECTS_FILE), snapshot)
@@ -2445,12 +2448,14 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
   const vaultPathAtValidation = currentVaultPath
   const vaultGenerationAtValidation = currentVaultGeneration
   const validatedVaultPath = await validateVaultRoot(vaultPathAtValidation)
+  // The empty folder an unplugged drive left behind gets no lease: assertCurrentVaultRoot looks at it again and refuses it.
+  const present = await rootIsThere(validatedVaultPath, vaultRootIdentity)
   if (
     currentVaultPath === vaultPathAtValidation &&
     currentVaultGeneration === vaultGenerationAtValidation
   ) {
     setCurrentVaultPath(validatedVaultPath)
-    markCurrentVaultValidated()
+    if (present) markCurrentVaultValidated()
   }
   assertOnboardingComplete(allowOnboarding)
   await repairInterruptedInserts()
@@ -2586,6 +2591,7 @@ function ensureVaultWatch(root) {
   // refresh after a change event can reuse it once instead of walking the vault again.
   const scanRoot = async () => {
     if (currentVaultPath !== root) throw new Error('vault changed')
+    if (!await rootIsThere(root, vaultRootIdentity)) throw awayError(root)
     const generation = treeScanCache.begin()
     const entries = applyFormerPaths(applyFileColors(await readTreeDirectory(root, root, 0, await readFolderColors(root)), await readFileColorsForTree(root)), await readFormerPaths(root))
     treeScanCache.finish(generation, root, entries)
@@ -2595,6 +2601,7 @@ function ensureVaultWatch(root) {
   // A save names one folder: list just that folder (same entries as the full walk gives for it).
   const scanFolders = async (folders) => {
     if (currentVaultPath !== root) throw new Error('vault changed')
+    if (!await rootIsThere(root, vaultRootIdentity)) throw awayError(root)
     const colors = await readFolderColors(root)
     const fileColors = await readFileColorsForTree(root)
     const formerPaths = await readFormerPaths(root)
@@ -2623,15 +2630,16 @@ function ensureVaultWatch(root) {
     getRoots,
     scan: scanRoot,
     scanFolders,
-    watch: fs.watch,
+    watch: watchFolders,
     onChange: (diff) => {
       vaultSearchIndex?.markDirty()
       const visible = (list) => list.filter((entry) => !vaultWatch.isIgnoredWatchPath(entry))
       const cap = (list) => list.slice(0, 500)
       const lists = [visible(diff.added), visible(diff.removed), visible(diff.changed)]
-      const truncated = lists.some((list) => list.length > 500)
+      // Back again (a drive plugged in): nobody knows what happened meanwhile, so every open note is looked at.
+      const truncated = diff.returned === true || lists.some((list) => list.length > 500)
       const payload = { added: cap(lists[0]), removed: cap(lists[1]), changed: cap(lists[2]), ...(truncated ? { truncated: true } : {}) }
-      if (!payload.added.length && !payload.removed.length && !payload.changed.length) return
+      if (!truncated && !payload.added.length && !payload.removed.length && !payload.changed.length) return
       treeScanCache.markReusable(root)
       // An archive changed on disk (sync, another program): its working copy reloads (or merges at the next pack)
       // before the renderer re-reads the note.
@@ -2659,7 +2667,7 @@ function ensureVaultWatch(root) {
     getRoots,
     scan: () => scanImports(),
     scanFolders: async (folders) => importCandidateFolders(await scanImports(folders), folders),
-    watch: fs.watch,
+    watch: watchFolders,
     isIgnoredPath: vaultWatch.isIgnoredImportWatchPath,
     fileChangesOnly: true,
     onChange: (diff) => {
@@ -2674,7 +2682,9 @@ function ensureVaultWatch(root) {
 }
 
 function folderLocationMap(vault) {
-  return folderLocations.mapFor(folderLocationStoreNow(), vault)
+  const map = folderLocations.mapFor(folderLocationStoreNow(), vault)
+  for (const place of Object.values(map).flat()) guardRoot(place, () => linkedPlaceIdentities.get(place) ?? null)
+  return map
 }
 
 function rememberFolderLocationMap(vault, map) {
@@ -2760,6 +2770,8 @@ async function assertCurrentVaultRoot() {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Der Vault wurde unsicher verändert.')
   const realRoot = await fsp.realpath(currentVaultPath)
   if (realRoot !== currentVaultPath) throw new Error('Der Vault wurde durch einen Link ersetzt.')
+  // The empty folder an unplugged drive leaves at its mount point is not the vault: nothing is read from or saved into it.
+  if (!await rootIsThere(realRoot, vaultRootIdentity)) throw awayError(realRoot)
   markCurrentVaultValidated()
   return realRoot
 }
@@ -2779,6 +2791,9 @@ async function resolveVaultPathPhysical(
     expected,
     asContent,
   })
+  // The place may be known by a link; what is written goes to the folder behind it.
+  if (located) guardRoot(located.anchor, () => linkedPlaceIdentities.get(located.anchor) ?? null)
+  if (located && !await rootIsThere(located.anchor, linkedPlaceIdentities.get(located.anchor))) throw awayError(located.anchor)
   if (located) return { root, target: located.target, relativePath: logical, locationRoot: located.anchor }
   const segments = normalized ? normalized.split(path.sep) : []
   const target = path.resolve(root, ...segments)
@@ -3093,7 +3108,7 @@ async function resolveFanoteMount(logical, { allowMissing = false, expected = nu
   })
   if (!info) {
     if (!allowMissing) throw Object.assign(new Error(`ENOENT: ${logical}`), { code: 'ENOENT' })
-    await fsp.mkdir(path.dirname(mounted.target), { recursive: true, mode: 0o700 })
+    await makeFolders(path.dirname(mounted.target), { mode: 0o700 })
   } else {
     if (expected === 'file' && !info.isFile()) throw new Error('Die gewählte Datei ist keine reguläre Datei.')
     if (expected === 'directory' && !info.isDirectory()) throw new Error('Der gewählte Pfad ist kein Ordner.')
@@ -5420,7 +5435,9 @@ function handle(channel, listener) {
     const write = writeCapture.started(channel, args)
     const startedAt = performance.now()
     try {
+      const savedIn = currentVaultPath
       const result = await listener(event, ...args)
+      await assertSavedInVault(channel, args, savedIn)
       audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
@@ -5488,7 +5505,17 @@ function describeUnsavedWrite(channel, args) {
 
 const writeCapture = unsavedWork.createWriteCapture(describeUnsavedWrite)
 
-const vaultIsReachable = async () => Boolean(currentVaultPath) && await fsp.lstat(currentVaultPath).then((info) => info.isDirectory(), () => false)
+/**
+ * The drive can go away between the look at the vault and the write, which then lands in the empty folder at its mount point.
+ * Such a save did not happen: the window keeps the text as unsaved and saves it again when the vault is back.
+ */
+async function assertSavedInVault(channel, args, vault) {
+  if (!vault || (channel !== SYNC_CHANNELS.write && !describeUnsavedWrite(channel, args))) return
+  if (typeof args[0] === 'string' && args[0].startsWith('external:')) return
+  if (!await rootIsThere(vault, vault === currentVaultPath ? vaultRootIdentity : null)) throw awayError(vault)
+}
+
+const vaultIsReachable = async () => Boolean(currentVaultPath) && await rootIsThere(currentVaultPath, vaultRootIdentity)
 /** The same within a moment: a hanging network drive counts as not reachable instead of holding up the answer. */
 const vaultAnswers = () => Promise.race([vaultIsReachable(), new Promise((resolve) => setTimeout(() => resolve(false), 1_500))])
 
@@ -6761,7 +6788,7 @@ function registerIpcHandlers() {
     if (logical.toLowerCase().endsWith('.json')) JSON.parse(content)
     await resolveVaultPath(storyRoot, { expected: 'directory' })
     const { target } = await resolveVaultPath(logical, { allowMissing: true })
-    await fsp.mkdir(path.dirname(target), { recursive: true })
+    await makeFolders(path.dirname(target))
     // The folders just created are checked again: no link may lead out of the vault.
     await resolveVaultPath(logical, { allowMissing: true })
     await atomicWrite(target, content, { encoding: 'utf8' })
@@ -7713,7 +7740,7 @@ function registerIpcHandlers() {
       throw error
     })
     if (info && (!info.isDirectory() || info.isSymbolicLink())) throw new Error('Der Statistik-Ordner ist unsicher.')
-    if (!info) await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    if (!info) await makeFolders(directory, { mode: 0o700 })
     await atomicWrite(path.join(directory, `${device}.json`), text, { encoding: 'utf8', mode: 0o600 })
     return true
   })
@@ -8230,7 +8257,7 @@ function registerIpcHandlers() {
           throw new Error('Das PDF hat sich inzwischen geändert (zum Beispiel durch die Synchronisierung). Es wurde nichts verändert; füge die Seiten bitte noch einmal ein.')
         }
         const directory = pdfAppendBackupDirectory(root, logical)
-        await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+        await makeFolders(directory, { mode: 0o700 })
         const backupId = `append-${Date.now()}-${payload.expectedSha256.slice(0, 8)}.pdf`
         await atomicWrite(path.join(directory, backupId), current, { mode: 0o600 })
         await atomicWrite(target, next, { mode: 0o600 })
@@ -8738,7 +8765,7 @@ function registerIpcHandlers() {
     const mounted = await fanoteVault().resolve(normalized, resolveFanoteArchiveFile)
     for (const [name, data] of missing) {
       const target = path.join(path.dirname(mounted.target), ...name.split('/'))
-      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      await makeFolders(path.dirname(target), { mode: 0o700 })
       // Takes the lock of the note itself; one that came back meanwhile stays.
       await atomicWrite(target, Buffer.from(data), { mode: 0o600, exclusive: true }).catch((error) => { if (error?.code !== 'EEXIST') throw error })
     }
@@ -8907,7 +8934,7 @@ function registerIpcHandlers() {
     const rawDestination = typeof request.destination === 'string' ? request.destination : ''
     const logical = rawDestination ? normalizeRelativePath(rawDestination, { allowRoot: true }).split(path.sep).join('/') : ''
     const resolved = await resolveVaultPath(logical, { allowRoot: true, allowMissing: true, expected: 'directory', asContent: true })
-    await fsp.mkdir(resolved.target, { recursive: true, mode: 0o700 })
+    await makeFolders(resolved.target, { mode: 0o700 })
     entry.abort = new AbortController()
     const sender = event.sender
     return require('./onenote-importer.cjs').importOneNotePages({
@@ -9131,7 +9158,7 @@ function registerIpcHandlers() {
     if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error('Das Bild ist leer oder zu groß.')
     const { root, assetsDirectory } = await ensureInternalAssetsDirectory()
     const directory = path.join(assetsDirectory, 'html')
-    await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    await makeFolders(directory, { mode: 0o700 })
     const info = await fsp.lstat(directory)
     if (!info.isDirectory() || info.isSymbolicLink() || !isInsideRoot(root, await fsp.realpath(directory))) throw new Error('Der Anhangordner ist unsicher.')
     const name = `${crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 24)}${extension}`

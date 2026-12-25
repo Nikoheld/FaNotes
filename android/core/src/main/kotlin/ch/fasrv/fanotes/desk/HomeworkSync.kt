@@ -110,18 +110,29 @@ internal fun parseHomeworkInstant(value: String): Instant? {
  * Tasks are united by id. For a task on both sides the newer `updatedAt` wins;
  * a tie prefers the done task, then the remote one. `publishedIds` and the tombstones (`deletedTasks`) are united;
  * a tombstoned task stays deleted unless it was changed after the delete.
+ *
+ * [base]: the last common version, when it is known. It only gives back fields this version does not know: an older app
+ * drops them when it saves, so they are taken from the other side, then from [base]. A value the winner has stays.
  */
-fun mergeHomeworkDocuments(local: HomeworkDocument, remote: HomeworkDocument): HomeworkDocument {
+fun mergeHomeworkDocuments(local: HomeworkDocument, remote: HomeworkDocument, base: HomeworkDocument? = null): HomeworkDocument {
     val localById = local.tasks.associateBy { it.id }
+    val baseById = base?.tasks.orEmpty().associateBy { it.id }
+    fun whole(winner: HomeworkTask, other: HomeworkTask? = null) = winner.withUnknownOf(other).withUnknownOf(baseById[winner.id])
     val seen = HashSet<String>()
     val merged = ArrayList<HomeworkTask>(local.tasks.size + remote.tasks.size)
     for (theirs in remote.tasks) {
         if (!seen.add(theirs.id)) continue
         val ours = localById[theirs.id]
-        merged.add(if (ours == null) theirs else pickNewerHomeworkTask(ours, theirs))
+        merged.add(
+            when {
+                ours == null -> whole(theirs)
+                pickNewerHomeworkTask(ours, theirs) === ours -> whole(ours, theirs)
+                else -> whole(theirs, ours)
+            },
+        )
     }
     for (ours in local.tasks) {
-        if (seen.add(ours.id)) merged.add(ours)
+        if (seen.add(ours.id)) merged.add(whole(ours))
     }
     val published = sanitizePublishedHomeworkIds((remote.publishedIds + local.publishedIds).distinct())
     val tombstones = sanitizeHomeworkTombstones(remote.deletedTasks + local.deletedTasks)
@@ -133,6 +144,11 @@ fun mergeHomeworkDocuments(local: HomeworkDocument, remote: HomeworkDocument): H
     }
     return HomeworkDocument(kept, published, tombstones)
 }
+
+/** This task with the fields this version does not know that only [other] has. */
+internal fun HomeworkTask.withUnknownOf(other: HomeworkTask?): HomeworkTask =
+    // A malformed lesson is kept in `extra`, but it is a field this version knows: it follows its own side.
+    copy(extra = other?.extra.orEmpty() - "lesson" + extra)
 
 private fun pickNewerHomeworkTask(local: HomeworkTask, remote: HomeworkTask): HomeworkTask {
     val l = parseHomeworkInstant(local.updatedAt)
