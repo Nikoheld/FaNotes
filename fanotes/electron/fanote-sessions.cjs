@@ -42,6 +42,10 @@ const LARGE_STORED_BYTES = 32 * 1024 * 1024
 const COPY_STORED_BYTES = 1024 * 1024
 // How often one pack starts again when another program replaces the archive while it is being written.
 const PACK_ATTEMPTS = 3
+/** How often the window is told again that another note waits for it. */
+const REPLACED_AGAIN_MS = 5000
+/** Packs after which the window does not go on with the note: another note is taken without waiting for it. */
+const WITHOUT_WINDOW = new Set(['quit', 'vault-switch', 'recovery'])
 
 const DEFAULT_TIMINGS = Object.freeze({
   tickMs: 2_000,
@@ -277,6 +281,10 @@ class FanoteSessions {
    * @param {(info: object) => void} [options.onConflict]  after a conflict copy was written
    * @param {(session: object, contentHash: string) => Promise<Uint8Array|null>} [options.renderPreview]
    * @param {(archivePath: string, previousBytes: Uint8Array, manifest: object) => Promise<void>} [options.snapshotPrevious]
+   * @param {(archivePath: string) => boolean} [options.isOpenInWindow]  a tab of the window shows this note
+   * @param {(archivePath: string) => boolean} [options.isShown]  it is on the screen, and can be written on at any time
+   * @param {(info: object) => void} [options.onReplaced]  another note took the place of an open one (see waitsForWindow)
+   * @param {() => number | null} [options.windowCall]  the running number of the window's call this code runs for
    * @param {(archivePath: string) => boolean} [options.isList]  the task list or the calendar (see replacedByAnother)
    * @param {(message: string, detail?: object) => void} [options.log]
    */
@@ -287,6 +295,12 @@ class FanoteSessions {
     this.onPacked = options.onPacked || (() => {})
     this.onReloaded = options.onReloaded || (() => {})
     this.onConflict = options.onConflict || (() => {})
+    this.isOpenInWindow = typeof options.isOpenInWindow === 'function' ? options.isOpenInWindow : () => false
+    this.isShown = typeof options.isShown === 'function' ? options.isShown : () => false
+    /** `created` of notes whose tab stayed open when their idle working copy was closed. */
+    this.closedUnderTab = new Map()
+    this.onReplaced = options.onReplaced || (() => {})
+    this.windowCall = typeof options.windowCall === 'function' ? options.windowCall : () => null
     this.renderPreview = options.renderPreview || null
     this.snapshotPrevious = options.snapshotPrevious || null
     this.copyStoredBytes = options.copyStoredBytes ?? COPY_STORED_BYTES
@@ -403,8 +417,15 @@ class FanoteSessions {
       }
       if (await exists(directory)) await this.clearLeftover(directory)
       const session = await this.extract(resolved, { readOnlyOk })
+      const before = this.closedUnderTab.get(this.keyOf(resolved))
+      this.closedUnderTab.delete(this.keyOf(resolved))
       this.sessions.set(this.keyOf(resolved), session)
       this.start()
+      if (before && this.isOpenInWindow(resolved) && this.isLaterNote(resolved, session.manifest.created, before)) {
+        // Another note took the name while the tab stood there: what the window has is of the old one.
+        session.windowKnowsSince = Infinity
+        this.tellReplaced(session)
+      }
       return session
     })
   }
@@ -695,7 +716,9 @@ class FanoteSessions {
   async saveEntry(archivePath, name, operation, { statisticsOnly = false } = {}) {
     const held = statisticsOnly ? this.get(archivePath) : null
     const edits = held?.dirty ? { first: held.firstDirtyAt, last: held.lastEditAt } : null
+    const call = this.windowCall()
     const result = await this.withLock(archivePath, async () => {
+      this.refuseLateSave(archivePath, call)
       const written = await operation()
       const session = this.get(archivePath)
       if (session) {
@@ -725,7 +748,9 @@ class FanoteSessions {
    * missing without it was lost in a power cut and comes back.
    */
   removeEntry(archivePath, name, operation) {
+    const call = this.windowCall()
     return this.withLock(archivePath, async () => {
+      this.refuseLateSave(archivePath, call)
       const session = this.get(archivePath)
       if (session) {
         this.forgetUnpacked(session, (entry) => entry === name)
@@ -832,7 +857,7 @@ class FanoteSessions {
     })
   }
 
-  async packSerialized(archivePath, { preview = null, previewFor = null, force = false, reason = 'idle', copyStored = true } = {}) {
+  async packSerialized(archivePath, { preview = null, previewFor = null, force = false, reason = 'idle', copyStored = true, takeOver = false } = {}) {
     const session = this.get(archivePath)
     if (!session) return { written: false, reason: 'no-session' }
     if (session.readOnly) return { written: false, reason: 'read-only' }
@@ -864,6 +889,8 @@ class FanoteSessions {
         return { written: false, reason: 'archive-unreadable' }
       }
     }
+    // The file is gone and nothing was edited: a preview that was being made must not bring the note back.
+    if (!onDisk && !session.dirty && this.isOpenInWindow(archivePath)) return { written: false, reason: 'gone' }
     let remoteTaken = null
     if (onDisk && await this.finishPending(session, entries, state, onDisk)) {
       ({ entries: working, state } = await this.readWorkingCopy(session))
@@ -871,6 +898,8 @@ class FanoteSessions {
     }
     if (onDisk && onDisk.sha256 !== session.archiveSha256) {
       const another = this.replacedByAnother(session, onDisk)
+      if (another && !takeOver && !WITHOUT_WINDOW.has(reason) && this.waitsForWindow(session, onDisk)) return { written: false, reason: 'replaced-waiting' }
+      if (!another) session.replacedBy = null
       const merged = another ? { conflict: true } : await this.mergeWithDisk(session, entries, onDisk)
       if (merged.conflict) {
         // The same working copy against the same archive is kept once: when the reload after a conflict copy fails
@@ -1231,7 +1260,69 @@ class FanoteSessions {
    * calendar each for themselves; those stay one list.
    */
   replacedByAnother(session, onDisk) {
-    return Date.parse(onDisk.archive.manifest.created) > Date.parse(session.manifest?.created) && !this.isList(session.archivePath)
+    return this.isLaterNote(session.archivePath, onDisk.archive.manifest.created, session.manifest?.created)
+  }
+
+  isLaterNote(archivePath, created, before) {
+    return Date.parse(created) > Date.parse(before) && !this.isList(archivePath)
+  }
+
+  /**
+   * Another note took the place of one that is open in the window. Its working copy stays as it is until the window has saved
+   * into it what it still held (text, strokes) and calls takeReplacement: the conflict copy of the old note then has all of
+   * it, and nothing of it gets into the new note. The window is told again while nothing happens (it may have started anew).
+   */
+  waitsForWindow(session, onDisk) {
+    if (!this.isOpenInWindow(session.archivePath)) return false
+    const now = this.now()
+    if (session.replacedBy?.sha256 !== onDisk.sha256 || now - session.replacedBy.toldAt >= REPLACED_AGAIN_MS) {
+      session.replacedBy = { sha256: onDisk.sha256, toldAt: now }
+      this.tellReplaced(session)
+    }
+    return true
+  }
+
+  tellReplaced(session) {
+    this.onReplaced({ archivePath: session.archivePath, kind: session.manifest.kind, legacyExtension: session.manifest.legacyExtension })
+  }
+
+  /**
+   * The window has saved everything it had of the old note: that is kept as a conflict copy when something was edited, and the
+   * working copy becomes the new note. `taken` false: nothing was changed, the working copy still is the old note. From here on
+   * the window's saves are refused until showsReplacement.
+   */
+  takeReplacement(archivePath) {
+    return this.withLock(archivePath, async () => {
+      const session = this.get(archivePath)
+      if (!session) return { taken: true }
+      if (session.windowKnowsSince === Infinity) return { taken: true }
+      const result = await this.packLocked(archivePath, { reason: 'replaced', takeOver: true })
+      const taken = this.get(archivePath) !== session || session.windowKnowsSince === Infinity || !session.replacedBy
+      return { taken, ...(result.conflictPath ? { conflictPath: result.conflictPath } : {}) }
+    })
+  }
+
+  /** The window dropped what it had of the old note: its calls from now on mean the new one. */
+  showsReplacement(archivePath) {
+    const session = this.get(archivePath)
+    if (session?.windowKnowsSince === Infinity) session.windowKnowsSince = this.windowCall() ?? 0
+  }
+
+  /** A save of the window that set out before it showed the note that is here now. `call`: its number (options.windowCall). */
+  refuseLateSave(archivePath, call) {
+    const since = this.get(archivePath)?.windowKnowsSince
+    if (since !== undefined && call !== null && call < since) throw staleNoteError(archivePath)
+  }
+
+  /** The app makes a new note where one was deleted: the clean working copy the window's tab still had goes. */
+  startAnew(archivePath) {
+    this.closedUnderTab.delete(this.keyOf(archivePath))
+    if (!this.get(archivePath)) return Promise.resolve()
+    return this.withLock(archivePath, async () => {
+      const session = this.get(archivePath)
+      if (!session || await exists(archivePath)) return
+      if (!await this.refreshDirty(session)) await this.dropLocked(session)
+    })
   }
 
   /** Whether the working copy holds an edit; statistics and timestamps are none. In doubt it does. */
@@ -1325,7 +1416,10 @@ class FanoteSessions {
       throw error
     }
     const previousDirectory = session.directory
-    Object.assign(session, fresh, { lastAccessAt: this.now() })
+    const another = this.replacedByAnother(session, current)
+    Object.assign(session, fresh, { lastAccessAt: this.now(), replacedBy: null })
+    // Until the window says that it shows the new note, whatever it saves here belongs to the old one.
+    if (another && this.isOpenInWindow(session.archivePath)) session.windowKnowsSince = Infinity
     this.sessions.set(this.keyOf(session.archivePath), session)
     // A legacy-named directory (recovered with a conflict copy) is not the one replaced: its content is kept in the
     // conflict copy, so it goes now instead of conflicting again at the next start.
@@ -1378,15 +1472,19 @@ class FanoteSessions {
     } catch (error) {
       if (error?.code === 'ENOENT') {
         if (live.dirty) return { action: 'pending' }
+        // Its tab may still have to save into it when another note takes the name.
+        if (this.isOpenInWindow(archivePath)) return { action: 'gone' }
         await this.dropLocked(live)
         return { action: 'closed' }
       }
       return { action: 'unreadable' }
     }
     if (onDisk.sha256 === live.archiveSha256) {
+      live.replacedBy = null
       live.archiveIdentity = store.fileIdentity(onDisk.info)
       return { action: 'none' }
     }
+    if (this.replacedByAnother(live, onDisk) && this.waitsForWindow(live, onDisk)) return { action: 'pending' }
     if (live.dirty) return { action: 'pending' }
     try {
       await this.reloadLocked(live, onDisk)
@@ -1435,7 +1533,8 @@ class FanoteSessions {
         if (after?.dirty) return { closed: false, result }
       }
       if (!session.dirty) await this.snapshotPaced(archivePath)
-      if (session.dirty) return { closed: false }
+      if (session.dirty || session.replacedBy) return { closed: false }
+      if (this.isOpenInWindow(archivePath)) this.closedUnderTab.set(this.keyOf(archivePath), session.manifest.created)
       await this.dropLocked(session)
       return { closed: true }
     })
@@ -1446,8 +1545,11 @@ class FanoteSessions {
     const session = this.get(archivePath)
     if (!session) return { written: false }
     await this.refreshDirty(session)
-    if (!session.dirty && !session.needsRewrite) return { written: false }
-    return this.pack(archivePath, { reason })
+    if (!session.dirty && !session.needsRewrite && !session.replacedBy) return { written: false }
+    const result = await this.pack(archivePath, { reason })
+    // Before a rename, a share or an export: the archive there is not the note of this working copy.
+    if (result.reason === 'replaced-waiting') throw Object.assign(new Error('Unter diesem Namen liegt jetzt eine andere Notiz. Versuche es gleich noch einmal.'), { code: 'fanote-note-replaced' })
+    return result
   }
 
   /**
@@ -1508,7 +1610,7 @@ class FanoteSessions {
     // a clean copy reloads instead of serving the old content, a dirty one merges at its pack.
     if (await this.archiveMoved(session)) {
       const { action } = await this.archiveChanged(session.archivePath)
-      if (action === 'closed' || action === 'reloaded') return
+      if (action === 'closed' || action === 'reloaded' || action === 'gone' || session.replacedBy) return
     }
     await this.refreshDirty(session)
     if (session.dirty || session.needsRewrite) {
@@ -1527,7 +1629,8 @@ class FanoteSessions {
       session.lastPreviewAttemptAt = now
       this.startPreview(session)
     }
-    if (this.previewOf?.session === session) return
+    // What is on the screen can be written on at any time, and is then saved into this copy.
+    if (this.previewOf?.session === session || session.windowKnowsSince === Infinity || this.isShown(session.archivePath)) return
     if (now - session.lastAccessAt >= this.timings.closeCleanAfterMs || state.clean > this.timings.maxCleanSessions) {
       await this.close(session.archivePath)
     }

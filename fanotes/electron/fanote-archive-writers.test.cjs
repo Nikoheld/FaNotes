@@ -133,3 +133,134 @@ test('a copy that was saved without an edit follows the other note without a con
   assert.equal(fs.readFileSync(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'ganz andere Notiz')
   assert.deepEqual(copiesIn(root), [])
 })
+
+// The same with the note open in the window (FanoteSessions.waitsForWindow): what the window still has goes into the old note.
+const openInWindow = async (t, edits = {}) => {
+  let call = null
+  const told = []
+  const at = await replacedWhileOpen(t, 'Notiz', edits, await noteOf({ 'note.md': 'ganz andere Notiz' }, LATER))
+  const { root, file, sessions, vault } = at
+  Object.assign(vault.options, { onReplaced: (event) => told.push(event) })
+  sessions.windowCall = () => call
+  vault.setWindowNotes(root, { open: [file], shown: [file] })
+  const inWork = () => fs.readFileSync(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8')
+  const save = (number, name, text) => {
+    call = number
+    const saved = sessions.saveEntry(file, name, async () => fs.writeFileSync(sessions.entryPath(sessions.get(file), name), text))
+    call = null
+    return saved
+  }
+  const shows = (number) => { call = number; vault.showsReplacement(root, file); call = null }
+  return { ...at, told, inWork, save, shows }
+}
+
+for (const [what, edits] of [['an unedited', {}], ['an edited', { 'note.md': 'alter Text, bearbeitet' }]]) {
+  test(`${what} note stays in its working copy until the window has saved into it`, async (t) => {
+    const { root, file, sessions, vault, told, inWork, save, shows } = await openInWindow(t, edits)
+    await vault.archiveChanged(root, file)
+    await sessions.pack(file)
+    await sessions.tick()
+    assert.equal(told.length, 1)
+    assert.equal(inWork(), edits['note.md'] ?? 'alter Text')
+    assert.deepEqual(copiesIn(root), [])
+    await assert.rejects(sessions.flush(file, 'structure'), /andere Notiz/u, 'no rename or share meanwhile')
+    await save(1, 'note.md', 'zuletzt getippt')
+    await save(2, 'note.famd', 'Striche')
+    const result = await vault.takeReplacement(root, file)
+    assert.equal(result.taken, true)
+    assert.deepEqual(copiesIn(root), [result.conflictPath])
+    assert.deepEqual(await entriesOf(result.conflictPath), { 'note.famd': 'Striche', 'note.md': 'zuletzt getippt' })
+    assert.equal(inWork(), 'ganz andere Notiz')
+    // Saves that set out with the old note, also one that comes in after the window shows the new one.
+    await assert.rejects(save(3, 'note.md', 'zu spät'), /NOTE_STALE/u)
+    shows(5)
+    await assert.rejects(save(4, 'note.famd', 'zu spät'), /NOTE_STALE/u)
+    await save(6, 'note.md', 'ganz andere Notiz, bearbeitet')
+    await sessions.pack(file)
+    assert.deepEqual(await entriesOf(file), { 'note.md': 'ganz andere Notiz, bearbeitet' })
+    assert.equal(copiesIn(root).length, 1)
+  })
+}
+
+test('nothing unsaved: the new note is taken without a conflict copy', async (t) => {
+  const { root, file, vault, inWork } = await openInWindow(t)
+  await vault.archiveChanged(root, file)
+  assert.deepEqual(await vault.takeReplacement(root, file), { taken: true })
+  assert.equal(inWork(), 'ganz andere Notiz')
+  assert.deepEqual(copiesIn(root), [])
+})
+
+test('when the conflict copy cannot be written the working copy stays the old note', async (t) => {
+  const { root, file, sessions, vault, inWork } = await openInWindow(t, { 'note.md': 'nur hier' })
+  await vault.archiveChanged(root, file)
+  const write = sessions.writeConflictCopy
+  sessions.writeConflictCopy = async () => { throw new Error('ENOSPC') }
+  await assert.rejects(vault.takeReplacement(root, file), /ENOSPC/u)
+  assert.equal(inWork(), 'nur hier')
+  assert.deepEqual(await entriesOf(file), { 'note.md': 'ganz andere Notiz' })
+  sessions.writeConflictCopy = write
+  const { conflictPath } = await vault.takeReplacement(root, file)
+  assert.deepEqual(await entriesOf(conflictPath), { 'note.md': 'nur hier' })
+})
+
+test('a crash before the window took the new note: the start keeps the old one as a conflict copy', async (t) => {
+  const { root, file, sessions, vault, save } = await openInWindow(t)
+  await vault.archiveChanged(root, file)
+  await save(1, 'note.md', 'vor dem Absturz')
+  const other = new sessions.constructor({ workRoot: sessions.workRoot, appVersion: '1', deviceName: () => 'Test', timings: { tickMs: 1_000_000 } })
+  await other.recoverAll()
+  assert.deepEqual(await entriesOf(file), { 'note.md': 'ganz andere Notiz' })
+  assert.deepEqual(await Promise.all(copiesIn(root).map(entriesOf)), [{ 'note.md': 'vor dem Absturz' }])
+})
+
+test('deleted first, then another note of that name: the open one still gets what the window has', async (t) => {
+  const { root, file, vault, told, save } = await openInWindow(t)
+  const theirs = fs.readFileSync(file)
+  fs.rmSync(file)
+  assert.equal((await vault.archiveChanged(root, file)).action, 'gone')
+  await vault.sessions(root).tick()
+  assert.equal(fs.existsSync(file), false, 'nothing brings the deleted note back')
+  fs.writeFileSync(file, theirs)
+  await vault.archiveChanged(root, file)
+  assert.equal(told.length, 1)
+  await save(1, 'note.md', 'noch getippt')
+  const { conflictPath } = await vault.takeReplacement(root, file)
+  assert.deepEqual(await entriesOf(conflictPath), { 'note.md': 'noch getippt' })
+})
+
+test('a note that the app makes anew at the path of a deleted one is that note at once', async (t) => {
+  const { root, file, vault, told, sessions } = await openInWindow(t)
+  const theirs = fs.readFileSync(file)
+  fs.rmSync(file)
+  await vault.archiveChanged(root, file)
+  await vault.startAnew(root, file)
+  fs.writeFileSync(file, theirs)
+  const session = await sessions.open(file)
+  assert.equal(fs.readFileSync(sessions.entryPath(session, 'note.md'), 'utf8'), 'ganz andere Notiz')
+  assert.equal(told.length, 0)
+})
+
+test('the working copy was closed while the tab stood there: saves of the old note are refused', async (t) => {
+  const { root, file, vault, told, sessions, save, shows, inWork } = await openInWindow(t)
+  const theirs = fs.readFileSync(file)
+  fs.rmSync(file)
+  fs.writeFileSync(file, await noteOf({ 'note.md': 'alter Text' }))
+  await vault.archiveChanged(root, file)
+  await sessions.close(file)
+  fs.writeFileSync(file, theirs)
+  await sessions.open(file)
+  assert.equal(told.length, 1)
+  await assert.rejects(save(1, 'note.md', 'alter Text, bearbeitet'), /NOTE_STALE/u)
+  assert.deepEqual(await vault.takeReplacement(root, file), { taken: true })
+  shows(2)
+  await save(3, 'note.md', 'neu bearbeitet')
+  assert.equal(inWork(), 'neu bearbeitet')
+})
+
+test('the same note changed elsewhere never waits for the window', async (t) => {
+  const { root, file, vault, told, sessions } = await openInWindow(t)
+  fs.writeFileSync(file, await noteOf({ 'note.md': 'vom Tablet' }))
+  await vault.archiveChanged(root, file)
+  assert.equal(told.length, 0)
+  assert.equal(fs.readFileSync(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'vom Tablet')
+})

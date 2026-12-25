@@ -725,6 +725,10 @@ const IPC = Object.freeze({
   openOutside: 'fanotes:open-outside',
   showFanoteContents: 'fanotes:fanote-show-contents',
   fanoteFlushArchive: 'fanotes:fanote-flush-archive',
+  windowNotes: 'fanotes:read-window-notes',
+  noteReplaced: 'fanotes:note-replaced',
+  takeReplacedNote: 'fanotes:take-replaced-note',
+  showsReplacedNote: 'fanotes:read-replaced-note-shown',
   openExternal: 'fanotes:open-external',
   schoolFetch: 'fanotes:school-fetch',
   schoolNotify: 'fanotes:school-notify',
@@ -2913,6 +2917,8 @@ function fanoteVault() {
     onPacked: (event) => { fanoteDiag('packed', event); fanoteArchiveWritten(event) },
     onReloaded: (event) => { fanoteDiag('reloaded', event); void fanoteArchiveReloaded(event) },
     onConflict: (event) => fanoteArchiveWritten({ ...event, archivePath: event.conflictPath }),
+    onReplaced: (event) => { fanoteDiag('replaced', event); fanoteNoteReplaced(event) },
+    windowCall: () => windowCalls.getStore() ?? null,
     renderPreview: (root, session, contentHash) => requestFanotePreview(root, session, contentHash),
     timings: fanoteTestTimings(),
     // A pack reads and replaces the archive in the same per-path queue as saves and sync writes of that path.
@@ -3038,6 +3044,14 @@ function fanoteArchiveWritten(event) {
     const archivePath = fanoteArchiveIdentity(currentVaultPath, event.archivePath)
     if (archivePath) mainWindow.webContents.send(IPC.fanoteArchiveWritten, { archivePath, ...(event.reason ? { reason: event.reason } : {}) })
   }
+}
+
+/** Another note took the place of an open one: the window saves what it has of the old one and then takes the new one. */
+function fanoteNoteReplaced(event) {
+  if (!currentVaultPath || event?.root !== currentVaultPath || !mainWindow || mainWindow.isDestroyed()) return
+  const archivePath = fanoteArchiveIdentity(currentVaultPath, event.archivePath)
+  const notePath = archivePath && fanoteLayout.logicalPathFor(archivePath, event.kind, event.legacyExtension)
+  if (notePath) mainWindow.webContents.send(IPC.noteReplaced, { archivePath, notePath })
 }
 
 /** A working copy was replaced from disk (sync pulled a newer version): the renderer reloads the logical note. */
@@ -3406,6 +3420,7 @@ async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalize
       legacyExtension,
     })
     try {
+      await fanoteVaultInstance?.startAnew(root, absolutePath)
       await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: entries })
     } catch (error) {
       if (error?.code === 'EEXIST') continue
@@ -3446,6 +3461,7 @@ async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalized
       preview: { source: fanoteStore.PLACEHOLDER_PREVIEW_SOURCE },
     })
     try {
+      await fanoteVaultInstance?.startAnew(root, absolutePath)
       await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: entries })
     } catch (error) {
       if (error?.code === 'EEXIST') continue
@@ -3500,6 +3516,7 @@ async function createNoteFromVersion({ kind, legacyExtension, entries, stem }, w
       entries: all, preview: { source: fanoteStore.PLACEHOLDER_PREVIEW_SOURCE }, ...(legacyExtension ? { legacyExtension } : {}),
     })
     try {
+      await fanoteVaultInstance?.startAnew(root, absolutePath)
       await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: all })
     } catch (error) {
       if (error?.code === 'EEXIST') continue
@@ -5450,6 +5467,9 @@ function mutatesVaultStructure(channel) {
 const STRUCTURAL_IPC = /^fanotes:(create-|convert-famd|story-create$|rename-entry$|move-entry$|trash-entry$|restore-trashed$|import-|delete-worksheet$|set-folder-locations$|select-vault$|share-open$)/
 
 const ipcListeners = new Map()
+/** The running number of the window's call that code runs for: a save that set out before the window took another note is refused. */
+const windowCalls = new (require('node:async_hooks').AsyncLocalStorage)()
+let windowCallCount = 0
 
 // Saves of ink and of the layers beside a note's text. Text saves tell the sync themselves (App.tsx); these come from
 // many places and from a second window (a book on its own), so the main window hears of them from here.
@@ -5481,7 +5501,7 @@ function handle(channel, listener) {
     const startedAt = performance.now()
     try {
       const savedIn = currentVaultPath
-      const result = await listener(event, ...args)
+      const result = await windowCalls.run(windowCallCount += 1, () => listener(event, ...args))
       await assertSavedInVault(channel, args, savedIn)
       audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
@@ -9659,6 +9679,36 @@ function registerIpcHandlers() {
     const relative = normalizeRelativePath(archivePath).split(path.sep).join('/')
     const result = await fanoteVaultInstance.flush(currentVaultPath, await fanoteArchiveAbsolute(currentVaultPath, relative, { allowMissing: true }), 'conflict')
     return { written: Boolean(result?.written) }
+  })
+
+  // Another note at the path of an open one (FanoteSessions.waitsForWindow): which notes the window has, and its two steps.
+  const openArchive = async (archivePath) => fanoteArchiveAbsolute(currentVaultPath, normalizeRelativePath(archivePath).split(path.sep).join('/'), { allowMissing: true })
+  handle(IPC.windowNotes, async (_event, notes) => {
+    await ensureBootstrap()
+    if (!currentVaultPath || !isPlainObject(notes)) return
+    const root = currentVaultPath
+    const archivesOf = async (list) => (await Promise.all((Array.isArray(list) ? list.slice(0, 500) : []).map(async (notePath) => {
+      const archivePath = fanoteOpen().archivePathForLogical(typeof notePath === 'string' ? notePath.replace(/\.markdown$/iu, '.md') : null)
+      return archivePath ? fanoteArchiveAbsolute(root, archivePath, { allowMissing: true }) : null
+    }))).filter(Boolean)
+    const [open, shown] = [await archivesOf(notes.open), await archivesOf(notes.shown)]
+    if (root === currentVaultPath) fanoteVault().setWindowNotes(root, { open, shown })
+  })
+  handle(IPC.takeReplacedNote, async (_event, archivePath) => {
+    await ensureBootstrap()
+    if (!fanoteVaultInstance || !currentVaultPath || typeof archivePath !== 'string' || !fanoteLayout.isFanotePath(archivePath)) return { taken: false }
+    const root = currentVaultPath
+    const { taken, conflictPath } = await fanoteVaultInstance.takeReplacement(root, await openArchive(archivePath))
+    const copy = conflictPath ? fanoteArchiveIdentity(root, conflictPath) : null
+    return {
+      taken,
+      notePath: taken ? await fanoteLogicalPathOf(root, normalizeRelativePath(archivePath).split(path.sep).join('/')).catch(() => null) : null,
+      ...(copy ? { copyPath: await fanoteLogicalPathOf(root, copy).catch(() => null) ?? copy } : {}),
+    }
+  })
+  handle(IPC.showsReplacedNote, async (_event, archivePath) => {
+    if (!fanoteVaultInstance || !currentVaultPath || typeof archivePath !== 'string' || !fanoteLayout.isFanotePath(archivePath)) return
+    fanoteVaultInstance.showsReplacement(currentVaultPath, await openArchive(archivePath))
   })
 
   handle(IPC.openExternal, async (_event, url) => openExternalSafely(url))
