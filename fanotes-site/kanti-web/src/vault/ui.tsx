@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { SyncApiError } from '@sync/api'
 import type { Entry } from '../lib/agenda'
+import type { View } from '../lib/shortcuts'
 import type { AgendaEvent } from '../types'
 import type { Strings } from '../lib/i18n'
 import { useKanti } from '../state'
@@ -10,7 +11,7 @@ import { dateLabel } from '../lib/i18n'
 import { zurichNow, type Clock } from '../lib/agenda'
 import { Banner, Button, Card, Dialog, Empty, Icon, IconButton, SectionLabel, Tag } from '../components/ui'
 import { useProvisional } from './planned'
-import { useVault } from './store'
+import { useVault, useVaultHold } from './store'
 import { classifyTask, sortTasks } from './tasks'
 import type { HomeworkTask } from './files'
 import { EventDialog, TaskDialog } from './forms'
@@ -57,7 +58,31 @@ export const UnlockForm = () => {
   )
 }
 
-/** What stands where the own data would be, when it is not there: the pairing hint, the unlock form or a notice. */
+/** The own data should be there and is not: VaultNotice says so, and no page shows an empty list in its place. */
+export const useVaultDown = () => {
+  const { mode } = useVault()
+  return mode === 'refused' || mode === 'unavailable'
+}
+
+const NOTICE_VIEWS = new Set<View>(['today', 'timetable', 'grades', 'agenda', 'absences', 'notes', 'settings'])
+
+/** Said once at the top of every page that shows own data, when that data cannot be opened or loaded. */
+export const VaultNotice = ({ view }: { view: View }) => {
+  const { t } = useKanti()
+  const vault = useVault()
+  if (!useVaultDown() || !NOTICE_VIEWS.has(view)) return null
+  const refused = vault.mode === 'refused'
+  const missing = view === 'grades' || view === 'today' ? t.vaultMarksMissing : view === 'absences' ? t.vaultAbsencesMissing : ''
+  return (
+    <Banner tone="warning" icon="warning" action={refused ? undefined : <Button tone="outline" onClick={() => void vault.reload()}>{t.vaultRetry}</Button>}>
+      <strong>{refused ? t.vaultRefusedTitle : t.vaultUnavailable}</strong>
+      {refused ? <span>{t.vaultRefusedBody}</span> : null}
+      {missing ? <span>{missing}</span> : null}
+    </Banner>
+  )
+}
+
+/** What stands where the own data would be, while it needs something from the student: the pairing hint or the unlock form. */
 export const VaultHint = ({ compact = false }: { compact?: boolean }) => {
   const { t } = useKanti()
   const vault = useVault()
@@ -74,9 +99,6 @@ export const VaultHint = ({ compact = false }: { compact?: boolean }) => {
       </Card>
     )
   }
-  if (vault.mode === 'unavailable') {
-    return <Banner tone="warning" icon="warning" action={<Button tone="outline" onClick={() => void vault.reload()}>{t.vaultRetry}</Button>}>{t.vaultUnavailable}</Banner>
-  }
   return null
 }
 
@@ -85,6 +107,7 @@ export const ConfirmDelete = ({ title, body, confirm, onConfirm, onClose }: { ti
   const { t } = useKanti()
   const vault = useVault()
   const [busy, setBusy] = useState(false)
+  useVaultHold(true)
   return (
     <Dialog title={title} onClose={onClose}>
       <p>{body}</p>
@@ -104,7 +127,7 @@ export const TasksCard = () => {
   const clock = useClock()
   const [editing, setEditing] = useState<HomeworkTask | 'new' | null>(null)
   const [deleting, setDeleting] = useState<HomeworkTask | null>(null)
-  if (vault.mode === 'pair' || vault.mode === 'locked' || vault.mode === 'unavailable') return <VaultHint />
+  if (vault.mode === 'pair' || vault.mode === 'locked') return <VaultHint />
   if (vault.mode !== 'ready') return null
   const writable = vault.own.tasksReadable && vault.actions.writable
   const open = sortTasks(vault.own.tasks.filter((task) => !task.done))
