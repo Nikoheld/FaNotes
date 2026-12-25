@@ -35,7 +35,9 @@ class NoteTrashTest {
         assertEquals("Algebra", item.name)
         assertEquals(listOf("note-1"), store.listTrash().map { it.id })
         assertFalse(vault.exists(path))
-        assertFalse(vault.exists(".fanotes/assets/$inkId.json"))
+        // The ink asset stays, another note may need it; the trash has a copy.
+        assertTrue(vault.exists(".fanotes/assets/$inkId.json"))
+        assertTrue(vault.exists(".fanotes/trash/note-1/.fanotes/assets/$inkId.json"))
         assertTrue(vault.exists(".fanotes/trash/note-1/$path"))
         assertTrue(noteNames(store).none { it == "Algebra" })
         val restored = store.restoreTrash("note-1")
@@ -309,10 +311,10 @@ class NoteTrashTest {
         directory.write("Algebra.famd", "ink".encodeToByteArray())
         val item = plain.trashEntry(path, "res-1", "2026-12-21T10:00:00.000Z")
         var moves = 0
-        // The restore dies after the ink asset and the .famd (the process is killed): the note itself is still in the trash.
+        // The restore dies after the .famd (the process is killed): the note itself is still in the trash.
         val dying = object : VaultIo by directory {
             override fun move(from: String, to: String) {
-                if (moves++ >= 2) throw java.io.IOException("Test: killed")
+                if (moves++ >= 1) throw java.io.IOException("Test: killed")
                 directory.move(from, to)
             }
         }
