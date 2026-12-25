@@ -1,4 +1,4 @@
-// Refused uploads (quarantine) count, are limited and expire; nothing else does (FN-21).
+// Refused uploads (quarantine) count, are limited and expire; nothing else does (FN-21). Deleted notes go only when the user says so (FN-20).
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
@@ -159,6 +159,38 @@ test('old refused uploads and dead spool files expire, everything a row names an
   assert.deepEqual(readdirSync(spool).sort(), [`123.${'b'.repeat(12)}.part`, 'note.txt'])
   assert.deepEqual(readdirSync(revisions), ['1'])
   assert.deepEqual((await call('GET', `/api/v1/sync/files/${id}`, { token, accountId })).body, live)
+})
+
+test('FN-20: deleting for good frees the space of a deleted note only, and the mark that it is deleted stays', async () => {
+  const used = async () => JSON.parse((await call('GET', '/api/v1/sync/account', { token, accountId })).body).usage.bytes
+  const deletedList = async () => JSON.parse((await call('GET', '/api/v1/sync/deleted', { token, accountId })).body)
+  const purge = (id, revision, headers = {}) => call('DELETE', `/api/v1/sync/files/${id}/revisions`, { token, accountId, headers: { 'If-Match': String(revision), 'X-FaNotes-Delete': '1', ...headers } })
+  const id = newId()
+  const kept = newId()
+  const one = JSON.parse((await putFile(id, randomBytes(700), 0)).body)
+  const two = JSON.parse((await putFile(id, randomBytes(800), one.revision)).body)
+  const other = JSON.parse((await putFile(kept, randomBytes(500), 0)).body)
+  const otherNew = JSON.parse((await putFile(kept, randomBytes(510), other.revision)).body)
+  assert.equal((await purge(id, two.revision)).status, 409, 'a note that is not deleted keeps its versions')
+  const removed = JSON.parse((await call('DELETE', `/api/v1/sync/files/${id}`, { token, accountId, headers: { 'If-Match': String(two.revision), 'X-FaNotes-Delete': '1' } })).body)
+  const before = await used()
+  const listed = (await deletedList()).deleted.filter((item) => item.id === id || item.id === kept)
+  assert.deepEqual(listed.map(({ id: item, revision, bytes, meta: name }) => ({ item, revision, bytes, name })), [{ item: id, revision: removed.revision, bytes: 1500, name: meta }])
+  assert.equal((await purge(id, removed.revision, { 'X-FaNotes-Delete': '' })).status, 428)
+  assert.equal((await purge(id, two.revision)).status, 409)
+  assert.equal((await purge(newId(), 0)).status, 404)
+  assert.equal(await used(), before)
+  const gone = await purge(id, removed.revision)
+  assert.equal(gone.status, 200, gone.body.toString())
+  assert.equal(JSON.parse(gone.body).freedBytes, 1500)
+  assert.equal(await used(), before - 1500)
+  assert.equal(existsSync(join(account, 'revisions', id)), false)
+  assert.equal((await deletedList()).deleted.some((item) => item.id === id), false)
+  assert.equal((await purge(id, removed.revision)).status, 200, 'a repeated request is fine')
+  assert.ok(JSON.parse((await call('GET', '/api/v1/sync/changes?since=0', { token, accountId })).body).entries.some((entry) => entry.id === id && entry.deleted), 'the mark stays')
+  assert.equal(JSON.parse((await call('GET', `/api/v1/sync/files/${kept}/revisions`, { token, accountId })).body).revisions.length, 1)
+  assert.equal(JSON.parse((await call('GET', '/api/v1/sync/account', { token, accountId })).body).revision, removed.revision)
+  assert.ok(otherNew.revision)
 })
 
 test.after(() => { server.closeAllConnections?.(); server.close(); rmSync(dataDirectory, { recursive: true, force: true }) })

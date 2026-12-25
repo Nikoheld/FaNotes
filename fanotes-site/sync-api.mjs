@@ -1387,19 +1387,27 @@ const handlePassword = async (request, response, auth) => {
   const nextKey = parseAuthKey(body.newAuthKey)
   const kdf = parseKdf(body.kdf)
   const vaultKeyWrap = parseKeyWrap(body.vaultKeyWrap)
+  // The same password with today's key derivation (an app does that by itself after a sign-in): nobody is signed out.
+  // The current key is needed all the same, and anything but the literal true is a password change.
+  const keepSessions = body.keepSessions === true
   await withAccountLock(auth.account.id, async () => {
     const account = await loadAccountById(auth.account.id)
     const expected = Buffer.from(account.auth.hash, 'base64')
     if (!safeEqual(expected, await scryptHash(currentKey, Buffer.from(account.auth.salt, 'base64')))) fail(403, 'Das aktuelle Passwort stimmt nicht.')
     const salt = randomBytes(16)
+    // Kanti+ web sessions hold this stamp and end when it changes.
+    if (keepSessions) account.authStamp = authStampOf(account)
+    else delete account.authStamp
     account.auth = { salt: salt.toString('base64'), hash: (await scryptHash(nextKey, salt)).toString('base64') }
     account.kdf = kdf
     account.vaultKeyWrap = vaultKeyWrap
     // Setting a password turns a device-key account into a normal one: the password now opens it on any device.
     account.credential = 'password'
-    account.sessions = { [auth.tokenHash]: account.sessions[auth.tokenHash] }
-    for (const id of Object.keys(account.devices)) if (id !== auth.deviceId) delete account.devices[id]
-    releaseMissingLeader(account, fanoteNow())
+    if (!keepSessions) {
+      account.sessions = { [auth.tokenHash]: account.sessions[auth.tokenHash] }
+      for (const id of Object.keys(account.devices)) if (id !== auth.deviceId) delete account.devices[id]
+      releaseMissingLeader(account, fanoteNow())
+    }
     await saveAccount(account)
   })
   sendEmpty(request, response, 204)
@@ -2449,6 +2457,49 @@ const handleListRevisions = async (request, response, auth, fileId) => {
   sendJson(request, response, 200, { revisions })
 }
 
+/** Deleted files whose archived versions still take space: what "delete permanently" offers. Names are in `meta`, encrypted. */
+const handleListDeleted = async (request, response, auth) => {
+  rateLimit(`sync:deleted:${auth.account.id}`, 60, 60 * 1000)
+  const table = await loadTable(auth.account.id)
+  const deleted = []
+  for (const entry of [...table.entries.values()]) {
+    if (!entry.deleted) continue
+    const files = await listRevisionFiles(revisionsDirectory(auth.account.id, entry.id))
+    if (!files.length) continue
+    deleted.push({ id: entry.id, revision: entry.revision, deletedAt: entry.updatedAt, meta: entry.meta ?? null, bytes: files.reduce((sum, file) => sum + file.size, 0) })
+  }
+  sendJson(request, response, 200, { deleted, bytes: deleted.reduce((sum, item) => sum + item.bytes, 0) })
+}
+
+/**
+ * "Delete permanently", only ever by the user's own click: the archived versions of one file that is deleted already. The
+ * mark that it is deleted stays, so a device that was away for long still learns it and does not bring the file back.
+ */
+const handlePurgeDeleted = async (request, response, auth, fileId) => {
+  if (request.headers['x-fanotes-delete'] !== '1') fail(428, 'Eine Löschung braucht eine ausdrückliche Bestätigung.')
+  const base = parseIfMatch(request)
+  await withAccountLock(auth.account.id, async () => {
+    const table = await loadTable(auth.account.id)
+    const current = table.entries.get(fileId)
+    if (!current) fail(404, 'Diese Datei gibt es nicht.')
+    // Put back or changed since the list was shown.
+    if (!current.deleted || current.revision !== base) return conflict(request, response, current)
+    // A body in the live slot of a deleted file is an interrupted write; its archived copy may be needed to settle it.
+    const live = await fs.lstat(safeJoin(accountDirectory(auth.account.id), 'blobs', fileId)).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+    if (live) return conflict(request, response, current)
+    const directory = revisionsDirectory(auth.account.id, fileId)
+    const before = (await listRevisionFiles(directory)).reduce((sum, file) => sum + file.size, 0)
+    try {
+      await fs.rm(directory, { recursive: true, force: true })
+    } finally {
+      const after = (await listRevisionFiles(directory)).reduce((sum, file) => sum + file.size, 0)
+      table.historyBytes = Math.max(0, (table.historyBytes || 0) - before + after)
+    }
+    await syncDirectory(dirname(directory))
+    sendJson(request, response, 200, { freedBytes: before })
+  })
+}
+
 const handleRestoreFile = async (request, response, auth, fileId) => {
   const base = parseIfMatch(request)
   const payload = await readJsonBody(request)
@@ -3079,15 +3130,18 @@ export const syncPreloginKdf = async (email) => {
   return preloginKdf({ kind: 'email', value: normalized })
 }
 
+/** `authStamp` is stored when the key was renewed with `keepSessions`: it stays what it was before. */
+const authStampOf = (account) => account.authStamp || sha256(`kanti-web:${account.auth.salt}:${account.auth.hash}`)
+
 /**
- * A fingerprint of the account's current authentication key, or '' when the account is gone.
+ * A fingerprint of the account's authentication, or '' when the account is gone.
  * Sessions outside the sync API (the Kanti+ web app) keep it and end when it changes, the same way
  * a password change signs every other sync session out.
  */
 export const syncAuthStamp = async (accountId) => {
   const account = await loadAccountById(String(accountId || ''))
   if (!account?.auth?.hash) return ''
-  return sha256(`kanti-web:${account.auth.salt}:${account.auth.hash}`)
+  return authStampOf(account)
 }
 
 export const accountAcceptsAuthKey = async (account, authKey) => {
@@ -3219,7 +3273,7 @@ export const handleSyncRequest = async (request, response, url) => {
     rateLimit(`sync:account:${auth.account.id}`, 1200, 60 * 1000)
     await touchSession(auth.account, auth.tokenHash)
     await recordDeviceClient(auth, request.fanoteClient)
-    if (route === '/changes' || route.startsWith('/files/')) requireFanoteClient(request, auth)
+    if (route === '/changes' || route === '/deleted' || route.startsWith('/files/')) requireFanoteClient(request, auth)
 
     if (route === '/account' && method === 'GET') { await handleAccount(request, response, auth); return true }
     if (route === '/formats/fanote' && method === 'GET') { await handleFanoteState(request, response, auth); return true }
@@ -3261,9 +3315,14 @@ export const handleSyncRequest = async (request, response, url) => {
     if (route === '/integrity' && method === 'GET') { await handleIntegrity(request, response, auth); return true }
     const deviceMatch = /^\/devices\/([a-f0-9]{24})$/u.exec(route)
     if (deviceMatch && method === 'DELETE') { await handleRemoveDevice(request, response, auth, deviceMatch[1]); return true }
+    if (route === '/deleted' && method === 'GET') { await handleListDeleted(request, response, auth); return true }
     const revisionsMatch = /^\/files\/([a-f0-9]{64})\/revisions$/u.exec(route)
     if (revisionsMatch && method === 'GET') {
       await handleListRevisions(request, response, auth, parseFileId(revisionsMatch[1]))
+      return true
+    }
+    if (revisionsMatch && method === 'DELETE') {
+      await handlePurgeDeleted(request, response, auth, parseFileId(revisionsMatch[1]))
       return true
     }
     const restoreMatch = /^\/files\/([a-f0-9]{64})\/restore$/u.exec(route)

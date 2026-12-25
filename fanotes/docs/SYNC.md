@@ -88,9 +88,10 @@ and `X-FaNotes-Account: <accountId>`.
 | `GET /account` | Usage, quota, device list, session expiry. |
 | `POST /logout` | Revoke the calling session and remove its device. |
 | `DELETE /devices/:id` | Revoke another device's sessions. |
-| `POST /password` | Rotate auth key and vault-secret wrap; revoke all other sessions. |
+| `POST /password` | Rotate auth key and vault-secret wrap; revoke all other sessions. With `"keepSessions": true` (only the literal true; the current key is needed all the same) the other sessions and devices stay: for renewing the key derivation of the same password. |
 | `DELETE /account` | Remove the account and every blob (requires the auth key again). |
 | `GET /changes?since=N` | Page of entries with revision > N (500 per page, `next` cursor). |
+| `GET /deleted`, `DELETE /files/:id/revisions` | Deleted files whose archived versions still take space (id, encrypted meta, bytes), and deleting those versions for good (`If-Match`, `X-FaNotes-Delete: 1`; 409 when the file is not deleted). Only by the user's click, nothing expires. The tombstone stays. |
 | `GET /files/:id` | Blob with `X-FaNotes-Revision`, `X-FaNotes-Meta`, `X-FaNotes-Sha256` headers; 204 for tombstones. |
 | `PUT /files/:id` | Upload with `If-Match: <baseRevision>`; 409 with the current entry on a mismatch. |
 | `DELETE /files/:id` | Tombstone with the same precondition. |
