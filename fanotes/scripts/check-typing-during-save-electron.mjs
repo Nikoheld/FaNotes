@@ -191,11 +191,11 @@ const parts = {
     await s.page.keyboard.press('Enter')
     await s.type('drei')
     await s.editor("const data = new DataTransfer(); data.setData('text/plain', ' vier'); view.contentDOM.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))")
-    await s.type(' fuenf')
+    await s.type(' neun') // a word autocorrect leaves alone (it makes fünf of fuenf)
     ok('lock: nothing changes while the note is locked', (await s.line()) === 'Hier schreiben eins', JSON.stringify(await s.line()))
     await unlock()
     await s.type(' sechs')
-    const wanted = START.replace('schreiben', 'schreiben eins zwei\ndrei vier fuenf sechs').trimEnd()
+    const wanted = START.replace('schreiben', 'schreiben eins zwei\ndrei vier neun sechs').trimEnd()
     ok('lock: Enter, Backspace, paste and keys come in the order they were typed', (await s.text()).trimEnd() === wanted, JSON.stringify(await s.text()))
     ok('lock: the file holds them', await until(async () => (await s.textOf('Text.md')) === wanted, 'file', 6000).catch(() => false), JSON.stringify(await s.textOf('Text.md')))
 
