@@ -2219,7 +2219,7 @@
     <string name="could_not_delete_grade_history">Impossible d\'effacer l\'historique des notes. Réessaie.</string>
     <string name="could_not_load_grade_history">Impossible de charger l\'historique des notes.</string>
     <string name="recovery_copies">Copies de secours</string>
-    <string name="recovery_help">Du travail qui n’a pas pu être enregistré à sa place. Une copie s’ouvre à part et reste ici jusqu’à ce que tu la supprimes.</string>
+    <string name="recovery_help">Ce travail n’a pas pu être enregistré normalement. Tu peux ouvrir une copie comme nouvelle note ou nouveau fichier. Elle reste ici jusqu’à ce que tu la supprimes.</string>
     <string name="recovery_empty_title">Aucune copie de secours</string>
     <string name="recovery_empty_body">Rien n’attend ici.</string>
     <string name="recovery_notice_title">Du travail non enregistré a été gardé</string>

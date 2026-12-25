@@ -2219,7 +2219,7 @@
     <string name="could_not_delete_grade_history">Impossibile eliminare la cronologia dei voti. Riprova.</string>
     <string name="could_not_load_grade_history">Impossibile caricare la cronologia dei voti.</string>
     <string name="recovery_copies">Copie di sicurezza</string>
-    <string name="recovery_help">Lavoro che non si è potuto salvare al suo posto. Una copia si apre a parte e resta qui finché non la elimini.</string>
+    <string name="recovery_help">Non è stato possibile salvare questo lavoro normalmente. Puoi aprire una copia come nuova nota o nuovo file. Resta qui finché non la elimini.</string>
     <string name="recovery_empty_title">Nessuna copia di sicurezza</string>
     <string name="recovery_empty_body">Qui non c’è niente in attesa.</string>
     <string name="recovery_notice_title">Il lavoro non salvato è stato conservato</string>

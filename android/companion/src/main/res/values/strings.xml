@@ -2162,7 +2162,7 @@
     <string name="could_not_delete_grade_history">Could not delete the grade history. Please try again.</string>
     <string name="could_not_load_grade_history">Could not load the grade history.</string>
     <string name="recovery_copies">Recovery copies</string>
-    <string name="recovery_help">Work that could not be saved where it belongs. A copy opens as something new and stays here until you delete it.</string>
+    <string name="recovery_help">This work could not be saved normally. You can open a copy as a new note or file. It stays here until you delete it.</string>
     <string name="recovery_empty_title">No recovery copies</string>
     <string name="recovery_empty_body">Nothing is waiting here.</string>
     <string name="recovery_notice_title">Unsaved work was kept</string>

@@ -2162,7 +2162,7 @@
     <string name="could_not_delete_grade_history">Der Notenverlauf konnte nicht gelöscht werden. Versuch es noch einmal.</string>
     <string name="could_not_load_grade_history">Der Notenverlauf konnte nicht geladen werden.</string>
     <string name="recovery_copies">Sicherungskopien</string>
-    <string name="recovery_help">Arbeit, die sich nicht dort speichern liess, wo sie hingehört. Eine Kopie öffnet sich neu und bleibt hier, bis du sie löschst.</string>
+    <string name="recovery_help">Das konnte nicht normal gespeichert werden. Du kannst eine Kopie als neue Notiz oder Datei öffnen. Sie bleibt hier, bis du sie löschst.</string>
     <string name="recovery_empty_title">Keine Sicherungskopien</string>
     <string name="recovery_empty_body">Hier wartet nichts.</string>
     <string name="recovery_notice_title">Nicht gespeicherte Arbeit wurde gesichert</string>
