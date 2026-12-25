@@ -391,12 +391,15 @@ for (const route of ['sigterm', 'session-end']) section(route, () => withProfile
 section('hung', () => withProfile('hung', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const hang = async (page) => { void page.evaluate(() => { setTimeout(() => { for (;;) { /* hung */ } }, 50) }).catch(() => {}); await sleep(600) }
   const file = path.join(profile.vault, 'Notiz.md')
+  const TYPED = `${EXPECTED} Danach.`
   const first = await open()
   await openNotiz(first.page)
   unplug(profile)
   await type(first.page, ADDED)
   // The tab is paused because its file is gone; its text goes to the main process a second after the last key.
   await first.page.locator('.external-banner.is-deleted').first().waitFor({ timeout: 20_000 })
+  // Keys pressed now wait for the locked note: they are in no tab yet, and belong to the text all the same.
+  await first.page.keyboard.type(' Danach.')
   await sleep(2500)
   await hang(first.page)
   process.kill(mainPid(first.app), 'SIGTERM')
@@ -406,7 +409,7 @@ section('hung', () => withProfile('hung', { 'Notiz.md': ORIGINAL }, async (profi
   plugIn(profile)
   const second = await open()
   ok('hung window: restoring finishes', await restoreAll(second.page))
-  ok('hung window: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+  ok('hung window: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), TYPED), JSON.stringify(read(profile, 'Notiz.md')))
 
   // X on a hung window whose autosave failed before: the native question comes after its 12 s, and the app can be left.
   if (process.getuid?.() === 0) return
@@ -423,7 +426,7 @@ section('hung', () => withProfile('hung', { 'Notiz.md': ORIGINAL }, async (profi
   ok('hung window: restoring finishes again', await restoreAll(third.page))
   // Nobody can say any more what the note held before that edit, so it comes back as a copy.
   const copy = fs.readdirSync(profile.vault).find((name) => /wiederhergestellt/u.test(name))
-  ok('hung window: that text is a copy beside the untouched note', Boolean(copy) && sameText(read(profile, copy), `${EXPECTED} Und mehr.`) && sameText(read(profile, 'Notiz.md'), EXPECTED), copy ? JSON.stringify(read(profile, copy)) : 'no copy')
+  ok('hung window: that text is a copy beside the untouched note', Boolean(copy) && sameText(read(profile, copy), `${TYPED} Und mehr.`) && sameText(read(profile, 'Notiz.md'), TYPED), copy ? JSON.stringify(read(profile, copy)) : 'no copy')
 }))
 
 // ---- Restart into an update ----
