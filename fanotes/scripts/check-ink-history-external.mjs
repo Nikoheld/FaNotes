@@ -274,10 +274,10 @@ try {
   // Written at the end of a save that finds nothing to write (undo and redo, or page statistics, leave one behind): the app must
   // not take the new file for the one it knows. It did, and showed the removed stroke until the next edit.
   // Not waited for while the save is held: when that is an earlier one, this one waits for it.
-  let saving = null
+  let statistics = null
   const saveStatistics = () => page.evaluate(async (file) => { await window.fanotes.writeFile(file, await window.fanotes.readFile(file), { statisticsOnly: true }) }, 'Handschrift/Heft gross.famd')
-  await writeNoteDuringSave((await diskRaw()).filter((stroke) => stroke.id !== victim), async () => { saving = saveStatistics() }, 'known')
-  await saving
+  await writeNoteDuringSave((await diskRaw()).filter((stroke) => stroke.id !== victim), async () => { statistics = saveStatistics() }, 'known')
+  await statistics
   await sleep(2500)
   await reportToApp()
   await arrive((ids) => !ids.includes(victim), 'the removed stroke is gone')
