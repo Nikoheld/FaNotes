@@ -157,8 +157,17 @@ const SCHULNETZ_FRAGMENTS = [
   ['Gewicht', 'Weight'],
   ['Raum ', 'Room '],
   ['Tippen zum Aufdecken', 'Tap to reveal'],
+  ['tippen zum Aufdecken', 'tap to reveal'],
   ['Neue Noten', 'new grades'],
   ['Neue Note', 'New grade'],
+  ['Notenänderung', 'Grade change'],
+]
+
+/** The titles of one notice for several grades (schulnetz-logic.mjs groupedGradeTitle): German, then English for one and for more. */
+const SCHULNETZ_COUNTED = [
+  [/^(\d+) neue Noten(?: – tippen zum Aufdecken)?$/u, 'new grade', 'new grades'],
+  [/^(\d+) Notenänderungen(?: – tippen zum Aufdecken)?$/u, 'grade change', 'grade changes'],
+  [/^(\d+) neue oder geänderte Noten(?: – tippen zum Aufdecken)?$/u, 'new or changed grade', 'new or changed grades'],
 ]
 
 export const schulnetzLanguage = (request) => {
@@ -169,11 +178,11 @@ export const schulnetzLanguage = (request) => {
 export const localizeSchulnetzText = (value, language) => {
   if (language !== 'en' || typeof value !== 'string' || !value) return value
   if (SCHULNETZ_EXACT.has(value)) return SCHULNETZ_EXACT.get(value)
-  const counted = value.match(/^(\d+) neue Noten(?: – tippen zum Aufdecken)?$/u)
-  if (counted) {
-    const count = counted[1]
+  for (const [pattern, one, many] of SCHULNETZ_COUNTED) {
+    const counted = value.match(pattern)
+    if (!counted) continue
     const tail = value.includes('Aufdecken') ? ' – tap to reveal' : ''
-    return `${count} new grade${count === '1' ? '' : 's'}${tail}`
+    return `${counted[1]} ${counted[1] === '1' ? one : many}${tail}`
   }
   let translated = value
   for (const [german, english] of SCHULNETZ_FRAGMENTS) {

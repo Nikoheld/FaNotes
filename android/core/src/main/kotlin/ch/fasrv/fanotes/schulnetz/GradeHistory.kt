@@ -152,6 +152,43 @@ private fun newNameOf(track: MutableTrack, grade: SchoolGrade): Boolean = sameDa
 private fun newDayOf(track: MutableTrack, grade: SchoolGrade): Boolean = sameNameAs(track, grade) &&
     (sameValueAs(track, grade) || (normalizeGradeDate(grade.date).isEmpty() && normalizeGradeDate(track.versions.last().date).isEmpty()))
 
+/** [added] begins in the very read that found [removed] missing, as the same course's grade of that day and name. */
+private fun falseRemoval(removed: GradeTrack, added: GradeTrack): Boolean {
+    if (removed === added || removed.removedAt == null || removed.removedAt != added.firstSeenAt) return false
+    if (removed.courseKey != added.courseKey || removed.hidden || added.hidden) return false
+    val before = removed.latest
+    val after = added.versions.first()
+    val day = normalizeGradeDate(before.date)
+    val name = normalizeGradeText(before.title)
+    return day.isNotEmpty() && name.isNotEmpty() && day == normalizeGradeDate(after.date) && name == normalizeGradeText(after.title)
+}
+
+/** One track of a false "removed + new" pair, under the old id and with every state of both. */
+private fun joinedRemoval(removed: GradeTrack, added: GradeTrack): GradeTrack {
+    val versions = removed.versions + added.versions.drop(if (sameGradeVersion(removed.latest, added.versions.first())) 1 else 0)
+    return added.copy(id = removed.id, title = versions.last().title, date = versions.last().date, firstSeenAt = removed.firstSeenAt, versions = versions)
+}
+
+/**
+ * Repairs histories of before newValueOf (joinFalseRemovals in schulnetz-logic.mjs): a changed mark under a new
+ * row id was stored as one grade deleted and another added by the same read. Joined only where that is certain:
+ * exactly one removed and one new track fit each other. Anything else stays as it is, no state is dropped, and a
+ * second run finds nothing.
+ */
+fun joinFalseRemovals(tracks: List<GradeTrack>): List<GradeTrack> {
+    var joined = tracks
+    while (true) {
+        val pair = joined.firstNotNullOfOrNull { removed ->
+            val added = joined.filter { falseRemoval(removed, it) }.singleOrNull() ?: return@firstNotNullOfOrNull null
+            if (joined.count { falseRemoval(it, added) } != 1) return@firstNotNullOfOrNull null
+            // A longer history than is kept would lose states.
+            if (removed.versions.size + added.versions.size > GRADE_HISTORY_MAX_VERSIONS) null else removed to added
+        } ?: return joined
+        val (removed, added) = pair
+        joined = joined.filter { it !== added }.map { if (it === removed) joinedRemoval(removed, added) else it }
+    }
+}
+
 /**
  * Same rules as the server (updateGradeHistory there): a changed mark, weight, title or day appends a
  * version, a row waiting for its mark makes none. The first call (no tracks) seeds one version per grade
@@ -171,10 +208,11 @@ fun updateGradeHistory(
     at: String,
     trusted: Boolean,
 ): List<GradeTrack> {
-    val tracks = history.filter { it.versions.isNotEmpty() }.map { MutableTrack(it) }.toMutableList()
+    val stored = history.filter { it.versions.isNotEmpty() }
+    val tracks = joinFalseRemovals(stored).map { MutableTrack(it) }.toMutableList()
     val next = nextGrades.withoutSummaryGrades()
     val prev = previousGrades.withoutSummaryGrades()
-    var seq = tracks.maxOfOrNull { Regex("""^g(\d+)$""").find(it.id)?.groupValues?.get(1)?.toIntOrNull() ?: 0 } ?: 0
+    var seq = stored.maxOfOrNull { Regex("""^g(\d+)$""").find(it.id)?.groupValues?.get(1)?.toIntOrNull() ?: 0 } ?: 0
     fun addTrack(grade: SchoolGrade) {
         seq += 1
         tracks += MutableTrack(

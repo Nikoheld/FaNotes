@@ -17,6 +17,10 @@ test('English Accept-Language translates Schulnetz errors and change text', () =
   assert.equal(localizeSchulnetzText('Neue Prüfung', 'en'), 'New exam')
   assert.equal(localizeSchulnetzText('Dieses Testszenario gibt es nicht.', 'en'), 'This test scenario does not exist.')
   assert.equal(localizeSchulnetzText('3 neue Noten – tippen zum Aufdecken', 'en'), '3 new grades – tap to reveal')
+  assert.equal(localizeSchulnetzText('Notenänderung', 'en'), 'Grade change')
+  assert.equal(localizeSchulnetzText('Notenänderung in Mathe – tippen zum Aufdecken', 'en'), 'Grade change in Mathe – tap to reveal')
+  assert.equal(localizeSchulnetzText('2 Notenänderungen', 'en'), '2 grade changes')
+  assert.equal(localizeSchulnetzText('2 neue oder geänderte Noten – tippen zum Aufdecken', 'en'), '2 new or changed grades – tap to reveal')
   const payload = localizeSchulnetzPayload({
     error: 'Schulnetz ist noch nicht verbunden.',
     grades: [{ title: 'Probe' }],
