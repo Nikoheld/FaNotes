@@ -177,6 +177,18 @@ const run = async (kind) => {
         }
       }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['contenteditable'] })
     })
+    /**
+     * The first save of the handwriting page (the sheet grew with the text, no stroke needed) adds the note's hidden
+     * marker as its last line (App.tsx attachNoteInk). Only that is no wrong word: one marker, none before, at the very
+     * end, with the id of the handwriting record the app wrote for this note.
+     */
+    const ownMarkerAdded = (before, after) => {
+      if (before.includes('fanotes-ink:')) return false
+      const id = /<!-- fanotes-ink:([\w-]{1,96}) -->\n$/u.exec(after)?.[1]
+      if (!id || after !== `${before}${before.endsWith('\n') ? '' : '\n'}<!-- fanotes-ink:${id} -->\n`) return false
+      const record = path.join(profile.vault, '.fanotes', 'assets', `${id}.json`)
+      return fs.existsSync(record) && JSON.parse(fs.readFileSync(record, 'utf8')).title === 'Tippen'
+    }
     /** Where the text differs from what was typed, and what the window did meanwhile. */
     const explain = async (expected, head, now, sent) => {
       let from = 0
@@ -289,6 +301,10 @@ const run = async (kind) => {
         expected = expected.slice(0, head) + word + expected.slice(head)
         head += word.length
         const now = await state()
+        if (now.text !== expected && ownMarkerAdded(expected, now.text)) {
+          console.log(`${kind} word ${round}: the app added the note's handwriting marker at the end`)
+          expected = now.text
+        }
         if (now.text !== expected || now.head !== head) {
           wrong += 1
           console.log(`${kind} word ${round}: typed ${JSON.stringify(word)}`)

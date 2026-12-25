@@ -159,7 +159,7 @@ import { useLiveTextFields } from './components/useLiveTextFields'
 import { readSharedNotePage, writeSharedNotePage } from './lib/collab/sharedNotePage'
 import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
-import { isMissingFileError, useExternalTabChanges, useTabHolds } from './lib/useExternalTabChanges'
+import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
 import { WorkRequestsClient } from './lib/workRequests'
@@ -818,6 +818,12 @@ const readCompanionFields = async (path: string): Promise<NoteCompanionFields> =
   }
 }
 
+/**
+ * The note is locked, but the lock can end by itself or by the user's choice: the editor keeps the focus and holds what is
+ * typed until then (lib/heldTyping.ts). An archive note of the web app stays read-only.
+ */
+const noteLockHoldsKeys = (mutating: boolean, hold: TabHold | undefined) => mutating || (hold !== undefined && hold.kind !== 'archive')
+
 const attachNoteInk = (content: string, id: string) => {
   if (noteInkId(content)) return content
   // The marker line is hidden in the editor; a blank line before it is not.
@@ -1449,7 +1455,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const saveContentRef = useRef<((path: string, content: string) => Promise<boolean>) | null>(null)
   const pendingWrites = useRef(new Map<string, string>())
   // Tabs whose file was deleted or edited outside FaNotes are paused: nothing is saved over either side until the user decides.
-  const { holds: tabHolds, holdsRef: tabHoldsRef, ownWritesRef: tabOwnWritesRef, setHold: setTabHold, noteOwnWrite, moveTabState, pruneTabState } = useTabHolds()
+  const { holds: tabHolds, holdsRef: tabHoldsRef, ownWritesRef: tabOwnWritesRef, savesRef: tabSavesRef, setHold: setTabHold, noteOwnWrite, noteSaved: noteTabSaved, moveTabState, pruneTabState } = useTabHolds()
   const parkHeldTabRef = useRef<(path: string) => Promise<boolean>>(async () => true)
   const checkTabPathRef = useRef<(path: string) => Promise<void>>(async () => undefined)
   const settleTabPathRef = useRef<(path: string) => Promise<void>>(async () => undefined)
@@ -3535,6 +3541,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // trimmed body back replaced the document after every autosave — a new
       // empty line was dropped and the cursor snapped to the last line with text.
       const settled = (tab: NoteTab): NoteTab => (tab.path === path ? { ...tab, savedContent: tab.content === content ? content : visibleContent } : tab)
+      noteTabSaved(path)
       // What the next save expects in the file, before React has rendered.
       tabsRef.current = tabsRef.current.map(settled)
       setTabs((current) => current.map(settled))
@@ -3575,7 +3582,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       return false
     }
-  }, [flushPageStats, noteOwnWrite, pushEditableShare, tabHoldsRef, tabOwnWritesRef, toast])
+  }, [flushPageStats, noteOwnWrite, noteTabSaved, pushEditableShare, tabHoldsRef, tabOwnWritesRef, toast])
   const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => trackActivity('save', saveContentUntracked(path, content, options)), [saveContentUntracked])
   saveContentRef.current = (path, content) => saveContent(path, content)
 
@@ -4122,7 +4129,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const tab = tabsRef.current.find((candidate) => candidate.path === path)
     if (!tab || tab.content !== tab.savedContent || pendingWrites.current.has(path)) return false
     try {
+      const saves = tabSavesRef.current.get(path)
       const fresh = content === undefined ? await readNoteTab(path) : { content }
+      if (saves !== tabSavesRef.current.get(path)) return false
       const open = tabsRef.current.find((candidate) => candidate.path === path)
       // Typed meanwhile, or saved or reloaded meanwhile (then the text read may be older than the file).
       if (!open || open.content !== open.savedContent || open.savedContent !== tab.savedContent || pendingWrites.current.has(path)) return false
@@ -4144,8 +4153,14 @@ export default function App({ startupBootstrap }: AppProps) {
       // `written`: the app wrote the files itself, and the caller brings the ink (showWrittenInk).
       if (written || activePathRef.current !== path || drawingDirtyRef.current) return true
       const requestId = ++drawingLoadRequestRef.current
+      const inkTurn = arrivedInkTurnRef.current
       const document = await readNoteInk(path, fresh.content)
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return true
+      // A stroke was drawn and saved while the page was read: this page is older than the board. It is read again when the pen rests.
+      if (inkTurn !== arrivedInkTurnRef.current) {
+        bringInkRef.current(path)
+        return true
+      }
       showArrivedInk(path, document, requestId)
       return true
     } catch {
@@ -6364,6 +6379,7 @@ export default function App({ startupBootstrap }: AppProps) {
     holdsRef: tabHoldsRef,
     setHold: setTabHold,
     ownWritesRef: tabOwnWritesRef,
+    savesRef: tabSavesRef,
     tabsRef,
     setTabs,
     pendingWrites,
@@ -6380,6 +6396,10 @@ export default function App({ startupBootstrap }: AppProps) {
     reloadCleanTab,
     takeArrivedText,
     retargetOpenNote,
+    settleTyping: (path: string) => {
+      if (activePathRef.current === path) editorRef.current?.settleHeldTyping()
+      if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
+    },
     saveContent,
     refreshTree,
     toast,
@@ -11265,7 +11285,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={live.joining && !activeEntryMutating && !activeHeld && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -11474,6 +11494,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           settings={settings}
                           paperMode
                           readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}
+                          joining={noteLockHoldsKeys(false, tabHolds[splitTab.path]) && !(drawingOpen && focusedPane === 'split')}
                         />
                       </SafeBoundary>
                     </div>

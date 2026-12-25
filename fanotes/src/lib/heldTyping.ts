@@ -9,6 +9,9 @@ const LATER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', '
 const plainText = (event: KeyboardEvent) => event.key.length === 1 && !event.metaKey
   && (event.getModifierState('AltGraph') || (!event.ctrlKey && !event.altKey))
 
+/** Undo and redo wait in the order they were pressed. */
+const historyKey = (event: KeyboardEvent) => (event.ctrlKey || event.metaKey) && !event.altKey && /^[zy]$/iu.test(event.key)
+
 /**
  * Typing while a shared note is being joined. The editor is locked then, because the session may bring another text. The
  * keys wait here with the caret they were typed at, and are typed into the joined text as ordinary input. Nothing is
@@ -20,6 +23,8 @@ export class HeldTyping {
   /** `at` is set where the caret was put by something else than the waiting keys (a click). */
   private steps: { at: EditorSelection | null; text?: string; event?: KeyboardEvent }[] = []
   private caret: EditorSelection | null = null
+  /** A dead key (^ or ¨) was pressed: the next key's character comes with its keypress (ê), not with its keydown (e). */
+  private dead = false
 
   get waiting() { return this.steps.length > 0 }
 
@@ -28,11 +33,25 @@ export class HeldTyping {
     Prec.highest(EditorView.domEventHandlers({
       keydown: (event, view) => {
         if (!this.holding || event.isComposing) return false
-        if (!plainText(event) && !EDIT_KEYS.has(event.key) && !(this.waiting && LATER_KEYS.has(event.key) && !(event.key === 'Tab' && (event.ctrlKey || event.altKey || event.metaKey)))) return false
+        if (event.key === 'Dead' || (this.dead && plainText(event))) {
+          // Not prevented: the character is still being put together.
+          this.dead = true
+          event.stopPropagation()
+          return false
+        }
+        if (!/^(?:Shift|AltGraph|CapsLock)$/u.test(event.key)) this.dead = false
+        if (!plainText(event) && !historyKey(event) && !EDIT_KEYS.has(event.key) && !(this.waiting && LATER_KEYS.has(event.key) && !(event.key === 'Tab' && (event.ctrlKey || event.altKey || event.metaKey)))) return false
         if (plainText(event)) this.hold(view, event.key)
         else { this.noteCaret(view); this.steps.push({ at: null, event }) }
         event.preventDefault()
         // The locked editor is no editable element, so shortcuts of the page would take the key for theirs.
+        event.stopPropagation()
+        return true
+      },
+      keypress: (event, view) => {
+        if (!this.holding || !this.dead || event.key.length !== 1) return false
+        this.dead = false
+        this.hold(view, event.key)
         event.stopPropagation()
         return true
       },
