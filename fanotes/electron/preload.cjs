@@ -157,6 +157,7 @@ const CHANNELS = Object.freeze({
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
+  secretsEncrypted: 'fanotes:secrets-encrypted',
   saveSettings: 'fanotes:save-settings',
   resetAppData: 'fanotes:reset-app-data',
   updateGetState: 'fanotes:update-get-state',
@@ -485,6 +486,7 @@ const api = Object.freeze({
   grokBuild: (request) => invoke(CHANNELS.grokBuild, request),
   mcpLocal: (request) => invoke(CHANNELS.mcpLocal, request),
   loadSecureSettings: () => invoke(CHANNELS.loadSecureSettings).then((secrets) => { secretsDelivered = true; return secrets }),
+  secretsEncrypted: () => invoke(CHANNELS.secretsEncrypted),
   // Once the protected secrets reached this renderer, its copy is complete and a blank key means "deleted".
   saveSettings: (settings, options) => invoke(CHANNELS.saveSettings, settings, secretsDelivered ? { ...options, secretsLoaded: true } : options),
   resetAppData: () => invoke(CHANNELS.resetAppData),

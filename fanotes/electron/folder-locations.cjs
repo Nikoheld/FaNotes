@@ -133,6 +133,19 @@ function mapFor(store, vaultPath) {
   return map
 }
 
+/**
+ * The links of one vault for another process that only reads them (the stdio MCP server): no waiting, no backup copy.
+ * null when they cannot be read now or are damaged: the caller then must not guess where a folder lies.
+ */
+function readMapOnly(userData, vaultPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storePath(userData), 'utf8'))
+    return parsed?.version === 1 && parsed.vaults && typeof parsed.vaults === 'object' && !Array.isArray(parsed.vaults) ? mapFor(parsed, vaultPath) : null
+  } catch (error) {
+    return error?.code === 'ENOENT' ? {} : null
+  }
+}
+
 function writeMap(store, vaultPath, map) {
   const key = vaultKey(vaultPath)
   if (!map || Object.keys(map).length === 0) delete store.vaults[key]
@@ -515,6 +528,7 @@ module.exports = {
   mapFor,
   moveContents,
   occupiedNames,
+  readMapOnly,
   resolveLocated,
   retargetMap,
   saveStore,
