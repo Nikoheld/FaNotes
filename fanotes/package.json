@@ -609,6 +609,8 @@
     "check:conflict-busy-flush-app": "node scripts/check-conflict-busy-flush-app.mjs",
     "check:loose-list": "node scripts/check-loose-list-electron.mjs",
     "check:sync-nothing-dropped": "node scripts/check-sync-nothing-dropped.mjs",
+    "check:two-apps-tasks": "node scripts/check-two-apps-tasks-electron.mjs",
+    "check:first-ink": "node scripts/check-first-ink.mjs",
     "check:managed-notes": "node scripts/check-managed-notes.mjs",
     "check:sync-item-merge": "node scripts/check-sync-item-merge.mjs",
     "check:sync-session-live": "node scripts/check-sync-session-live.mjs",

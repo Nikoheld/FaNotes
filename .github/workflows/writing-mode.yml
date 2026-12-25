@@ -10,6 +10,9 @@ on:
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/scripts/check-sync*.mjs'
       - 'fanotes/scripts/check-managed-notes.mjs'
+      - 'fanotes/scripts/check-first-ink.mjs'
+      - 'fanotes/scripts/fixtures/first-ink-cases.json'
+      - 'fanotes/src/lib/inkGrowRemap.ts'
       - 'fanotes/scripts/fixtures/calendar-merge-cases.json'
       - 'fanotes/src/lib/managedNoteStore.ts'
       - 'fanotes/src/lib/homework*.ts'
@@ -161,6 +164,8 @@ jobs:
       - run: node scripts/check-sync-item-merge.mjs
       # The task list and the calendar: merged entry by entry, never by lines (cases shared with the Kotlin tests).
       - run: node scripts/check-managed-notes.mjs
+      # The first ink of a note, drawn on two devices: one note with both (cases shared with the Kotlin tests).
+      - run: node scripts/check-first-ink.mjs
       - run: node scripts/check-sync-write-cas.mjs
       # The editable share's merge: the desktop copy equals the server's twin and stays linear in strokes.
       - run: node scripts/check-sync-share-merge.mjs
