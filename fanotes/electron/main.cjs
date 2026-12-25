@@ -88,6 +88,7 @@ const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
 const { watchFolders } = require('./folder-watch.cjs')
+const { guardRoot } = require('./folder-guard.cjs')
 const { createMountMemory, folderIdentity, isStillFolder, sameFolder, showsEntries } = require('./entry-presence.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
@@ -1636,6 +1637,7 @@ function setCurrentVaultPath(nextVaultPath, { reopened = false } = {}) {
     setTimeout(() => auditAccess.check(), 1000).unref()
   }
   currentVaultPath = nextVaultPath
+  if (nextVaultPath) guardRoot(nextVaultPath)
   // A vault the user opens (also the same folder again) is recorded anew, and only from a folder that holds something:
   // an empty mount point records nothing, so nothing is ever called "certainly missing" there.
   if (opening) {
