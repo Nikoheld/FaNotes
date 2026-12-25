@@ -17,6 +17,7 @@ import ch.fasrv.fanotes.desk.locateEmbeddedJsonComment
 import ch.fasrv.fanotes.desk.mergeHomeworkDocuments
 import ch.fasrv.fanotes.desk.serializeCalendarMarkdown
 import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
+import ch.fasrv.fanotes.desk.withUnknownOf
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.json.JsonValue
@@ -148,11 +149,14 @@ private class Shape<T : Any>(val extra: (T) -> Map<String, String>, val with: (T
         return merged
     }
 
+    /** [entry], one of two versions that are both kept, with the unknown fields it lacks: from [other], then from [base]. */
+    fun whole(entry: T, other: T, base: T?): T = with(entry, base?.let(extra).orEmpty() + extra(other) + extra(entry))
+
     fun settle(base: T?, local: T?, remote: T?): Settled<T> {
         val kept = local ?: remote ?: return Settled.Deleted
         if (local == null || remote == null) {
             val untouched = base != null && known(kept) == known(base) && mergeUnknown(base, kept, null) == extra(base)
-            return if (untouched) Settled.Deleted else Settled.Keep(kept)
+            return if (untouched) Settled.Deleted else Settled.Keep(with(kept, mergeUnknown(base, local, remote)))
         }
         val (b, l, r) = listOf(base, local, remote).map(::known)
         val winner = if (l == r || l == b) remote else if (r == b) local else return Settled.BothChanged
@@ -196,8 +200,8 @@ fun mergeCalendarDocuments(base: CalendarDocument?, local: CalendarDocument, rem
                 while ("${id.take(70)}-$number" in taken) number += 1
                 val copyId = "${id.take(70)}-$number"
                 taken += copyId
-                events += theirs
-                events += ours.copy(id = copyId)
+                events += EVENTS.whole(theirs, ours, eventsB[id])
+                events += EVENTS.whole(ours, theirs, eventsB[id]).copy(id = copyId)
             }
         }
     }
@@ -224,21 +228,47 @@ fun mergeCalendarDocuments(base: CalendarDocument?, local: CalendarDocument, rem
     return CalendarDocument(calendars, events)
 }
 
-/** The text around the block, three-way; null when both sides changed it differently. */
+/**
+ * The text around the block, three-way; null when both sides changed it differently. An older app writes its fixed
+ * heading over whatever stood there. That is no edit, so it is looked at before [base]: the other side's text stays,
+ * also when it is the same as in [base].
+ */
 private fun mergeAround(standard: ManagedAround, base: Side?, local: Side, remote: Side): ManagedAround? {
     val mine = local.around
     val theirs = remote.around
-    // An older app writes its fixed heading over whatever stood there: that is no edit.
     return when {
-        mine == theirs || mine == standard || mine == base?.around -> theirs
-        theirs == standard || theirs == base?.around -> mine
+        mine == theirs || mine == standard -> theirs
+        theirs == standard -> mine
+        mine == base?.around -> theirs
+        theirs == base?.around -> mine
         else -> null
     }
 }
 
 /**
+ * The list when one side is still the common version [before]: the side that changed says alone which entries there are, in
+ * which order and with which marks. An entry it no longer has was deleted, also without a mark (2026.12.2-beta.5 and older
+ * set none). Only what an older app cannot keep comes back from [before]: fields it does not know and the text around.
+ */
+private fun restoreDropped(changed: Any, before: Any): Any {
+    if (changed is HomeworkDocument) {
+        val old = (before as HomeworkDocument).tasks.associateBy { it.id }
+        return changed.copy(tasks = changed.tasks.map { it.withUnknownOf(old[it.id]) })
+    }
+    val list = changed as CalendarDocument
+    val old = before as CalendarDocument
+    val events = old.events.associateBy { it.id }
+    val calendars = old.calendars.associateBy { it.id }
+    return list.copy(
+        calendars = list.calendars.map { it.copy(extra = calendars[it.id]?.extra.orEmpty() + it.extra) },
+        events = list.events.map { it.copy(extra = events[it.id]?.extra.orEmpty() + it.extra) },
+    )
+}
+
+/**
  * Two versions of a managed note as one text. [base]: the last common version (null: not known, then nothing counts as
- * deleted). Returns [remote] itself when it holds everything, and null when the merge is not certain.
+ * deleted). One side is [base] itself: the other one with what an older app dropped ([restoreDropped]). Returns [remote]
+ * itself when it holds everything, and null when the merge is not certain.
  */
 fun mergeManagedText(kind: ManagedKind, base: String?, local: String, remote: String): String? = try {
     mergeManagedTextOrThrow(kind, base, local, remote)
@@ -256,7 +286,9 @@ private fun mergeManagedTextOrThrow(kind: ManagedKind, base: String?, local: Str
     if (r.empty) return local
     // A damaged base is no base.
     val b = base?.let { runCatching { readSide(kind, it) }.getOrNull() }?.takeIf { !it.empty }
-    val merged: Any = if (kind == ManagedKind.HOMEWORK) mergeHomeworkDocuments(l.document as HomeworkDocument, r.document as HomeworkDocument)
+    val oneSided = b != null && (local == base || remote == base)
+    val merged: Any = if (oneSided) restoreDropped((if (local == base) r else l).document, b!!.document)
+    else if (kind == ManagedKind.HOMEWORK) mergeHomeworkDocuments(l.document as HomeworkDocument, r.document as HomeworkDocument, b?.document as HomeworkDocument?)
     else mergeCalendarDocuments(b?.document as CalendarDocument?, l.document as CalendarDocument, r.document as CalendarDocument) ?: return null
     val standard = if (merged is HomeworkDocument) serializeHomeworkMarkdown(merged) else serializeCalendarMarkdown(merged as CalendarDocument)
     val block = locateEmbeddedJsonComment(standard, kind.marker) ?: return null
@@ -265,7 +297,7 @@ private fun mergeManagedTextOrThrow(kind: ManagedKind, base: String?, local: Str
     // Nothing is written that does not read back as exactly this merge.
     val check = readSide(kind, text) ?: return null
     if (check.document != merged) return null
-    if (merged is HomeworkDocument) {
+    if (merged is HomeworkDocument && !oneSided) {
         val known = merged.tasks.map { it.id }.toSet() + merged.deletedTasks.map { it.id }
         if (listOf(l, r).any { side -> (side.document as HomeworkDocument).tasks.any { it.id !in known } }) return null
     }
