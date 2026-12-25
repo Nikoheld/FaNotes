@@ -198,7 +198,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
@@ -2589,6 +2589,7 @@ function ensureVaultWatch(root) {
   // refresh after a change event can reuse it once instead of walking the vault again.
   const scanRoot = async () => {
     if (currentVaultPath !== root) throw new Error('vault changed')
+    if (!await rootIsThere(root, vaultRootIdentity)) throw awayError(root)
     const generation = treeScanCache.begin()
     const entries = applyFormerPaths(applyFileColors(await readTreeDirectory(root, root, 0, await readFolderColors(root)), await readFileColorsForTree(root)), await readFormerPaths(root))
     treeScanCache.finish(generation, root, entries)
@@ -2598,6 +2599,7 @@ function ensureVaultWatch(root) {
   // A save names one folder: list just that folder (same entries as the full walk gives for it).
   const scanFolders = async (folders) => {
     if (currentVaultPath !== root) throw new Error('vault changed')
+    if (!await rootIsThere(root, vaultRootIdentity)) throw awayError(root)
     const colors = await readFolderColors(root)
     const fileColors = await readFileColorsForTree(root)
     const formerPaths = await readFormerPaths(root)
@@ -2632,9 +2634,10 @@ function ensureVaultWatch(root) {
       const visible = (list) => list.filter((entry) => !vaultWatch.isIgnoredWatchPath(entry))
       const cap = (list) => list.slice(0, 500)
       const lists = [visible(diff.added), visible(diff.removed), visible(diff.changed)]
-      const truncated = lists.some((list) => list.length > 500)
+      // Back again (a drive plugged in): nobody knows what happened meanwhile, so every open note is looked at.
+      const truncated = diff.returned === true || lists.some((list) => list.length > 500)
       const payload = { added: cap(lists[0]), removed: cap(lists[1]), changed: cap(lists[2]), ...(truncated ? { truncated: true } : {}) }
-      if (!payload.added.length && !payload.removed.length && !payload.changed.length) return
+      if (!truncated && !payload.added.length && !payload.removed.length && !payload.changed.length) return
       treeScanCache.markReusable(root)
       // An archive changed on disk (sync, another program): its working copy reloads (or merges at the next pack)
       // before the renderer re-reads the note.
@@ -5428,7 +5431,9 @@ function handle(channel, listener) {
     const write = writeCapture.started(channel, args)
     const startedAt = performance.now()
     try {
+      const savedIn = currentVaultPath
       const result = await listener(event, ...args)
+      await assertSavedInVault(channel, args, savedIn)
       audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
@@ -5495,6 +5500,16 @@ function describeUnsavedWrite(channel, args) {
 }
 
 const writeCapture = unsavedWork.createWriteCapture(describeUnsavedWrite)
+
+/**
+ * The drive can go away between the look at the vault and the write, which then lands in the empty folder at its mount point.
+ * Such a save did not happen: the window keeps the text as unsaved and saves it again when the vault is back.
+ */
+async function assertSavedInVault(channel, args, vault) {
+  if (!vault || (channel !== SYNC_CHANNELS.write && !describeUnsavedWrite(channel, args))) return
+  if (typeof args[0] === 'string' && args[0].startsWith('external:')) return
+  if (!await rootIsThere(vault, vault === currentVaultPath ? vaultRootIdentity : null)) throw awayError(vault)
+}
 
 const vaultIsReachable = async () => Boolean(currentVaultPath) && await rootIsThere(currentVaultPath, vaultRootIdentity)
 /** The same within a moment: a hanging network drive counts as not reachable instead of holding up the answer. */

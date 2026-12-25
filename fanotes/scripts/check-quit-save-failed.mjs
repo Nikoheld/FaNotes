@@ -197,6 +197,46 @@ section('mountpoint', () => withProfile('mountpoint', { 'Notiz.md': ORIGINAL, 'A
   ok('empty mount point: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
 }))
 
+// ---- The drive comes back while the note is still open: its text is saved, and nothing newer is overwritten ----
+section('mountback', () => withProfile('mountback', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
+  const { app, page } = await open()
+  await openNotiz(page)
+  const away = () => { unplug(profile); fs.mkdirSync(profile.vault) }
+  const back = () => {
+    const left = fs.readdirSync(profile.vault, { recursive: true })
+    fs.rmSync(profile.vault, { recursive: true })
+    plugIn(profile)
+    return left
+  }
+  let text = ORIGINAL.trimEnd()
+  // Before the autosave, around it and after it. The window never gets the focus: the watcher has to notice it.
+  for (const delay of [0, 500, 900, 1500]) {
+    const typed = ` Nach ${delay}.`
+    await type(page, typed)
+    text += typed
+    await sleep(delay)
+    away()
+    await sleep(2500)
+    const left = back()
+    ok(`drive back (${delay} ms): the text is saved`, await soon(() => sameText(read(profile, 'Notiz.md'), text), 'saved', 40_000), JSON.stringify([read(profile, 'Notiz.md'), left]))
+    await soon(async () => await page.locator('.external-banner').count() === 0, 'unlocked', 40_000)
+  }
+  // Another computer wrote the note while the drive was away from here.
+  const newer = '# Notiz\n\nGanz neu von einem anderen Gerät.\n'
+  await type(page, ' Zuletzt hier.')
+  away()
+  await sleep(1500)
+  fs.writeFileSync(path.join(`${profile.vault}-weg`, 'Notiz.md'), newer)
+  back()
+  await sleep(4000)
+  command(profile, 'close')
+  if (await dialogShown(page, 15_000)) await quitKeeping(app, page)
+  else ok('newer file: the app closes', await gone(app))
+  ok('newer file: its text is still there', read(profile, 'Notiz.md').includes('Ganz neu von einem anderen Gerät.'), read(profile, 'Notiz.md'))
+  const everywhere = [...fs.readdirSync(profile.vault).filter((name) => name.endsWith('.md')).map((name) => read(profile, name)), ...batches(profile).map((id) => fs.readFileSync(path.join(profile.userData, 'unsaved', id, 'batch.json'), 'utf8'))]
+  ok('newer file: the typed text is kept as well', everywhere.some((content) => content.includes('Zuletzt hier.')))
+}))
+
 // ---- Read-only note: retry works, and leaving it keeps the content as a copy ----
 section('readonly', () => withProfile('readonly', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   if (process.getuid?.() === 0) { console.log('SKIP read-only section (root ignores file modes)'); return }

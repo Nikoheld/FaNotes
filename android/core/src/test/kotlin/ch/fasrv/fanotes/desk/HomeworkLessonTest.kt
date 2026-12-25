@@ -120,9 +120,9 @@ class HomeworkLessonTest {
         assertEquals(lessonA, docs.tasks.single().lesson)
         assertEquals(future, docs.tasks.single().extra)
         // Through the markdown bytes the lesson survives as well.
-        val local = serializeHomeworkMarkdown(HomeworkDocument(listOf(withLesson(newer, lessonA, future)))).encodeToByteArray()
-        val remote = serializeHomeworkMarkdown(HomeworkDocument(listOf(withLesson(older, null)))).encodeToByteArray()
-        val back = parseHomeworkMarkdown(mergeHomeworkMarkdownBytes(local, remote)!!.decodeToString()).tasks.single()
+        val local = serializeHomeworkMarkdown(HomeworkDocument(listOf(withLesson(newer, lessonA, future))))
+        val remote = serializeHomeworkMarkdown(HomeworkDocument(listOf(withLesson(older, null))))
+        val back = parseHomeworkMarkdown(mergeHomeworkMarkdownText(null, local, remote)!!).tasks.single()
         assertEquals(lessonA, back.lesson)
         assertEquals(future, back.extra)
     }

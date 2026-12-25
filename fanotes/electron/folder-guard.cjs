@@ -5,7 +5,7 @@
 // main.cjs names every root it opens; folders outside all of them (FaNotes' own data) are made as usual.
 const fsp = require('node:fs/promises')
 const path = require('node:path')
-const { isStillFolder, showsEntries } = require('./entry-presence.cjs')
+const { isSameAfterReconnect, isStillFolder, showsEntries } = require('./entry-presence.cjs')
 
 /** Root folder -> gives its identity from when it held something (entry-presence.cjs), or null when none is known. */
 const roots = new Map()
@@ -18,12 +18,16 @@ const awayError = (root) => Object.assign(new Error(`ENOENT: Der Ordner ist nich
 
 /**
  * Whether the folder is there and not only the empty mount point its drive left behind: that is another folder than the
- * one that held something. Another folder that shows entries is a vault put back or mounted anew.
+ * one that held something. Another folder that shows entries is a vault put back or mounted anew. In doubt it is there:
+ * nobody is to be locked out of a healthy vault. An empty one that is another folder is refused until the vault is opened
+ * again (or FaNotes starts again), which records it anew.
  */
-async function rootIsThere(root, recorded = null) {
+async function rootIsThere(root, recorded = null, platform = process.platform) {
   const info = await fsp.lstat(root).catch(() => null)
   if (!info?.isDirectory()) return false
-  if (!recorded || await isStillFolder(recorded, root)) return true
+  // Windows takes the whole drive letter away with a drive; no empty folder stays, and folder numbers there may change.
+  if (!recorded || platform === 'win32') return true
+  if (await isStillFolder(recorded, root) || await isSameAfterReconnect(recorded, root)) return true
   return showsEntries(await fsp.readdir(root).catch(() => []))
 }
 
