@@ -3614,6 +3614,69 @@ class SyncEngineTest {
         assertEquals("# Notiz 0\n\nneuer Satz\n", hostA.read(paths[0]).decodeToString())
     }
 
+    /** The files of [host] as the apps' vault, for code that works on a vault. */
+    private fun vaultOf(host: MemoryHost, mtime: Long): ch.fasrv.fanotes.vault.VaultIo {
+        val unused = ch.fasrv.fanotes.vault.DirectoryVault(java.nio.file.Files.createTempDirectory("fanotes-host"))
+        return object : ch.fasrv.fanotes.vault.VaultIo by unused {
+            override fun read(path: String): ByteArray? = synchronized(host.files) { host.files[path]?.first }
+            override fun exists(path: String): Boolean = synchronized(host.files) { path in host.files }
+            override fun write(path: String, bytes: ByteArray) = host.put(path, bytes, mtime)
+            override fun delete(path: String) { synchronized(host.files) { host.files.remove(path) } }
+        }
+    }
+
+    /** One note edited on both devices with nothing in common: the note holds "Von A", the copy on both devices "Von B". */
+    private suspend fun Pair2.conflictOnBoth(): String {
+        hostA.put("N/Blatt.md", "Anfang\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        b.syncNow()
+        hostA.put("N/Blatt.md", "Von A\n".encodeToByteArray(), 2_000)
+        a.syncNow()
+        hostB.put("N/Blatt.md", "Von B\n".encodeToByteArray(), 3_000)
+        b.syncNow()
+        a.syncNow()
+        val copy = hostB.files.keys.single { it.startsWith("N/Blatt (Konflikt") }
+        assertEquals("Von A\n", hostB.read("N/Blatt.md").decodeToString())
+        assertEquals("Von B\n", hostA.read(copy).decodeToString())
+        return copy
+    }
+
+    /** A resolved conflict copy was only missing for the sync, not deleted: the next cycle fetched it again. */
+    @Test
+    fun aResolvedConflictCopyStaysGoneOnEveryDevice() {
+        for ((choice, text) in listOf("remote" to "Von A\n", "local" to "Von B\n", "both" to "Von A\n\nVon B\n")) chunkedPair(limits = null) {
+            val copy = conflictOnBoth()
+            ch.fasrv.fanotes.vault.resolveConflictFiles(vaultOf(hostB, 5_000), "N/Blatt.md", copy, choice) { runBlocking { b.markDeleted(it) } }
+            b.dismissConflict(copy)
+            repeat(3) { round ->
+                b.syncNow()
+                a.syncNow()
+                for (host in listOf(hostA, hostB)) {
+                    assertEquals(setOf("N/Blatt.md"), host.files.keys.toSet(), "$choice, round $round")
+                    assertEquals(text, host.read("N/Blatt.md").decodeToString(), "$choice, round $round")
+                }
+                assertTrue(b.state.value.conflicts.isEmpty(), "$choice, round $round")
+            }
+        }
+    }
+
+    /** The copy was written on in between: that version was not part of the choice and stays on both devices. */
+    @Test
+    fun aConflictCopyEditedElsewhereSurvivesTheChoice() {
+        for (choice in listOf("remote", "local", "both")) chunkedPair(limits = null) {
+            val copy = conflictOnBoth()
+            hostA.put(copy, "Von B\n\nneuer Satz\n".encodeToByteArray(), 4_000)
+            a.syncNow()
+            ch.fasrv.fanotes.vault.resolveConflictFiles(vaultOf(hostB, 5_000), "N/Blatt.md", copy, choice) { runBlocking { b.markDeleted(it) } }
+            b.dismissConflict(copy)
+            repeat(3) {
+                b.syncNow()
+                a.syncNow()
+            }
+            for (host in listOf(hostA, hostB)) assertEquals("Von B\n\nneuer Satz\n", host.read(copy).decodeToString(), choice)
+        }
+    }
+
     /** FN-08: more than 200 files that could not be read once. The oldest were forgotten and never arrived. */
     @Test
     fun everyFileThatFailedOnceArrivesLater() = chunkedPair(limits = null) {

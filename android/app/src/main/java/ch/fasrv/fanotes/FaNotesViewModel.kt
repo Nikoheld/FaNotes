@@ -7446,7 +7446,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching {
                     keptCopy = ch.fasrv.fanotes.vault.resolveConflictKeepingPending(
                         graph.vault, conflict.path, conflict.copyPath, choice, pendingText, now, deviceName,
-                    )
+                    ) { copy -> kotlinx.coroutines.runBlocking { graph.engine.markDeleted(copy) } }
                     // The copy is the complete local version: the ink goes beside its text, in the note's own format.
                     val copy = keptCopy
                     if (copy != null && localDocument.strokes.isNotEmpty()) {
