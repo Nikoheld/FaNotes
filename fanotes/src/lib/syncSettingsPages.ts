@@ -18,6 +18,7 @@ export const SYNC_PAGE_TITLES: Readonly<Record<Exclude<SyncPage, 'overview'>, st
 
 const TARGET_PAGES: Readonly<Record<string, SyncPage>> = {
   'settings-sync-options': 'options',
+  'settings-sync-deleted': 'options',
   'settings-sync-devices': 'devices',
   'settings-sync-shares': 'shares',
   'settings-profile': 'profile',

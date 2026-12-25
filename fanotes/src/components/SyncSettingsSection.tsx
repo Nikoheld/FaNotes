@@ -1,4 +1,5 @@
 import { ArrowLeftRight, Bell, Check, ChevronRight, Clock, CloudOff, Globe, KeyRound, Laptop, LoaderCircle, LogOut, Mail, RefreshCw, ScrollText, Share2, ShieldCheck, SlidersHorizontal, Smartphone, Trash2, TriangleAlert, UserPlus } from 'lucide-react'
+import { DeletedCloudNotes } from './DeletedCloudNotes'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
@@ -362,6 +363,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 <div className="setting-control"><textarea spellCheck={false} value={settings.syncExcludedFolders} rows={4} aria-label="Ordner nur auf diesem Gerät" onChange={(event) => update('syncExcludedFolders', event.target.value)} /></div>
               </div>
             </div>
+            <DeletedCloudNotes key={account.accountId} engine={engine} disabled={busy !== null} formatBytes={formatBytes} formatWhen={formatWhen} />
           </Page>
 
           <Page id="devices" current={page}>

@@ -6,6 +6,8 @@ on:
     paths:
       - 'fanotes/src/components/**'
       - 'fanotes/src/lib/homework*.ts'
+      - 'fanotes/src/lib/sync/api.ts'
+      - 'fanotes/src/lib/sync/engine.ts'
       - 'fanotes/scripts/check-homework-board-browser.mjs'
       - 'fanotes/scripts/*-harness/**'
       - 'fanotes/scripts/check-*-browser.mjs'
@@ -46,4 +48,5 @@ jobs:
           if chrome="$(command -v google-chrome)"; then echo "FANOTES_CHROMIUM=$chrome" >> "$GITHUB_ENV"; else npx playwright-core install chromium; fi
       - run: npm run check:homework-board-browser
       - run: npm run check:share-settings-browser
+      - run: npm run check:deleted-cloud-notes-browser
       - run: npm run check:small-components-browser
