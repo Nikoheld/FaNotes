@@ -1893,7 +1893,7 @@ fun extensionOf(path: String): String {
 fun titleOf(path: String): String = withoutNoteEnding(path.substringAfterLast('/'))
 
 private val untitledNoteTitle = Regex("""^Untitled(?: note)?(?: (\d+))?$""")
-private val conflictNoteTitle = Regex("""^(.*?) \(Konflikt (.+) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})\)$""")
+private val conflictNoteTitle = Regex("""^(.*?) \((?:${ch.fasrv.fanotes.sync.CONFLICT_WORDS}) (.+) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})\)$""")
 
 /**
  * Display title only. The stored file name stays unchanged.

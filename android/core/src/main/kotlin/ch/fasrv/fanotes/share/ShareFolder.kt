@@ -52,8 +52,11 @@ fun shareHeldEntry(relative: String, created: String?): String =
 private val PROSE_ENDINGS = listOf(".fanote", ".md", ".markdown", ".pdf")
 private const val HANDWRITING_ENDING = ".famd"
 
-/** A conflict copy of the app, the sync or the importer, by its name (the desktop's `CONFLICT_COPY`). */
-private val CONFLICT_COPY_ARCHIVE = Regex(""" \(Konflikt [^/]*\)\.fanote$""", RegexOption.IGNORE_CASE)
+/**
+ * A conflict copy of the app, the sync or the importer, by its name (the desktop's `CONFLICT_COPY`). The importer's copies have
+ * no time, so any text may follow `Konflikt`; the other words need device and time, or a note of the user is held back.
+ */
+private val CONFLICT_COPY_ARCHIVE = Regex(""" \((?:Konflikt [^/]*|(?:Conflict|Conflit|Conflitto) [^/]+ \d{4}-\d{2}-\d{2} \d{2}-\d{2}(?: \d{1,13})?)\)\.fanote$""", RegexOption.IGNORE_CASE)
 
 /**
  * The notes of a folder by their path in it. [entries]: everything below it, path in the folder to whether it is a
