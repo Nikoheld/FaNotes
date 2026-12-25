@@ -14,6 +14,8 @@ const site = fileURLToPath(new URL('../../', import.meta.url))
 
 const root = await mkdtemp(join(tmpdir(), 'kanti-web-e2e-'))
 process.env.FANOTES_SYNC_DIR = join(root, 'sync')
+// Lets a test account start its conversion to the new note format; nothing changes for the others.
+process.env.FANOTES_FANOTE_MIGRATION = '1'
 
 const { handleSyncRequest } = await import(`${site}sync-api.mjs`)
 const { createSchulnetzRuntime } = await import(`${site}schulnetz-api.mjs`)

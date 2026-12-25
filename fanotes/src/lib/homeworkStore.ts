@@ -1,4 +1,4 @@
-import { locateEmbeddedJsonComment, stringifyForComment } from './embeddedJsonComment'
+import { keepTextAroundBlock, locateEmbeddedJsonComment, stringifyForComment, unknownFields } from './embeddedJsonComment'
 
 export type HomeworkKind = 'homework' | 'appointment'
 export type HomeworkPriority = 'normal' | 'high'
@@ -40,8 +40,8 @@ export type HomeworkDocument = {
   /** Ids last seen on the published API replica. Local-only; never sent as a task list. */
   publishedIds?: string[]
   /**
-   * Local deletes the published list may not know yet. The merge with the server list honours them (the task stays
-   * gone) until a publish succeeds, unless the server changed the task after `deletedAt`. Older versions ignore it.
+   * Deleted tasks. The merge with the published list and with another device's file honours them (the task stays
+   * gone) unless the task was changed after `deletedAt`. Every save keeps them (the newest 500).
    */
   deletedTasks?: HomeworkTombstone[]
 }
@@ -53,7 +53,8 @@ export type HomeworkTaskPatch = Partial<Pick<HomeworkTask, 'title' | 'notes' | '
 export const HOMEWORK_NOTE_PATH = 'Hausaufgaben.md'
 export const HOMEWORK_NOTE_TITLE = 'Hausaufgaben'
 
-const MARKER_START = '<!-- fanotes-homework-v1'
+export const HOMEWORK_MARKER_START = '<!-- fanotes-homework-v1'
+const MARKER_START = HOMEWORK_MARKER_START
 const MARKER_END = '-->'
 
 const emptyDocument = (): HomeworkDocument => ({ version: 1, tasks: [] })
@@ -87,6 +88,8 @@ const isIsoTime = (value: unknown): value is string => {
   return hours <= 23 && minutes <= 59
 }
 
+const TASK_FIELDS: ReadonlySet<string> = new Set(['id', 'title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'lesson', 'createdAt', 'updatedAt'])
+
 const sanitizeTask = (raw: unknown): HomeworkTask | null => {
   if (!raw || typeof raw !== 'object') return null
   const candidate = raw as Partial<HomeworkTask>
@@ -98,6 +101,7 @@ const sanitizeTask = (raw: unknown): HomeworkTask | null => {
     : crypto.randomUUID()
   const now = new Date().toISOString()
   return {
+    ...unknownFields(raw, TASK_FIELDS),
     id,
     title: title.slice(0, 240),
     notes: typeof candidate.notes === 'string' ? candidate.notes.slice(0, 4_000) : '',
@@ -169,7 +173,8 @@ export const parseHomeworkMarkdown = (markdown: string): HomeworkDocument => {
   return loaded.ok ? loaded.document : emptyDocument()
 }
 
-export const serializeHomeworkMarkdown = (document: HomeworkDocument): string => {
+/** `previous`: the file as it stands; what the user wrote around the list in it stays. */
+export const serializeHomeworkMarkdown = (document: HomeworkDocument, previous?: string | null): string => {
   const publishedIds = sanitizePublishedIds(document.publishedIds)
   const deletedTasks = sanitizeTombstones(document.deletedTasks)
   const payload: HomeworkDocument = {
@@ -179,7 +184,7 @@ export const serializeHomeworkMarkdown = (document: HomeworkDocument): string =>
     ...(deletedTasks ? { deletedTasks } : {}),
   }
   const json = stringifyForComment(payload)
-  return [
+  const text = [
     `# ${HOMEWORK_NOTE_TITLE}`,
     '',
     'Diese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.',
@@ -190,6 +195,7 @@ export const serializeHomeworkMarkdown = (document: HomeworkDocument): string =>
     MARKER_END,
     '',
   ].join('\n')
+  return keepTextAroundBlock(previous, text, MARKER_START)
 }
 
 export const createHomeworkTask = (input: {
@@ -232,6 +238,8 @@ export const rememberPublishedHomeworkIds = (document: HomeworkDocument, ids: re
     version: 1,
     tasks: document.tasks,
     ...(publishedIds ? { publishedIds } : {}),
+    // The published list knows the deletes now, but the file on another device may not: the marks stay.
+    ...(document.deletedTasks?.length ? { deletedTasks: document.deletedTasks } : {}),
   }
 }
 
@@ -253,7 +261,7 @@ export const patchHomeworkTask = (
     ...patch,
     id: current.id,
     createdAt: current.createdAt,
-    updatedAt: new Date().toISOString(),
+    updatedAt: nowAfter(current.updatedAt),
   })
   if (!next) return null
   const tasks = document.tasks.slice()
@@ -266,9 +274,16 @@ export const setHomeworkTaskDone = (document: HomeworkDocument, id: string, done
   patchHomeworkTask(document, id, { done })
 )
 
+/** Now, or just after the latest of `times`: a change made last also wins when another device's clock is ahead. */
+const nowAfter = (...times: Array<string | undefined>) => {
+  const latest = Math.max(...times.map((time) => Date.parse(time ?? '')).filter(Number.isFinite), 0)
+  return new Date(Math.max(Date.now(), latest + 1)).toISOString()
+}
+
 export const removeHomeworkTask = (document: HomeworkDocument, id: string): HomeworkDocument | null => {
-  if (!document.tasks.some((task) => task.id === id)) return null
-  const deletedTasks = sanitizeTombstones([...(document.deletedTasks ?? []), { id, deletedAt: new Date().toISOString() }])
+  const removed = document.tasks.find((task) => task.id === id)
+  if (!removed) return null
+  const deletedTasks = sanitizeTombstones([...(document.deletedTasks ?? []), { id, deletedAt: nowAfter(removed.updatedAt) }])
   return {
     ...withPublishedIds(document, document.tasks.filter((task) => task.id !== id)),
     ...(deletedTasks ? { deletedTasks } : {}),
@@ -293,7 +308,7 @@ export const mergeHomeworkFromRemote = (
   const tombstones = new Map((sanitizeTombstones(local.deletedTasks) ?? []).map((entry) => [entry.id, Date.parse(entry.deletedAt)]))
   const merged: HomeworkTask[] = []
   const seen = new Set<string>()
-  const pending: HomeworkTombstone[] = []
+  const kept = new Set<string>()
   for (const remote of remoteTasks) {
     seen.add(remote.id)
     const deletedAt = tombstones.get(remote.id)
@@ -301,9 +316,9 @@ export const mergeHomeworkFromRemote = (
       const changedAt = Date.parse(remote.updatedAt)
       // Changed on the server after the local delete: keep it. Otherwise the delete wins until a publish confirms it.
       if (!(Number.isFinite(changedAt) && changedAt > deletedAt)) {
-        pending.push({ id: remote.id, deletedAt: new Date(deletedAt).toISOString() })
         continue
       }
+      kept.add(remote.id)
     }
     const current = localById.get(remote.id)
     if (current && newerTimestamp(current.updatedAt, remote.updatedAt)) {
@@ -321,12 +336,10 @@ export const mergeHomeworkFromRemote = (
     if (published.has(localTask.id) && !remoteById.has(localTask.id)) continue
     merged.push(localTask)
   }
-  const { deletedTasks: _handled, ...rest } = withPublishedIds({ ...local, tasks: merged }, merged)
-  return {
-    ...rest,
-    // Tombstones for tasks the server no longer lists are done; the others wait for the publish that follows.
-    ...(pending.length ? { deletedTasks: pending } : {}),
-  }
+  // The tombstones stay, also for tasks the server no longer lists: the file on another device may still hold them.
+  const deletedTasks = sanitizeTombstones((local.deletedTasks ?? []).filter((entry) => !kept.has(entry.id)))
+  const { deletedTasks: _handled, ...rest } = withPublishedIds(local, merged)
+  return { ...rest, ...(deletedTasks ? { deletedTasks } : {}) }
 }
 
 const taskInstant = (task: HomeworkTask) => {
@@ -335,10 +348,11 @@ const taskInstant = (task: HomeworkTask) => {
 }
 
 /**
- * File-sync merge of two `Hausaufgaben.md` documents (both sides changed).
+ * File-sync merge of two versions of the task list (both sides changed).
  * Union of tasks by id; for a task on both sides the newer `updatedAt` wins,
- * a tie prefers `done`, then the remote one. The format has no tombstones, so
- * a task missing on one side is kept. `publishedIds` is the union.
+ * a tie prefers `done`, then the remote one. A task missing on one side is
+ * kept unless a tombstone (`deletedTasks`) newer than its last change says it
+ * was deleted. `publishedIds` and the tombstones are united.
  */
 export const mergeHomeworkDocuments = (local: HomeworkDocument, remote: HomeworkDocument): HomeworkDocument => {
   const localById = new Map(local.tasks.map((task) => [task.id, task]))
@@ -380,13 +394,66 @@ export const mergeHomeworkDocuments = (local: HomeworkDocument, remote: Homework
   }
 }
 
-/** Null when either file does not parse, so the caller keeps the ordinary conflict copy. */
-export const mergeHomeworkMarkdownBytes = (local: Uint8Array, remote: Uint8Array): Uint8Array | null => {
-  const decoder = new TextDecoder()
-  const ours = loadHomeworkMarkdown(decoder.decode(local))
-  const theirs = loadHomeworkMarkdown(decoder.decode(remote))
-  if (!ours.ok || !theirs.ok) return null
-  return new TextEncoder().encode(serializeHomeworkMarkdown(mergeHomeworkDocuments(ours.document, theirs.document)))
+const TASK_CONTENT = ['title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'lesson'] as const
+const sameField = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
+const sameTask = (left: HomeworkTask, right: HomeworkTask) => TASK_CONTENT.every((field) => sameField(left[field], right[field]))
+
+/** One task changed in the page and in the file: every field from the side that changed it, the newer side where both did. */
+const mergeTaskEdit = (base: HomeworkTask, edited: HomeworkTask, disk: HomeworkTask): HomeworkTask => {
+  const [first, second] = (taskInstant(edited) ?? 0) >= (taskInstant(disk) ?? 0) ? [edited, disk] : [disk, edited]
+  const merged: Record<string, unknown> = { ...second, ...first }
+  for (const field of TASK_CONTENT) {
+    if (!sameField(first[field], base[field])) continue
+    if (second[field] === undefined) delete merged[field]
+    else merged[field] = second[field]
+  }
+  return merged as unknown as HomeworkTask
+}
+
+/**
+ * The page's list `edited`, made from `base`, on top of what the file holds now (`disk`). Unlike the file sync, the
+ * page knows its starting point: a task is only taken out when one side removed it and the other left it alone.
+ */
+export const mergeHomeworkEdit = (base: HomeworkDocument, edited: HomeworkDocument, disk: HomeworkDocument): HomeworkDocument => {
+  const [before, theirs] = [new Map(base.tasks.map((task) => [task.id, task])), new Map(disk.tasks.map((task) => [task.id, task]))]
+  const mine = new Set(edited.tasks.map((task) => task.id))
+  const tasks: HomeworkTask[] = []
+  for (const task of edited.tasks) {
+    const [old, other] = [before.get(task.id), theirs.get(task.id)]
+    if (other) tasks.push(old ? mergeTaskEdit(old, task, other) : task)
+    else if (!old || !sameTask(old, task)) tasks.push(task)
+  }
+  for (const task of disk.tasks) {
+    const old = before.get(task.id)
+    if (!mine.has(task.id) && (!old || !sameTask(old, task))) tasks.push(task)
+  }
+  const kept = new Set(tasks.map((task) => task.id))
+  const deletedTasks = sanitizeTombstones([...(disk.deletedTasks ?? []), ...(edited.deletedTasks ?? [])].filter((entry) => !kept.has(entry.id)))
+  const publishedIds = disk.publishedIds ?? edited.publishedIds
+  return { version: 1, tasks, ...(publishedIds ? { publishedIds } : {}), ...(deletedTasks ? { deletedTasks } : {}) }
+}
+
+/**
+ * Back to `snapshot`, as an edit of its own: what comes back counts as changed now and what goes away as deleted now.
+ * With the old times another device's version would win over the undo.
+ */
+export const undoHomeworkTo = (current: HomeworkDocument, snapshot: HomeworkDocument): HomeworkDocument => {
+  const present = new Map(current.tasks.map((task) => [task.id, task]))
+  const gone = new Map((current.deletedTasks ?? []).map((entry) => [entry.id, entry.deletedAt]))
+  const back = new Set(snapshot.tasks.map((task) => task.id))
+  const deletedTasks = sanitizeTombstones([
+    ...(current.deletedTasks ?? []).filter((entry) => !back.has(entry.id)),
+    ...current.tasks.filter((task) => !back.has(task.id)).map((task) => ({ id: task.id, deletedAt: nowAfter(task.updatedAt) })),
+  ])
+  return {
+    version: 1,
+    tasks: snapshot.tasks.map((task) => {
+      const shown = present.get(task.id)
+      return shown && sameTask(shown, task) ? shown : { ...task, updatedAt: nowAfter(task.updatedAt, shown?.updatedAt, gone.get(task.id)) }
+    }),
+    ...(current.publishedIds ? { publishedIds: current.publishedIds } : {}),
+    ...(deletedTasks ? { deletedTasks } : {}),
+  }
 }
 
 export const taskDueTimestamp = (task: HomeworkTask): number | null => {

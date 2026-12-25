@@ -219,6 +219,7 @@ const createConverter = (config = {}) => {
     deviceName: config.deviceName || 'Gerät',
     now: config.now || (() => Date.now()),
     renderPreview: config.renderPreview || null,
+    writeFanote: config.writeFanote || core.writeFanote,
     withNoteLock: config.withNoteLock || (async (_paths, operation) => operation()),
     isBusy: config.isBusy || (async () => false),
     onBatch: config.onBatch || (async () => {}),
@@ -889,7 +890,7 @@ const createConverter = (config = {}) => {
           entries.set(layout.ENTRY.preview, store.placeholderPreviewPdf())
           preview = { source: store.PLACEHOLDER_PREVIEW_SOURCE }
         }
-        const { bytes: archiveBytes, manifest } = await core.writeFanote({
+        const { bytes: archiveBytes, manifest } = await cfg.writeFanote({
           kind: item.kind,
           title: path.basename(item.target, layout.FANOTE_EXTENSION),
           created: item.created,

@@ -7,7 +7,7 @@ import { collectiveValue, type CourseMark } from '../lib/grades'
 import { zurichToday } from '@shared/schulnetz-logic'
 import { newId, parseGradeDate, type CalendarEvent, type CollectiveGrade, type CollectivePart, type GradeAdjustment, type HomeworkTask, type OwnGrade, type Recurrence } from './files'
 import { dayMs, dayText, monthShift, wallMs, wallText } from './calendar'
-import { useVault } from './store'
+import { useVault, useVaultHold } from './store'
 import { prepareTask } from './tasks'
 
 /** "5,5" and "5.5" both read as 5.5; anything else is NaN. */
@@ -26,6 +26,7 @@ export const FormDialog = ({ title, onClose, onSave, ready, saveLabel, children,
   const { t } = useKanti()
   const vault = useVault()
   const [busy, setBusy] = useState(false)
+  useVaultHold(true)
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (!ready || busy) return
