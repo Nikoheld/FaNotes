@@ -8,7 +8,7 @@
  */
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import { enqueuePdfRender } from '../lib/pdfDocument'
+import { enqueuePdfRender, renderLivePdfPage } from '../lib/pdfDocument'
 import { rasterizePdfPage } from '../lib/pdfiumRaster'
 import { pdfiumRotation, pdfViewRotation } from '../lib/pdfViewRotation'
 import { NOTE_TEXT_FIELD_REFERENCE_PAGE_WIDTH, type NoteTextField } from '../lib/noteTextField'
@@ -81,6 +81,8 @@ export const usePdfFormFields = (options: {
     function start(cacheKey: string): () => void {
     const listeners = new Map<number, Set<(entry: PdfFormPageEntry) => void>>()
     let backgroundTimer = 0
+    // The raster job of this PDF leaves the shared paint queue the moment the PDF closes.
+    const closing = new AbortController()
     clearPdfFormSession(path)
 
     const raster = async (page: PDFPageProxy, pageNumber: number, quarter: number, width: number, height: number): Promise<PdfFormBitmap | null> => {
@@ -89,6 +91,7 @@ export const usePdfFormFields = (options: {
         path, pageIndex: pageNumber - 1, pixelWidth: width, pixelHeight: height, pagePixelWidth: width, pagePixelHeight: height,
         originX: 0, originY: 0, rotation: pdfiumRotation(page, rotation, legacyFrame), password,
       }).catch(() => null)
+      if (closing.signal.aborted) return null
       if (pixels && pixels.byteLength === width * height * 4) return { data: pixels.buffer, width, height, channels: 4 }
       return enqueuePdfRender(async () => {
         const canvas = document.createElement('canvas')
@@ -100,13 +103,13 @@ export const usePdfFormFields = (options: {
           const viewport = page.getViewport({ scale: width / Math.max(1, page.getViewport({ scale: 1, rotation: quarter }).width), rotation: quarter })
           context.fillStyle = '#fff'
           context.fillRect(0, 0, width, height)
-          await page.render({ canvasContext: context, viewport, canvas }).promise
+          await renderLivePdfPage(page, { canvasContext: context, viewport, canvas }, closing.signal).promise
           return { data: context.getImageData(0, 0, width, height).data.buffer as ArrayBuffer, width, height, channels: 4 as const }
         } finally {
           canvas.width = 0
           canvas.height = 0
         }
-      }, 'thumbnail')
+      }, 'thumbnail', { signal: closing.signal })
     }
 
     const detector = createPdfFormDetector({
@@ -141,6 +144,7 @@ export const usePdfFormFields = (options: {
     return () => {
       if (backgroundTimer) window.clearTimeout(backgroundTimer)
       detector.dispose()
+      closing.abort()
       listeners.clear()
       clearPdfFormSession(path)
       delete (window as DebugWindow).__fanotesPdfForm

@@ -9,6 +9,10 @@ on:
       - 'fanotes/src/lib/collab/**'
       - 'fanotes/src/lib/heldTyping.ts'
       - 'fanotes/scripts/check-live-collab-*.mjs'
+      - 'fanotes/src/lib/sync/api.ts'
+      - 'fanotes/src/lib/sync/engine.ts'
+      - 'fanotes/src/lib/managedNoteStore.ts'
+      - 'fanotes/src/lib/sync/managedMerge.ts'
       - 'fanotes/scripts/check-homework-board-browser.mjs'
       - 'fanotes/scripts/*-harness/**'
       - 'fanotes/scripts/check-*-browser.mjs'
@@ -54,4 +58,5 @@ jobs:
       - run: node scripts/check-live-collab-ink.mjs
       - run: npm run check:homework-board-browser
       - run: npm run check:share-settings-browser
+      - run: npm run check:deleted-cloud-notes-browser
       - run: npm run check:small-components-browser

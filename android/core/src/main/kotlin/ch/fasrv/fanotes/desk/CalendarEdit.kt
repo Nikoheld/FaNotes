@@ -485,9 +485,35 @@ private fun cleanCalendarText(value: String, max: Int): String =
 
 private fun upsertCalendarEvent(document: CalendarDocument, event: CalendarEvent): CalendarDocument {
     val exists = document.events.any { it.id == event.id }
-    val events = if (exists) document.events.map { if (it.id == event.id) event else it } else document.events + event
+    // Fields of the stored event that the caller does not know stay.
+    val events = if (exists) document.events.map { if (it.id == event.id) event.copy(extra = it.extra + event.extra) else it } else document.events + event
     return document.copy(events = events)
 }
+
+/**
+ * [document] with every value as the desktop's reader cleans it (`sanitizeCalendarDocument`); null when that reader
+ * would drop or cut an entry.
+ */
+internal fun cleanCalendarDocument(document: CalendarDocument): CalendarDocument? {
+    if (document.calendars.size > 24 || document.events.size > 2_000) return null
+    val calendars = document.calendars.mapIndexed { index, calendar ->
+        CalendarDef(
+            cleanCalendarText(calendar.id, 80).ifEmpty { "calendar-${index + 1}" },
+            cleanCalendarText(calendar.name, 80).ifEmpty { return null },
+            calendar.color.takeIf { CALENDAR_COLOR.matches(it) }?.lowercase() ?: CALENDAR_LIST_COLORS[index % CALENDAR_LIST_COLORS.size],
+            calendar.visible,
+            calendar.extra,
+        )
+    }
+    val ids = calendars.mapTo(HashSet()) { it.id }
+    val events = document.events.map { event ->
+        if (normalizeCalendarBounds(event.end, event.end, event.allDay) == null) return null
+        sanitizeCalendarEvent(event, ids) ?: return null
+    }
+    return CalendarDocument(calendars, events)
+}
+
+private val CALENDAR_COLOR = Regex("""#[\da-fA-F]{6}""")
 
 private fun sanitizeCalendarEvent(event: CalendarEvent, calendarIds: Set<String>): CalendarEvent? {
     val title = cleanCalendarText(event.title, 240)

@@ -679,4 +679,45 @@ class InkCopiesTest {
         f.save(note, session.document)
         assertEquals(2, ch.fasrv.fanotes.famd.readInkRecord(f.library(), "Heft").strokes.size)
     }
+
+    /** A record passed over for lack of memory is asked for again when there is more, and not read at every save until then. */
+    @Test
+    fun aRecordPassedOverForMemoryFollowsOnceThereIsEnough() {
+        for (ranOut in listOf(false, true)) {
+            val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(page(1))), inkJsonBytes(page(1)))
+            var limit = if (ranOut) 1_000_000L else 1L
+            var full = ranOut
+            var reads = 0
+            val io = object : VaultIo by f.io {
+                override fun read(path: String): ByteArray? { if (path == record) { reads++; if (full) throw OutOfMemoryError("test") }; return f.io.read(path) }
+            }
+            val store = NoteStore(io, deviceName = { "Tablet" }, noteReadLimit = { limit })
+            var note = store.readNote(f.path, Long.MAX_VALUE)
+            for (last in 2..5) note = store.save(note, page(*(1..last).toList().toIntArray()), body, now, guardDisk = true)
+            assertEquals(listOf(1), namesOf(f.library()), "ran out: $ranOut")
+            assertEquals(if (ranOut) 1 else 0, reads, "ran out: $ranOut")
+            limit = 2_000_000L
+            full = false
+            store.save(note, page(1, 2, 3, 4, 5, 6), body, now, guardDisk = true)
+            assertEquals((1..6).toList(), namesOf(f.library()), "ran out: $ranOut")
+        }
+    }
+
+    /** The same outline drawn in another way is another stroke, unless its times tell it is the same one. */
+    @Test
+    fun howAStrokeWithoutTimesIsDrawnCounts() {
+        for ((from, to) in listOf("\"brush\":\"fill\"" to "\"brush\":\"marker\"", "\"baseWidth\":1," to "\"baseWidth\":4,", "\"opacity\":1}" to "\"opacity\":0.4}", ",\"opacity\":1}" to "}")) {
+            for (time in listOf(0, 8)) {
+                val stroke = fill(100.0, 80.0, time)
+                val other = parseJson(stroke.stringify().replace(from, to))
+                assertTrue(other.stringify() != stroke.stringify(), to)
+                val old = inkJsonBytes(stamped(other))
+                val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(stroke))), old)
+                val note = f.store.readNote("Heft.md")
+                val session = InkSession(note.document).also { draw(it, 7) }
+                f.save(note, session.document)
+                assertEquals(time > 0 || to == "}", !old.contentEquals(f.library()), "$to, time $time")
+            }
+        }
+    }
 }

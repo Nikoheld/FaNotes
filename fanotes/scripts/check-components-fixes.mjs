@@ -88,9 +88,19 @@ try {
 
   // 54 / 55: wiring of the two component-only fixes.
   {
-    const homework = source('src/components/HomeworkBoard.tsx')
-    const wait = homework.indexOf('await persistQueueRef.current\n        if (cancelled) return\n        const markdown = await window.fanotes.readFile(HOMEWORK_NOTE_PATH)')
-    assert.ok(wait > 0, '#54 the reload waits for a save in flight before it reads the file')
+    const { createManagedNoteStore } = await server.ssrLoadModule('/src/lib/managedNoteStore.ts')
+    const before = globalThis.window
+    let file = 'a'
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 20))
+    globalThis.window = { ...before, fanotes: { readFile: async () => file, writeFile: async (_path, text) => { await wait(); file = text } } }
+    const list = createManagedNoteStore({ path: 'x.md', title: 'x', marker: '', empty: () => '', load: (text) => ({ ok: true, document: text }), serialize: (text) => text, merge: (_base, edited) => edited }, () => undefined)
+    await list.open()
+    const saving = list.edit('ab')
+    await list.open()
+    assert.deepEqual([list.committed(), file], ['ab', 'ab'], '#54 the reload waits for a save in flight before it reads the file')
+    await saving
+    globalThis.window = before
+    assert.match(source('src/components/HomeworkBoard.tsx'), /void store\.open\(\)[\s\S]{0,300}\[reloadToken, store\]/u, '#54 the board reads through that store')
     const layer = source('src/components/StudyAnnotationLayer.tsx')
     assert.match(layer, /else \{\s*replace\(next\)[\s\S]{0,400}dirtyRef\.current = true\s*\}/u, '#55 a live label edit marks the layer dirty')
   }

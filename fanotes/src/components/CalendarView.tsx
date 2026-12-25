@@ -21,8 +21,12 @@ import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiLanguage, getUiSourceLanguage } from '../i18n'
 import { dueReminders, formatMoreReminders, formatReminder } from '../lib/calendarReminders'
 import { applyIcsImport, exportIcs } from '../lib/icsCalendar'
-import { initialScrollTop, popHistory, pushHistory, readStoredView, storeView, withStartChange } from '../lib/calendarQol'
+import { ManagedClashError, createManagedNoteStore, type ManagedNoteFormat, type ManagedNoteState } from '../lib/managedNoteStore'
+import { mergeCalendarDocuments } from '../lib/sync/managedMerge'
+import { ManagedNoteRestore } from './ManagedNoteRestore'
+import { initialScrollTop, readStoredView, storeView, withStartChange } from '../lib/calendarQol'
 import {
+  CALENDAR_MARKER_START,
   CALENDAR_NOTE_PATH,
   CALENDAR_NOTE_TITLE,
   CALENDAR_VIEWS,
@@ -38,7 +42,6 @@ import {
   emptyCalendarDocument,
   expandOccurrences,
   healCalendarNames,
-  isMissingNoteError,
   isoWeek,
   layoutDayColumns,
   loadCalendarMarkdown,
@@ -255,12 +258,30 @@ const minutesFromPointer = (column: HTMLElement, clientY: number) => {
 // Wall-clock minutes: on a day the clocks change, 90 minutes after midnight is still 01:30 on the clock.
 const atMinutes = (day: Date, minutes: number) => addWallMinutes(startOfDay(day), minutes)
 
+const CALENDAR_FORMAT: ManagedNoteFormat<CalendarDocument> = {
+  path: CALENDAR_NOTE_PATH,
+  title: CALENDAR_NOTE_TITLE,
+  marker: CALENDAR_MARKER_START,
+  empty: emptyCalendarDocument,
+  load: loadCalendarMarkdown,
+  serialize: serializeCalendarMarkdown,
+  merge: mergeCalendarDocuments,
+}
+
 export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesson, onOpenExam, focusDay = null }: CalendarViewProps) {
   const copy = text()
+  const shownDocument = useRef<CalendarDocument | null>(null)
   const [document, setDocument] = useState<CalendarDocument>(emptyCalendarDocument)
+  const [{ saving, undoCount, damaged, error: failure }, setNoteState] = useState<ManagedNoteState<CalendarDocument>>(() => ({ document: emptyCalendarDocument(), saving: false, undoCount: 0, damaged: false, error: null }))
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [store] = useState(() => createManagedNoteStore(CALENDAR_FORMAT, (next) => {
+    setNoteState(next)
+    setNotice(null)
+    // Only a new list: a calendar name being typed stays while a save runs.
+    if (shownDocument.current !== next.document) setDocument(shownDocument.current = next.document)
+  }))
+  const error = damaged ? copy.unreadable : notice ?? (failure instanceof ManagedClashError ? copy.changedOutside : failure instanceof Error ? failure.message : failure ? copy.unreadable : null)
   const [view, setView] = useState<CalendarViewId>(() => readStoredView(typeof localStorage === 'undefined' ? null : localStorage))
   const viewRef = useRef(view)
   viewRef.current = view
@@ -269,10 +290,6 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   const cursorRef = useRef(cursor)
   cursorRef.current = cursor
   const searchRef = useRef<HTMLInputElement>(null)
-  /** Documents before each change, newest last: Ctrl+Z walks back through them. */
-  const historyRef = useRef<CalendarDocument[]>([])
-  const lastRequested = useRef<CalendarDocument | null>(null)
-  const [undoCount, setUndoCount] = useState(0)
   const [query, setQuery] = useState('')
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [calendarName, setCalendarName] = useState('')
@@ -280,19 +297,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
   const [schoolVisible, setSchoolVisible] = useState(() => { try { return localStorage.getItem('fanotes.calendar.school') !== 'off' } catch { return true } })
   const [schoolCard, setSchoolCard] = useState<CalendarOccurrence | null>(null)
-  const persistQueue = useRef(Promise.resolve())
-  const persistGeneration = useRef(0)
-  const committedDocument = useRef<CalendarDocument>(emptyCalendarDocument())
-  // The calendar as of the latest change asked for. `document` only changes once a save finished, and a second quick
-  // change built from it would drop the first (a superseded save is never written).
-  const pendingDocument = useRef<CalendarDocument>(committedDocument.current)
-  /** Kalender.md as this view last read or wrote it (null: the note does not exist). A different file on disk came from elsewhere. */
-  const diskMarkdown = useRef<string | null | undefined>(undefined)
-  /** Bumped by every reload from disk; a save queued before it belongs to the old document and is dropped. */
-  const loadEpoch = useRef(0)
-  const busyWrites = useRef(0)
-  /** False until a read succeeds or the note is simply missing. A failed read must not be saved back. */
-  const canWriteCalendar = useRef(false)
+  /** The calendar as last read or written, and as of the latest change asked for (the next change is made from it). */
+  const committedDocument = useRef({ get current() { return store.committed() } }).current
+  const pendingDocument = useRef({ get current() { return store.pending() } }).current
   const scrollerRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{
     kind: 'create' | 'move' | 'resize'
@@ -318,125 +325,18 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   const [dismissedReminders, setDismissedReminders] = useState<string[]>([])
   const reminders = useMemo(() => dueReminders(document, now).filter((item) => !dismissedReminders.includes(item.key)), [dismissedReminders, document, now])
 
-  /** Takes Kalender.md as it is on disk (null: missing) as the calendar. History belongs to the old content and goes. */
-  const reloadFromDisk = useCallback(async (markdown: string | null, notice?: string) => {
-    loadEpoch.current += 1
-    diskMarkdown.current = markdown
-    let loaded: CalendarDocument
-    if (markdown === null) {
-      loaded = emptyCalendarDocument()
-    } else {
-      const parsed = loadCalendarMarkdown(markdown)
-      if (!parsed.ok) {
-        canWriteCalendar.current = false
-        setError(copy.unreadable)
-        return
-      }
-      loaded = parsed.document
-    }
-    canWriteCalendar.current = true
-    historyRef.current = []
-    setUndoCount(0)
-    lastRequested.current = loaded
-    committedDocument.current = loaded
-    pendingDocument.current = loaded
-    setDocument(loaded)
-    setError(notice ?? null)
-  }, [copy.unreadable])
+  const persist = useCallback(async (next: CalendarDocument) => {
+    setNotice(null)
+    await store.edit(healCalendarNames(next, store.committed()))
+  }, [store])
 
-  const persist = useCallback(async (next: CalendarDocument, asUndo = false) => {
-    if (!canWriteCalendar.current) {
-      setError(copy.unreadable)
-      return
-    }
-    const healed = healCalendarNames(next, committedDocument.current)
-    const epoch = loadEpoch.current
-    if (!asUndo) {
-      const before = lastRequested.current ?? committedDocument.current
-      if (before !== healed) historyRef.current = pushHistory(historyRef.current, before)
-      setUndoCount(historyRef.current.length)
-    }
-    lastRequested.current = healed
-    pendingDocument.current = healed
-    const generation = ++persistGeneration.current
-    const run = async () => {
-      if (generation !== persistGeneration.current || epoch !== loadEpoch.current) return
-      setSaving(true)
-      setError(null)
-      busyWrites.current += 1
-      try {
-        // Sync, an add-on or another program may have changed Kalender.md since it was read: never write a
-        // snapshot over that. The newer file is loaded instead and the undo history of the old one is dropped.
-        let onDisk: string | null
-        try {
-          onDisk = await window.fanotes.readFile(CALENDAR_NOTE_PATH)
-        } catch (readError) {
-          if (!isMissingNoteError(readError)) throw readError
-          onDisk = null
-        }
-        if (diskMarkdown.current !== undefined && onDisk !== diskMarkdown.current) {
-          await reloadFromDisk(onDisk, copy.changedOutside)
-          return
-        }
-        const markdown = serializeCalendarMarkdown(healed)
-        try {
-          await window.fanotes.writeFile(CALENDAR_NOTE_PATH, markdown)
-        } catch (writeError) {
-          const message = writeError instanceof Error ? writeError.message : ''
-          if (!/nicht gefunden|ENOENT|no such file/iu.test(message)) throw writeError
-          const created = await window.fanotes.createNote('', CALENDAR_NOTE_TITLE)
-          await window.fanotes.writeFile(created.relativePath === CALENDAR_NOTE_PATH ? CALENDAR_NOTE_PATH : created.relativePath, markdown)
-        }
-        // The app may store the text normalised (line endings, BOM): remember the file as a read returns it.
-        diskMarkdown.current = await window.fanotes.readFile(CALENDAR_NOTE_PATH).catch(() => markdown)
-        if (generation === persistGeneration.current) {
-          committedDocument.current = healed
-          setDocument(healed)
-        }
-      } catch (persistError) {
-        if (generation === persistGeneration.current) {
-          pendingDocument.current = committedDocument.current
-          setError(persistError instanceof Error ? persistError.message : 'Kalender konnte nicht gespeichert werden.')
-        }
-      } finally {
-        busyWrites.current -= 1
-        if (generation === persistGeneration.current) setSaving(false)
-      }
-    }
-    persistQueue.current = persistQueue.current.then(run, run)
-    await persistQueue.current
-  }, [copy.changedOutside, copy.unreadable, reloadFromDisk])
-
-  const loadedOnce = useRef(false)
   useEffect(() => {
     let cancelled = false
-    const first = !loadedOnce.current
-    if (first) {
-      setLoading(true)
-      canWriteCalendar.current = false
-    }
-    void (async () => {
-      try {
-        let onDisk: string | null
-        try {
-          onDisk = await window.fanotes.readFile(CALENDAR_NOTE_PATH)
-        } catch (error) {
-          if (!isMissingNoteError(error)) throw error
-          onDisk = null
-        }
-        if (cancelled) return
-        // Our own save also shows up as a change (and a running one is not finished yet): only a different file reloads.
-        if (!first && (busyWrites.current > 0 || onDisk === diskMarkdown.current)) return
-        loadedOnce.current = true
-        await reloadFromDisk(onDisk)
-      } catch {
-        if (!cancelled && first) setError(text().unreadable)
-      } finally {
-        if (!cancelled && first) setLoading(false)
-      }
-    })()
+    void store.open()
+      .catch(() => { if (!cancelled) setNotice(text().unreadable) })
+      .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [reloadToken, reloadFromDisk])
+  }, [reloadToken, store])
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 60_000)
@@ -465,13 +365,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     window.requestAnimationFrame(() => scrollToNow(true))
   }, [scrollToNow])
   const undo = useCallback(() => {
-    const { snapshot, rest } = popHistory(historyRef.current)
-    if (!snapshot) return
-    historyRef.current = rest
-    setUndoCount(rest.length)
     setEditor(null)
-    void persist(snapshot, true)
-  }, [persist])
+    void store.undo()
+  }, [store])
 
   const range = useMemo(() => viewRange(view, cursor), [cursor, view])
   // The Kanti+ schedule is a read-only layer next to the own calendars; it is never part of `document` and never saved.
@@ -483,15 +379,15 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     searchOccurrences(expandOccurrences(viewDocument, range.start, addDays(range.end, view === 'agenda' ? 14 : 0)), query, viewDocument.calendars)
   ), [query, range.end, range.start, view, viewDocument])
   const openComposer = useCallback((start: Date, end: Date, allDay = false) => {
-    if (!canWriteCalendar.current) {
-      setError(copy.unreadable)
+    if (damaged) {
+      setNotice(copy.unreadable)
       return
     }
     const calendarId = document.calendars.find((calendar) => calendar.visible)?.id ?? document.calendars[0]?.id
     if (!calendarId) return
     const event = createEvent({ calendarId, title: copy.untitled, start, end, allDay })
     setEditor({ key: null, event, opened: event })
-  }, [copy.unreadable, copy.untitled, document.calendars])
+  }, [copy.unreadable, copy.untitled, damaged, document.calendars])
 
   const openOccurrence = (occurrence: CalendarOccurrence) => {
     if (isSchoolEvent(occurrence.event)) { setSchoolCard(occurrence); return }
@@ -516,7 +412,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       if (editor || window.document.querySelector('[aria-modal="true"], dialog[open]')) return
       const key = keyOf(event).toLowerCase()
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === 'z') {
-        if (!historyRef.current.length) return
+        if (!undoCount) return
         event.preventDefault()
         undo()
         return
@@ -856,15 +752,16 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
             void file.text().then((text) => {
               const result = applyIcsImport(pendingDocument.current, text, calendarId)
               if (result.added === 0 && result.updated === 0 && result.removed === 0) {
-                setError(copy.importEmpty)
+                setNotice(copy.importEmpty)
                 return
               }
               void persist(result.document)
-            }).catch(() => setError(copy.importFailed))
+            }).catch(() => setNotice(copy.importFailed))
           }} /></label>
         </header>
         {reminders[0] && <p className="cal-error" role="status">{formatReminder(reminders[0], getUiSourceLanguage())} {formatMoreReminders(reminders.length - 1, getUiSourceLanguage())} <button type="button" onClick={() => setDismissedReminders((current) => [...current, reminders[0].key])}>{copy.close}</button></p>}
         {error && <p className="cal-error" role="alert">{error}</p>}
+        {damaged && <ManagedNoteRestore format={CALENDAR_FORMAT} count={(saved) => saved.events.length} onRestore={store.restore} />}
         {seriesOffer && pendingDocument.current === seriesOffer.result && (
           <p className="cal-error" role="status">{copy.movedOne} <button type="button" className="cal-series-offer" onClick={() => { const offer = seriesOffer; setSeriesOffer(null); void offer.redo() }}>{copy.scopeSeries}</button></p>
         )}

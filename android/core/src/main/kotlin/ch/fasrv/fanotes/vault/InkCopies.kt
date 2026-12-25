@@ -125,7 +125,12 @@ private class Names {
     val count = HashMap<String, Int>()
     val outlines = HashMap<String, MutableList<FloatArray>>()
 
-    fun add(stroke: InkStroke, width: Double, height: Double) = add(nameOf(stroke), outlineOf(stroke, width, height))
+    fun add(stroke: InkStroke, width: Double, height: Double) {
+        val outline = outlineOf(stroke, width, height)
+        // On the same outline, how it is drawn tells two apart. The desktop writes an opacity of 1 where none is stored.
+        val drawn = if (outline == null) "" else ":${stroke.brush}:${Math.round(stroke.baseWidth * 10)}:${Math.round((stroke.opacity ?: 1.0) * 100)}"
+        add(nameOf(stroke) + drawn, outline)
+    }
     /** Without points, everything a stroke has is its name. */
     fun add(raw: JsonValue, width: Double, height: Double) = readable(raw)?.let { add(it, width, height) } ?: add("0:${canonicalMetaJson(raw)}", null)
     private fun add(name: String, outline: FloatArray?) {
@@ -214,8 +219,10 @@ internal fun inkRecordHoldsAll(io: VaultIo, path: String, older: String): Boolea
 internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
     /** Record path to the size and time of what this store wrote there last: that is this device's own page, and may be replaced. */
     private val written = ConcurrentHashMap<String, Pair<Long, Long>>()
-    /** Records left as they are, with their size and time: too large to look into, or with a stroke the note does not have. */
-    private val left = ConcurrentHashMap<String, Pair<Pair<Long, Long>, MissingStroke?>>()
+    /** Records left as they are. */
+    private val left = ConcurrentHashMap<String, Left>()
+    /** A record of this size and time ([stamp]) has a stroke the note does not have, or cannot be read; [short]: the limit when the memory ran out over it. */
+    private class Left(val stamp: Pair<Long, Long>, val missing: MissingStroke?, val short: Long?)
 
     /**
      * The page a note without one of its own has in the record [id]. [limit]: the largest record read. A copied file still
@@ -260,7 +267,7 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
      * that fails. The record in an archive belongs to that note alone.
      *
      * Every save asks, so it must cost next to nothing: a record is read once per run, or again when it changed. [limit]: the size
-     * a note may have to be opened now; with too little memory even to go through the record, it is left as it is.
+     * a note may have to be opened now; with too little memory even to go through the record, it is left as it is until there is more.
      */
     fun mayReplace(id: String, next: InkDocument, loaded: InkDocument, limit: Long, putAside: (InkDocument) -> Unit): Boolean {
         val file = inkCopyPath(id)
@@ -269,11 +276,18 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
         if (stamp != null) {
             if (written[file] == stamp) return true
             // Asked again when the record changes, or the page has the stroke now (an undo, or the page from another device).
-            left[file]?.takeIf { it.first == stamp }?.let { (_, stroke) -> if (stroke == null || !holds(next, stroke) && !holds(loaded, stroke)) return false }
+            // After a try that ran out of memory, only once twice as much is free.
+            left[file]?.takeIf { it.stamp == stamp }?.let { was ->
+                if (was.short != null) { if (limit / 2 < was.short) return false }
+                else if (was.missing == null || !holds(next, was.missing) && !holds(loaded, was.missing)) return false
+            }
         }
+        // No look at the record, so nothing to remember: the next save asks again, which costs no more than its size.
+        if (io.size(file) / NAMES_PER_PAGE > limit) return false
+        var short: Long? = null
         var missing: MissingStroke? = null
         val may = try {
-            val names = if (io.size(file) / NAMES_PER_PAGE > limit) null else io.read(file)?.let(::namesIn)
+            val names = io.read(file)?.let(::namesIn)
             when {
                 names == null -> false
                 missingIn(names, next) == null -> true
@@ -288,9 +302,10 @@ internal class InkCopies(private val io: VaultIo, private val vault: VaultIo?) {
         } catch (_: Exception) {
             false
         } catch (_: OutOfMemoryError) {
+            short = limit
             false
         }
-        if (!may && stamp != null) left[file] = stamp to missing
+        if (!may && stamp != null) left[file] = Left(stamp, missing, short)
         return may
     }
 

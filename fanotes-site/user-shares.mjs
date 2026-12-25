@@ -23,7 +23,7 @@ import { promises as fs } from 'node:fs'
 import { fanoteState } from './fanote-migration.mjs'
 import { join, resolve } from 'node:path'
 import { diskHasRoom, reserveSpool } from './disk-guard.mjs'
-import { forgetLiveShare, getLive, getLiveRoom, listLiveRooms, postLive, putLiveRoom, resetLiveForTests, sweepLiveRoom } from './live-relay.mjs'
+import { forgetLiveShare, getLive, getLiveRoom, listLiveRooms, postLive, putLiveRoom, resetLiveForTests, sweepLiveRoom, withdrawDoubtfulRooms } from './live-relay.mjs'
 
 const root = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
 const sharesDir = () => join(root(), 'user-shares')
@@ -109,27 +109,57 @@ const readJson = async (target) => {
   }
 }
 
+/** `load` runs once at a time: a second one would replace records the first request has already changed. */
+let loadingState = null
+
 const load = async () => {
   if (state && state.root === root()) return state
-  const fresh = { root: root(), shares: new Map(), tables: new Map(), prefs: new Map() }
+  if (loadingState?.root !== root()) {
+    const entry = { root: root(), promise: null }
+    entry.promise = readAll(entry).finally(() => { if (loadingState === entry) loadingState = null })
+    loadingState = entry
+  }
+  return loadingState.promise
+}
+
+const readAll = async (entry) => {
+  const fresh = { root: entry.root, shares: new Map(), tables: new Map(), prefs: new Map() }
   const names = await fs.readdir(sharesDir()).catch(() => [])
   for (const name of names) {
     if (!SHARE_ID.test(name)) continue
     const record = await readJson(join(sharesDir(), name, 'share.json'))
     if (record?.id === name) fresh.shares.set(name, record)
   }
-  state = fresh
+  const withdrawn = withdrawDoubtfulRooms([...fresh.shares.values()])
+  for (const share of withdrawn) {
+    // Memory decides while the server runs; a record that cannot be stored is judged again at the next start.
+    await saveShare(share).catch((error) => console.warn('Live rooms: a share could not be stored:', error?.code ?? 'unknown'))
+  }
+  if (withdrawn.length) console.warn(`Live rooms: withdrawn from ${withdrawn.length} share(s), the apps start new ones.`)
+  if (loadingState === entry) state = fresh
   return fresh
+}
+
+/** A share's file table. No file is an empty table; one that cannot be read is an error, or the next write replaces it. */
+const readTable = async (shareId) => {
+  try {
+    return JSON.parse(await fs.readFile(join(sharesDir(), shareId, 'files.json'), 'utf8'))
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { rev: 0, entries: {} }
+    throw error
+  }
 }
 
 const tableFor = async (share) => {
   const current = await load()
-  let table = current.tables.get(share.id)
-  if (!table) {
-    table = (await readJson(join(sharesDir(), share.id, 'files.json'))) ?? { rev: 0, entries: {} }
-    current.tables.set(share.id, table)
-  }
-  return table
+  const table = current.tables.get(share.id)
+  if (table) return table
+  // Published only when nobody else did meanwhile: every request works on the same table.
+  const read = await readTable(share.id)
+  const published = current.tables.get(share.id)
+  if (published) return published
+  if (current.shares.has(share.id)) current.tables.set(share.id, read)
+  return read
 }
 
 const saveShare = async (share) => writeJsonAtomic(join(sharesDir(), share.id, 'share.json'), share)
@@ -966,6 +996,7 @@ export const userShareLimits = Object.freeze({ maxFileBytes: MAX_FILE_BYTES, max
 
 export const resetUserSharesForTests = () => {
   state = null
+  loadingState = null
   resetLiveForTests()
   for (const set of streams.values()) for (const stream of [...set]) closeStream(stream)
   if (heartbeat) { clearInterval(heartbeat); heartbeat = null }

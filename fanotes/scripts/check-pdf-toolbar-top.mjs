@@ -56,7 +56,7 @@ const checkRenderLanes = async () => {
   assert.ok(order.indexOf('page 40') < order.indexOf('thumb 3'), `a page queued behind the rail runs first: ${order.join(', ')}`)
   assert.equal(order.at(-1), 'thumb 4', 'the thumbnails still all run')
   assert.equal(overlap, false, 'renders stay one at a time')
-  assert.match(pdfSource, /\}, 'thumbnail'\)\.catch\(/, 'thumbnails queue behind the pages')
+  assert.match(pdfSource, /\}, 'thumbnail', \{ signal: closing\.signal \}\)\.catch\(/, 'thumbnails queue behind the pages')
 }
 
 /** Every page has a thumbnail, painted near the rail's view; the current one is scrolled into the rail. */

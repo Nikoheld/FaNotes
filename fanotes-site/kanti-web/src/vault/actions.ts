@@ -31,7 +31,8 @@ export interface OwnActions {
   restoreAdjustment: (targetId: string) => Promise<boolean>
   archiveCourse: (courseId: string) => Promise<boolean>
   restoreCourse: (courseId: string) => Promise<boolean>
-  addHypothetical: (courseId: string, title: string, mark: number, weight: number) => Promise<boolean>
+  /** `id`: the form's own, so that saving it twice adds it once. */
+  addHypothetical: (courseId: string, title: string, mark: number, weight: number, id?: string) => Promise<boolean>
   removeHypothetical: (id: string) => Promise<boolean>
   hideLesson: (event: AgendaEvent, mode: 'once' | 'series') => Promise<boolean>
   showLesson: (ruleId: string) => Promise<boolean>
@@ -42,7 +43,8 @@ export interface OwnActions {
   setTaskDone: (id: string, done: boolean) => Promise<boolean>
   /** Copies a school assignment into the own tasks. Resolves to 'added', 'exists' or 'failed'. */
   addSchoolHomework: (homework: { title: string; courseName: string; dueDate: string; description: string }) => Promise<'added' | 'exists' | 'failed'>
-  saveEvent: (event: CalendarEvent, occurrenceKey: string | null) => Promise<boolean>
+  /** `detachedId`: the id a day gets that is detached from its series. */
+  saveEvent: (event: CalendarEvent, occurrenceKey: string | null, detachedId?: string) => Promise<boolean>
   deleteEvent: (id: string) => Promise<boolean>
   skipOccurrence: (id: string, day: string) => Promise<boolean>
   /** Copies a school exam into the "Schule" calendar. Resolves to 'added', 'exists' or 'failed'. */
@@ -66,10 +68,21 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     try { await task(); return true } catch (problem) { fail(problem); return false }
   }
 
-  /** Reads `path`, applies `op` to the parsed fresh content, writes it, and shows what was written. */
-  const edit = async <T>(path: string, read: (text: string | null) => T, write: (value: T) => string, op: (value: T) => T, show: (own: OwnData, value: T) => OwnData) => {
-    const result = await need().update(path, (current) => bytesOf(write(op(read(textOf(current))))))
+  /**
+   * Reads `path`, applies `op` to the parsed fresh content, writes it, and shows what was written. `write` gets the
+   * file's fresh text too. An `op` that returns null writes nothing and shows the fresh content.
+   */
+  const edit = async <T>(path: string, read: (text: string | null) => T, write: (value: T, previous: string | null) => string, op: (value: T) => T | null, show: (own: OwnData, value: T) => OwnData) => {
+    let unchanged = null as T | null
+    const result = await need().update(path, (current) => {
+      const text = textOf(current)
+      const value = read(text)
+      const next = op(value)
+      unchanged = next === null ? value : null
+      return next === null ? null : bytesOf(write(next, text))
+    })
     if (result) setOwn(show(getOwn(), read(textOf(result.bytes))))
+    else if (unchanged !== null) setOwn(show(getOwn(), unchanged))
   }
   /** A school file that exists but does not parse is never rewritten from an empty default (as for homework and calendar). */
   const strict = <T>(read: (text: string | null) => T) => (text: string | null): T => {
@@ -83,7 +96,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       HOMEWORK_NOTE_PATH,
       (text) => { const loaded = loadHomework(text); if (!loaded) throw new VaultError('corrupt', UNREADABLE); return loaded },
       serializeHomework,
-      (document) => { const next = op(document); if (!next) { skipped = true; return document } return next },
+      (document) => { const next = op(document); skipped = next === null; return next },
       (own, document) => ({ ...own, tasks: document.tasks, tasksReadable: true }),
     ).then(() => skipped)
   }
@@ -111,8 +124,8 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     restoreAdjustment: (targetId) => run(() => editBook((book) => ({ ...book, adjustments: book.adjustments.filter((item) => item.targetId !== targetId) }))),
     archiveCourse: (courseId) => run(() => editBook((book) => ({ ...book, archivedCourseIds: [...new Set([...book.archivedCourseIds, courseId])] }))),
     restoreCourse: (courseId) => run(() => editBook((book) => ({ ...book, archivedCourseIds: book.archivedCourseIds.filter((id) => id !== courseId) }))),
-    addHypothetical: (courseId, title, mark, weight) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), strict(parseHypothetical), serializeHypothetical,
-      (grades) => [...grades, { id: newId(), courseId, title: title.trim(), mark, weight }], (own, hypothetical) => ({ ...own, hypothetical }))),
+    addHypothetical: (courseId, title, mark, weight, id = newId()) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), strict(parseHypothetical), serializeHypothetical,
+      (grades) => [...grades.filter((grade) => grade.id !== id), { id, courseId, title: title.trim(), mark, weight }], (own, hypothetical) => ({ ...own, hypothetical }))),
     removeHypothetical: (id) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), strict(parseHypothetical), serializeHypothetical,
       (grades) => grades.filter((grade) => grade.id !== id), (own, hypothetical) => ({ ...own, hypothetical }))),
     hideLesson: (event, mode) => run(() => edit(schoolPath(HIDDEN_PATH), strict(parseHiddenLessons), serializeHiddenLessons,
@@ -128,7 +141,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       if (!prepared) return Promise.resolve(false)
       return run(async () => { await editHomework((document) => upsertTask(document, prepared as TaskInput, id, now())) })
     },
-    deleteTask: (id) => run(async () => { await editHomework((document) => deleteTask(document, id)) }),
+    deleteTask: (id) => run(async () => { await editHomework((document) => deleteTask(document, id, now())) }),
     setTaskDone: (id, done) => run(async () => { await editHomework((document) => setTaskDone(document, id, done, now())) }),
     addSchoolHomework: async (homework) => {
       let result: 'added' | 'exists' | 'failed' = 'failed'
@@ -140,7 +153,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       })
       return ok ? result : 'failed'
     },
-    saveEvent: (event, occurrenceKey) => run(() => editCalendar((document) => saveOccurrence(document, occurrenceKey, event))),
+    saveEvent: (event, occurrenceKey, detachedId) => run(() => editCalendar((document) => saveOccurrence(document, occurrenceKey, event, detachedId))),
     deleteEvent: (id) => run(() => editCalendar((document) => deleteEvent(document, id))),
     skipOccurrence: (id, day) => run(() => editCalendar((document) => skipOccurrence(document, id, day))),
     addExam: async (exam) => {

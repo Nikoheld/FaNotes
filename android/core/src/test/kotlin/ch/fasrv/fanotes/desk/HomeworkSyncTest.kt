@@ -101,9 +101,9 @@ class HomeworkSyncTest {
     fun markdownMergeRoundTripsAndRefusesUnreadableFiles() {
         val a = serializeHomeworkMarkdown(HomeworkDocument(listOf(task("a", "A", "2026-10-15T10:00:00Z"))))
         val b = serializeHomeworkMarkdown(HomeworkDocument(listOf(task("b", "B", "2026-10-15T10:00:00Z"))))
-        val merged = mergeHomeworkMarkdownBytes(a.encodeToByteArray(), b.encodeToByteArray())!!
-        assertEquals(setOf("a", "b"), parseHomeworkMarkdown(merged.decodeToString()).tasks.map { it.id }.toSet())
-        assertNull(mergeHomeworkMarkdownBytes(a.encodeToByteArray(), "<!-- fanotes-homework-v1 {".encodeToByteArray()))
+        val merged = mergeHomeworkMarkdownText(null, a, b)!!
+        assertEquals(setOf("a", "b"), parseHomeworkMarkdown(merged).tasks.map { it.id }.toSet())
+        assertNull(mergeHomeworkMarkdownText(null, a, "<!-- fanotes-homework-v1 {"))
     }
 
     /** `Hausaufgaben.md` as the desktop writes it (homeworkStore.serializeHomeworkMarkdown), with a deleted task. */
@@ -134,7 +134,7 @@ class HomeworkSyncTest {
             HomeworkDocument(listOf(task("a", "Aufgabe a", "2026-12-02T10:00:00Z").copy(done = true), task("b", "Aufgabe b", "2026-12-01T10:00:00.000Z"), task("c", "Aufgabe c", "2026-12-01T10:00:00.000Z"))),
         )
         val desktop = desktopNote(listOf("a", "c"), listOf("b" to "2026-12-02T09:00:00.000Z"))
-        for (merged in listOf(mergeHomeworkMarkdownText(android, desktop)!!, mergeHomeworkMarkdownText(desktop, android)!!)) {
+        for (merged in listOf(mergeHomeworkMarkdownText(null, android, desktop)!!, mergeHomeworkMarkdownText(null, desktop, android)!!)) {
             val document = parseHomeworkMarkdown(merged)
             assertEquals(listOf("a", "c"), document.tasks.map { it.id }.sorted(), "b stays deleted")
             assertTrue(document.tasks.single { it.id == "a" }.done)
@@ -142,7 +142,23 @@ class HomeworkSyncTest {
         }
         // Changed after the delete (on another device): the task is kept, as on the desktop.
         val editedLater = serializeHomeworkMarkdown(HomeworkDocument(listOf(task("b", "Aufgabe b neu", "2026-12-02T11:00:00Z"))))
-        assertEquals(listOf("a", "b", "c"), parseHomeworkMarkdown(mergeHomeworkMarkdownText(editedLater, desktop)!!).tasks.map { it.id }.sorted())
+        assertEquals(listOf("a", "b", "c"), parseHomeworkMarkdown(mergeHomeworkMarkdownText(null, editedLater, desktop)!!).tasks.map { it.id }.sorted())
+    }
+
+    /** The other device's clock is an hour ahead: what is done last here still wins. */
+    @Test
+    fun aChangeIsStampedAfterTheNewestTimeTheTaskHas() {
+        val now = java.time.Instant.parse("2026-12-02T09:00:00Z")
+        val ahead = HomeworkDocument(listOf(task("a", "A", "2026-12-02T10:00:00.500Z")))
+        val deleted = deleteHomeworkTask(ahead, "a", now)!!
+        assertEquals("2026-12-02T10:00:00.501Z", deleted.deletedTasks.single().deletedAt)
+        assertEquals(emptyList(), mergeHomeworkDocuments(ahead, deleted).tasks)
+        // Undone: after the delete.
+        val back = deleted.copy(tasks = listOf(ahead.tasks.single().copy(updatedAt = homeworkStamp(deleted, "a", now))))
+        assertEquals(listOf("a"), mergeHomeworkDocuments(back, deleted).tasks.map { it.id })
+        // An edit, also over a time with microseconds; without a newer time it is simply now.
+        assertEquals("2026-12-02T10:00:00.501Z", homeworkStamp(ahead, "a", now))
+        assertEquals("2026-12-02T09:00:00.000Z", homeworkStamp(ahead, "b", now))
     }
 
     @Test
@@ -158,9 +174,11 @@ class HomeworkSyncTest {
         assertEquals(listOf("b"), pulled.deletedTasks.map { it.id })
         // Changed on the server after the delete: kept.
         assertEquals(listOf("a", "b"), mergeHomeworkFromRemote(deleted, listOf(task("a", "A", "2026-12-01T10:00:00Z"), task("b", "B", "2026-12-02T10:00:00Z"))).tasks.map { it.id })
-        // The server no longer lists b: the tombstone is done. A confirmed publish clears them all.
-        assertEquals(emptyList(), mergeHomeworkFromRemote(deleted, listOf(task("a", "A", "2026-12-01T10:00:00Z"))).deletedTasks)
-        assertEquals(emptyList(), rememberPublishedHomeworkIds(pulled, listOf("a")).deletedTasks)
+        // The server no longer lists b, or the list was published: the file on another device may still hold it.
+        for (later in listOf(mergeHomeworkFromRemote(deleted, listOf(task("a", "A", "2026-12-01T10:00:00Z"))), rememberPublishedHomeworkIds(pulled, listOf("a")))) {
+            assertEquals(listOf("b"), later.deletedTasks.map { it.id })
+            assertEquals(listOf("a"), mergeHomeworkDocuments(start, later).tasks.map { it.id })
+        }
         // Sanitised like the desktop: invalid entries dropped, the later delete of an id kept.
         assertEquals(
             listOf(HomeworkTombstone("x", "2026-12-03T00:00:00Z")),

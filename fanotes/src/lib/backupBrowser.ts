@@ -21,9 +21,11 @@ export type TimelineEntry = {
   /** Backups know their text length, automatic versions their file size. */
   chars?: number
   bytes?: number
+  /** Automatic versions: the name the note had then. */
+  former?: string
 }
 
-export type VersionListing = { id: string; createdAt: string; bytes: number }
+export type VersionListing = { id: string; createdAt: string; bytes: number; former?: string }
 
 export type DayGroup = {
   /** Local calendar day, `YYYY-MM-DD`. */
@@ -73,7 +75,7 @@ export const mergeTimeline = (
     })
   }
   for (const version of versions ?? []) {
-    entries.push({ key: `version:${version.id}`, kind: 'version', id: version.id, createdAt: version.createdAt, bytes: version.bytes })
+    entries.push({ key: `version:${version.id}`, kind: 'version', id: version.id, createdAt: version.createdAt, bytes: version.bytes, ...(version.former ? { former: version.former } : {}) })
   }
   // Equal timestamps keep a backup above the version taken in the same moment.
   return entries.sort((left, right) => time(right.createdAt) - time(left.createdAt) || (left.kind === right.kind ? 0 : left.kind === 'backup' ? -1 : 1))
@@ -108,7 +110,7 @@ export const groupByDay = (entries: readonly TimelineEntry[], now: Date = new Da
 
 export const noteTitleOf = (path: string) => {
   const name = path.split('/').pop() ?? path
-  return name.replace(/\.(?:md|markdown|famd|pdf)$/iu, '')
+  return name.replace(/\.(?:md|markdown|famd|pdf|fanote|story)$/iu, '')
 }
 
 export const noteFolderOf = (path: string) => {

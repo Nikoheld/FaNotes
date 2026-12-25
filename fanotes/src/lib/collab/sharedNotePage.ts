@@ -34,7 +34,8 @@ export const readSharedNotePage = async (path: string): Promise<PublicSharePage 
 export const writeSharedNotePage = async (path: string, page: { drawing?: Record<string, unknown>; fields?: PublicSharePage['fields'] }) => {
   const api = window.fanotes
   if (page.drawing && api?.saveDrawing) {
-    const current = await api.readFamdInk?.(path).catch(() => null)
+    // Rejects when the note has handwriting that cannot be read: nothing is written over it.
+    const current = await api.readFamdInk?.(path)
     const title = typeof page.drawing.title === 'string' && page.drawing.title.trim() ? page.drawing.title : 'Handschrift'
     await api.saveDrawing({
       ...(current?.id ? { id: current.id } : {}),

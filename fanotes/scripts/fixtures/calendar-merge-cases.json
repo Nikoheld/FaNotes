@@ -1,0 +1,1043 @@
+{
+  "about": "Merging two versions of Kalender.md. Read by the TypeScript and the Kotlin tests; the rule is in ManagedMerge.kt and managedMerge.ts. base: the last common version or null. expected: \"refuse\" (both files are kept) or the merged calendars and events in their order.",
+  "cases": [
+    {
+      "id": "1",
+      "title": "a new event on each side",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T08:00\",\n      \"end\": \"2026-05-04T09:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "b",
+            "calendarId": "school",
+            "title": "b",
+            "start": "2026-05-04T16:00",
+            "end": "2026-05-04T17:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "a",
+            "calendarId": "school",
+            "title": "a",
+            "start": "2026-05-04T08:00",
+            "end": "2026-05-04T09:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "2",
+      "title": "deleted here, unchanged there, a new one there",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "b",
+            "calendarId": "school",
+            "title": "b",
+            "start": "2026-05-04T16:00",
+            "end": "2026-05-04T17:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "3",
+      "title": "deleted here, moved there",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T17:00\",\n      \"end\": \"2026-05-04T18:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "y",
+            "calendarId": "school",
+            "title": "y",
+            "start": "2026-05-04T17:00",
+            "end": "2026-05-04T18:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "3b",
+      "title": "moved here, deleted there",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T17:00\",\n      \"end\": \"2026-05-04T18:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "y",
+            "calendarId": "school",
+            "title": "y",
+            "start": "2026-05-04T17:00",
+            "end": "2026-05-04T18:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "4",
+      "title": "title here, time there",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Test\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Test Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Test\",\n      \"start\": \"2026-05-04T11:00\",\n      \"end\": \"2026-05-04T12:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "Test Mathe",
+            "start": "2026-05-04T11:00",
+            "end": "2026-05-04T12:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "5",
+      "title": "two different times",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Test\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Test\",\n      \"start\": \"2026-05-04T11:00\",\n      \"end\": \"2026-05-04T12:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Test\",\n      \"start\": \"2026-05-04T12:00\",\n      \"end\": \"2026-05-04T13:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "Test",
+            "start": "2026-05-04T12:00",
+            "end": "2026-05-04T13:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "x-2",
+            "calendarId": "school",
+            "title": "Test",
+            "start": "2026-05-04T11:00",
+            "end": "2026-05-04T12:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "6",
+      "title": "another skipped day on each side",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Training\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"weekly\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [\n        \"2026-05-11\"\n      ]\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Training\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"weekly\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [\n        \"2026-05-11\",\n        \"2026-05-18\"\n      ]\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"Training\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"weekly\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [\n        \"2026-05-11\",\n        \"2026-05-25\"\n      ]\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "Training",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "weekly",
+            "recurrenceUntil": null,
+            "exceptionDates": [
+              "2026-05-11",
+              "2026-05-18",
+              "2026-05-25"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "7",
+      "title": "no common version",
+      "base": null,
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "b",
+            "calendarId": "school",
+            "title": "b",
+            "start": "2026-05-04T16:00",
+            "end": "2026-05-04T17:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "y",
+            "calendarId": "school",
+            "title": "y",
+            "start": "2026-05-04T14:00",
+            "end": "2026-05-04T15:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "8",
+      "title": "no common version, two times",
+      "base": null,
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T11:00\",\n      \"end\": \"2026-05-04T12:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T11:00",
+            "end": "2026-05-04T12:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "x-2",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "9",
+      "title": "calendar deleted here, new event in it there",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"c\",\n      \"name\": \"Chor\",\n      \"color\": \"#e0ac39\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"c\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": []\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"c\",\n      \"name\": \"Chor\",\n      \"color\": \"#e0ac39\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"c\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"z\",\n      \"calendarId\": \"c\",\n      \"title\": \"z\",\n      \"start\": \"2026-05-04T15:00\",\n      \"end\": \"2026-05-04T16:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          },
+          {
+            "id": "c",
+            "name": "Chor",
+            "color": "#e0ac39",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "z",
+            "calendarId": "c",
+            "title": "z",
+            "start": "2026-05-04T15:00",
+            "end": "2026-05-04T16:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "10",
+      "title": "task event: done here, other day there",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"hw:1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Aufsatz\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"Hausaufgaben.md\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"hw:1\",\n      \"calendarId\": \"school\",\n      \"title\": \"✓ Aufsatz\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"Hausaufgaben.md\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"hw:1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Aufsatz\",\n      \"start\": \"2026-05-05T10:00\",\n      \"end\": \"2026-05-05T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"Hausaufgaben.md\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "hw:1",
+            "calendarId": "school",
+            "title": "✓ Aufsatz",
+            "start": "2026-05-05T10:00",
+            "end": "2026-05-05T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "Hausaufgaben.md",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "10b",
+      "title": "task event: two different days, never a second one",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"hw:1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Aufsatz\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"Hausaufgaben.md\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"hw:1\",\n      \"calendarId\": \"school\",\n      \"title\": \"✓ Aufsatz\",\n      \"start\": \"2026-05-06T10:00\",\n      \"end\": \"2026-05-06T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"Hausaufgaben.md\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"hw:1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Aufsatz\",\n      \"start\": \"2026-05-05T10:00\",\n      \"end\": \"2026-05-05T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"Hausaufgaben.md\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "hw:1",
+            "calendarId": "school",
+            "title": "✓ Aufsatz",
+            "start": "2026-05-05T10:00",
+            "end": "2026-05-05T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "Hausaufgaben.md",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "11",
+      "title": "this side is blank",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "y",
+            "calendarId": "school",
+            "title": "y",
+            "start": "2026-05-04T14:00",
+            "end": "2026-05-04T15:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "b",
+            "calendarId": "school",
+            "title": "b",
+            "start": "2026-05-04T16:00",
+            "end": "2026-05-04T17:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "11b",
+      "title": "this side holds only the heading",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "y",
+            "calendarId": "school",
+            "title": "y",
+            "start": "2026-05-04T14:00",
+            "end": "2026-05-04T15:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "b",
+            "calendarId": "school",
+            "title": "b",
+            "start": "2026-05-04T16:00",
+            "end": "2026-05-04T17:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "11c",
+      "title": "the other side is blank",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"y\",\n      \"calendarId\": \"school\",\n      \"title\": \"y\",\n      \"start\": \"2026-05-04T14:00\",\n      \"end\": \"2026-05-04T15:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "y",
+            "calendarId": "school",
+            "title": "y",
+            "start": "2026-05-04T14:00",
+            "end": "2026-05-04T15:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "b",
+            "calendarId": "school",
+            "title": "b",
+            "start": "2026-05-04T16:00",
+            "end": "2026-05-04T17:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "12",
+      "title": "imported exam, two rooms",
+      "base": null,
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"schulnetz-1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Prüfung Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"12\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"schulnetz-1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Prüfung Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"14\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "schulnetz-1",
+            "calendarId": "school",
+            "title": "Prüfung Mathe",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "14",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "12b",
+      "title": "the calendar has a common version, the imported exam is new on both sides",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"schulnetz-1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Prüfung Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"12\",\n      \"notes\": \"Formelblatt\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"schulnetz-1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Prüfung Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"14\",\n      \"notes\": \"Zirkel\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "schulnetz-1",
+            "calendarId": "school",
+            "title": "Prüfung Mathe",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "14",
+            "notes": "Zirkel\nFormelblatt",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "12c",
+      "title": "an ordinary event with the same id, new on both sides of a common version",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T08:00\",\n      \"end\": \"2026-05-04T09:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T09:00\",\n      \"end\": \"2026-05-04T10:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "a",
+            "calendarId": "school",
+            "title": "a",
+            "start": "2026-05-04T09:00",
+            "end": "2026-05-04T10:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "a-2",
+            "calendarId": "school",
+            "title": "a",
+            "start": "2026-05-04T08:00",
+            "end": "2026-05-04T09:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "13",
+      "title": "imported exam, notes only here",
+      "base": null,
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"schulnetz-1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Prüfung Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"Formelblatt\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"schulnetz-1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Prüfung Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "schulnetz-1",
+            "calendarId": "school",
+            "title": "Prüfung Mathe",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "Formelblatt",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "13b",
+      "title": "imported exam, different notes",
+      "base": null,
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"schulnetz-1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Prüfung Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"Formelblatt\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"schulnetz-1\",\n      \"calendarId\": \"school\",\n      \"title\": \"Prüfung Mathe\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"Zirkel\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "schulnetz-1",
+            "calendarId": "school",
+            "title": "Prüfung Mathe",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "Zirkel\nFormelblatt",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "14",
+      "title": "an older app dropped an unknown field",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"f\": 1\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"neu\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"f\": 1\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "neu",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": [],
+            "f": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "14b",
+      "title": "unknown field changed on both sides",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"f\": 1\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"f\": 2\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"f\": 3\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "x",
+            "calendarId": "school",
+            "title": "x",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": [],
+            "f": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "15",
+      "title": "an event without an id",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": "refuse"
+    },
+    {
+      "id": "15b",
+      "title": "the same id twice",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T08:00\",\n      \"end\": \"2026-05-04T09:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T09:00\",\n      \"end\": \"2026-05-04T10:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": "refuse"
+    },
+    {
+      "id": "15c",
+      "title": "an event the reader would drop: empty title",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \" \",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": "refuse"
+    },
+    {
+      "id": "15d",
+      "title": "an event of a calendar that does not exist",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"gone\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": "refuse"
+    },
+    {
+      "id": "15e",
+      "title": "a cut-off file",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T16:00\",\n      \"end\": \"2026-05-04T17:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurre",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"school\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T08:00\",\n      \"end\": \"2026-05-04T09:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": "refuse"
+    },
+    {
+      "id": "16",
+      "title": "one calendar renamed differently",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"c\",\n      \"name\": \"Chor\",\n      \"color\": \"#e0ac39\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"c\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"c\",\n      \"name\": \"Kantorei\",\n      \"color\": \"#e0ac39\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"c\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"c\",\n      \"name\": \"Singkreis\",\n      \"color\": \"#e0ac39\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"x\",\n      \"calendarId\": \"c\",\n      \"title\": \"x\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": "refuse"
+    }
+  ]
+}

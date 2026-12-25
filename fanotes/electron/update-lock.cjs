@@ -25,6 +25,7 @@ const INSTANCE_FILE = 'app-instance.json'
 const WORK_LOCK_FILE = 'updater.lock'
 const INSTALL_LOCK_FILE = 'install.lock'
 const LAUNCH_REQUEST_FILE = 'launch-request.json'
+const APP_STARTED_FILE = 'app-started.json'
 const WORK_LOCK_MAX_AGE_MS = 2 * 60 * 60 * 1000
 const INSTALL_LOCK_MAX_AGE_MS = 30 * 60 * 1000
 const MAX_LOCK_BYTES = 4096
@@ -154,6 +155,10 @@ function createUpdateLocks(updaterRoot, options = {}) {
     clearAppRunning() {
       releaseIfOwned(instancePath, pid)
     },
+    /** The first window after an update is there. The Linux helper then knows that a quick, clean end was the user's. */
+    markStartedAfterUpdate(details = {}) {
+      writeJsonAtomic(path.join(updaterRoot, APP_STARTED_FILE), { ...details, pid, at: new Date(now()).toISOString() })
+    },
     /** Another live FaNotes app process, or null. The instance marker never goes stale by age. */
     runningApp() {
       const holder = liveHolder(instancePath, Number.POSITIVE_INFINITY, { alive, now })
@@ -221,12 +226,59 @@ async function waitForInstallToFinish(locks, { timeoutMs = 5 * 60 * 1000, pollMs
   return holder
 }
 
+const UPDATED_FROM_SWITCH = '--fanotes-updated-from='
+const startedByUpdate = (argv = process.argv) => argv.slice(1).some((arg) => typeof arg === 'string' && arg.startsWith(UPDATED_FROM_SWITCH))
+
+/** Blocks: only for a start that has not touched the profile and has no window. */
+const pauseThread = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }
+
+/**
+ * For a start that found another FaNotes open. The Linux helper of 2026.12.2-beta.5 and older starts the new version while it
+ * still holds install.lock, and takes a new version that ends within 8 seconds for a broken one: it rolled back a good
+ * update when the user had opened FaNotes meanwhile. So the start made by the helper stays, without a window, until the
+ * helper is done. Newer helpers free the lock first: no wait.
+ */
+function stayForUpdateHelper(updaterRoot, { argv = process.argv, platform = process.platform, timeoutMs = 15_000, pollMs = 100, ...options } = {}) {
+  if (platform !== 'linux' || !startedByUpdate(argv)) return false
+  const locks = createUpdateLocks(updaterRoot, options)
+  const deadline = Date.now() + timeoutMs
+  let stayed = false
+  while (locks.installHolder() && Date.now() < deadline) {
+    stayed = true
+    pauseThread(pollMs)
+  }
+  return stayed
+}
+
+/**
+ * The start above, and what comes after it: an old version that waited for the helper now ends to make room for the new
+ * one, but as an AppImage it cannot start it (self-relaunch.cjs). So this start takes its place. True when `request`
+ * (requestSingleInstanceLock) succeeded; false when a FaNotes of this version is open, or the other one stays.
+ */
+function takeOverAfterUpdate(updaterRoot, { version, request, takeOverMs = 6_000, ...options }) {
+  if (!stayForUpdateHelper(updaterRoot, options)) return false
+  const locks = createUpdateLocks(updaterRoot)
+  const deadline = Date.now() + takeOverMs
+  while (Date.now() < deadline) {
+    const running = locks.runningApp()
+    if (running?.version === version) return false
+    // Asking brings the other window to the front, so not while one is known to be open.
+    if (!running && request()) return true
+    pauseThread(300)
+  }
+  return false
+}
+
 module.exports = {
+  APP_STARTED_FILE,
   INSTALL_LOCK_FILE,
   INSTANCE_FILE,
   LAUNCH_REQUEST_FILE,
   WORK_LOCK_FILE,
   createUpdateLocks,
   isPidAlive,
+  startedByUpdate,
+  stayForUpdateHelper,
+  takeOverAfterUpdate,
   waitForInstallToFinish,
 }

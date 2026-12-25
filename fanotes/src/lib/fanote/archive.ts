@@ -1,6 +1,7 @@
 // Reading and writing whole .fanote archives: layout, manifest, hashes and preview state on top of zip.ts.
 import { canonicalJson } from './canonicalJson'
 import { FanoteError } from './errors'
+import { sha256Hex } from './sha256'
 import {
   ENTRY_DOCUMENT_PDF,
   ENTRY_MANIFEST,
@@ -26,6 +27,7 @@ import {
   METHOD_DEFLATED,
   METHOD_STORED,
   extractZipEntry,
+  extractZipEntryAsync,
   readZipDirectory,
   writeZip,
   type ZipDirectory,
@@ -39,12 +41,6 @@ export const DEFAULT_FANOTE_LIMITS: FanoteLimits = { ...DEFAULT_ZIP_LIMITS, maxM
 
 const encoder = new TextEncoder()
 const MIMETYPE_BYTES = encoder.encode(FANOTE_MIME_TYPE)
-
-const toHex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, '0')).join('')
-
-export const sha256Hex = async (data: Uint8Array): Promise<string> => (
-  toHex(await crypto.subtle.digest('SHA-256', data as Uint8Array<ArrayBuffer>))
-)
 
 /**
  * The identity of a note's content: SHA-256 over `name NUL sha256 LF` of every entry except mimetype,
@@ -214,12 +210,14 @@ export const openFanote = (data: Uint8Array, limits: FanoteLimits = DEFAULT_FANO
   const read = async (name: string) => {
     const entry = directory.byName.get(name)
     if (!entry || entry.directory || name === ENTRY_MIMETYPE || name === ENTRY_MANIFEST) throw new FanoteError('missing-entry', `No entry ${JSON.stringify(name)}`)
-    const bytes = extractZipEntry(data, entry)
+    const bytes = await extractZipEntryAsync(data, entry)
     if (!hashes.has(name)) {
       const hash = await sha256Hex(bytes)
-      hashes.set(name, hash)
       const listed = manifest.entries[name]
-      if (listed && (listed.sha256 !== hash || listed.size !== bytes.length)) warnings.push({ code: 'hash-mismatch', name })
+      // Looked at again: another read of the same entry may have come first, and a warning is given once.
+      const first = !hashes.has(name)
+      hashes.set(name, hash)
+      if (first && listed && (listed.sha256 !== hash || listed.size !== bytes.length)) warnings.push({ code: 'hash-mismatch', name })
     }
     return bytes
   }

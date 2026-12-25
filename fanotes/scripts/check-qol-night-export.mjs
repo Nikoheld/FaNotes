@@ -76,7 +76,7 @@ try {
   // wiring
   const app = read('src/App.tsx')
   assert.match(app, /(?:key\.toLowerCase\(\)|letterKey) === 'x'\) \{ event\.preventDefault\(\); if \(!exportOpenRef\.current && !isModalOpen\(\)\) openExportDialog\(\)/, 'Ctrl+Shift+X opens the export dialog')
-  assert.match(app, /onExportFolder=\{isWeb \? undefined : exportFolderZip\}/)
+  assert.match(app, /onExportFolder: isWeb \? undefined : exportFolderZip,/)
   assert.match(read('src/components/FileTree.tsx'), /Ordner als ZIP exportieren/)
   assert.match(read('electron/main.cjs'), /landscape: payload\.landscape === true/)
   // EX1: the dialog is pinned to its note and blocks tab/history switching; EX3: open notes come from pending edits.

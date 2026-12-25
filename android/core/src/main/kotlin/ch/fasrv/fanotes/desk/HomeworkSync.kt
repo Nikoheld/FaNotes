@@ -15,7 +15,7 @@ fun mergeHomeworkFromRemote(local: HomeworkDocument, remoteTasks: List<HomeworkT
     val tombstones = sanitizeHomeworkTombstones(local.deletedTasks).associate { it.id to parseHomeworkInstant(it.deletedAt)!! }
     val merged = ArrayList<HomeworkTask>(remoteTasks.size + local.tasks.size)
     val seen = HashSet<String>()
-    val pending = ArrayList<HomeworkTombstone>()
+    val kept = HashSet<String>()
     for (remote in remoteTasks) {
         seen.add(remote.id)
         val deletedAt = tombstones[remote.id]
@@ -23,9 +23,9 @@ fun mergeHomeworkFromRemote(local: HomeworkDocument, remoteTasks: List<HomeworkT
             val changedAt = parseHomeworkInstant(remote.updatedAt)
             // Changed on the server after the local delete: keep it. Otherwise the delete wins until a publish confirms it.
             if (changedAt == null || !changedAt.isAfter(deletedAt)) {
-                pending += HomeworkTombstone(remote.id, jsIsoString(deletedAt))
                 continue
             }
+            kept.add(remote.id)
         }
         val current = localById[remote.id]
         merged.add(
@@ -37,14 +37,24 @@ fun mergeHomeworkFromRemote(local: HomeworkDocument, remoteTasks: List<HomeworkT
         if (task.id in published && task.id !in remoteIds) continue
         merged.add(task)
     }
-    // Tombstones for tasks the server no longer lists are done; the others wait for the publish that follows.
-    return local.copy(tasks = merged, deletedTasks = pending)
+    // The tombstones stay, also for tasks the server no longer lists: the file on another device may still hold them.
+    return local.copy(tasks = merged, deletedTasks = sanitizeHomeworkTombstones(local.deletedTasks.filter { it.id !in kept }))
 }
 
 /** Ids last sent to the homework API, so a later pull can tell a remote delete from a local-only task. */
 fun rememberPublishedHomeworkIds(document: HomeworkDocument, ids: List<String>): HomeworkDocument =
-    // A confirmed publish carries every delete: the tombstones are done (as on the desktop).
-    document.copy(publishedIds = sanitizePublishedHomeworkIds(ids), deletedTasks = emptyList())
+    // The published list knows the deletes now, but the file on another device may not: the tombstones stay.
+    document.copy(publishedIds = sanitizePublishedHomeworkIds(ids))
+
+/**
+ * The time a change of the task [id] is stamped with: now, or just after the newest time that task has already (its last
+ * change, its delete). A change made last then also wins when another device's clock is ahead.
+ */
+fun homeworkStamp(document: HomeworkDocument, id: String, now: Instant = Instant.now()): String {
+    val known = document.tasks.filter { it.id == id }.map { it.updatedAt } + document.deletedTasks.filter { it.id == id }.map { it.deletedAt }
+    val latest = known.mapNotNull(::parseHomeworkInstant).maxOrNull()
+    return jsIsoString(if (latest != null && !now.isAfter(latest.plusMillis(1))) latest.plusMillis(1) else now)
+}
 
 /**
  * Desktop `removeHomeworkTask`: drops the task and records a tombstone, so a merge with another device's file or the
@@ -54,7 +64,7 @@ fun deleteHomeworkTask(document: HomeworkDocument, id: String, now: Instant = In
     if (document.tasks.none { it.id == id }) return null
     return document.copy(
         tasks = document.tasks.filter { it.id != id },
-        deletedTasks = sanitizeHomeworkTombstones(document.deletedTasks + HomeworkTombstone(id, jsIsoString(now))),
+        deletedTasks = sanitizeHomeworkTombstones(document.deletedTasks + HomeworkTombstone(id, homeworkStamp(document, id, now))),
     )
 }
 
@@ -137,37 +147,6 @@ private fun pickNewerHomeworkTask(local: HomeworkTask, remote: HomeworkTask): Ho
     }
 }
 
-/**
- * Merges two `Hausaufgaben.md` files. Null when either side does not parse,
- * so the caller falls back to the ordinary conflict copy and loses nothing.
- */
-fun mergeHomeworkMarkdownBytes(local: ByteArray, remote: ByteArray): ByteArray? {
-    val ours = (loadHomeworkMarkdown(local.decodeToString()) as? NoteMarkdownLoad.Ready)?.document ?: return null
-    val theirs = (loadHomeworkMarkdown(remote.decodeToString()) as? NoteMarkdownLoad.Ready)?.document ?: return null
-    return serializeHomeworkMarkdown(mergeHomeworkDocuments(ours, theirs)).encodeToByteArray()
-}
-
-/**
- * [mergeHomeworkMarkdownBytes] for `Hausaufgaben.fanote`: the `note.md` of both archives is merged and written into
- * the remote archive (its other entries kept, its preview stale). Null when either side does not read: the caller
- * falls back to the conflict copy.
- */
-fun mergeHomeworkFanoteBytes(local: ByteArray, remote: ByteArray, nowMs: Long): ByteArray? = try {
-    val ours = ch.fasrv.fanotes.fanote.openFanote(local).read(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD)
-    val remoteArchive = ch.fasrv.fanotes.fanote.openFanote(remote)
-    val theirs = remoteArchive.read(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD)
-    mergeHomeworkMarkdownBytes(ours, theirs)?.let { merged ->
-        ch.fasrv.fanotes.vault.replaceFanoteEntries(
-            remote,
-            mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to merged),
-            remoteArchive.manifest.generator,
-            ch.fasrv.fanotes.vault.isoMillis(nowMs),
-        ) ?: remote
-    }
-} catch (_: Exception) {
-    null
-}
-
 /** What a managed note (`Hausaufgaben.md`, `Kalender.md`) gets when a screen saves its in-memory copy. */
 sealed class ManagedNoteWrite {
     data class Write(val text: String) : ManagedNoteWrite()
@@ -196,6 +175,13 @@ fun <T> planManagedNoteWrite(
     return ManagedNoteWrite.Write(merged)
 }
 
-/** [mergeHomeworkMarkdownBytes] on text: tasks united by id, the newer edit of a task wins. Null when one side does not parse. */
-fun mergeHomeworkMarkdownText(local: String, disk: String): String? =
-    mergeHomeworkMarkdownBytes(local.encodeToByteArray(), disk.encodeToByteArray())?.decodeToString()
+/**
+ * [local], computed from [base], united with [disk] entry by entry ([ch.fasrv.fanotes.sync.mergeManagedText]): what a
+ * screen saves over a file that changed meanwhile. Null when that is not certain.
+ */
+fun mergeHomeworkMarkdownText(base: String?, local: String, disk: String): String? =
+    ch.fasrv.fanotes.sync.mergeManagedText(ch.fasrv.fanotes.sync.ManagedKind.HOMEWORK, base, local, disk)
+
+/** [mergeHomeworkMarkdownText] for the calendar. Without a known [base] a deletion could come back: null then. */
+fun mergeCalendarMarkdownText(base: String?, local: String, disk: String): String? =
+    base?.let { ch.fasrv.fanotes.sync.mergeManagedText(ch.fasrv.fanotes.sync.ManagedKind.CALENDAR, it, local, disk) }

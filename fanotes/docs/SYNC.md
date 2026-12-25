@@ -64,7 +64,7 @@ build keeps them in the IndexedDB `meta` store of the vault database. Per-vault 
 
 Per account: username (optional on accounts made before usernames) and e-mail address (optional; either one signs in), the published sharing public key and its vault-secret-wrapped private half, scrypt hash of the auth key, KDF salt and
 iteration count, the wrapped vault secret, device names and platforms, session token hashes
-with timestamps, and a file table of `{ id, revision, size, sha256(plaintext), encrypted meta,
+with timestamps, and a file table of `{ id, revision, size, sha256(ciphertext), encrypted meta,
 deleted, updatedAt, deviceId }`. Blobs live at `accounts/<id>/blobs/<fileId>`. File names,
 folder structure and contents are never visible to the server; sizes and change times are.
 
@@ -88,9 +88,10 @@ and `X-FaNotes-Account: <accountId>`.
 | `GET /account` | Usage, quota, device list, session expiry. |
 | `POST /logout` | Revoke the calling session and remove its device. |
 | `DELETE /devices/:id` | Revoke another device's sessions. |
-| `POST /password` | Rotate auth key and vault-secret wrap; revoke all other sessions. |
+| `POST /password` | Rotate auth key and vault-secret wrap; revoke all other sessions. With `"keepSessions": true` (only the literal true; the current key is needed all the same) the other sessions and devices stay: for renewing the key derivation of the same password. |
 | `DELETE /account` | Remove the account and every blob (requires the auth key again). |
 | `GET /changes?since=N` | Page of entries with revision > N (500 per page, `next` cursor). |
+| `GET /deleted`, `DELETE /files/:id/revisions` | Deleted files whose archived versions still take space (id, encrypted meta, bytes), and deleting those versions for good (`If-Match`, `X-FaNotes-Delete: 1`; 409 when the file is not deleted). Only by the user's click, nothing expires. The tombstone stays. |
 | `GET /files/:id` | Blob with `X-FaNotes-Revision`, `X-FaNotes-Meta`, `X-FaNotes-Sha256` headers; 204 for tombstones. |
 | `PUT /files/:id` | Upload with `If-Match: <baseRevision>`; 409 with the current entry on a mismatch. |
 | `DELETE /files/:id` | Tombstone with the same precondition. |
@@ -258,6 +259,22 @@ The board takes the strokes in at its next quiet moment (`arrivedInk`). Until th
 file. A version that is no longer known (after a restart, or many pages ago) counts as the file when the save began.
 The save only replaces the file it read, five attempts at most; on a drive that reports another time or inode at every look
 the bytes decide.
+
+### The first ink of a note, drawn on two devices
+
+Each device gives new ink its own id and its own page size, so two first drawings used to be two different pages and
+always ended as a conflict copy. When the common version has no ink and no ink link, they are merged
+(`src/lib/sync/firstInk.ts`, Kotlin twin `FirstInkMerge.kt`, shared cases in `scripts/fixtures/first-ink-cases.json`):
+
+- The remote id wins; this device's link in the text is changed to it and the text is merged as usual.
+- Both drawings go on one page: the larger origin, and from there the larger rest of either page, per axis. Points move by
+  the rule of a growing page, `new = (old * old size + added paper) / new size`. A side that is on that page already keeps
+  its points as they are. All strokes stay, equal ones once.
+- `title`, `paperStyle` and `createdAt` take this device's value when both differ. What only one side has is kept.
+- The drawing record of the winning id gets the merged ink when it is on this device; the other record stays.
+- Both notes are kept as before when there is no common version, one stroke id stands for two strokes, both sides have
+  different sections, or the page sizes differ and a side has text boxes, note links, annotations, sections or a stroke
+  without readable points.
 
 ### `.fanotes/` metadata
 
@@ -538,7 +555,7 @@ An open shared note (accepted share; the owner always, a recipient read or edit)
 
 **Persisting and the file sync.** The editor reports every change as usual, so autosave writes the merged text and ink to the normal shared file and the existing share path uploads it; people who are not online at the same time get it from there. While a note is live the file sync leaves that file alone for that share: pulls of it are deferred (no conflict copies), and an upload that finds a newer base takes the server's revision (nothing is uploaded when the server already holds the same text). When the session ends the normal sync runs again. A file that was edited outside a session and cannot be taken over by the live state is kept as a "(Konflikt …)" copy.
 
-**Several collaborators (rooms).** A note shared with several people is one live room. The owner picks a room id and a random room key, wraps the key under each accepted share's data key (`wrapRoomKey`, associated data `liveroom:<channel>`) and registers the mapping with `PUT /shares/:id/live-room` on every share of the note; a writer who opens a note nobody started may register the first mapping (409 otherwise), and the owner may overwrite it. Everyone posts, fetches and is pushed to through their own share URL, but the buffer is one room (`live-rooms/<room>/live.json`) and presence reaches everyone. Membership is "owner or recipient of an accepted share that maps the room", checked on every message, so a revoke or leave takes effect at once. **Revoking** a share first makes the owner rotate: a new room and key for the remaining shares (`rotateRoomsBefore`), then delete the share. The removed person is pushed nothing, gets 404 on the old room, and could not decrypt later messages anyway. Their open collaborators reconnect to the new room (their file text seeds it). If a recipient leaves on their own, the server stops delivering to them at once, but the key is only rotated the next time the owner revokes someone.
+**Several collaborators (rooms).** A note shared with several people is one live room. The owner picks a room id and a random room key, wraps the key under each accepted share's data key (`wrapRoomKey`, associated data `liveroom:<channel>`) and registers the mapping with `PUT /shares/:id/live-room` on every share of the note; a writer who opens a note nobody started may register the first mapping (409 otherwise), and the owner may overwrite it. The server keeps a room with one owner: a recipient can only register a room that no other share has, the owner only on shares of their own (403 otherwise), and a room id is refused (404) on a share that does not map it while another one does. At its start the server withdraws rooms an older server had let onto shares of two owners, or onto a read-only and a writable share of one person; the apps then start a new room from the note's text. Everyone posts, fetches and is pushed to through their own share URL, but the buffer is one room (`live-rooms/<room>/live.json`) and presence reaches everyone. Membership is "owner or recipient of an accepted share that maps the room", checked on every message, so a revoke or leave takes effect at once. **Revoking** a share first makes the owner rotate: a new room and key for the remaining shares (`rotateRoomsBefore`), then delete the share. The removed person is pushed nothing, gets 404 on the old room, and could not decrypt later messages anyway. Their open collaborators reconnect to the new room (their file text seeds it). If a recipient leaves on their own, the server stops delivering to them at once, but the key is only rotated the next time the owner revokes someone.
 
 **Limits of the design.** Edits made by the web or Android apps (no live support) reach a live session only through the shared file. Pen indicators show the other person's position as a fraction of the sheet. Ink in very large notes (more than the 8 MiB snapshot limit) falls back to the file sync.
 

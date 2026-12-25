@@ -20,6 +20,7 @@
     "^Das Bild ist eine einzelne handgeschriebene Zeile",
     "^Der Streifen oben ist die GlyphenWerk-Buchstabenlegende",
     "^\\$ErrorActionPreference = 'Stop'",
+    "^BT /F1 18 Tf 72 720 Td \\(Vorschau wird auf dem Computer erstellt\\.\\) Tj ET$",
     "^Kopie\\.",
     "\\(bearbeitet\\)\\.pdf$"
   ],

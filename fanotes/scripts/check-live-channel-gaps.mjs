@@ -47,17 +47,57 @@ try {
   assert.ok(live.text.toString().includes('from peer'), `the peer's update was skipped: ${JSON.stringify(live.text.toString())}`)
   await live.close()
 
+  // FN-24: a large message is only announced, not pushed. Announced while a fetch already runs (which asked before it was
+  // there), with a small message right behind it that moves the cursor past it, it must still arrive; also when the next fetch fails.
+  for (const failOnce of [false, true]) {
+    const remote = { seq: 0, snap: null, updates: [] }
+    let hold = null
+    let fail = false
+    const slow = {
+      async send(body) { remote.seq += 1; if (body.k === 'i') remote.snap = { q: remote.seq, d: body.d }; else if (body.k === 'u') remote.updates.push({ q: remote.seq, d: body.d }); return { q: remote.seq, seq: remote.seq } },
+      async fetch(since) {
+        if (fail) { fail = false; throw Object.assign(new Error('busy'), { status: 503 }) }
+        const answer = { seq: remote.seq, snapshot: remote.snap && remote.snap.q > since ? remote.snap : null, updates: remote.updates.filter((item) => item.q > since) }
+        if (hold) await hold
+        return answer
+      },
+    }
+    const ch = new LiveChannel({ port: slow, keys, channel, deviceId: 'a', canWrite: true })
+    assert.equal((await ch.open('', false)).ok, true)
+    const writers = ['first ', 'LARGE ', 'small '].map((text) => { const doc = new Y.Doc(); doc.getText('text').insert(0, text); return Y.encodeStateAsUpdate(doc) })
+    const put = async (update) => { remote.seq += 1; const item = { q: remote.seq, d: await seal(update) }; remote.updates.push(item); return item }
+    const first = await put(writers[0])
+    let open
+    hold = new Promise((resolve) => { open = resolve })
+    void ch.handlePush({ c: channel, k: 'u', q: first.q, f: 'b', big: true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const large = await put(writers[1])
+    void ch.handlePush({ c: channel, k: 'u', q: large.q, f: 'b', big: true })
+    const small = await put(writers[2])
+    await ch.handlePush({ c: channel, k: 'u', q: small.q, f: 'b', d: small.d })
+    fail = failOnce
+    hold = null
+    open()
+    const end = Date.now() + 5000
+    while (!ch.text.toString().includes('LARGE') && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.ok(['first', 'LARGE', 'small'].every((text) => ch.text.toString().includes(text)), `FN-24${failOnce ? ' (a fetch failed)' : ''}: ${JSON.stringify(ch.text.toString())}`)
+    await ch.close()
+  }
+
   // N1-CO1: close() during an in-flight send that then fails must keep the update as pending.
   {
     let saved = null
     const store = { async load() { return null }, async save(value) { saved = value } }
-    let release
+    // Every send from here on fails, but only once released: on a busy computer close() may send a second time.
+    const waiting = []
+    let released = false
+    const release = () => { released = true; for (const refuse of waiting) refuse() }
     let failNext = false
     const slow = {
       ...port,
       send(body) {
         if (body.k === 'u' && failNext) {
-          return new Promise((_, reject) => { release = () => reject(Object.assign(new Error('network'), { status: 500 })) })
+          return new Promise((_, reject) => { const refuse = () => reject(Object.assign(new Error('network'), { status: 500 })); if (released) refuse(); else waiting.push(refuse) })
         }
         return port.send(body)
       },
@@ -67,7 +107,9 @@ try {
     failNext = true
     ch.text.insert(4, '!')
     const flushing = ch.flush()
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    const end = Date.now() + 10_000
+    while (!waiting.length && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.ok(waiting.length, 'the update is being sent (test setup)')
     const closing = ch.close()
     await new Promise((resolve) => setTimeout(resolve, 20))
     release()

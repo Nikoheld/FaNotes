@@ -5,14 +5,23 @@
 //
 // The Electron main process ships without node_modules and without a TypeScript step, so the format core
 // (src/lib/fanote) is bundled with esbuild. The renderer and the web build import the TypeScript sources
-// directly; both run the very same code.
+// directly; both run the very same code but for checksums and inflate, where Node's own are used here.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const appRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+const codec = join(appRoot, 'scripts', 'fanote-electron-codec.ts')
 const target = join(appRoot, 'electron', 'fanote-core.bundle.cjs')
+
+/** The format core takes its checksums and its inflate from fanote-electron-codec.ts; that file itself takes the originals (by their full path). */
+const nativeCodec = {
+  name: 'fanote-native-codec',
+  setup(bundle) {
+    bundle.onResolve({ filter: /^\.\/(crc32|inflate|sha256)$/ }, () => ({ path: codec }))
+  },
+}
 
 export async function bundleFanoteCore() {
   const result = await build({
@@ -23,6 +32,7 @@ export async function bundleFanoteCore() {
     platform: 'node',
     target: 'node20',
     write: false,
+    plugins: [nativeCodec],
     minify: false,
     legalComments: 'none',
     charset: 'utf8',

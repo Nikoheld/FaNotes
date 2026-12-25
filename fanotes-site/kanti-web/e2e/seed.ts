@@ -184,6 +184,25 @@ export const vaultAccount = async (base: string, extra: Record<string, string | 
   return { email, client }
 }
 
+/**
+ * `vaultAccount` whose conversion to the new note format has started: the server refuses this page's file
+ * sync from then on (426). Every device must know the format for that, so the seeding says it does.
+ */
+export const refusedAccount = async (base: string) => {
+  const original = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const headers = new Headers(init?.headers)
+    headers.set('X-FaNotes-Client', 'desktop/1.0.0 (linux); formats=fanote1')
+    return original(input, { ...init, headers })
+  }
+  try {
+    const account = await vaultAccount(base)
+    const session = (account.client as unknown as { session: { token: string; accountId: string } }).session
+    await request(base, { Authorization: `Bearer ${session.token}`, 'X-FaNotes-Account': session.accountId }, 'POST', '/api/v1/sync/formats/fanote/claim', {})
+    return { email: account.email }
+  } finally { globalThis.fetch = original }
+}
+
 // ---- Synthetic notes of every kind for the notes view ----
 
 export const PDF_TEXT = 'E2E PDF Omikron'

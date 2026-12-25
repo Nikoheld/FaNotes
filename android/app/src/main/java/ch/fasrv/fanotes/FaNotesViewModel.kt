@@ -6321,9 +6321,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 showDestination("notes")
                 return@launch
             }
-            val text = serializeHomeworkMarkdown(homework.value)
             try {
-                persistSpecialNow(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH, "Hausaufgaben", text)
+                // A note that is there holds every save already: opening it never writes the view's copy over it.
+                if (existing == null) persistSpecialNow(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH, "Hausaufgaben", serializeHomeworkMarkdown(homework.value))
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -6379,7 +6379,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggleHomework(id: String) {
-        val next = homework.value.copy(tasks = homework.value.tasks.map { if (it.id == id) it.copy(done = !it.done, updatedAt = isoNow()) else it })
+        val next = homework.value.copy(tasks = homework.value.tasks.map { if (it.id == id) it.copy(done = !it.done, updatedAt = ch.fasrv.fanotes.desk.homeworkStamp(homework.value, id)) else it })
         homework.value = next
         persistHomeworkNote(serializeHomeworkMarkdown(next))
         publishHomeworkCalendar(next)
@@ -7867,7 +7867,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         base,
         epoch,
         ::loadHomeworkMarkdown,
-        { local, disk -> ch.fasrv.fanotes.desk.mergeHomeworkMarkdownText(local, disk) },
+        { local, disk -> ch.fasrv.fanotes.desk.mergeHomeworkMarkdownText(base, local, disk) },
         HOMEWORK_UNREADABLE,
     )
 
@@ -7879,13 +7879,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         base,
         epoch,
         ::loadCalendarMarkdown,
-        null,
+        { local, disk -> ch.fasrv.fanotes.desk.mergeCalendarMarkdownText(base, local, disk) },
         CALENDAR_UNREADABLE,
     )
 
     /**
      * Saves a screen's copy of a managed note. A file changed since the copy was read (sync, another app) is never
-     * replaced by the stale copy (B-3): tasks are merged by id; the calendar is read again and the edit is refused.
+     * replaced by the stale copy (B-3): tasks and events are merged by id. Where that is not certain, the note is read again
+     * and the edit is refused.
      */
     private fun <T> persistManagedNote(
         path: String,
@@ -7930,8 +7931,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         copy.base = written
                         if (plan.text != text) {
-                            // Merged with tasks from elsewhere: the screen shows the merged list.
-                            if (homeworkFile) homework.value = parseHomeworkMarkdown(plan.text)
+                            // Merged with entries from elsewhere: the screen shows the merged list.
+                            if (homeworkFile) homework.value = parseHomeworkMarkdown(plan.text) else calendar.value = parseCalendarMarkdown(plan.text)
                             copy.epoch += 1
                         }
                     }

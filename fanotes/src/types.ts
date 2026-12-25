@@ -632,6 +632,22 @@ export type NoteHistorySnapshot = {
   id: string
   createdAt: string
   bytes: number
+  /** The name the note had when this version was kept, when it was renamed or moved since. */
+  former?: string
+}
+
+/** Kept versions no note leads to (the note was deleted, or it cannot be told which one it is). `path`: where it was, or empty. */
+export type OtherNoteHistory = { key: string; path: string; versions: NoteHistorySnapshot[] }
+
+export type NoteHistoryVersion = {
+  id: string
+  createdAt: string
+  content: string
+  companion?: string
+  /** Only as a new note, not put into this one. */
+  copyOnly?: boolean
+  /** The PDF, its extra pages or a picture were others then: those only come with the new note. */
+  parts?: boolean
 }
 
 export type OneNoteScanPage = {
@@ -1213,10 +1229,19 @@ export type FaNotesApi = {
   deleteWorksheet: (id: string) => Promise<{ id: string }>
   /** Desktop only: journal of pictures removed with an undo toast (add / remove an id, sweep leftovers at start). */
   worksheetJournal?: (request: { op: 'add' | 'remove'; id: string; notePath: string } | { op: 'sweep' }) => Promise<{ count: number; deleted?: string[] }>
-  listNoteHistory?: (relativePath: string) => Promise<NoteHistorySnapshot[]>
+  /** Desktop only: every readable saved text of the task list or the calendar, newest first (both names of the file). */
+  managedNoteVersions?: (relativePath: string) => Promise<Array<{ createdAt: string; content: string }>>
+  /** `archive` (desktop): with the versions of the note's `.fanote` file. */
+  listNoteHistory?: (relativePath: string, options?: { archive?: boolean }) => Promise<NoteHistorySnapshot[]>
   /** Desktop only: keeps the note's current state (text and handwriting) as a history entry before a restore replaces it. */
   keepNoteHistoryPoint?: (relativePath: string) => Promise<boolean>
-  readNoteHistory?: (relativePath: string, snapshotId: string) => Promise<{ id: string; createdAt: string; content: string; companion?: string }>
+  readNoteHistory?: (relativePath: string, snapshotId: string) => Promise<NoteHistoryVersion>
+  /** Desktop only. */
+  listOtherNoteHistories?: () => Promise<OtherNoteHistory[]>
+  /** Desktop only: a kept version as a new note, with its handwriting, pictures and PDF. */
+  copyNoteHistory?: (relativePath: string, snapshotId: string, createdAt: string) => Promise<{ relativePath: string }>
+  /** Desktop only: puts back pictures the version shows and the note has lost. */
+  restoreNoteHistoryFiles?: (relativePath: string, snapshotId: string) => Promise<number>
   exportNotePdf?: () => Promise<{ filePath: string } | null>
   /** Desktop only: prints a self-contained note HTML page to PDF bytes from a hidden window. */
   renderNoteHtmlToPdf?: (payload: { id: string; html: string; title: string; pageSize: 'A4' | 'Letter'; landscape?: boolean; margins: { top: number; bottom: number; left: number; right: number }; pageNumbers: boolean }) => Promise<Uint8Array>

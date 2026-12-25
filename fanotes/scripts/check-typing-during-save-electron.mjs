@@ -207,6 +207,16 @@ const parts = {
     await unlock()
     ok('lock: Ctrl+Z waits its turn', (await s.text()).includes('sechsX\n'), JSON.stringify(await s.text()))
 
+    // Text that comes without a key: the emoji panel, dictation, an on-screen keyboard.
+    const plain = (await s.text()).trimEnd()
+    await lock()
+    await s.page.keyboard.type('a')
+    await s.page.keyboard.insertText('ß😀')
+    await s.page.keyboard.type('b')
+    await unlock()
+    ok('lock: text without a key waits too', (await s.text()).trimEnd() === plain.replace('sechsX', 'sechsXaß😀b'), JSON.stringify(await s.text()))
+    for (let index = 0; index < 4; index += 1) await s.page.keyboard.press('Backspace')
+    ok('lock: and it can be deleted again', (await s.text()).trimEnd() === plain, JSON.stringify(await s.text()))
     await lock()
     const before = (await s.text()).trimEnd()
     await s.type('Y')

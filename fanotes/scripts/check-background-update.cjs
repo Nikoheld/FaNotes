@@ -26,7 +26,7 @@ const { EventEmitter } = require('node:events')
 const { spawn, spawnSync } = require('node:child_process')
 const { createDeltaPatch } = require('./create-delta.cjs')
 const { createUpdateManager, githubReleaseAssetUrl, stableStringify, WINDOWS_INSTALLER_HELPER, WINDOWS_LAUNCHER, WINDOWS_SWAP_HELPER } = require('../electron/updater.cjs')
-const { createUpdateLocks, waitForInstallToFinish } = require('../electron/update-lock.cjs')
+const { createUpdateLocks, isPidAlive, waitForInstallToFinish } = require('../electron/update-lock.cjs')
 const { BACKOFF_BASE_MS, LOG_FILE, MAX_LOG_BYTES, appendLog, backoffDelay, detectMeteredConnection, loopbackFetch, readStatus, readUpdateSettings, runBackgroundUpdate } = require('../electron/background-update.cjs')
 
 // The updater looks the host up to name the cause of a failure. A machine that resolves GitHub to a local address
@@ -256,7 +256,8 @@ const waitForInstall = async (profile, timeoutMs = 60_000) => {
   const locks = createUpdateLocks(profile.updaterRoot)
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (!locks.installHolder() && fs.existsSync(path.join(profile.updaterRoot, 'install-result.json'))) {
+    // The helper frees the lock before it starts the new version and judges that start afterwards: wait for its end.
+    if (!locks.installHolder() && fs.existsSync(path.join(profile.updaterRoot, 'install-result.json')) && !isPidAlive(JSON.parse(await fsp.readFile(path.join(profile.updaterRoot, 'helper-started.json'), 'utf8')).pid)) {
       return JSON.parse(await fsp.readFile(path.join(profile.updaterRoot, 'install-result.json'), 'utf8'))
     }
     await sleep(100)

@@ -85,6 +85,7 @@ fun applyIcsImport(
             calendarId = event.calendarId,
             notePath = event.notePath.ifEmpty { next.notePath },
             exceptionDates = (event.exceptionDates + next.exceptionDates).distinct().take(400),
+            extra = event.extra,
         )
     }
     val room = (2_000 - kept.size).coerceAtLeast(0)
@@ -374,7 +375,8 @@ private fun ensureHomeworkCalendar(document: CalendarDocument): CalendarDocument
 
 private fun upsertEvent(document: CalendarDocument, event: CalendarEvent): CalendarDocument {
     val exists = document.events.any { it.id == event.id }
-    val events = if (exists) document.events.map { if (it.id == event.id) event else it } else document.events + event
+    // Fields of the stored event that the caller does not know stay.
+    val events = if (exists) document.events.map { if (it.id == event.id) event.copy(extra = it.extra + event.extra) else it } else document.events + event
     return document.copy(events = events)
 }
 

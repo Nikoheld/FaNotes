@@ -2,6 +2,7 @@ import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type Co
 import { weekMonday } from './lib/agenda'
 import { useEntries } from './vault/entries'
 import { useVault } from './vault/store'
+import { VaultNotice } from './vault/ui'
 import { courseSummaries } from './lib/grades'
 import { dateLabel } from './lib/i18n'
 import { kantiPalette, paletteVariables } from './lib/palette'
@@ -337,6 +338,7 @@ export const App = () => {
         </header>
         <div className="content">
         <div className="banners">
+          <VaultNotice view={route.view} />
           {kanti.offline ? <Banner tone="warning" icon="warning">{t.offline}</Banner> : null}
           {status?.needsReauth ? <Banner tone="warning" icon="phone">{t.reauth}</Banner> : null}
           {status && !status.linked && !demo ? <Banner icon="info">{t.notLinked}</Banner> : null}

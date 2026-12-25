@@ -96,6 +96,19 @@ export const occurrenceSpans = (document: CalendarDocument, rangeStart: number, 
 const clean = (value: string, max: number) => value.replace(/\s+/gu, ' ').trim().slice(0, max)
 const validDay = (value: string) => dayMs(value) !== null
 
+/**
+ * The desktop's and the tablet's repeat fields. This app does not model them yet and keeps them in `extra`; which of
+ * them stay with which kind of repeat is the desktop's rule (lib/calendarModel.ts sanitizeEvent).
+ */
+const REPEAT_FIELDS: Record<string, (recurrence: string) => boolean> = {
+  recurrenceInterval: isRecurring,
+  recurrenceDays: (recurrence) => recurrence === 'weekly',
+  recurrenceMonthDays: (recurrence) => recurrence === 'monthly',
+  recurrenceNthWeekdays: (recurrence) => recurrence === 'monthly',
+}
+const keptExtra = (extra: Record<string, unknown> | undefined, recurrence: string) =>
+  extra && Object.fromEntries(Object.entries(extra).filter(([key]) => !Object.hasOwn(REPEAT_FIELDS, key) || REPEAT_FIELDS[key](recurrence)))
+
 const upsert = (document: CalendarDocument, event: CalendarEvent): CalendarDocument => ({
   ...document,
   events: document.events.some((item) => item.id === event.id) ? document.events.map((item) => (item.id === event.id ? event : item)) : [...document.events, event],
@@ -137,6 +150,7 @@ export const sanitizeEvent = (event: CalendarEvent, calendarIds: Set<string>): C
     recurrence,
     recurrenceUntil: recurrence !== 'none' && event.recurrenceUntil && validDay(event.recurrenceUntil) ? event.recurrenceUntil : null,
     exceptionDates: recurrence === 'none' ? [] : [...new Set(event.exceptionDates.filter(validDay))].slice(0, 400),
+    extra: keptExtra(event.extra, recurrence),
   }
 }
 
@@ -161,7 +175,9 @@ export const skipOccurrence = (document: CalendarDocument, id: string, day: stri
   if (!isRecurring(event.recurrence)) return deleteEvent(document, id)
   const patch = (change: (item: CalendarEvent) => CalendarEvent): CalendarDocument => ({ ...document, events: document.events.map((item) => (item.id === id ? change(item) : item)) })
   if (event.start.slice(0, 10) === day) {
-    if (event.recurrence === 'monthly' || event.recurrence === 'yearly') return event.exceptionDates.includes(day) ? document : patch((item) => ({ ...item, exceptionDates: [...item.exceptionDates, day] }))
+    // Moving the start of a series with repeat fields this app does not expand would shift all its later days.
+    const keepStart = Object.keys(REPEAT_FIELDS).some((key) => event.extra && Object.hasOwn(event.extra, key))
+    if (keepStart || event.recurrence === 'monthly' || event.recurrence === 'yearly') return event.exceptionDates.includes(day) ? document : patch((item) => ({ ...item, exceptionDates: [...item.exceptionDates, day] }))
     return patch((item) => ({ ...item, start: advance(item.start, item.allDay, item.recurrence), end: advance(item.end, item.allDay, item.recurrence) }))
   }
   return event.exceptionDates.includes(day) ? document : patch((item) => ({ ...item, exceptionDates: [...item.exceptionDates, day] }))
@@ -177,16 +193,18 @@ export const saveOccurrence = (document: CalendarDocument, key: string | null, n
   const eventId = key ? key.split('@')[0] : ''
   const day = key && key.includes('@') ? key.slice(key.indexOf('@') + 1) : ''
   const master = document.events.find((event) => event.id === eventId)
+  // The form hands over only what it shows: the unknown fields come from the event as the file holds it now.
+  const edited = master ? { ...next, extra: master.extra } : next
   if (!master || !DAY_KEY.test(day)) {
-    const cleaned = sanitizeEvent(next, ids)
+    const cleaned = sanitizeEvent(edited, ids)
     return cleaned ? upsert(document, cleaned) : document
   }
   if (!isRecurring(master.recurrence) || master.start.slice(0, 10) === day) {
-    const cleaned = sanitizeEvent({ ...next, id: master.id, exceptionDates: isRecurring(master.recurrence) ? next.exceptionDates : [] }, ids)
+    const cleaned = sanitizeEvent({ ...edited, id: master.id, exceptionDates: isRecurring(master.recurrence) ? next.exceptionDates : [] }, ids)
     return cleaned ? upsert(document, cleaned) : document
   }
   const skipped: CalendarDocument = { ...document, events: document.events.map((item) => (item.id !== master.id || item.exceptionDates.includes(day) ? item : { ...item, exceptionDates: [...item.exceptionDates, day] })) }
-  const detached = sanitizeEvent({ ...next, id: detachedId.slice(0, 80) || newId(), recurrence: 'none', recurrenceUntil: null, exceptionDates: [] }, ids)
+  const detached = sanitizeEvent({ ...edited, id: detachedId.slice(0, 80) || newId(), recurrence: 'none', recurrenceUntil: null, exceptionDates: [] }, ids)
   return detached ? upsert(skipped, detached) : document
 }
 
@@ -197,5 +215,5 @@ export const addExam = (document: CalendarDocument, exam: { id: string; title: s
   const calendars = document.calendars.some((calendar) => calendar.id === 'school') ? document.calendars : [...document.calendars, { id: 'school', name: 'Schule', color: '#3d8bfd', visible: true }]
   const allDay = !exam.start.includes('T')
   const event: CalendarEvent = { id, calendarId: 'school', title: exam.title, start: exam.start, end: exam.end || exam.start, allDay, location: exam.room, notes: exam.comment, notePath: '', recurrence: 'none', recurrenceUntil: null, exceptionDates: [] }
-  return { calendars, events: [...document.events, event] }
+  return { ...document, calendars, events: [...document.events, event] }
 }

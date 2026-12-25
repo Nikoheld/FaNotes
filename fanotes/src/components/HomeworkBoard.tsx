@@ -1,4 +1,3 @@
-import { createHomeworkPersistTracker } from '../lib/homeworkPersistState'
 import {
   AlarmClock,
   BookOpen,
@@ -28,12 +27,20 @@ import {
   type HomeworkDocument,
   type HomeworkKind,
   type HomeworkTask,
+  HOMEWORK_MARKER_START,
+  mergeHomeworkEdit,
+  undoHomeworkTo,
+  patchHomeworkTask,
+  removeHomeworkTask,
+  type HomeworkTaskPatch,
 } from '../lib/homeworkStore'
-import { CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, addMonths, isMissingNoteError } from '../lib/calendarModel'
+import { CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, addMonths } from '../lib/calendarModel'
+import { createManagedNoteStore, rewriteManagedNote, type ManagedNoteFormat, type ManagedNoteState } from '../lib/managedNoteStore'
+import { ManagedNoteRestore } from './ManagedNoteRestore'
 import { calendarMarkdownWithHomework } from '../lib/homeworkCalendar'
 import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiLanguage, getUiLocale, getUiSourceLanguage } from '../i18n'
-import { nextDayFor, popHistory, pushHistory, quickDueDate, type QuickDue } from '../lib/calendarQol'
+import { nextDayFor, quickDueDate, type QuickDue } from '../lib/calendarQol'
 import { keyOf } from '../lib/shortcutGuards'
 
 export type HomeworkBoardProps = {
@@ -247,18 +254,36 @@ const writeChoice = (name: string, value: string) => {
   try { window.localStorage.setItem(`fanotes.homework.${name}`, value) } catch { /* ignore */ }
 }
 
+const emptyHomework = (): HomeworkDocument => ({ version: 1, tasks: [] })
+
+const HOMEWORK_FORMAT: ManagedNoteFormat<HomeworkDocument> = {
+  path: HOMEWORK_NOTE_PATH,
+  title: HOMEWORK_NOTE_TITLE,
+  marker: HOMEWORK_MARKER_START,
+  empty: emptyHomework,
+  load: loadHomeworkMarkdown,
+  serialize: serializeHomeworkMarkdown,
+  merge: mergeHomeworkEdit,
+  undoTo: undoHomeworkTo,
+  // Due tasks are events in the calendar, too. The task list itself is stored already.
+  afterWrite: async (document) => {
+    await rewriteManagedNote(CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, (text) => calendarMarkdownWithHomework(text ?? '', document))
+  },
+}
+
 export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, onDocumentPersisted }: HomeworkBoardProps) {
-  const [document, setDocument] = useState<HomeworkDocument>({ version: 1, tasks: [] })
+  const [state, setState] = useState<ManagedNoteState<HomeworkDocument>>({ document: emptyHomework(), saving: false, undoCount: 0, damaged: false, error: null })
+  const { document, saving, undoCount } = state
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [store] = useState(() => createManagedNoteStore(HOMEWORK_FORMAT, setState))
+  const errorOf = (value: unknown) => (value instanceof Error ? value.message : homeworkText().saveError)
+  const error = state.damaged ? homeworkText().unreadable : state.error ? errorOf(state.error) : null
   const [filter, setFilterState] = useState<HomeworkFilter>(() => readChoice('filter', FILTERS, 'open'))
   const setFilter = (next: HomeworkFilter) => { setFilterState(next); writeChoice('filter', next) }
   const titleRef = useRef<HTMLInputElement>(null)
-  const historyRef = useRef<HomeworkDocument[]>([])
-  const [undoCount, setUndoCount] = useState(0)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState({ title: '', subject: '', dueDate: '', dueTime: '' })
+  const openedDraft = useRef(draft)
   const [title, setTitle] = useState('')
   const [subject, setSubject] = useState('')
   const [dueDate, setDueDate] = useState('')
@@ -277,122 +302,17 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     const now = new Date()
     return new Date(now.getFullYear(), now.getMonth(), now.getDate())
   })
-  const persistQueueRef = useRef(Promise.resolve())
-  const canWriteHomework = useRef(false)
-  // The list as of the latest edit asked for. `document` only changes once a save finished, and a second quick
-  // edit built from it would drop the first (a superseded save is never written).
-  const persistTracker = useRef(createHomeworkPersistTracker<HomeworkDocument>()).current
+  const persistedRef = useRef(onDocumentPersisted)
+  persistedRef.current = onDocumentPersisted
 
-  const persist = useCallback(async (next: HomeworkDocument): Promise<boolean> => {
-    if (!canWriteHomework.current) {
-      setError(homeworkText().unreadable)
-      return false
-    }
-    const generation = persistTracker.begin(next)
-    let saved = false
-    const run = async () => {
-      // A newer edit was asked for meanwhile: it is built from this one and saves both. Reporting this edit as
-      // failed would roll its undo step back, together with the steps of the edits queued after it.
-      if (!persistTracker.isCurrent(generation)) { saved = true; return }
-      setSaving(true)
-      setError(null)
-      try {
-        const markdown = serializeHomeworkMarkdown(next)
-        try {
-          await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, markdown)
-        } catch (writeError) {
-          const message = writeError instanceof Error ? writeError.message : ''
-          if (!/nicht gefunden|ENOENT|no such file/iu.test(message)) throw writeError
-          const created = await window.fanotes.createNote('', HOMEWORK_NOTE_TITLE)
-          if (created.relativePath !== HOMEWORK_NOTE_PATH) {
-            await window.fanotes.writeFile(created.relativePath, markdown)
-          } else {
-            await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, markdown)
-          }
-        }
-        try {
-          let calendarMarkdown = ''
-          let skipCalendarWrite = false
-          try {
-            calendarMarkdown = await window.fanotes.readFile(CALENDAR_NOTE_PATH)
-          } catch (readError) {
-            if (!isMissingNoteError(readError)) skipCalendarWrite = true
-            else {
-              const created = await window.fanotes.createNote('', CALENDAR_NOTE_TITLE)
-              calendarMarkdown = created.relativePath === CALENDAR_NOTE_PATH ? '' : await window.fanotes.readFile(created.relativePath).catch(() => '')
-            }
-          }
-          if (!skipCalendarWrite) {
-            const synced = calendarMarkdownWithHomework(calendarMarkdown, next)
-            if (synced !== null) await window.fanotes.writeFile(CALENDAR_NOTE_PATH, synced)
-          }
-        } catch {
-          /* the homework list itself is already stored */
-        }
-        // A superseded write still reached the disk: the tracker remembers it, so a failing newer write rolls back to it.
-        if (persistTracker.written(generation, next)) {
-          setDocument(next)
-          onDocumentPersisted?.(next)
-        }
-        // The write went through, also when a newer edit (built from this one) took over while it ran.
-        saved = true
-      } catch (persistError) {
-        const failure = persistTracker.failed(generation)
-        if (failure) {
-          if (failure.rollbackTo) setDocument(failure.rollbackTo)
-          setError(persistError instanceof Error ? persistError.message : homeworkText().saveError)
-        }
-      } finally {
-        if (persistTracker.isCurrent(generation)) setSaving(false)
-      }
-    }
-    persistQueueRef.current = persistQueueRef.current.then(run, run)
-    await persistQueueRef.current
-    return saved
-  }, [onDocumentPersisted])
-
+  // The file is read at the start and again whenever it changed; a change from elsewhere shows up in the open page.
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
-    canWriteHomework.current = false
-    void (async () => {
-      try {
-        // A save still in flight lands first: a read taken before it would drop that task from the pending list.
-        await persistQueueRef.current
-        if (cancelled) return
-        const markdown = await window.fanotes.readFile(HOMEWORK_NOTE_PATH)
-        if (cancelled) return
-        const loaded = loadHomeworkMarkdown(markdown)
-        if (!loaded.ok) {
-          setError(homeworkText().unreadable)
-          return
-        }
-        canWriteHomework.current = true
-        // A reload (sync merged server tasks) replaces the base: older snapshots would drop those tasks again.
-        historyRef.current = []
-        setUndoCount(0)
-        persistTracker.reset(loaded.document)
-        setDocument(loaded.document)
-        setError(null)
-      } catch (loadError) {
-        if (cancelled) return
-        if (isMissingNoteError(loadError)) {
-          canWriteHomework.current = true
-          const empty: HomeworkDocument = { version: 1, tasks: [] }
-          historyRef.current = []
-          setUndoCount(0)
-          persistTracker.reset(empty)
-          setDocument(empty)
-          setError(null)
-          return
-        }
-        setError(loadError instanceof Error ? loadError.message : homeworkText().unreadable)
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    })()
+    void store.open()
+      .catch((loadError: unknown) => { if (!cancelled) setState((current) => ({ ...current, error: loadError })) })
+      .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [reloadToken])
+  }, [reloadToken, store])
 
   // The day the buckets are sorted by. A board left open overnight (or through sleep) moves on at midnight.
   const [dayKey, setDayKey] = useState(() => isoDay(new Date()))
@@ -452,39 +372,28 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     return [...set].sort((left, right) => left.localeCompare(right, homeworkLocale()))
   }, [subjects, tasks])
 
-  /** Saves `next` and remembers `before` so Ctrl+Z / the Undo button can bring it back. */
-  const persistUndoable = async (before: HomeworkDocument, next: HomeworkDocument) => {
-    const previous = historyRef.current
-    historyRef.current = pushHistory(previous, before)
-    setUndoCount(historyRef.current.length)
-    const saved = await persist(next)
-    if (!saved) {
-      historyRef.current = previous
-      setUndoCount(previous.length)
-    }
+  const persist = useCallback(async (saving: Promise<boolean>) => {
+    const saved = await saving
+    if (saved) persistedRef.current?.(store.committed())
     return saved
-  }
+  }, [store])
 
   const undo = useCallback(() => {
-    const { snapshot, rest } = popHistory(historyRef.current)
-    if (!snapshot) return
-    historyRef.current = rest
-    setUndoCount(rest.length)
     setEditingId(null)
-    void persist(snapshot)
-  }, [persist])
+    void persist(store.undo())
+  }, [persist, store])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || keyOf(event).toLowerCase() !== 'z') return
       if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return
-      if (!historyRef.current.length) return
+      if (!undoCount) return
       event.preventDefault()
       undo()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [undo])
+  }, [undo, undoCount])
 
   const addTask = async () => {
     const nextTitle = title.trim()
@@ -498,9 +407,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
       kind,
       priority,
     })
-    const current = persistTracker.pending() ?? document
-    const next = { ...current, version: 1 as const, tasks: [task, ...current.tasks] }
-    if (!await persistUndoable(current, next)) return
+    const current = store.pending()
+    if (!await persist(store.edit({ ...current, tasks: [task, ...current.tasks] }))) return
     setTitle('')
     setNotes('')
     setDueTime('')
@@ -508,36 +416,36 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     titleRef.current?.focus()
   }
 
-  const updateTask = async (id: string, patch: Partial<HomeworkTask>) => {
-    const current = persistTracker.pending() ?? document
-    const next = {
-      ...current,
-      version: 1 as const,
-      tasks: current.tasks.map((task) => (
-        task.id === id
-          ? { ...task, ...patch, updatedAt: new Date().toISOString() }
-          : task
-      )),
-    }
-    await persistUndoable(current, next)
+  const updateTask = async (id: string, patch: HomeworkTaskPatch) => {
+    const next = patchHomeworkTask(store.pending(), id, patch)
+    if (next) await persist(store.edit(next))
   }
 
+  /** With a deletion mark: another device's file must not bring the task back. */
   const removeTask = async (id: string) => {
-    const current = persistTracker.pending() ?? document
-    const next = { ...current, version: 1 as const, tasks: current.tasks.filter((task) => task.id !== id) }
-    await persistUndoable(current, next)
+    const next = removeHomeworkTask(store.pending(), id)
+    if (next) await persist(store.edit(next))
   }
 
   const startEdit = (task: HomeworkTask) => {
     setEditingId(task.id)
-    setDraft({ title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '' })
+    const values = { title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '' }
+    setDraft(values)
+    openedDraft.current = values
   }
 
   const saveEdit = async (id: string) => {
     const nextTitle = draft.title.trim()
     if (!nextTitle) return
     setEditingId(null)
-    await updateTask(id, { title: nextTitle, subject: draft.subject.trim(), dueDate: draft.dueDate || null, dueTime: draft.dueDate ? (draft.dueTime || null) : null })
+    // Only what was changed in the form: another device may have changed the rest of the task meanwhile.
+    const opened = openedDraft.current
+    const patch: HomeworkTaskPatch = {}
+    if (nextTitle !== opened.title) patch.title = nextTitle
+    if (draft.subject.trim() !== opened.subject) patch.subject = draft.subject.trim()
+    if (draft.dueDate !== opened.dueDate) patch.dueDate = draft.dueDate || null
+    if (draft.dueTime !== opened.dueTime || !draft.dueDate) patch.dueTime = draft.dueDate ? (draft.dueTime || null) : null
+    await updateTask(id, patch)
   }
 
   const renderTask = (task: HomeworkTask) => {
@@ -819,7 +727,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           ))}
         </div>
 
-        {error && <div className="homework-error" role="alert">{error}</div>}
+        {error && <div className="homework-error" role="alert">{error}{state.damaged && <ManagedNoteRestore format={HOMEWORK_FORMAT} count={(saved) => saved.tasks.length} onRestore={store.restore} />}</div>}
 
         {plannerView !== 'list' && (
           <div className={`homework-calendar is-${plannerView}`}>

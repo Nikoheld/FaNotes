@@ -3,9 +3,10 @@ import { daysBetween, weekMonday, type Entry } from '../lib/agenda'
 import { useEntries } from '../vault/entries'
 import { EventDialog } from '../vault/forms'
 import { useVault } from '../vault/store'
+import { useVaultDown } from '../vault/ui'
 import { dateLabel } from '../lib/i18n'
 import { useKanti } from '../state'
-import { Button, Card, Dialog, Empty, RoomPill, Toggle } from '../components/ui'
+import { Banner, Button, Card, Dialog, Empty, RoomPill, Toggle } from '../components/ui'
 import { homeworkList, type HomeworkItem } from '../lib/homework'
 import { EntryDetails, EntryTags, HomeworkDetails, HomeworkRow, kindLabel, relativeDay, useClock } from './common'
 
@@ -29,6 +30,7 @@ export const Agenda = () => {
   const [selected, setSelected] = useState<Entry | null>(null)
   const [homeworkOpen, setHomeworkOpen] = useState<HomeworkItem | null>(null)
   const vault = useVault()
+  const down = useVaultDown()
   const [creating, setCreating] = useState(false)
   const entries = useEntries()
   const pool = (kind: Entry['kind']) => entries.filter((entry) => entry.kind === kind && (past ? (entry.lastDay || entry.day) < clock.today : (entry.lastDay || entry.day) >= clock.today))
@@ -50,7 +52,7 @@ export const Agenda = () => {
     return delta === 0 ? t.today : delta === 1 ? t.tomorrow : t.inDays(delta)
   }
   const options: [Filter, string, number][] = [['all', t.filterAll, exams.length + appointments.length], ['exam', t.exams, exams.length], ['appointment', t.appointments, appointments.length], ...(data.snapshot?.homework?.length ? [['homework', t.schoolAssignments, homework.length] as [Filter, string, number]] : [])]
-  const emptyText = filter === 'homework' ? t.noSchoolAssignments : filter === 'exam' ? t.noExams : filter === 'appointment' ? t.noAppointments : `${t.noExams} ${t.noAppointments}`
+  const emptyText = filter === 'homework' ? t.noSchoolAssignments : down && filter !== 'exam' ? t.noSchoolEntries : filter === 'exam' ? t.noExams : filter === 'appointment' ? t.noAppointments : `${t.noExams} ${t.noAppointments}`
 
   return (
     <div className="view view-agenda">
@@ -67,6 +69,7 @@ export const Agenda = () => {
           <Toggle checked={past} onChange={setPast} label={t.showPast} />
         </div>
       </div>
+      {vault.mode === 'ready' && !vault.own.calendarReadable ? <Banner tone="warning" icon="warning">{t.calendarUnreadable}</Banner> : null}
       <div className="agenda-layout">
         <div className="agenda-timeline">
           {list.length ? groupByWeek(list).map(([monday, items]) => (

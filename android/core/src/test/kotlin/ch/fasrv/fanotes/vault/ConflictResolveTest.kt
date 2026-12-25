@@ -32,6 +32,27 @@ class ConflictResolveTest {
         assertFalse(io.exists("A (Konflikt Tab 2026-11-22 10-00).md"))
     }
 
+    /** Two calendars pasted below each other cannot be read any more: they are united event by event, or both stay. */
+    @Test
+    fun keepingBothCalendarsUnitesTheirEvents() {
+        fun calendar(vararg ids: String) = ch.fasrv.fanotes.desk.serializeCalendarMarkdown(ch.fasrv.fanotes.desk.emptyCalendar().copy(events = ids.map {
+            ch.fasrv.fanotes.desk.CalendarEvent(it, "school", it, "2026-05-04T10:00", "2026-05-04T11:00", allDay = false)
+        }))
+        val io = vault()
+        val copy = "Kalender (Konflikt Tab 2026-11-22 10-00).md"
+        io.write("Kalender.md", calendar("x", "a").encodeToByteArray())
+        io.write(copy, calendar("x", "b").encodeToByteArray())
+        resolveConflictFiles(io, "Kalender.md", copy, "both")
+        assertEquals(setOf("x", "a", "b"), ch.fasrv.fanotes.desk.parseCalendarMarkdown(io.read("Kalender.md")!!.decodeToString()).events.map { it.id }.toSet())
+        assertFalse(io.exists(copy))
+        val broken = calendar("x", "c").replace("\"id\":\"c\",", "").encodeToByteArray()
+        val before = io.read("Kalender.md")!!
+        io.write(copy, broken)
+        assertFailsWith<IllegalStateException> { resolveConflictFiles(io, "Kalender.md", copy, "both") }
+        assertContentEquals(before, io.read("Kalender.md"))
+        assertContentEquals(broken, io.read(copy))
+    }
+
     @Test
     fun anUnmergeableFileIsNotReportedAsResolved() {
         val io = vault()

@@ -1,6 +1,7 @@
 // A newer version of an open note that arrives while the user types in it (the sync merged another device's change into
 // the file, another program wrote it): both edits are put together on top of the text the tab and the file had in common.
 import { mergeTextStrict } from './sync/autoMerge'
+import { managedKindOf, mergeManagedText } from './sync/managedMerge'
 import { editorLineEndings, textChanges } from './outsideText'
 import type { TextChange } from './aiActions/diff'
 
@@ -61,6 +62,8 @@ export const mergeArrivedText = (base: string, mine: string, theirs: string): st
   const own = editorLineEndings(mine)
   const typed = own.trimEnd()
   const [common, arrived] = [base, theirs].map((text) => editorLineEndings(text).trimEnd())
-  const merged = mergeTextStrict(common, typed, arrived) ?? mergeWords(common, typed, arrived)
+  // The task list or the calendar opened as a note: JSON, merged entry by entry or not at all.
+  const managed = managedKindOf(typed, arrived)
+  const merged = managed ? mergeManagedText(managed, common, typed, arrived) : mergeTextStrict(common, typed, arrived) ?? mergeWords(common, typed, arrived)
   return merged === null ? null : merged.trimEnd() + own.slice(typed.length)
 }

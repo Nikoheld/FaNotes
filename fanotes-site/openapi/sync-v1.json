@@ -166,6 +166,68 @@
         ]
       }
     },
+    "/deleted": {
+      "get": {
+        "operationId": "getDeleted",
+        "summary": "List deleted files whose archived versions still take space.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted files with archived versions. Names are only in the encrypted metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedList"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
     "/devices/{deviceId}": {
       "delete": {
         "operationId": "deleteDevicesDeviceId",
@@ -465,6 +527,9 @@
           },
           {
             "$ref": "#/components/parameters/clear"
+          },
+          {
+            "$ref": "#/components/parameters/exactBase"
           }
         ],
         "responses": {
@@ -792,6 +857,95 @@
             "accountHeader": []
           }
         ]
+      },
+      "delete": {
+        "operationId": "deleteFilesFileIdRevisions",
+        "summary": "Delete the archived versions of a deleted file for good. The mark that it is deleted stays.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/fileId"
+          },
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          },
+          {
+            "$ref": "#/components/parameters/ifMatch"
+          },
+          {
+            "$ref": "#/components/parameters/confirmDelete"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bytes that were freed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Freed"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "stale: the base revision is not current. guard: the body would replace a note with an empty or collapsed one. The live blob is unchanged.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "guard"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Conflict"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
       }
     },
     "/files/{fileId}/uploads": {
@@ -819,6 +973,9 @@
           },
           {
             "$ref": "#/components/parameters/clear"
+          },
+          {
+            "$ref": "#/components/parameters/exactBase"
           }
         ],
         "responses": {
@@ -1143,6 +1300,9 @@
           },
           {
             "$ref": "#/components/parameters/clear"
+          },
+          {
+            "$ref": "#/components/parameters/exactBase"
           }
         ],
         "responses": {
@@ -1847,7 +2007,7 @@
     "/password": {
       "post": {
         "operationId": "postPassword",
-        "summary": "Replace the auth key and sign out every other session.",
+        "summary": "Replace the auth key and sign out every other session, unless keepSessions is true.",
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
@@ -2206,6 +2366,15 @@
           "type": "string"
         }
       },
+      "exactBase": {
+        "name": "X-FaNotes-Exact-Base",
+        "in": "header",
+        "required": false,
+        "description": "1: any base other than the current revision is refused with 409 (stale), also over a deleted file. Without it a real note from an older base puts a deleted file back.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "range": {
         "name": "Range",
         "in": "header",
@@ -2467,6 +2636,11 @@
           },
           "vaultKeyWrap": {
             "$ref": "#/components/schemas/KeyWrap"
+          },
+          "keepSessions": {
+            "type": "boolean",
+            "default": false,
+            "description": "Only the literal true counts: the other sessions and devices stay signed in. For renewing the key derivation of the same password. The current key is required either way."
           }
         }
       },
@@ -2586,6 +2760,30 @@
           },
           "nextSince": {
             "type": "integer"
+          },
+          "fanote": {
+            "type": "object",
+            "description": "Where the account stands on the way to .fanote, read after the entries. A server from before this field leaves it out: treat that as unknown.",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "pending",
+                  "leader-leased",
+                  "converting",
+                  "converted",
+                  "reverting"
+                ]
+              },
+              "epoch": {
+                "type": "integer"
+              }
+            }
+          },
+          "exactBase": {
+            "type": "boolean",
+            "description": "true: this server knows X-FaNotes-Exact-Base."
           }
         }
       },
@@ -2851,6 +3049,46 @@
           "revision": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "DeletedList": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "integer"
+          },
+          "deleted": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer"
+                },
+                "deletedAt": {
+                  "type": "string"
+                },
+                "meta": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "bytes": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Freed": {
+        "type": "object",
+        "properties": {
+          "freedBytes": {
+            "type": "integer"
           }
         }
       },

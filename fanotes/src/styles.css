@@ -558,6 +558,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .file-tree ul { list-style: none; margin: 0; padding: 0; }
 .file-tree__item { position: relative; }
 .file-tree__row { min-width: 0; height: var(--row-height, 31px); display: flex; align-items: center; padding-left: calc(var(--tree-depth, 0) * 13px); position: relative; }
+/* A row far out of view: only its button and name are there (see lib/rowsInView.ts), indented as if the icons were. */
+.file-tree__row.is-far { content-visibility: auto; }
+.file-tree__row.is-far .file-tree__name { margin-left: 41px; }
 .file-tree__row[data-new]::after { content: ''; position: absolute; right: 8px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--accent); opacity: .85; pointer-events: none; }
 @media (forced-colors: active) { .file-tree__row[data-new]::after { background: Highlight; forced-color-adjust: none; opacity: 1; } }
 .file-tree__row:hover { background: color-mix(in srgb, var(--panel-hover) 74%, transparent); }

@@ -116,7 +116,11 @@ export function keepRowsInPlace(scroller: HTMLElement): () => void {
   sidebar.addEventListener('drop', markOwnAction, true)
   sidebar.addEventListener('wheel', markOwnAction, { capture: true, passive: true })
   scroller.addEventListener('scroll', capture, { passive: true })
-  const mutations = new MutationObserver(settle)
+  // A row that draws its icons as it scrolls into view (lib/rowsInView.ts) moves nothing: correcting the position for
+  // that would stop the scrolling that is under way.
+  const mutations = new MutationObserver((records) => {
+    if (records.some((record) => !(record.target as Element).closest('.file-tree__row'))) settle()
+  })
   mutations.observe(scroller, { childList: true, subtree: true })
   const sizes = new ResizeObserver(settle)
   sizes.observe(scroller)

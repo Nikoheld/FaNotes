@@ -26,7 +26,6 @@ const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
-const { famdLogicalText } = require('./famd.cjs')
 const { staleNoteError } = require('./note-save-guard.cjs')
 const { judgeEntry, judgeOlderEntry, replacedSince } = require('./fanote-damage.cjs')
 
@@ -70,19 +69,23 @@ const ownTempName = () => `.fanotes-${process.pid}.${crypto.randomBytes(10).toSt
 
 /** Entries holding famd text: page statistics and timestamps inside them are no edit (see `famdLogicalText`). */
 const LOGICAL_ENTRIES = new Set([ENTRY.noteFamd, ENTRY.sidePages])
-const textOf = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
-/** True when two versions of an entry are the same note: equal bytes, or famd text that differs only in statistics and timestamps. */
-const sameLogically = (name, a, b) => {
+/**
+ * True when two versions of an entry are the same note: equal bytes, or famd text that differs only in statistics and
+ * timestamps. Handwriting is read in the archive worker: a full page took 200 to 400 ms, and the window got no pen points meanwhile.
+ */
+const sameLogically = async (name, a, b) => {
   if (a.length === b.length && Buffer.compare(Buffer.from(a.buffer, a.byteOffset, a.byteLength), Buffer.from(b.buffer, b.byteOffset, b.byteLength)) === 0) return true
   if (!LOGICAL_ENTRIES.has(name)) return false
-  try {
-    return famdLogicalText(textOf(a)) === famdLogicalText(textOf(b))
-  } catch {
-    return false
-  }
+  return zipPool.sameFamdNote(a, b).catch(() => false)
 }
 
-const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+const sha256 = core.sha256Hex
+/** SHA-256 of every entry, `name -> hex`. */
+const hashesOf = async (entries) => {
+  const result = new Map()
+  for (const [name, data] of entries) result.set(name, await sha256(data))
+  return result
+}
 const toUint8 = (buffer) => new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
 const PLATFORM_CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin'
 /**
@@ -486,7 +489,7 @@ class FanoteSessions {
       const baseEntries = {}
       for (const name of archive.names) {
         const data = await archive.read(name)
-        baseEntries[name] = sha256(data)
+        baseEntries[name] = await sha256(data)
         await writeNewFile(entryTarget(stagedEntries, name), data)
         if (data.length <= BASE_MAX_BYTES && name !== ENTRY.preview) await writeNewFile(entryTarget(stagedBase, name), data)
       }
@@ -844,18 +847,18 @@ class FanoteSessions {
       remoteTaken = new Map([...(remoteTaken ?? []), ...merged.remoteTaken])
     }
 
-    const hashRecords = (list) => {
+    const hashRecords = async (list) => {
       const result = {}
-      for (const [name, data] of list) if (name !== ENTRY.preview) result[name] = { sha256: sha256(data), size: data.length }
+      for (const [name, data] of list) if (name !== ENTRY.preview) result[name] = { sha256: await sha256(data), size: data.length }
       return result
     }
-    let records = hashRecords(entries)
+    let records = await hashRecords(entries)
     let contentHash = await core.fanoteContentHash(records)
     if (onDisk && onDisk.archive.manifest?.contentHash !== contentHash && !force) {
       const sameNote = await this.adoptDiskForStatsOnly(entries, onDisk).catch(() => null)
       if (sameNote) {
         entries = sameNote
-        records = hashRecords(entries)
+        records = await hashRecords(entries)
         contentHash = await core.fanoteContentHash(records)
       }
     }
@@ -900,10 +903,12 @@ class FanoteSessions {
     })
     // A kill between the rename of the archive and the next session.json: this says that the archive is ours, so the
     // next start does not take it for a change from elsewhere.
+    const taken = {}
+    for (const name of (remoteTaken ?? new Map()).keys()) taken[name] = working.has(name) ? await sha256(working.get(name)) : null
     session.pending = {
-      archiveSha256: sha256(bytes),
+      archiveSha256: await sha256(bytes),
       baseEntries: Object.fromEntries(Object.entries(records).map(([name, record]) => [name, record.sha256])),
-      taken: Object.fromEntries([...(remoteTaken ?? new Map()).keys()].map((name) => [name, working.has(name) ? sha256(working.get(name)) : null])),
+      taken,
     }
     await this.persist(session).catch(() => {})
     const written = await store.writeFanoteFile(archivePath, bytes, {
@@ -940,7 +945,7 @@ class FanoteSessions {
     if (!pending || onDisk.sha256 === session.archiveSha256 || onDisk.sha256 !== pending.archiveSha256) return false
     const written = new Set()
     for (const [name, before] of Object.entries(pending.taken)) {
-      if ((entries.has(name) ? sha256(entries.get(name)) : null) !== before) continue
+      if ((entries.has(name) ? await sha256(entries.get(name)) : null) !== before) continue
       const data = onDisk.archive.has(name) ? await onDisk.archive.read(name) : null
       if (await this.writeTaken(session, name, data, state)) written.add(name)
     }
@@ -1001,8 +1006,9 @@ class FanoteSessions {
     const onDisk = await store.readFanoteFile(session.archivePath).catch(() => null)
     if (onDisk?.sha256 !== pending.archiveSha256) return false
     const written = { ...pending.baseEntries, ...pending.taken }
+    const hashes = await hashesOf(entries)
     return [...new Set([...Object.keys(written), ...entries.keys()])]
-      .some((name) => name !== ENTRY.preview && (entries.has(name) ? sha256(entries.get(name)) : null) !== (written[name] ?? null))
+      .some((name) => name !== ENTRY.preview && (hashes.get(name) ?? null) !== (written[name] ?? null))
   }
 
   /**
@@ -1037,6 +1043,9 @@ class FanoteSessions {
       await writeNewFile(temporary, data)
       await renameWithRetry(temporary, target)
     }
+    // Worked out before the session changes: it is never seen with a new archive and the old base.
+    const contentEntries = [...entries].filter(([name]) => name !== ENTRY.preview)
+    const baseEntries = Object.fromEntries(await hashesOf(contentEntries))
     session.pending = null
     session.archiveSha256 = archive.sha256
     session.archiveIdentity = store.fileIdentity(archive.info)
@@ -1048,8 +1057,7 @@ class FanoteSessions {
       contentHash: manifest.contentHash,
       previewSource: manifest.preview?.source ?? null,
     }
-    const contentEntries = [...entries].filter(([name]) => name !== ENTRY.preview)
-    session.baseEntries = Object.fromEntries(contentEntries.map(([name, data]) => [name, sha256(data)]))
+    session.baseEntries = baseEntries
     try {
       // base/ only mirrors baseEntries (the hashes decide every merge); a failure here costs nothing but the copy.
       await removeTree(session.baseDir)
@@ -1077,8 +1085,8 @@ class FanoteSessions {
    */
   async mergeWithDisk(session, local, onDisk) {
     const remote = await onDisk.archive.readAll()
-    const remoteHashes = new Map([...remote].map(([name, data]) => [name, sha256(data)]))
-    const localHashes = new Map([...local].map(([name, data]) => [name, sha256(data)]))
+    const remoteHashes = await hashesOf(remote)
+    const localHashes = await hashesOf(local)
     const names = new Set([...remote.keys(), ...local.keys(), ...Object.keys(session.baseEntries)])
     const merged = new Map()
     const remoteTaken = new Map()
@@ -1104,10 +1112,10 @@ class FanoteSessions {
         // archive's version, a note this side did not really change takes the archive's, one the archive did not
         // really change keeps this side's. Only two real edits are a conflict.
         const baseBytes = await this.readBaseEntry(session, name)
-        if (sameLogically(name, local.get(name), remote.get(name)) || (baseBytes && sameLogically(name, local.get(name), baseBytes))) {
+        if (await sameLogically(name, local.get(name), remote.get(name)) || (baseBytes && await sameLogically(name, local.get(name), baseBytes))) {
           merged.set(name, remote.get(name))
           remoteTaken.set(name, remote.get(name))
-        } else if (baseBytes && sameLogically(name, remote.get(name), baseBytes)) {
+        } else if (baseBytes && await sameLogically(name, remote.get(name), baseBytes)) {
           merged.set(name, local.get(name))
         } else {
           return { conflict: true }
@@ -1122,7 +1130,7 @@ class FanoteSessions {
   /** The bytes of a small entry as last opened or packed (the merge base), or null. */
   async readBaseEntry(session, name) {
     const data = await fsp.readFile(entryTarget(session.baseDir, name)).catch(() => null)
-    if (!data || sha256(data) !== session.baseEntries[name]) return null
+    if (!data || await sha256(data) !== session.baseEntries[name]) return null
     return toUint8(data)
   }
 
@@ -1139,10 +1147,10 @@ class FanoteSessions {
       if (name === ENTRY.preview) continue
       const known = directory.get(name)
       if (!known) return null
-      if (known.size === data.length && known.crc32 === core.crc32(data)) continue
+      if (known.size === data.length && known.crc32 === await core.crc32Async(data)) continue
       if (!LOGICAL_ENTRIES.has(name)) return null
       const disk = await onDisk.archive.read(name)
-      if (!sameLogically(name, data, disk)) return null
+      if (!await sameLogically(name, data, disk)) return null
       result.set(name, disk)
       adopted = true
     }
@@ -1163,7 +1171,7 @@ class FanoteSessions {
       preview = { source: store.PLACEHOLDER_PREVIEW_SOURCE }
     }
     const nowIso = at.toISOString()
-    const { bytes } = await core.writeFanote({
+    const { bytes } = await zipPool.writeFanote(core, {
       kind: session.manifest.kind,
       title: path.basename(target, '.fanote'),
       created: session.manifest.created ?? nowIso,
@@ -1550,8 +1558,9 @@ class FanoteSessions {
     const opened = session.baseEntries
     const unpacked = asStateMap(session.unpacked ?? {})
     const older = session.unpacked ? null : await this.olderRecord(session)
+    const hashes = await hashesOf(entries)
     const suspects = [...new Set([...Object.keys(opened), ...entries.keys()])]
-      .filter((name) => name !== ENTRY.preview && (!entries.has(name) || sha256(entries.get(name)) !== opened[name]))
+      .filter((name) => name !== ENTRY.preview && (!entries.has(name) || hashes.get(name) !== opened[name]))
     if (!suspects.length) return 'sound'
     let disk
     const archive = async () => {
@@ -1566,7 +1575,7 @@ class FanoteSessions {
     const read = async (name) => ((await archive())?.has(name) ? (await archive()).read(name) : null)
     const original = async (name) => {
       const data = await read(name)
-      return data && sha256(data) === opened[name] ? data : this.readBaseEntry(session, name)
+      return data && await sha256(data) === opened[name] ? data : this.readBaseEntry(session, name)
     }
     const put = async (name, data) => {
       await writeDurable(entryTarget(session.entriesDir, name), data)
@@ -1599,7 +1608,7 @@ class FanoteSessions {
     }
     // The preview of a working copy is always the archive's, so a damaged one needs no verdict.
     const preview = await read(ENTRY.preview).catch(() => null)
-    if (preview && (!entries.has(ENTRY.preview) || sha256(entries.get(ENTRY.preview)) !== sha256(preview))) await put(ENTRY.preview, preview)
+    if (preview && (!entries.has(ENTRY.preview) || hashes.get(ENTRY.preview) !== await sha256(preview))) await put(ENTRY.preview, preview)
     if (lost.length) this.log('fanote: parts of a working copy were lost in a power cut; taken from the note again', { archivePath: session.archivePath, entries: lost })
     return unclear ? 'unclear' : 'sound'
   }
@@ -1671,7 +1680,7 @@ class FanoteSessions {
       return { action: 'conflict-copy', conflictPath }
     }
     session.large = archiveIsLarge(entries)
-    const changed = [...entries].some(([entry, data]) => entry !== ENTRY.preview && session.baseEntries[entry] !== sha256(data))
+    const changed = [...await hashesOf(entries)].some(([entry, hash]) => entry !== ENTRY.preview && session.baseEntries[entry] !== hash)
       || Object.keys(session.baseEntries).some((entry) => entry !== ENTRY.preview && !entries.has(entry))
       || await this.editedSincePending(session, entries)
     if (!changed) {

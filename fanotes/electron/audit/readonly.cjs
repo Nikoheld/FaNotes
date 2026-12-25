@@ -153,8 +153,9 @@ const pause = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0
 /**
  * While a file is open, Windows refuses to put a new version in its place, and the app gives up on saving after about 2.3 s.
  * So a large file is read there in parts, closed in between for twice as long as it was open. `parts.apart` for tests.
+ * `parts.swaps`: a file that is being replaced can be missing for a moment (readJson looks again).
  */
-const parts = { apart: process.platform === 'win32' }
+const parts = { apart: process.platform === 'win32', swaps: process.platform === 'win32' }
 /**
  * Reads the pieces `[place in the file, length]` that `wanted(size)` names, all of one version, or null when the file changed. The
  * times alone do not say so: a rewrite of the same length within one step of the clock (up to 16 ms on Windows) leaves
@@ -223,10 +224,23 @@ const readEnds = (place, first, last) => {
 
 const readText = (place, max) => readBytes(place, max).bytes.toString('utf8')
 
+const readBefore = new Set()
 /** `{ value }`, `{ missing: true }`, or `{ error: word }` for a file that is there and cannot be used. */
 const readJson = (place, max) => {
   let text
-  try { text = readText(place, max) } catch (error) { const word = wordOf(error); return word === 'gone' ? { missing: true } : { error: word } }
+  for (let look = 1; text === undefined; look += 1) {
+    try {
+      text = readText(place, max)
+      if (parts.swaps) readBefore.add(place.abs)
+    } catch (error) {
+      const word = wordOf(error)
+      // While the app puts a new version in place, Windows has no file of that name for a moment, or refuses to open it.
+      // Only a file that was there before is waited for: most that are missing never existed, and a call has little time.
+      if (readBefore.has(place.abs) && look < TRIES && (word === 'gone' || word === 'in-use')) { pause(20); continue }
+      readBefore.delete(place.abs)
+      return word === 'gone' ? { missing: true } : { error: word }
+    }
+  }
   try { return { value: JSON.parse(text.replace(/^\uFEFF/u, '')) } } catch { return { error: 'damaged' } }
 }
 

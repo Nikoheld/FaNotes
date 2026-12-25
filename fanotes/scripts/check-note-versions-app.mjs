@@ -1,0 +1,116 @@
+// The version history of `.fanote` notes in the real app: versions of the archive are listed beside the text versions,
+// also those kept under a former name; one is restored with its handwriting and pictures after the current state was
+// kept; versions of a deleted note open as a new note; a rename and a deletion with undo lose none; a note with more than
+// 16 MB of handwriting is kept before a restore. Electron under Xvfb, temp profile, synthetic vault.
+// Needs `npx vite build` first. FANOTES_SHOTS=<folder> keeps pictures.
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+
+const require = createRequire(import.meta.url)
+const store = require('../electron/fanote-store.cjs')
+const famd = require('../electron/famd.cjs')
+const { FanoteVault } = require('../electron/fanote-mount.cjs')
+const { connect, createProfile, createReporter, describeApp, dismissNotices, launch, openFile, quit, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
+
+process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_000, previewIdleMs: 600_000 })
+const { ok, failed } = createReporter()
+const profile = createProfile('fanotes-versions-', { experimentalFanoteFormat: true })
+const shots = process.env.FANOTES_SHOTS || null
+const file = (relative) => path.join(profile.vault, ...relative.split('/'))
+const historyOf = (relative) => path.join(profile.vault, '.fanotes', 'history', crypto.createHash('sha1').update(relative).digest('hex'))
+const utf8 = (value) => new TextEncoder().encode(value)
+const MARK = '<!-- fanotes-ink:11111111-2222-4333-8444-555555555555 -->'
+const inkOf = (id) => ({ id: '11111111-2222-4333-8444-555555555555', strokes: [{ id, points: [{ x: 0.1, y: 0.1, p: 0.5 }, { x: 0.3, y: 0.2, p: 0.6 }], color: '#112233', width: 2, tool: 'pen' }], sourceWidth: 800, sourceHeight: 1000 })
+const note = (text, stroke, extra = {}) => ({ 'note.md': `${text}\n\n${MARK}\n`, 'note.famd': famd.serializeFamd(`${text}\n\n${MARK}\n`, { ink: inkOf(stroke), updatedAt: '2026-12-01T08:00:00.000Z' }), ...extra })
+const archive = async (created, entries) => (await store.core.writeFanote({
+  kind: 'markdown', title: 'N', created, modified: created, generator: store.generatorFor('2026.12.1'),
+  entries: new Map([...Object.entries(entries).map(([name, data]) => [name, typeof data === 'string' ? utf8(data) : data]), ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+})).bytes
+const keeper = Object.assign(Object.create(FanoteVault.prototype), { options: {}, lastSnapshotAt: new Map() })
+const keep = async (relative, created, entries) => {
+  const bytes = await archive(created, entries)
+  await keeper.snapshotPrevious(profile.vault, file(relative), bytes, store.core.openFanote(bytes).manifest, { force: true })
+}
+const put = async (relative, created, entries) => { fs.mkdirSync(path.dirname(file(relative)), { recursive: true }); fs.writeFileSync(file(relative), await archive(created, entries)) }
+const read = async (relative) => {
+  const { archive: opened } = await store.readFanoteFile(file(relative))
+  const has = (name) => opened.names.includes(name)
+  const ink = has('note.famd') ? famd.parseFamd(new TextDecoder().decode(await opened.read('note.famd'))).payload?.ink : null
+  return { names: opened.names, text: has('note.md') ? new TextDecoder().decode(await opened.read('note.md')) : '', strokes: ((typeof ink === 'string' ? JSON.parse(ink) : ink)?.strokes ?? []).map((stroke) => stroke.id) }
+}
+
+const [mine, deleted, big] = ['2026-11-01T08:00:00.000Z', '2026-11-02T08:00:00.000Z', '2026-11-03T08:00:00.000Z']
+// `Alt` was renamed to `Neu` by a version that left its history behind.
+await keep('Fach/Alt.fanote', mine, note('Fassung unter dem alten Namen', 'old-stroke', { 'pictures/bild1.json': '{}' }))
+await put('Fach/Neu.fanote', mine, note('Fassung von heute', 'new-stroke'))
+await keep('Fach/Weg.fanote', deleted, note('Text der gelöschten Notiz', 'gone-stroke'))
+await put('Fach/Gross.fanote', big, { 'note.md': 'Gross\n', 'note.famd': famd.serializeFamd('Gross\n', { ink: { ...inkOf('big'), title: 'x'.repeat(17 * 1024 * 1024) }, updatedAt: big }) })
+
+let app
+let browser
+let page
+try {
+  app = launch(profile)
+  ;({ browser, page } = await connect(app))
+  await dismissNotices(page)
+
+  await openFile(page, 'Neu', 'Fach')
+  await until(async () => /Fassung von heute/u.test(await page.locator('.cm-content').first().innerText().catch(() => '')), 'the open note', 30_000)
+  await sleep(2_000)
+  await page.keyboard.press('Control+p')
+  await page.locator('.command-palette input').first().fill('Versionsverlauf')
+  await page.locator('.palette-results button', { hasText: 'Versionsverlauf' }).first().click()
+  const dialog = page.locator('.backup-browser')
+  const entry = dialog.locator('.bb-entry', { hasText: 'früher „Fach/Alt“' })
+  await entry.waitFor({ state: 'visible', timeout: 20_000 })
+  ok('FN-28/29: the version kept under the former name is in the history of the note', await entry.count() === 1)
+  await entry.click()
+  await until(async () => /alten Namen/u.test(await dialog.locator('.bb-text').innerText().catch(() => '')), 'the preview', 20_000)
+  ok('its text and handwriting are shown', await dialog.locator('.bb-ink').count() === 1)
+  if (shots) await page.screenshot({ path: path.join(shots, 'versions.png') })
+  await dialog.getByText('Wiederherstellen…').click()
+  await dialog.getByText('Ja, wiederherstellen').click()
+  const back = await until(async () => { const now = await read('Fach/Neu.fanote'); return /alten Namen/u.test(now.text) && now.strokes.includes('old-stroke') ? now : null }, 'the restored note on disk', 40_000, 500).catch(() => null)
+  const now = back ?? await read('Fach/Neu.fanote')
+  ok('it is restored with its handwriting', Boolean(back), JSON.stringify(now))
+  ok('and the picture the note had lost', now.names.includes('pictures/bild1.json'), now.names.join())
+  const kept = await page.evaluate(async () => { const list = await window.fanotes.listNoteHistory('Fach/Neu.md'); return Promise.all(list.map(({ id }) => window.fanotes.readNoteHistory('Fach/Neu.md', id))) })
+  ok('the state before is in the history, with its handwriting', kept.some((item) => /von heute/u.test(item.content) && /new-stroke/u.test(JSON.stringify(famd.parseFamd(item.companion ?? '').payload?.ink ?? ''))), kept.length)
+
+  const row = dialog.locator('.bb-others .bb-note', { hasText: 'Weg' })
+  ok('the versions of the deleted note are listed, those of the renamed one are not', await row.count() === 1 && await dialog.locator('.bb-others .bb-note').count() === 1, await dialog.locator('.bb-others').innerText().catch(() => ''))
+  await row.click()
+  await until(async () => /gelöschten Notiz/u.test(await dialog.locator('.bb-text').innerText().catch(() => '')), 'the preview of the deleted note', 20_000)
+  if (shots) await page.screenshot({ path: path.join(shots, 'without-note.png') })
+  await dialog.getByText('Als neue Notiz', { exact: true }).click()
+  const copy = await until(() => fs.readdirSync(file('Fach')).find((name) => /^Weg \(Version .*\.fanote$/u.test(name)), 'the new note', 20_000)
+  const copied = await read(`Fach/${copy}`)
+  ok('FN-28: it opens as a new note with its handwriting', /gelöschten Notiz/u.test(copied.text) && copied.strokes.includes('gone-stroke'), JSON.stringify(copied))
+  await until(async () => /gelöschten Notiz/u.test(await page.locator('.cm-content').first().innerText().catch(() => '')), 'the new note in the editor', 20_000)
+
+  const before = await page.evaluate(() => window.fanotes.listNoteHistory('Fach/Neu.md', { archive: true }))
+  const renamed = await page.evaluate(() => window.fanotes.renameEntry('Fach/Neu.md', 'Anders.md'))
+  const after = await page.evaluate((target) => window.fanotes.listNoteHistory(target, { archive: true }), renamed)
+  ok('FN-29: a rename loses no version', before.length > 1 && before.every(({ createdAt }) => after.some((item) => item.createdAt === createdAt)), `${before.length} -> ${after.length}`)
+  ok('FN-29: the versions of the archive move to its new name', fs.existsSync(path.join(historyOf('Fach/Anders.fanote'), 'fanote-index.json')) && !fs.existsSync(historyOf('Fach/Neu.fanote')))
+  const token = await page.evaluate((target) => window.fanotes.trashEntry(target), renamed)
+  ok('the versions stay when the note is deleted', fs.existsSync(historyOf('Fach/Anders.fanote')) && await page.evaluate(async () => (await window.fanotes.listOtherNoteHistories()).some((item) => item.path === 'Fach/Anders.fanote')))
+  await page.evaluate((value) => window.fanotes.restoreTrashed(value), token)
+  const undone = await page.evaluate((target) => window.fanotes.listNoteHistory(target, { archive: true }), renamed)
+  ok('and are all there after the undo', undone.length >= after.length, `${after.length} -> ${undone.length}`)
+
+  const large = await page.evaluate(async () => { await window.fanotes.keepNoteHistoryPoint('Fach/Gross.md'); const [first] = await window.fanotes.listNoteHistory('Fach/Gross.md'); return (await window.fanotes.readNoteHistory('Fach/Gross.md', first.id)).companion?.length ?? 0 })
+  ok('FN-04: more than 16 MB of handwriting are kept before a restore', large > 17 * 1024 * 1024, large)
+  await quit(app, page)
+} catch (error) {
+  ok('ran through', false, String(error?.stack || error))
+  if (app) console.log(describeApp(app))
+  if (shots) await page?.screenshot({ path: path.join(shots, 'failed.png') }).catch(() => undefined)
+} finally {
+  if (app) await stop(app, browser).catch(() => undefined)
+  profile.dispose()
+}
+if (failed()) process.exit(1)
+console.log('note versions app ok')

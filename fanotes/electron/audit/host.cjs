@@ -35,6 +35,8 @@ const EVENTS = {
   'delete-worksheet': ['trash', 'worksheet', 'none'],
   'keep-note-history-point': ['history', 'point', 'path'],
   'read-note-history': ['history', 'read', 'path'],
+  'copy-note-history': ['vault', 'note-created', 'result'],
+  'restore-note-history-files': ['history', 'files', 'path'],
   'convert-famd-notes': ['convert', 'run', 'none'],
   'import-worksheet': ['import', 'worksheet', 'none'],
   'import-worksheet-from-data': ['import', 'worksheet', 'none'],

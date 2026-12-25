@@ -533,12 +533,22 @@ lock_file="$root/install.lock"
 printf '{"attempt":"%s","pid":%s}\\n' "\${FANOTES_HELPER_ATTEMPT:-}" "$$" >"$root/helper-started.json" 2>/dev/null || true
 
 exec >>"$log_file" 2>&1
-trap 'rm -f -- "$lock_file"' EXIT
+lock_held=1
+release_lock() {
+  if [ "$lock_held" -eq 1 ]; then rm -f -- "$lock_file"; fi
+  lock_held=0
+}
+trap release_lock EXIT
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) FaNotes update helper started ($mode)"
 
 case "$parent_pid" in *[!0-9]*|'') echo "invalid parent pid"; exit 10;; esac
 case "$expected_sha" in *[!0-9a-f]*|'') echo "invalid checksum"; exit 11;; esac
 case "$mode" in relaunch|quiet) ;; *) echo "invalid mode"; exit 9;; esac
+# Files of update-lock.cjs. Only a FaNotes that opens from now on may ask for the window.
+launch_request_file="$root/launch-request.json"
+instance_file="$root/app-instance.json"
+app_started_file="$root/app-started.json"
+if [ "$mode" = relaunch ]; then rm -f -- "$launch_request_file"; fi
 
 write_result() {
   result_tmp="\${result_file}.tmp.$$"
@@ -646,22 +656,64 @@ if ! mv -f -- "$temporary" "$target"; then
   fail replace-failed 17 "$@"
 fi
 
+# True while the process named by a lock file runs.
+names_live_process() {
+  live_pid="$(sed -n 's/.*"pid":\\([0-9][0-9]*\\).*/\\1/p' "$1" 2>/dev/null | head -n 1)"
+  [ -n "$live_pid" ] && kill -0 "$live_pid" 2>/dev/null
+}
+names_new_version() { grep -qF "\\"version\\":\\"$to_version\\"" "$1" 2>/dev/null; }
+
+# Watches the new version for 8 seconds. It is good when it still runs then. One that ended earlier is good only if it
+# ended cleanly and for a known reason: it had shown its window (the user closed it), it is installing the next update,
+# or another FaNotes was open already (only one runs per profile, a second start ends at once).
+watch_new_version() {
+  ticks=0
+  while kill -0 "$new_pid" 2>/dev/null; do
+    if [ "$ticks" -ge 40 ]; then return 0; fi
+    ticks=$((ticks + 1))
+    sleep 0.2
+  done
+  exit_code=0
+  wait "$new_pid" || exit_code=$?
+  ticks=0
+  while [ "$ticks" -lt 40 ]; do
+    if names_live_process "$instance_file"; then
+      if names_new_version "$instance_file" || [ "$exit_code" -eq 0 ]; then echo "FaNotes was already open"; return 0; fi
+    fi
+    if [ "$exit_code" -ne 0 ]; then break; fi
+    if names_new_version "$app_started_file"; then echo "the new version was closed by the user"; return 0; fi
+    if names_live_process "$lock_file"; then echo "the next update is being installed"; return 0; fi
+    ticks=$((ticks + 1))
+    sleep 0.2
+  done
+  echo "the new version ended early (exit code $exit_code)"
+  return 1
+}
+
 healthy=0
 if self_test; then
   healthy=1
+  # Before the lock goes: a FaNotes that waits for it reads this result.
+  write_result true installed
   if [ "$mode" = relaunch ]; then
-    write_result true installed
-    "$target" "$@" --fanotes-updated-from="$from_version" >/dev/null 2>&1 &
-    new_pid=$!
-    sleep 8
-    kill -0 "$new_pid" 2>/dev/null || healthy=0
+    if names_live_process "$launch_request_file"; then
+      # The user opened FaNotes meanwhile. That window waits for the lock and goes on with the new version by itself.
+      echo "FaNotes was opened during the update"
+    else
+      rm -f -- "$app_started_file"
+      # The new version opens its window only once the lock is free.
+      release_lock
+      "$target" "$@" --fanotes-updated-from="$from_version" >/dev/null 2>&1 &
+      new_pid=$!
+      watch_new_version || healthy=0
+    fi
   fi
 fi
 
 if [ "$healthy" -eq 1 ]; then
   if command -v sync >/dev/null 2>&1; then sync || true; fi
+  # The result is written already, and the new version may have read it.
   rm -f -- "$backup" "$staged"
-  write_result true installed
   echo "update to $to_version installed successfully"
   exit 0
 fi

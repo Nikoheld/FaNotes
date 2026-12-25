@@ -27,6 +27,10 @@
 //   GET /shares/:id/live-rooms            -> every mapping of this share
 //   PUT /shares/:id/live-room             { channel, room, wrap }  first writer wins, the owner may overwrite
 //
+// A room belongs to the owner of the share it was first registered on. Only that owner puts it on another share, always
+// on a share of their own; a recipient only registers a room no other share has. A message for a room goes through a
+// share that maps it, never through another one: the apps match pushed messages by room id alone.
+//
 // The merged text itself is persisted by the clients through the normal share
 // file path (see user-shares.mjs), so the note also works for people who are not
 // online at the same time. This buffer only has to bridge short gaps and let a
@@ -126,17 +130,55 @@ const validData = (value, minBytes, maxBytes) => {
 
 const liveFile = (dir) => join(dir, 'live.json')
 
-const stateFor = async (dir, shareId, owner = '') => {
-  let state = shares.get(shareId)
-  if (state && state.dir === dir) {
-    state.usedAt = Date.now()
-    if (owner && !state.owner) { state.owner = owner; setUsage(shareId, owner, state.bytes ?? 0) }
-    return state
+/** What the disk holds. No file is an empty state; a file that cannot be read is an error, never an empty state. */
+const readStored = async (directory) => {
+  const target = liveFile(directory)
+  let text
+  try {
+    text = await fs.readFile(target, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
   }
-  if (state) dropState(shareId)
-  let stored = null
-  try { stored = JSON.parse(await fs.readFile(liveFile(join(dir, shareId)), 'utf8')) } catch { stored = null }
-  state = { seq: Number(stored?.seq) || 0, channels: new Map(), dirty: false, timer: null, dir, owner, bytes: 0, usedAt: Date.now() }
+  try {
+    return JSON.parse(text)
+  } catch {
+    // Cut off by a power failure: it is kept beside the new one, and the devices still hold their documents.
+    await fs.rename(target, `${target}.damaged-${Date.now()}`)
+    console.warn('Live relay: a damaged buffer was set aside.')
+    return null
+  }
+}
+
+/** One read per state at a time: two requests that both read the file would each get their own copy, and one loses. */
+const loading = new Map()
+
+const stateFor = async (dir, shareId, owner = '') => {
+  for (;;) {
+    const state = shares.get(shareId)
+    if (state && state.dir === dir) {
+      state.usedAt = Date.now()
+      if (owner && !state.owner) { state.owner = owner; setUsage(shareId, owner, state.bytes ?? 0) }
+      return state
+    }
+    if (state) dropState(shareId)
+    const running = loading.get(shareId)
+    if (running && running.dir === dir) {
+      await running.promise
+      continue
+    }
+    const entry = { dir, promise: null }
+    loading.set(shareId, entry)
+    entry.promise = loadState(dir, shareId, owner, entry).finally(() => { if (loading.get(shareId) === entry) loading.delete(shareId) })
+    await entry.promise
+  }
+}
+
+const loadState = async (dir, shareId, owner, entry) => {
+  const stored = await readStored(join(dir, shareId))
+  // Forgotten (the share ended) while the file was read: what was read is not published.
+  if (loading.get(shareId) !== entry) return
+  const state = { seq: Number(stored?.seq) || 0, channels: new Map(), dirty: false, timer: null, writing: null, dir, owner, bytes: 0, usedAt: Date.now() }
   for (const [name, value] of Object.entries(stored?.channels ?? {})) {
     if (!CHANNEL.test(name) || !value || !Array.isArray(value.updates)) continue
     const bytes = value.updates.reduce((sum, item) => sum + approxBytes(item.d), 0) + (value.snap ? approxBytes(value.snap.d) : 0)
@@ -144,7 +186,6 @@ const stateFor = async (dir, shareId, owner = '') => {
   }
   shares.set(shareId, state)
   recount(shareId, state)
-  return state
 }
 
 /** Once per data directory: the live buffers on disk, counted for their owners by file size. */
@@ -167,34 +208,58 @@ const seedUsage = async (host) => {
   }
 }
 
+const writeState = async (state, shareId) => {
+  // Forgotten meanwhile (the share ended): its directory must not come back.
+  if (!state.dirty || shares.get(shareId) !== state) return
+  state.dirty = false
+  const channels = {}
+  for (const [name, channel] of state.channels) channels[name] = { snap: channel.snap, updates: channel.updates }
+  const target = liveFile(join(state.dir, shareId))
+  const temporary = `${target}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await fs.mkdir(join(state.dir, shareId), { recursive: true, mode: 0o700 })
+    await fs.writeFile(temporary, `${JSON.stringify({ seq: state.seq, channels })}\n`, { mode: 0o600 })
+    await fs.rename(temporary, target)
+  } catch {
+    // The share may have been revoked in the meantime (directory removed).
+    await fs.rm(temporary, { force: true }).catch(() => {})
+  }
+}
+
+/** One write per state at a time, in order: an older copy never lands on a newer one. */
+const queueWrite = (state, shareId) => {
+  const run = (state.writing ?? Promise.resolve()).then(() => writeState(state, shareId))
+  state.writing = run
+  return run
+}
+
+let stopping = false
+
 const persist = (state, shareId) => {
   state.dirty = true
   recount(shareId, state)
   if (state.timer) return
   // The file is the whole state: a big one is written less often (750 ms, plus 100 ms per MiB, at most 10 s).
-  const delay = Math.min(10_000, 750 + Math.floor((state.bytes ?? 0) / (1024 * 1024)) * 100)
-  state.timer = setTimeout(async () => {
+  const delay = stopping ? 0 : Math.min(10_000, 750 + Math.floor((state.bytes ?? 0) / (1024 * 1024)) * 100)
+  state.timer = setTimeout(() => {
     state.timer = null
-    if (!state.dirty) return
-    state.dirty = false
-    const channels = {}
-    for (const [name, channel] of state.channels) channels[name] = { snap: channel.snap, updates: channel.updates }
-    const target = liveFile(join(state.dir, shareId))
-    const temporary = `${target}.${randomBytes(4).toString('hex')}.tmp`
-    try {
-      await fs.mkdir(join(state.dir, shareId), { recursive: true, mode: 0o700 })
-      await fs.writeFile(temporary, `${JSON.stringify({ seq: state.seq, channels })}\n`, { mode: 0o600 })
-      await fs.rename(temporary, target)
-    } catch {
-      // The share may have been revoked in the meantime (directory removed).
-      await fs.rm(temporary, { force: true }).catch(() => {})
-    }
+    void queueWrite(state, shareId)
   }, delay)
   state.timer.unref?.()
 }
 
+/** Shutdown: writes what was confirmed and is not on disk yet; from here on every change is written at once. */
+export const flushLiveRelay = async () => {
+  stopping = true
+  await Promise.all([...shares].map(([key, state]) => {
+    if (state.timer) { clearTimeout(state.timer); state.timer = null }
+    return queueWrite(state, key)
+  }))
+}
+
 /** The share was revoked or deleted: drop everything buffered for it. */
 export const forgetLiveShare = (shareId) => {
+  loading.delete(shareId)
   dropState(shareId)
   setUsage(shareId, '', 0)
 }
@@ -202,6 +267,8 @@ export const forgetLiveShare = (shareId) => {
 export const resetLiveForTests = () => {
   for (const state of shares.values()) if (state.timer) clearTimeout(state.timer)
   shares.clear()
+  loading.clear()
+  stopping = false
   usage.clear()
   ownerBytes.clear()
   loadedBytes = 0
@@ -232,6 +299,45 @@ const ROOM_ID = /^[a-f0-9]{32}$/u
 const roomMapping = (share, channel) => {
   for (const mapping of Object.values(share.liveRooms ?? {})) if (mapping.room === channel) return mapping
   return null
+}
+
+/** A room this share does not map, but another one does, or that was withdrawn: nothing goes in or out through this share. */
+const closedHere = async (host, share, channel) => {
+  if (roomMapping(share, channel)) return false
+  for (const other of await host.allShares()) {
+    if (roomMapping(other, channel) || other.withdrawnLiveRooms?.includes(channel)) return true
+  }
+  return false
+}
+
+/**
+ * Rooms registered before the server checked who may do that (their mappings have no `by`). Which mapping was the wrong one
+ * cannot be told from the records, so nothing is guessed: a room that is on shares of two owners, or that gives one person
+ * both a read-only and a writable way in, is withdrawn from every share. The apps then start a new room from the note's
+ * text, as after a key change. The old buffer stays on disk. Returns the changed shares; the caller stores them.
+ */
+export const withdrawDoubtfulRooms = (list) => {
+  const rooms = new Map()
+  for (const share of list) {
+    for (const mapping of Object.values(share.liveRooms ?? {})) {
+      const users = rooms.get(mapping.room) ?? []
+      users.push({ share, checked: Boolean(mapping.by) })
+      rooms.set(mapping.room, users)
+    }
+  }
+  const changed = new Set()
+  for (const [room, users] of rooms) {
+    if (users.length < 2 || users.every((user) => user.checked)) continue
+    const owners = new Set(users.map(({ share }) => share.ownerId))
+    const writers = new Set(users.filter(({ share }) => share.permission === 'edit').map(({ share }) => share.recipientId))
+    if (owners.size < 2 && !users.some(({ share }) => share.permission !== 'edit' && writers.has(share.recipientId))) continue
+    for (const { share } of users) {
+      share.liveRooms = Object.fromEntries(Object.entries(share.liveRooms).filter(([, mapping]) => mapping.room !== room))
+      share.withdrawnLiveRooms = [...new Set([...(share.withdrawnLiveRooms ?? []), room])]
+      changed.add(share)
+    }
+  }
+  return [...changed]
 }
 
 /** Accounts that currently belong to a room: owner and recipient of every accepted share that maps it. */
@@ -286,6 +392,7 @@ export const postLive = async ({ auth, deps, request, id, channel: rawChannel },
   if (!validData(body.d, 17, cap)) fail(400, 'Die Nachricht ist ungültig.')
 
   const from = auth.deviceId ?? ''
+  if (await closedHere(host, share, channelName)) fail(404, 'Diesen Kanal gibt es nicht.')
   const target = await targetFor(host, share, channelName)
   if (kind === 'p') {
     const data = { id, c: channelName, k: 'p', d: body.d, f: from }
@@ -299,7 +406,7 @@ export const postLive = async ({ auth, deps, request, id, channel: rawChannel },
   const result = await host.withLock(target.lock, async () => {
     // Permission is checked again inside the lock: a revoke or a downgrade wins over a queued message.
     const current = await host.authorize(deps, auth, id, true)
-    if (target.key !== id && !roomMapping(current.share, channelName)) fail(404, 'Diesen Kanal gibt es nicht.')
+    if (target.key !== id ? !roomMapping(current.share, channelName) : await closedHere(host, current.share, channelName)) fail(404, 'Diesen Kanal gibt es nicht.')
     const state = await stateFor(target.dir, target.key, current.share.ownerId)
     let channel = state.channels.get(channelName)
     if (!channel) {
@@ -364,6 +471,7 @@ export const getLive = async ({ auth, deps, id, channel: rawChannel, url }, host
   const channelName = channelOf(fail, rawChannel)
   rateLimit(`live:get:${auth.account.id}`, 240, 60_000)
   const { share } = await host.authorize(deps, auth, id, false)
+  if (await closedHere(host, share, channelName)) fail(404, 'Diesen Kanal gibt es nicht.')
   const target = await targetFor(host, share, channelName)
   const state = await stateFor(target.dir, target.key, share.ownerId)
   const channel = state.channels.get(channelName)
@@ -416,14 +524,26 @@ export const putLiveRoom = async ({ auth, deps, id, request }, host) => {
   let body
   try { body = JSON.parse(text) } catch { body = null }
   if (!body || !CHANNEL.test(body.channel) || !ROOM_ID.test(body.room) || !validWrap(body.wrap)) fail(400, 'Die Raum-Angaben sind ungültig.')
-  const outcome = await host.withLock(`live:roomreg:${id}`, async () => {
+  // The lock of all share records: whether another share has this room cannot change between the check and the save.
+  const outcome = await host.withLock('index', async () => {
     const { share, isOwner } = await host.authorize(deps, auth, id, true)
     const existing = share.liveRooms?.[body.channel]
     if (existing && !isOwner) return { conflict: true }
     if (existing && existing.room === body.room && JSON.stringify(existing.wrap) === JSON.stringify({ iv: body.wrap.iv, data: body.wrap.data })) return { share, same: true }
     if (!existing && Object.keys(share.liveRooms ?? {}).length >= limits().channels) fail(413, 'Diese Freigabe hat zu viele offene Notizen.')
-    share.liveRooms = { ...(share.liveRooms ?? {}), [body.channel]: { room: body.room, wrap: { iv: body.wrap.iv, data: body.wrap.data }, gen: (existing?.gen ?? 0) + 1 } }
-    await host.saveShare(share)
+    // Who knows a room id knows it from a share they may only read, perhaps: it does not become theirs on another share.
+    for (const other of await host.allShares()) {
+      if (other.withdrawnLiveRooms?.includes(body.room)) fail(403, 'Dieser Raum gehört zu einer anderen Freigabe.')
+      if (other.id !== id && roomMapping(other, body.room) && !(isOwner && other.ownerId === share.ownerId)) fail(403, 'Dieser Raum gehört zu einer anderen Freigabe.')
+    }
+    const before = share.liveRooms
+    share.liveRooms = { ...(share.liveRooms ?? {}), [body.channel]: { room: body.room, wrap: { iv: body.wrap.iv, data: body.wrap.data }, gen: (existing?.gen ?? 0) + 1, by: isOwner ? 'owner' : 'recipient' } }
+    try {
+      await host.saveShare(share)
+    } catch (error) {
+      share.liveRooms = before
+      throw error
+    }
     return { share, previous: existing?.room }
   })
   if (outcome.conflict) { deps.sendJson(409, { error: 'Für diese Notiz gibt es schon einen Raum.', exists: true }); return }

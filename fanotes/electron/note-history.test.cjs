@@ -89,3 +89,30 @@ test('relocate and copy keep the history readable', async () => {
     assert.equal((await history.listNoteHistory(root, 'old/a.md', BASE)).length, 0)
   })
 })
+
+test('FN-04: the state a restore replaces is kept whatever its size, or the restore stops', async () => {
+  await withVault(async (root) => {
+    const ink = `{"ink":"${'x'.repeat(17 * 1024 * 1024)}"}`
+    await history.recordNoteHistorySnapshot(root, 'a.md', 'text', { companion: ink, force: true })
+    const [entry] = await history.listNoteHistory(root, 'a.md')
+    assert.equal((await history.readNoteHistory(root, 'a.md', entry.id)).companion, ink)
+    await history.recordNoteHistorySnapshot(root, 'b.famd', ink, { force: true })
+    assert.equal((await history.listNoteHistory(root, 'b.famd')).length, 1)
+    await assert.rejects(history.recordNoteHistorySnapshot(root, 'c.md', 'text', { companion: 'x'.repeat(128 * 1024 * 1024 + 1), force: true }))
+  })
+})
+
+test('a damaged index is made anew from the files and kept beside the new one', async () => {
+  await withVault(async (root) => {
+    await history.recordNoteHistorySnapshot(root, 'a.md', 'one', { companion: 'ink', now: BASE })
+    await history.recordNoteHistorySnapshot(root, 'a.md', 'two', { now: BASE + 8 * DAY })
+    const directory = onlyHistoryDir(root)
+    fs.writeFileSync(path.join(directory, 'index.json'), '{"format":"fanotes-hi')
+    const list = await history.listNoteHistory(root, 'a.md', BASE + 40 * DAY)
+    assert.equal(list.length, 2)
+    assert.equal((await history.readNoteHistory(root, 'a.md', list[1].id)).companion, 'ink')
+    await history.recordNoteHistorySnapshot(root, 'a.md', 'three', { now: BASE + 41 * DAY })
+    assert.equal((await history.listNoteHistory(root, 'a.md', BASE + 41 * DAY)).length, 3)
+    assert.equal(fs.readFileSync(path.join(directory, 'index.unreadable.json'), 'utf8'), '{"format":"fanotes-hi')
+  })
+})

@@ -97,7 +97,7 @@ import { insertNoteText, type InsertedNoteText } from './lib/insertedText'
 import { ExternalChangeBanner } from './components/ExternalChangeBanner'
 import { SharePausedBanner } from './components/SharePausedBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
-import { FANOTES_DRAG_TYPE, FileTree } from './components/FileTree'
+import { FANOTES_DRAG_TYPE, FileTree, type FileTreeProps } from './components/FileTree'
 import { EditorExportControls } from './components/EditorExportControls'
 import { ToolbarActionButton, ToolbarActionRow, type ToolbarAction } from './components/ToolbarAction'
 import { ToolbarLayoutProvider, type ToolbarLayoutValue } from './lib/toolbar/layout'
@@ -168,6 +168,7 @@ import { SharePresence, type SharePeople } from './components/SharePresence'
 import type { SettingsSection } from './components/SettingsModal'
 import { useDesktopTheme } from './lib/desktopTheme'
 import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
+import { useSameContent, useStableHandlers } from './lib/stableProps'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
@@ -393,7 +394,8 @@ import {
   type RemoteSupportCommand,
   type RemoteSupportSession,
 } from './lib/remoteSupport'
-import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
+import { rewriteManagedNote } from './lib/managedNoteStore'
+import { HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
 import { keepGesture, type CarriedInk, type KeptGesture } from './lib/carriedInk'
@@ -408,7 +410,7 @@ import { earlierLessonNotes, examNoteMarkdown, examNoteTitle, lessonNoteMarkdown
 import { useSchoolSync } from './lib/schulnetz/useSchoolSync'
 import { schoolStore } from './lib/schulnetz/schoolStore'
 import type { KantiFocus, KantiSection } from './components/KantiView'
-import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocument, isMissingNoteError, loadCalendarMarkdown, CALENDAR_NOTE_PATH } from './lib/calendarModel'
+import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocument, isMissingNoteError, loadCalendarMarkdown, CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE } from './lib/calendarModel'
 import { templatesToSeed, localizeTemplate, startNoteAfterOnboarding, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
 import { backlinksFor } from './lib/backlinks'
 import { highlightPdfImportantMarks } from './lib/pdfImportantMarks'
@@ -1505,7 +1507,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, (tree, touch: { path: string; modifiedAt: string }) => touchTreeEntry(tree, touch.path, touch.modifiedAt))
   const vaultSwitchInProgressRef = useRef(false)
   const searchRequestRef = useRef(0)
-  const openingNotesRef = useRef(new Set<string>())
+  /** Notes being read right now, each with the last click that asked for it. */
+  const openingNotesRef = useRef(new Map<string, { sequence: number; done: Promise<boolean> }>())
   const toastCounter = useRef(0)
   const trashUndoCounter = useRef(0)
   const updateStatusRef = useRef<UpdateState['status']>('idle')
@@ -2586,7 +2589,9 @@ export default function App({ startupBootstrap }: AppProps) {
       // Existing-file changes and ordinary autosaves never set it; a first creation can set it once.
       fanoteMigration.noteApplied({ written: change.added, importHint: change.importHint })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
-      if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
+      const rewritten = (path: string) => change.truncated || [...change.added, ...change.changed].includes(path)
+      if (rewritten(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
+      if (rewritten(HOMEWORK_NOTE_PATH)) setHomeworkReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
       const known = new Set(collectTreePaths(treeRef.current))
       const ownRecently = Date.now() - lastOwnTreeRefreshRef.current < 4000
@@ -2984,8 +2989,16 @@ export default function App({ startupBootstrap }: AppProps) {
       return true
     }
     const requestKey = `${session}:${structureRevision}:${path}`
-    if (openingNotesRef.current.has(requestKey)) return false
-    openingNotesRef.current.add(requestKey)
+    // Asked for again while it is still being read (a double click, a click on the note the start is opening): that read
+    // goes on and counts as the latest wish. Otherwise the second click would cancel the first and open nothing itself.
+    const underWay = openingNotesRef.current.get(requestKey)
+    if (underWay) {
+      underWay.sequence = sequence
+      return underWay.done
+    }
+    let settle: (shown: boolean) => void = () => undefined
+    const opening = { sequence, done: new Promise<boolean>((resolve) => { settle = resolve }) }
+    openingNotesRef.current.set(requestKey, opening)
     try {
       const tab = await readNoteTab(path)
       if (
@@ -2998,7 +3011,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
-        sequence !== openSequenceRef.current
+        opening.sequence !== openSequenceRef.current
       ) return false
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
       setTabs((current) => current.some((item) => item.path === path) ? current : [...current, tab])
@@ -3030,6 +3043,7 @@ export default function App({ startupBootstrap }: AppProps) {
       return false
     } finally {
       openingNotesRef.current.delete(requestKey)
+      settle(activePathRef.current === path)
     }
   }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
   const openNote = useCallback((path: string) => {
@@ -4411,7 +4425,8 @@ export default function App({ startupBootstrap }: AppProps) {
             }
           } catch { /* notifications are optional */ }
         },
-        onGone: (share, why) => syncDepsRef.current.toast(why === 'revoked' && share.vault === 'here' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
+        onGone: (share, why, kept) => kept.length ? syncDepsRef.current.toast(uiFormat('Die Freigabe „{p1}“ von {p2} ist beendet. Was du geändert hast und noch nicht gesendet war, bleibt auf diesem Gerät: {p3}', 'The share “{p1}” from {p2} has ended. What you changed and was not sent yet stays on this device: {p3}', { p1: share.name, p2: share.peer, p3: kept.length > 3 ? `${kept.slice(0, 3).join(', ')} … (${kept.length})` : kept.join(', ') }), 'info')
+          : syncDepsRef.current.toast(why === 'revoked' && share.vault === 'here' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
         onDeclined: (share) => syncDepsRef.current.toast(uiFormat('{p1} hat deine Freigabe „{p2}“ abgelehnt.', '{p1} declined your share “{p2}”.', { p1: share.peer, p2: share.name }), 'info'),
       })
       userShares.start()
@@ -5510,6 +5525,8 @@ export default function App({ startupBootstrap }: AppProps) {
       const hasInk = isPdfNotePath(path) || /\.famd$/iu.test(path) || Boolean(noteInkId(disk))
       if (window.fanotes.keepNoteHistoryPoint) {
         try {
+          // Strokes that are only on the page yet are written first, so the entry holds them.
+          if (way === 'alone' && drawingSessionRef.current.path === path) await drawingBoardRef.current?.flush()
           await window.fanotes.keepNoteHistoryPoint(historyPathFor(path))
         } catch {
           throw new Error('Der aktuelle Stand konnte nicht im Verlauf gesichert werden. Es wurde nichts überschrieben.')
@@ -5518,6 +5535,7 @@ export default function App({ startupBootstrap }: AppProps) {
         throw new Error('Handschrift lässt sich hier nicht aus dem Verlauf wiederherstellen, weil der aktuelle Stand nicht gesichert werden kann. Es wurde nichts überschrieben.')
       }
     }
+    if (kind === 'version') await window.fanotes.restoreNoteHistoryFiles?.(historyPathFor(path), id)
     await sameWay()
     // The states being replaced are stored first; if that fails nothing is replaced.
     let { list } = createNoteBackup(stored, { notePath: path, content: disk, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
@@ -5589,6 +5607,19 @@ export default function App({ startupBootstrap }: AppProps) {
     toast('Als neue Notiz gespeichert.', 'success')
     setBackupBrowser(null)
     await openNote(created.relativePath)
+  }, [openNote, refreshTree, toast])
+
+  /** A kept version as a new note, whole: with its handwriting, pictures and PDF. */
+  const copyVersionAsNote = useCallback(async (path: string, id: string, createdAt: string) => {
+    if (!window.fanotes.copyNoteHistory) throw new Error('Der Verlauf ist hier nicht verfügbar.')
+    vaultStructureRevisionRef.current += 1
+    const created = await window.fanotes.copyNoteHistory(path && isPdfNotePath(path) ? historyPathFor(path) : path, id, createdAt)
+    vaultStructureRevisionRef.current += 1
+    await refreshTree().catch(() => undefined)
+    toast('Als neue Notiz gespeichert.', 'success')
+    setBackupBrowser(null)
+    if (/\.story$/iu.test(created.relativePath)) setWritingPath(created.relativePath)
+    else await openNote(created.relativePath)
   }, [openNote, refreshTree, toast])
 
   const openBackupBrowser = useCallback((filter: TimelineFilter = 'all') => {
@@ -6674,6 +6705,19 @@ export default function App({ startupBootstrap }: AppProps) {
     if (items.length && change.here()) showTrashUndo(items)
   }, [showTrashUndo, trashEntry])
 
+  /** Changes the task list as the file holds it now (never a copy read earlier). Undefined: damaged, nothing was written. */
+  const rewriteHomework = useCallback(async (change: (held: HomeworkDocument) => HomeworkDocument): Promise<HomeworkDocument | undefined> => {
+    let result: HomeworkDocument | undefined
+    await rewriteManagedNote(HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, (text) => {
+      result = undefined
+      const loaded = loadHomeworkMarkdown(text ?? '')
+      if (!loaded.ok) return null
+      result = change(loaded.document)
+      return JSON.stringify(result) === JSON.stringify(loaded.document) ? null : serializeHomeworkMarkdown(result, text)
+    })
+    return result
+  }, [])
+
   const syncPublishedHomework = useCallback(async (current: AppSettings, document?: HomeworkDocument) => {
     const channelId = current.homeworkApiChannelId
     if (!HOMEWORK_CHANNEL_ID_PATTERN.test(channelId)) return
@@ -6715,16 +6759,10 @@ export default function App({ startupBootstrap }: AppProps) {
     // or a secret that is being replaced), and publishing is how that gets fixed.
     if (!remote.ok && (remote.status === 0 || remote.status === 429 || remote.status >= 500)) return
     if (remote.ok && remote.payload) {
-      const merged = mergeHomeworkFromRemote(nextDocument, remote.payload.tasks)
-      if (JSON.stringify(merged.tasks) !== JSON.stringify(nextDocument.tasks)) {
-        try {
-          await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(merged))
-          setHomeworkReloadToken((value) => value + 1)
-        } catch {
-          /* keep the merged copy in memory for the following publish */
-        }
-      }
-      nextDocument = merged
+      const listed = remote.payload.tasks
+      const merged = await rewriteHomework((held) => mergeHomeworkFromRemote(held, listed)).catch(() => undefined)
+      // Damaged or not writable: what is published is still the merge with the list.
+      nextDocument = merged ?? mergeHomeworkFromRemote(nextDocument, listed)
     }
     const result = await publishHomeworkList({
       enabled: true,
@@ -6736,13 +6774,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }).catch(() => undefined)
     if (result?.ok) {
       lastHomeworkSecretRef.current = current.homeworkApiSecret
-      const remembered = rememberPublishedHomeworkIds(nextDocument, nextDocument.tasks.map((task) => task.id))
-      // The publish replaced the server list, so pending local-delete tombstones are confirmed and can go.
-      if (JSON.stringify(remembered.publishedIds ?? []) !== JSON.stringify(nextDocument.publishedIds ?? []) || nextDocument.deletedTasks?.length) {
-        try {
-          await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(remembered))
-        } catch { /* ids are best-effort */ }
-      }
+      const publishedIds = nextDocument.tasks.map((task) => task.id)
+      await rewriteHomework((held) => rememberPublishedHomeworkIds(held, publishedIds)).catch(() => undefined) // best effort
     }
   }, [])
 
@@ -9924,7 +9957,7 @@ export default function App({ startupBootstrap }: AppProps) {
     },
     writeCalendar: async (document) => {
       const clean = sanitizeCalendarDocument(document)
-      await window.fanotes.writeFile(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(clean))
+      await rewriteManagedNote(CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, (text) => serializeCalendarMarkdown(clean, text))
       setCalendarReloadToken((value) => value + 1)
       return true
     },
@@ -9940,8 +9973,7 @@ export default function App({ startupBootstrap }: AppProps) {
     },
     writeHomework: async (document) => {
       if (!document || typeof document !== 'object') return false
-      const markdown = serializeHomeworkMarkdown(document as HomeworkDocument)
-      await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, markdown)
+      await rewriteManagedNote(HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, (text) => serializeHomeworkMarkdown(document as HomeworkDocument, text))
       return true
     },
     pageStats: (path) => {
@@ -10506,7 +10538,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const theme = effectiveTheme(settings, systemDark, desktopTheme)
   const desktopVars = theme === 'hyprland' ? desktopTheme?.vars ?? null : null
-  const cssVars = useMemo(() => appCssVars(settings, theme, desktopVars, sidebarVisible), [settings, sidebarVisible, theme, desktopVars])
+  // The settings object is a new one after every note switch (the last open note is part of it): the same colours keep
+  // the same object, so the effect below does not take every variable off <body> and set it again (FN-10).
+  const cssVars = useSameContent(useMemo(() => appCssVars(settings, theme, desktopVars, sidebarVisible), [settings, sidebarVisible, theme, desktopVars]))
 
   // Remembered for public/boot-theme.js so the next start paints the right background before React mounts.
   useEffect(() => {
@@ -10537,6 +10571,48 @@ export default function App({ startupBootstrap }: AppProps) {
       document.documentElement.style.colorScheme = ''
     }
   }, [theme, cssVars])
+
+  // The file tree is memoised: with the same functions and lists it is drawn again only when the tree itself changes.
+  const localOnlyPaths = useMemo(() => syncPrefixesFromSetting(settings.syncExcludedFolders), [settings.syncExcludedFolders])
+  const bookFolderPaths = useMemo(() => subjectBooks.map((book) => book.subjectPath), [subjectBooks])
+  const treePinnedPaths = useMemo(() => new Set(pinnedNotes), [pinnedNotes])
+  const treeHandlers = useStableHandlers({
+    onToolbarForFolder: toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined,
+    onOpen: openNote,
+    onOpenInSplit: openInSplit,
+    onPopOut: popouts.available ? popouts.popOut : undefined,
+    onCreateNote: (parent) => createNote(parent, true),
+    onCreateFolder: (parent) => createFolder(parent, true),
+    onImportPdf: importFiles,
+    onCreateStory: (parent) => void createStory(parent),
+    onImportStory: window.fanotes?.storyCreate ? (parent) => setStoryImportParent(parent ?? '') : undefined,
+    onAttachBook: attachBookToSubject,
+    onDetachBook: detachBookFromSubject,
+    onToggleLocalOnly: (folder) => applySettings({ ...settingsRef.current, syncExcludedFolders: toggleSyncPrefix(settingsRef.current.syncExcludedFolders, folder) }),
+    onSetFolderColor: setFolderColor,
+    onSetFileColor: window.fanotes?.setFileColor ? setFileColor : undefined,
+    onEditFolderPath: openFolderPath,
+    onRename: renameEntry,
+    onMove: moveEntry,
+    onMoveMany: moveEntries,
+    onTrash: trashEntry,
+    onTrashMany: trashEntries,
+    onTogglePin: isDesktopShell ? togglePinnedNote : undefined,
+    onDropFiles: window.fanotes?.importDroppedFile ? importDroppedFiles : undefined,
+    onOfficeReconvert: window.fanotes?.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined,
+    onOfficeShowPdf: window.fanotes?.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined,
+    onDuplicate: (path) => void duplicateNote(path),
+    onMoveTo: openMoveTo,
+    onExportLegacy: window.fanotes?.fanoteConvert ? (archivePath) => void exportNoteLegacy(archivePath).then((result) => { if (result.message) toast(result.message, 'error'); else if (!result.canceled) toast(`Alte Dateien exportiert: ${result.directory}`, 'success') }) : undefined,
+    onDuplicateFolder: window.fanotes?.duplicateFolder ? (path) => void duplicateFolder(path) : undefined,
+    onExportFolder: isWeb ? undefined : exportFolderZip,
+    onCopyWikiLink: copyWikiLink,
+    onCopyPath: (path) => { void copyPlainText(path, 'Pfad kopiert.') },
+    onShowContents: isWeb || !window.fanotes?.showFanoteContents ? undefined : (path) => { void window.fanotes.showFanoteContents?.(path).catch((error) => toast(error instanceof Error ? error.message : 'Der Inhalt der Notiz ließ sich nicht anzeigen.', 'error')) },
+    onShare: shareVaultEntry,
+    onShareWithUser: syncApi && window.fanotes?.platform !== 'web' && window.fanotes?.platform !== 'browser-preview' ? openShareWithUser : undefined,
+    confirmTrash: (message) => requestConfirm(message, { title: 'In den Papierkorb', confirmLabel: 'Verschieben' }),
+  } satisfies Partial<FileTreeProps>)
 
   if (fatalError) return <div className="fatal-screen"><section className="fatal-card" role="alert"><div className="startup-mark is-error"><CircleAlert size={22} /></div><h1>FaNotes konnte nicht starten</h1><p>Deine Daten wurden nicht verändert. Prüfe den Vault und versuche es erneut.</p><FatalDetails raw={fatalError} /><button className="primary-button" type="button" onClick={() => window.location.reload()}>Erneut versuchen</button></section></div>
   if (!bootstrap) return <div className="fatal-screen startup-screen"><section className="fatal-card startup-card" aria-live="polite"><div className="startup-mark"><PenLine size={22} /></div><h1>FaNotes öffnet deinen Schreibtisch</h1><p>Deine letzte Notiz erscheint gleich. Handschrift und weitere Werkzeuge werden danach im Hintergrund bereitgestellt.</p><div className="startup-progress" aria-hidden="true"><span /></div><small><LoaderCircle className="spin" size={12} /> Lokal und privat</small></section></div>
@@ -10677,7 +10753,7 @@ export default function App({ startupBootstrap }: AppProps) {
             )}
             <div className="file-tree-wrap">
               <FileTree
-                onToolbarForFolder={toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined}
+                {...treeHandlers}
                 entries={visibleTree}
                 activePath={activePath}
                 splitPath={splitPath}
@@ -10687,46 +10763,12 @@ export default function App({ startupBootstrap }: AppProps) {
                 rootLabel="Notizen"
                 showHeader={false}
                 foldSlot={foldSlot}
-                onOpen={openNote}
-                onOpenInSplit={openInSplit}
-                onPopOut={popouts.available ? popouts.popOut : undefined}
-                onCreateNote={(parent) => createNote(parent, true)}
-                onCreateFolder={(parent) => createFolder(parent, true)}
                 renameRequest={renameRequest}
-                onImportPdf={importFiles}
                 importAnyFile={Boolean(window.fanotes.importFiles)}
-                onCreateStory={(parent) => void createStory(parent)}
-                onImportStory={window.fanotes?.storyCreate ? (parent) => setStoryImportParent(parent ?? '') : undefined}
-                onAttachBook={attachBookToSubject}
-                onDetachBook={detachBookFromSubject}
-                localOnlyPaths={syncPrefixesFromSetting(settings.syncExcludedFolders)}
-                onToggleLocalOnly={(folder) => applySettings({ ...settingsRef.current, syncExcludedFolders: toggleSyncPrefix(settingsRef.current.syncExcludedFolders, folder) })}
-                bookFolderPaths={subjectBooks.map((book) => book.subjectPath)}
-                onSetFolderColor={setFolderColor}
-                onSetFileColor={window.fanotes.setFileColor ? setFileColor : undefined}
-                onEditFolderPath={openFolderPath}
-                onRename={renameEntry}
-                onMove={moveEntry}
-                onMoveMany={moveEntries}
-                onTrash={trashEntry}
-                onTrashMany={trashEntries}
+                localOnlyPaths={localOnlyPaths}
+                bookFolderPaths={bookFolderPaths}
                 multiSelect={isDesktopShell}
-                pinnedPaths={quickAccess.pinnedSet}
-                onTogglePin={isDesktopShell ? togglePinnedNote : undefined}
-                onDropFiles={window.fanotes.importDroppedFile ? importDroppedFiles : undefined}
-                onOfficeReconvert={window.fanotes.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined}
-                onOfficeShowPdf={window.fanotes.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined}
-                onDuplicate={(path) => void duplicateNote(path)}
-                onMoveTo={openMoveTo}
-                onExportLegacy={window.fanotes.fanoteConvert ? (archivePath) => void exportNoteLegacy(archivePath).then((result) => { if (result.message) toast(result.message, 'error'); else if (!result.canceled) toast(`Alte Dateien exportiert: ${result.directory}`, 'success') }) : undefined}
-                onDuplicateFolder={window.fanotes.duplicateFolder ? (path) => void duplicateFolder(path) : undefined}
-                onExportFolder={isWeb ? undefined : exportFolderZip}
-                onCopyWikiLink={copyWikiLink}
-                onCopyPath={(path) => { void copyPlainText(path, 'Pfad kopiert.') }}
-                onShowContents={isWeb || !window.fanotes.showFanoteContents ? undefined : (path) => { void window.fanotes.showFanoteContents?.(path).catch((error) => toast(error instanceof Error ? error.message : 'Der Inhalt der Notiz ließ sich nicht anzeigen.', 'error')) }}
-                onShare={shareVaultEntry}
-                onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? openShareWithUser : undefined}
-                confirmTrash={(message) => requestConfirm(message, { title: 'In den Papierkorb', confirmLabel: 'Verschieben' })}
+                pinnedPaths={treePinnedPaths}
               />
             </div>
             <div className="sidebar-footer"><span>{counts.files} {counts.files === 1 ? 'Notiz' : 'Notizen'}</span></div>
@@ -11588,6 +11630,7 @@ export default function App({ startupBootstrap }: AppProps) {
               onRestore={restoreBackupEntry}
               onDeleteBackup={deleteBackupEntry}
               onCopyAsNote={copyBackupAsNote}
+              onCopyVersion={window.fanotes.copyNoteHistory ? copyVersionAsNote : undefined}
             />
           </SafeBoundary>
         </Suspense>

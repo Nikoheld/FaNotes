@@ -73,6 +73,10 @@ for (const [file, reason] of Object.entries(byHand)) {
 const halves = [...found].filter((file) => file !== 'check-checks-run.mjs').flatMap((file) => partSwitches(read(`scripts/${file}`)).filter((name) => !switches.has(name)).map((name) => `${file} (${name})`)).sort()
 assert.deepEqual(halves, [], 'no workflow sets the switch these checks need for their part in the app: run them with it too')
 
+// A skipped check guarded nothing: it exits with 77, which both runners count as not passed.
+const quiet = [...files].filter((file) => file !== 'check-checks-run.mjs' && /^.*\bskipped\b.*process\.exit\(0\)/m.test(read(`scripts/${file}`))).sort()
+assert.deepEqual(quiet, [], 'these checks say "skipped" and pass: use process.exit(77)')
+
 // A test class whose @Test belongs to the other JUnit compiles and is never run: the core module runs JUnit 5, both apps JUnit 4.
 const android = path.join(root, '../android')
 const strangers = [['core', /^import org\.junit\.(?!jupiter)/m], ['app', /^import org\.junit\.jupiter/m], ['companion', /^import org\.junit\.jupiter/m]].flatMap(([module, wrong]) =>

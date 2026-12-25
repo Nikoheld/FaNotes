@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Archive, ChevronLeft, FilePlus2, LoaderCircle, RotateCcw, Save, Search, Trash2 } from 'lucide-react'
 import { DialogFrame } from './DialogFrame'
+import type { OtherNoteHistory } from '../types'
 import { getUiLocale, uiText, uiFormat } from '../i18n'
 import { companionNotePath, inkHasMarks, isPdfNotePath, parseFamd, stripFamdPayload } from '../lib/famd'
 import { diffNoteLines } from '../lib/markdownDiff'
@@ -12,6 +13,8 @@ import {
   formatEntrySize,
   groupByDay,
   mergeTimeline,
+  noteFolderOf,
+  noteTitleOf,
   sameNoteText,
   isBackupNotePath,
   summarizeDiff,
@@ -41,12 +44,14 @@ export type BackupBrowserProps = {
   isShared: (path: string) => boolean
   /** Save the text as a new note next to `path`. Throws a readable error on failure. */
   onCopyAsNote: (path: string, name: string, content: string) => Promise<void>
+  /** A kept version as a new note with everything it held (desktop). */
+  onCopyVersion?: (path: string, id: string, createdAt: string) => Promise<void>
 }
 
 type Pane = 'notes' | 'timeline' | 'preview'
 type PreviewTab = 'preview' | 'diff'
 type Confirm = 'restore' | 'delete' | null
-type Preview = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; content: string; ink: boolean }
+type Preview = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; content: string; ink: boolean; copyOnly?: boolean; parts?: boolean }
 
 const CONCURRENCY = 6
 const historyPathFor = (path: string) => (isPdfNotePath(path) ? companionNotePath(path, '.famd') : path)
@@ -79,13 +84,17 @@ const summaryOf = (path: string, backups: NoteBackupSnapshot[]): NoteBackupSumma
     : null
 )
 
-export function BackupBrowser({ notePaths, activePath: openPath, initialFilter = 'all', onClose, readCurrent, onSnapshotActive, onRestore, onDeleteBackup, onCopyAsNote, isShared }: BackupBrowserProps) {
+export function BackupBrowser({ notePaths, activePath: openPath, initialFilter = 'all', onClose, readCurrent, onSnapshotActive, onRestore, onDeleteBackup, onCopyAsNote, onCopyVersion, isShared }: BackupBrowserProps) {
   const [summaries, setSummaries] = useState<Map<string, NoteBackupSummary>>(() => new Map())
   const [scanning, setScanning] = useState(true)
   const [query, setQuery] = useState('')
   // A `.fanote` (ZIP) or any other non-text note is never listed, backed up or restored here.
   const activePath = isBackupNotePath(openPath) ? openPath : null
   const [selectedPath, setSelectedPath] = useState<string | null>(activePath)
+  /** Kept versions without a note; one of them is chosen instead of a note. */
+  const [otherHistories, setOtherHistories] = useState<OtherNoteHistory[]>([])
+  const [othersFailed, setOthersFailed] = useState(false)
+  const [other, setOther] = useState<OtherNoteHistory | null>(null)
   const [snapshots, setSnapshots] = useState<NoteBackupSnapshot[]>([])
   const [versions, setVersions] = useState<VersionListing[]>([])
   const [timelineLoading, setTimelineLoading] = useState(false)
@@ -166,12 +175,22 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
   const selectedRow = rows.find((row) => row.path === selectedPath) ?? null
 
   useEffect(() => {
-    if (selectedPath || !rows.length) return
+    if (selectedPath || other || !rows.length) return
     setSelectedPath(rows[0].path)
-  }, [rows, selectedPath])
+  }, [other, rows, selectedPath])
+
+  useEffect(() => {
+    let cancelled = false
+    void Promise.resolve(window.fanotes.listOtherNoteHistories?.() ?? []).then(
+      (list) => { if (!cancelled) setOtherHistories(list) },
+      () => { if (!cancelled) setOthersFailed(true) },
+    )
+    return () => { cancelled = true }
+  }, [])
 
   // Timeline of the selected note: manual backups plus automatic versions.
   useEffect(() => {
+    if (other) { setSnapshots([]); setVersions(other.versions); setTimelineFailed(false); setTimelineLoading(false); return undefined }
     if (!selectedPath) { setSnapshots([]); setVersions([]); return undefined }
     let cancelled = false
     setTimelineLoading(true)
@@ -182,7 +201,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
       // A failed read is not "no backups": show the error and leave the note's backup count alone.
       let failed = false
       try { nextSnapshots = window.fanotes.readNoteBackups ? await window.fanotes.readNoteBackups(selectedPath) : [] } catch { nextSnapshots = []; failed = true }
-      try { nextVersions = window.fanotes.listNoteHistory ? await window.fanotes.listNoteHistory(historyPathFor(selectedPath)) : [] } catch { nextVersions = []; failed = true }
+      try { nextVersions = window.fanotes.listNoteHistory ? await window.fanotes.listNoteHistory(historyPathFor(selectedPath), { archive: true }) : [] } catch { nextVersions = []; failed = true }
       if (cancelled) return
       setSnapshots(nextSnapshots)
       setVersions(nextVersions)
@@ -191,7 +210,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
       if (!failed) updateSummary(selectedPath, summaryOf(selectedPath, nextSnapshots))
     })()
     return () => { cancelled = true }
-  }, [selectedPath, reload, updateSummary])
+  }, [other, selectedPath, reload, updateSummary])
 
   const timeline = useMemo(() => mergeTimeline(
     snapshots.map((item) => ({ id: item.id, createdAt: item.createdAt, label: item.label, chars: item.content.length })),
@@ -208,11 +227,11 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
     setSelectedKey(shown[0]?.key ?? null)
   }, [shown, selectedKey, timelineLoading])
 
-  useEffect(() => { setConfirm(null); setError(''); setTab('preview') }, [selectedKey, selectedPath])
+  useEffect(() => { setConfirm(null); setError(''); setTab('preview') }, [other, selectedKey, selectedPath])
 
   // The entry's text, loaded when it is selected.
   useEffect(() => {
-    if (!selected || !selectedPath) { setPreview({ status: 'loading' }); return undefined }
+    if (!selected || (!selectedPath && !other)) { setPreview({ status: 'loading' }); return undefined }
     let cancelled = false
     if (selected.kind === 'backup') {
       const snapshot = snapshots.find((item) => item.id === selected.id)
@@ -223,17 +242,17 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
     void (async () => {
       try {
         if (!window.fanotes.readNoteHistory) throw new Error(uiText('Der Verlauf ist hier nicht verfügbar.', 'History is not available here.'))
-        const loaded = await window.fanotes.readNoteHistory(historyPathFor(selectedPath), selected.id)
+        const loaded = await window.fanotes.readNoteHistory(selectedPath ? historyPathFor(selectedPath) : '', selected.id)
         const raw = typeof loaded.content === 'string' ? loaded.content : ''
         const companion = typeof loaded.companion === 'string' ? loaded.companion : ''
         const ink = parseFamd(companion || raw).payload?.ink
-        if (!cancelled) setPreview({ status: 'ready', content: stripFamdPayload(raw), ink: Boolean(ink && typeof ink === 'object' && inkHasMarks(ink)) })
+        if (!cancelled) setPreview({ status: 'ready', content: stripFamdPayload(raw), ink: Boolean(ink && typeof ink === 'object' && inkHasMarks(ink)), copyOnly: loaded.copyOnly, parts: loaded.parts })
       } catch (cause) {
         if (!cancelled) setPreview({ status: 'error', message: message(cause, uiText('Die Version konnte nicht geladen werden.', 'The version could not be loaded.')) })
       }
     })()
     return () => { cancelled = true }
-  }, [selected, selectedPath, snapshots])
+  }, [other, selected, selectedPath, snapshots])
 
   // The note as it is now, for the comparison.
   useEffect(() => {
@@ -267,10 +286,20 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
   const refreshAll = () => setReload((value) => value + 1)
 
   const chooseNote = (row: NoteRow) => {
+    setOther(null)
     setSelectedPath(row.path)
     setSelectedKey(null)
     setPane('timeline')
   }
+
+  const chooseOther = (row: OtherNoteHistory) => {
+    setOther(row)
+    setSelectedPath(null)
+    setSelectedKey(null)
+    setPane('timeline')
+  }
+  const otherTitle = (row: OtherNoteHistory) => (row.path ? noteTitleOf(row.path) : uiText('Ohne Namen', 'No name'))
+  const visibleOthers = otherHistories.filter((row) => !query.trim() || otherTitle(row).concat(' ', noteFolderOf(row.path)).toLocaleLowerCase('de').includes(query.trim().toLocaleLowerCase('de')))
 
   const chooseEntry = (entry: TimelineEntry) => {
     setSelectedKey(entry.key)
@@ -287,9 +316,9 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
     window.requestAnimationFrame(() => timelineRef.current?.querySelector<HTMLElement>(`[data-entry-key="${CSS.escape(target.key)}"]`)?.focus())
   }
 
-  const title = selectedPath ? (selectedRow?.title ?? selectedPath) : ''
+  const title = selectedPath ? (selectedRow?.title ?? selectedPath) : other ? otherTitle(other) : ''
   const isActive = Boolean(selectedPath && selectedPath === activePath)
-  const canAct = Boolean(selected && selectedPath && preview.status === 'ready' && !busy)
+  const canAct = Boolean(selected && (selectedPath || other) && preview.status === 'ready' && !busy)
   const sizeUnit = uiText('Zeichen', 'chars')
   const now = new Date()
 
@@ -336,6 +365,27 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
                 </li>
               ))}
             </ul>
+            {othersFailed && <p className="bb-hint" role="alert">Versionen gelöschter Notizen konnten nicht gelesen werden.</p>}
+            {visibleOthers.length > 0 && (
+              <div className="bb-day bb-others">
+                <h3 className="bb-day-title">Versionen ohne Notiz</h3>
+                <p className="bb-hint">Von Notizen, die gelöscht wurden oder heute anders heissen. Du kannst sie als neue Notiz öffnen.</p>
+                <ul className="bb-list">
+                  {visibleOthers.map((row) => (
+                    <li key={row.key}>
+                      <button type="button" className={`bb-note${row.key === other?.key ? ' is-selected' : ''}`} aria-current={row.key === other?.key ? 'true' : undefined} onClick={() => chooseOther(row)}>
+                        <strong data-i18n-ignore="">{otherTitle(row)}</strong>
+                        {noteFolderOf(row.path) && <small className="bb-folder" data-i18n-ignore="">{noteFolderOf(row.path)}</small>}
+                        <span className="bb-meta">
+                          <span className="bb-pill">{row.versions.length === 1 ? uiText('1 Version', '1 version') : uiFormat('{p1} Versionen', '{p1} versions', { p1: row.versions.length })}</span>
+                          <small>{relativeLatest(row.versions[0].createdAt, now)}</small>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         </div>
 
@@ -357,12 +407,12 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
             ))}
           </div>
           <div className="bb-scroll" ref={timelineRef} onKeyDown={onTimelineKey}>
-            {!selectedPath && <p className="bb-hint">Wähle links eine Notiz.</p>}
+            {!selectedPath && !other && <p className="bb-hint">Wähle links eine Notiz.</p>}
             {selectedPath && timelineLoading && <p className="bb-hint"><LoaderCircle className="spin" size={14} /> Verlauf wird geladen …</p>}
             {selectedPath && !timelineLoading && timelineFailed && (
               <p className="bb-hint" role="alert">Die Backups dieser Notiz konnten nicht gelesen werden. Bitte versuche es noch einmal.</p>
             )}
-            {selectedPath && !timelineLoading && !timelineFailed && shown.length === 0 && (
+            {(selectedPath || other) && !timelineLoading && !timelineFailed && shown.length === 0 && (
               <p className="bb-hint">{filter === 'version' ? 'Noch keine automatischen Versionen. Nach dem nächsten Speichern erscheint hier der vorherige Stand.' : 'Für diese Notiz gibt es noch nichts in dieser Ansicht.'}</p>
             )}
             {groups.map((group) => (
@@ -383,6 +433,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
                           <strong className="bb-time">{formatClock(entry.createdAt)}</strong>
                           <span className={`bb-pill${entry.kind === 'backup' ? ' is-accent' : ''}`}>{entry.kind === 'backup' ? 'Backup' : 'Automatisch'}</span>
                           {entry.label && <span className="bb-label" data-i18n-ignore="">{labelText(entry.label)}</span>}
+                          {entry.former && <span className="bb-label" data-i18n-ignore="">{uiFormat('früher „{p1}“', 'formerly “{p1}”', { p1: entry.former })}</span>}
                         </span>
                         <small>{formatEntrySize(entry, getUiLocale(), sizeUnit)}</small>
                       </button>
@@ -409,18 +460,20 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
             <>
               <div className="bb-segment" role="tablist" aria-label="Ansicht">
                 <button type="button" role="tab" aria-selected={tab === 'preview'} className={tab === 'preview' ? 'is-active' : ''} onClick={() => setTab('preview')}>Vorschau</button>
-                <button type="button" role="tab" aria-selected={tab === 'diff'} className={tab === 'diff' ? 'is-active' : ''} onClick={() => setTab('diff')}>Änderungen</button>
+                {!other && <button type="button" role="tab" aria-selected={tab === 'diff'} className={tab === 'diff' ? 'is-active' : ''} onClick={() => setTab('diff')}>Änderungen</button>}
               </div>
               <div className="bb-scroll bb-body">
                 {preview.status === 'loading' && <p className="bb-hint"><LoaderCircle className="spin" size={14} /> Wird geladen …</p>}
                 {preview.status === 'error' && <div className="backup-notice is-error" role="alert">{preview.message}</div>}
                 {preview.status === 'ready' && preview.ink && <p className="bb-ink">Enthält Handschrift.</p>}
+                {preview.status === 'ready' && preview.copyOnly && !other && <p className="bb-hint">Diese Version lässt sich nur als neue Notiz öffnen.</p>}
+                {preview.status === 'ready' && preview.parts && <p className="bb-hint">Das PDF, Zusatzseiten oder Bilder waren damals anders. „Wiederherstellen“ holt nur Text und Handschrift zurück, „Als neue Notiz“ die ganze Version.</p>}
                 {preview.status === 'ready' && tab === 'preview' && (
                   <pre className="bb-text" data-i18n-ignore="">{preview.content || ' '}</pre>
                 )}
                 {preview.status === 'ready' && tab === 'diff' && (
                   current === null ? <p className="bb-hint"><LoaderCircle className="spin" size={14} /> Aktueller Stand wird gelesen …</p>
-                    : diff?.identical ? <p className="bb-hint">Identisch mit dem aktuellen Stand.</p>
+                    : diff?.identical ? (preview.status === 'ready' && preview.ink ? <p className="bb-hint">Der Text ist gleich. Handschrift wird hier nicht verglichen.</p> : <p className="bb-hint">Identisch mit dem aktuellen Stand.</p>)
                       : diff && (
                         <>
                           <p className="bb-caption">Grün: kam seit diesem Stand dazu. Rot: wird mit der Wiederherstellung zurückgeholt.</p>
@@ -474,15 +527,22 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
                 )}
                 {!confirm && (
                   <div className="bb-actions">
-                    <button type="button" className="primary-button" disabled={!canAct || Boolean(diff?.identical)} onClick={() => setConfirm('restore')}>
-                      <RotateCcw size={14} /> Wiederherstellen…
-                    </button>
+                    {!other && (
+                      <button type="button" className="primary-button" disabled={!canAct || Boolean(preview.status === 'ready' && preview.copyOnly) || Boolean(diff?.identical && !(preview.status === 'ready' && preview.ink))} onClick={() => setConfirm('restore')}>
+                        <RotateCcw size={14} /> Wiederherstellen…
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="secondary-button"
                       disabled={!canAct}
                       onClick={() => {
-                        if (!selected || !selectedPath || preview.status !== 'ready') return
+                        if (!selected || preview.status !== 'ready') return
+                        if (selected.kind === 'version' && onCopyVersion) {
+                          void run(() => onCopyVersion(selectedPath ?? other?.path ?? '', selected.id, selected.createdAt))
+                          return
+                        }
+                        if (!selectedPath) return
                         const content = preview.content
                         void run(() => onCopyAsNote(selectedPath, backupCopyName(title, selected.createdAt), content))
                       }}

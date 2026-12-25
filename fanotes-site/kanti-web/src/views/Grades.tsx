@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { activeCourses, countsPoints, courseSummaries, overallAverage, plusLabel, promotionTotals, wishAnswer, wishFor, type CourseMark, type CourseSummary } from '../lib/grades'
 import { courseAlias, overrideColor } from '../vault/school'
 import { useVault } from '../vault/store'
-import { VaultHint, ConfirmDelete } from '../vault/ui'
+import { VaultHint, ConfirmDelete, useVaultDown } from '../vault/ui'
 import { AdjustDialog, CollectiveDialog, OwnGradeDialog, WhatIfDialog } from '../vault/forms'
 import type { CollectiveGrade, OwnGrade } from '../vault/files'
 import { dateLabel, markLabel } from '../lib/i18n'
@@ -18,6 +18,7 @@ export const Grades = () => {
   const kanti = useKanti()
   const { t, data, route } = kanti
   const vault = useVault()
+  const down = useVaultDown()
   const { own } = vault
   const all = useMemo(() => courseSummaries(data.snapshot?.grades || [], { book: own.book, unreleased: data.snapshot?.unreleasedGrades }), [data.snapshot, own.book])
   // Archived subjects leave the list, the overall average and the promotion points (as in the app).
@@ -49,7 +50,7 @@ export const Grades = () => {
     return () => window.removeEventListener('kanti:action', onAction)
   })
 
-  if (!all.length) return <div className="view"><VaultHint /><Card><Empty icon="grades">{t.noGrades}</Empty></Card></div>
+  if (!all.length) return <div className="view"><VaultHint /><Card><Empty icon="grades">{down ? t.noSchoolGrades : t.noGrades}</Empty></Card></div>
 
   return (
     <div className="view view-grades">

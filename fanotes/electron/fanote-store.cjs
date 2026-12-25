@@ -172,7 +172,7 @@ const readFanoteFile = async (absolutePath) => {
     if (offset !== info.size) throw new core.FanoteError('corrupt', 'Die Notiz wurde während des Lesens verändert.')
     const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const archive = core.openFanote(view)
-    return { bytes: view, archive, info, sha256: sha256(view) }
+    return { bytes: view, archive, info, sha256: await core.sha256Hex(view) }
   } finally {
     await handle.close().catch(() => {})
   }
@@ -229,8 +229,8 @@ const readFanoteEntries = async (absolutePath, wanted, { open = openRegular } = 
       if (dataOffset + compressedSize > directoryOffset) throw new core.FanoteError('corrupt', 'entry runs into the directory')
       const data = Buffer.alloc(compressedSize)
       await handle.read(data, 0, compressedSize, dataOffset)
-      const raw = method === 0 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : core.inflateRaw(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), size)
-      if (raw.length !== size || core.crc32(raw) !== crc) throw new core.FanoteError('crc-mismatch', `entry ${name} is damaged`)
+      const raw = method === 0 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : await core.inflateRawAsync(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), size)
+      if (raw.length !== size || await core.crc32Async(raw) !== crc) throw new core.FanoteError('crc-mismatch', `entry ${name} is damaged`)
       found.set(name, raw)
     }
     return { entries: found, names, info }
@@ -308,6 +308,7 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
     await handle.close()
     handle = null
     await verifyArchiveBytes(new Uint8Array(back.buffer, back.byteOffset, back.byteLength), expectedEntries)
+    const writtenSha256 = await core.sha256Hex(back)
     if (beforeReplace) await beforeReplace()
     if (exclusive) await publishNewFile(temporaryPath, targetPath)
     else if (replaces) {
@@ -320,7 +321,7 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
     forgetPeek(targetPath)
     // `info`: the file as written. A rename keeps size, time and inode, so it also names the archive now in place, and
     // never one that another program puts there next.
-    return { sha256: sha256(back), info }
+    return { sha256: writtenSha256, info }
   } catch (error) {
     if (handle) await handle.close().catch(() => {})
     await fsp.rm(temporaryPath, { force: true }).catch(() => {})
@@ -331,8 +332,9 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
 /**
  * Copies an archive as a note of its own: everything is the same but `created`, which tells two notes apart for life (shares
  * remember their note by it). An archive this version cannot rewrite faithfully is copied as it is.
+ * `writeFanote`: the archive writer, for the app the one off the main thread.
  */
-const copyFanoteAsNewNote = async (source, target, created) => {
+const copyFanoteAsNewNote = async (source, target, created, writeFanote = core.writeFanote) => {
   let copy = null
   let entries
   try {
@@ -340,7 +342,7 @@ const copyFanoteAsNewNote = async (source, target, created) => {
     entries = await archive.readAll()
     const { manifest } = archive
     if (!archive.readOnly && archive.kind && !archive.warnings.length) {
-      copy = await core.writeFanote({
+      copy = await writeFanote({
         kind: archive.kind, title: manifest.title, created, modified: manifest.modified, generator: manifest.generator, entries,
         ...(manifest.preview ? { preview: { source: manifest.preview.source } } : {}),
         ...(manifest.legacyExtension ? { legacyExtension: manifest.legacyExtension } : {}),

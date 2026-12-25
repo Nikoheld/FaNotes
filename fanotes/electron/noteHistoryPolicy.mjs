@@ -4,6 +4,8 @@ export const SHORT_INTERVAL_MS = 12 * 60 * 60 * 1000
 export const SHORT_RETENTION_MS = 2 * 24 * 60 * 60 * 1000
 export const WEEK_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000
 export const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024
+/** For the state a restore replaces (Android: HISTORY_LARGE_MAX_BYTES). More than the largest note the app opens. */
+export const MAX_FORCED_SNAPSHOT_BYTES = 128 * 1024 * 1024
 
 export const snapshotExtension = (relativePath) => {
   const normalized = String(relativePath ?? '').replace(/\\/gu, '/')

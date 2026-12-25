@@ -249,6 +249,52 @@ test('a newer revision written meanwhile wins: complete answers 409 stale and ov
   assert.equal(sha((await call('GET', `/files/${id}`, { session })).body), sha(newer))
 })
 
+test('X-FaNotes-Exact-Base: an upload never puts a deleted file back from an older base', async () => {
+  const { session } = await signUp()
+  const EXACT = { 'X-FaNotes-Exact-Base': '1' }
+  const heads = (body, base, extra) => ({ 'If-Match': String(base), 'X-FaNotes-Meta': meta, 'X-FaNotes-Sha256': sha(body), ...extra })
+  const send = (id, body, base, extra = {}) => call('PUT', `/files/${id}`, { session, raw: body, headers: { 'Content-Type': 'application/octet-stream', ...heads(body, base, extra) } })
+  const chunked = async (id, body, base, atCreate = {}, atComplete = {}) => {
+    const { json: { uploadId } } = await call('POST', `/files/${id}/uploads`, { session, body: { size: body.length }, headers: heads(body, base, atCreate) })
+    await sendAll(session, id, uploadId, body)
+    return call('POST', `/files/${id}/uploads/${uploadId}/complete`, { session, headers: heads(body, base, atComplete) })
+  }
+  const deleted = async () => {
+    const id = fileId()
+    const first = await send(id, randomBytes(5000), 0, EXACT)
+    assert.equal(first.status, 200, 'a new file is written with it as without')
+    const gone = await call('DELETE', `/files/${id}`, { session, headers: { 'If-Match': String(first.json.revision), 'X-FaNotes-Delete': '1' } })
+    assert.ok(gone.status < 300)
+    const { json } = await call('GET', '/changes?since=0', { session })
+    assert.equal(json.exactBase, true)
+    const entry = json.entries.find((item) => item.id === id)
+    assert.equal(entry.deleted, true)
+    return { id, old: first.json.revision, now: entry.revision }
+  }
+  const edit = randomBytes(5000)
+  const ways = {
+    put: (id, base) => send(id, edit, base, EXACT),
+    'chunked, named at the start': (id, base) => chunked(id, edit, base, EXACT),
+    'chunked, named at the end': (id, base) => chunked(id, edit, base, {}, EXACT),
+  }
+  for (const [way, write] of Object.entries(ways)) {
+    const { id, old, now } = await deleted()
+    for (const base of [old, 0]) {
+      const refused = await write(id, base)
+      assert.deepEqual([refused.status, refused.json.reason], [409, 'stale'], `${way}, base ${base}`)
+    }
+    // A short body from the older base is the same answer: the client reads again either way.
+    assert.equal((await send(id, randomBytes(40), old, EXACT)).json.reason, 'stale')
+    assert.equal((await call('GET', '/changes?since=0', { session })).json.entries.find((item) => item.id === id).deleted, true, way)
+    assert.equal((await write(id, now)).status, 200, `${way}: the current revision may be written`)
+  }
+  // Without the header nothing changes: an edit beats a deletion.
+  for (const write of [(id, base) => send(id, edit, base), (id, base) => chunked(id, edit, base)]) {
+    const { id, old } = await deleted()
+    assert.equal((await write(id, old)).status, 200)
+  }
+})
+
 test('quota counts open uploads at create and again at complete', async () => {
   const { session } = await signUp()
   const big = randomBytes(7 * MiB)

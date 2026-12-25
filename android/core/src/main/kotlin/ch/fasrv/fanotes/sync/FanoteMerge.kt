@@ -48,7 +48,7 @@ class FanoteBase(
 
 private fun isContentEntry(name: String) = name != ENTRY_MIMETYPE && name != ENTRY_MANIFEST && name != ENTRY_PREVIEW_PDF
 
-private fun fingerprintsOf(archive: FanoteArchive): Map<String, String> {
+internal fun fingerprintsOf(archive: FanoteArchive): Map<String, String> {
     val result = LinkedHashMap<String, String>()
     for (entry in archive.directory.entries) {
         if (entry.directory || !isContentEntry(entry.name)) continue

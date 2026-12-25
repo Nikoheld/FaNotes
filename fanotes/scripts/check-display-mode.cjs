@@ -433,7 +433,7 @@ assert.match(mainSource, /BrowserWindow\.getAllWindows\(\)\.length > 0\) confirm
 assert.match(mainSource, /leaveForCertain\(displayMode\.WAYLAND_GAVE_UP_EXIT\)/u, 'the launcher that waits starts X11')
 assert.match(mainSource, /kill -KILL \$\{process\.pid\}/u, 'a shutdown that hangs is ended by a helper')
 assert.match(mainSource, /FANOTES_TEST_WAYLAND_TRIAL/u, 'tests can force the fall back in a packaged build')
-assert.match(mainSource, /execPath: appImage/u, 'a start without the launcher restarts from the AppImage file, not from its mount')
+assert.match(mainSource, /relaunchSelf\(app, \{ args: relaunchArgsFor\('x11'\) \}\)/u, 'a start without the launcher restarts from the AppImage file, not from its mount')
 assert.match(mainSource, /startWaylandTrial\(\)/u)
 assert.ok(fs.existsSync(path.join(root, 'docs', 'HYPRLAND.md')), 'docs/HYPRLAND.md describes the support')
 

@@ -72,7 +72,9 @@ const runOnce = () => {
   assert.match(dialogSource, /confirm-dialog/)
   assert.match(appSource, /<ConfirmDialog/)
   assert.match(appSource, /deleteConfirmHost\(/)
-  assert.match(appSource, /confirmTrash=/)
+  // The question reaches the tree with its other handlers: in the object that is spread into <FileTree>.
+  assert.match(appSource, /const treeHandlers = useStableHandlers\(\{[\s\S]*?\n    confirmTrash: \(message\) => requestConfirm\(message,[\s\S]*?\n  \} satisfies Partial<FileTreeProps>\)/)
+  assert.match(appSource, /<FileTree\s+\{\.\.\.treeHandlers\}/)
   assert.match(treeSource, /confirmTrash/)
   assert.doesNotMatch(treeSource, /window\.confirm/)
   assert.doesNotMatch(appSource, /window\.confirm/)
