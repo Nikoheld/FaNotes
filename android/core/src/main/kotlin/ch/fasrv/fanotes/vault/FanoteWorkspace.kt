@@ -378,7 +378,7 @@ class FanoteWorkspace(
      */
     fun alone(path: String, action: () -> Unit): Unit = locked(path) {
         close(path)
-        check(normalize(path) !in sessions) { "$path has unsaved changes" }
+        check(!sessions.containsKey(normalize(path))) { "$path has unsaved changes" }
         action()
     }
 
