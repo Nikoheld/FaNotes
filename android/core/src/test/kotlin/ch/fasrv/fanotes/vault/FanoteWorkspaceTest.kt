@@ -252,7 +252,7 @@ class FanoteWorkspaceTest {
     @Test
     fun aListWithALaterDateIsStillMerged() {
         val f = fixture()
-        val path = fanoteTwinOf(ch.fasrv.fanotes.sync.CALENDAR_NOTE_PATH)
+        val path = fanoteTwinOf(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
         f.io.write(path, pdfArchive("first", "2026-03-02T08:00:00.000Z"))
         f.workspace.editing(path) { session ->
             java.io.File(session.dir, "extra").mkdirs()
