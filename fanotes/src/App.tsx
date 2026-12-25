@@ -3066,7 +3066,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
-        sequence !== openSequenceRef.current
+        opening.sequence !== openSequenceRef.current
       ) return false
       const strokes = path === previousActive ? null : keepStrokesFor(path)
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
