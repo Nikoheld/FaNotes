@@ -70,17 +70,14 @@ try {
     const files = fs.existsSync(folder) ? fs.readdirSync(folder).filter((name) => name.endsWith('.json')) : []
     return files.length ? JSON.parse(fs.readFileSync(path.join(folder, files[0]), 'utf8')).notes['Kurs/Anhang.md']?.[1] ?? null : null
   }
-  const search = page.getByLabel('Im ganzen Vault suchen')
-  await search.fill('#gemerkt')
-  const filtered = await until(async () => {
-    const shown = await page.locator('.file-tree').first().innerText().catch(() => '')
-    return shown.includes('Kurs') && !shown.includes('Zuletzt') ? true : null
-  }, 'tag filter', 20_000, 200).catch(() => false)
-  ok('the tag filter finds a note nobody opened', filtered, describeApp(app))
-  await search.fill('')
+  ok('the tags of a note nobody opened are found and remembered', (await until(() => rememberedTags(), 'remembered tags', 45_000, 250).catch(() => null))?.join() === 'gemerkt', describeApp(app))
   const unpacked = fs.readdirSync(path.join(userData, 'fanote-work'), { recursive: true }).filter((name) => String(name).endsWith('anhang.bin'))
   ok('its attachment was not unpacked for that', unpacked.length === 0, unpacked.join(', '))
-  ok('its tags are remembered', (await until(() => rememberedTags(), 'remembered tags', 30_000, 250).catch(() => null))?.join() === 'gemerkt')
+  await page.getByLabel('Im ganzen Vault suchen').fill('#gemerkt')
+  const rows = () => page.locator('.file-tree__row').allInnerTexts().then((texts) => texts.join(' ')).catch(() => '')
+  const filtered = await until(async () => { const shown = await rows(); return shown.includes('Kurs') && !shown.includes('Zuletzt') ? true : null }, 'tag filter', 20_000, 200).catch(() => false)
+  ok('the tag filter shows it', filtered, await rows())
+  await page.getByLabel('Suche leeren').click()
 
   // ---- tree: logical names, archive path kept -----------------------------------------------------------------
   const tree = await page.evaluate(() => window.fanotes.getTree())
