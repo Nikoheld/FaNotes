@@ -101,6 +101,30 @@ test('what was read of a note changed a moment ago is not kept, even if its time
   assert.ok(Object.values(await targets()).includes('Zwei'))
 })
 
+test('a file that is missing only while it is replaced is looked for again', (context) => {
+  const { parts, readJson, rootOf } = require('./readonly.cjs')
+  const area = space(context)
+  const before = parts.swaps
+  const open = fs.openSync
+  context.after(() => { parts.swaps = before; fs.openSync = open })
+  const file = path.join(area.profile, 'swap.json')
+  fs.writeFileSync(file, '{"a":1}')
+  const place = rootOf(area.profile).at('swap.json')
+  const failing = (times, code) => { let left = times; fs.openSync = (name, ...rest) => { if (name === place.abs && left > 0) { left -= 1; throw Object.assign(new Error(code), { code }) } return open(name, ...rest) } }
+  parts.swaps = true
+  failing(2, 'ENOENT')
+  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
+  failing(2, 'EBUSY')
+  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
+  failing(9, 'ENOENT')
+  assert.deepEqual(readJson(place, 1000), { missing: true }, 'one that stays away is missing')
+  failing(9, 'EBUSY')
+  assert.deepEqual(readJson(place, 1000), { error: 'in-use' })
+  parts.swaps = false
+  failing(1, 'ENOENT')
+  assert.deepEqual(readJson(place, 1000), { missing: true })
+})
+
 test('while the app writes every tool answers and nothing is called damaged', { timeout: 60_000 }, async (context) => {
   const area = space(context)
   const notes = Array.from({ length: 30 }, (_, index) => `N${index}.fanote`)
