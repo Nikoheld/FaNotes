@@ -585,7 +585,7 @@ class InkCopiesTest {
     @Test
     fun aStampIsTheSameWhereverItIsAndHoweverItIsWritten() {
         val turned = JsonValue.Obj().also { out -> (stamp(square, seed = 77, x = 0.25) as JsonValue.Obj).fields.entries.reversed().forEach { (key, value) -> out.put(key, value) } }
-        for ((one, other) in listOf(stamp(square, seed = 77) to turned, stamp(""""symbolId":"star","symbolRotation":0""", seed = 1) to stamp(""""symbolId":"star"""", x = 0.1))) {
+        for ((one, other) in listOf(stamp(square, seed = 77) to turned, stamp(""""symbolId":"star","symbolRotation":0""", seed = 1) to stamp(""""symbolId":"star""""))) {
             val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(one))), inkJsonBytes(stamped(other)))
             val note = f.store.readNote("Heft.md")
             val session = InkSession(note.document).also { draw(it, 7) }
@@ -599,9 +599,9 @@ class InkCopiesTest {
         fun folded(stamp: JsonValue) = page().toJson().also {
             it.put("sections", parseJson("""[{"id":"s","hidden":{"strokes":[${stamp.stringify()}],"sections":[]}}]"""))
         }
-        for ((other, follows) in listOf(stamp(square, x = 0.1) to true, stamp(graph("x^3", "M2 22L12 12L22 2")) to false)) {
+        for ((other, follows) in listOf(stamp(square, seed = 77, x = 0.1) to true, stamp(graph("x^3", "M2 22L12 12L22 2"), seed = 77) to false)) {
             val old = folded(other).stringify().encodeToByteArray()
-            val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(stamp(square)))), old)
+            val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(stamp(square, seed = 77)))), old)
             val note = f.store.readNote("Heft.md")
             f.save(note, note.document, note.markdown + "\nMehr")
             assertEquals(follows, !old.contentEquals(f.library()), "same: $follows")
@@ -628,5 +628,55 @@ class InkCopiesTest {
             f.save(note, session.document)
             assertEquals(2, ch.fasrv.fanotes.famd.readInkRecord(f.library(), "Heft").strokes.size, what)
         }
+    }
+
+    /** A fill as this app stores it (`commitFill`): no times, no seed. [at]: its corner, [tall]: its height, in px of a sheet of 900 x 1273. */
+    private fun fill(at: Double, tall: Double, time: Int = 0) = (0 until 40).joinToString(",", """{"points":[""", """],"baseWidth":1,"pressureEnabled":false,"color":"#2457d6","purpose":"art","brush":"fill","colorEffect":"solid","opacity":1}""") { step ->
+        val turn = step * Math.PI / 20
+        """{"x":${(at + 100 + 97.3 * Math.cos(turn)) / 900},"y":${(at + 200 + tall * Math.sin(turn)) / 1273},"t":${time * (step + 1)},"pressure":0.5,"tiltX":0,"tiltY":0,"pointerType":"pen"}"""
+    }.let { parseJson(it) }
+
+    @Test
+    fun aRecordWithAnotherFillIsNeverReplaced() {
+        val a = fill(100.0, 80.0)
+        for ((what, inPage, inRecord) in listOf(
+            Triple("other outline", listOf(a), listOf(fill(100.0, 120.0))),
+            Triple("other place", listOf(a), listOf(fill(160.0, 80.0))),
+            Triple("one of two twice in the page", listOf(a, a), listOf(a, fill(160.0, 80.0))),
+        )) {
+            val old = inkJsonBytes(stamped(*inRecord.toTypedArray()))
+            val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(*inPage.toTypedArray()))), old)
+            // The second save asks what was missing the first time.
+            var note = f.store.readNote("Heft.md")
+            for (name in 7..8) {
+                val session = InkSession(note.document).also { draw(it, name) }
+                note = f.save(note, session.document)
+                assertContentEquals(old, f.library(), what)
+            }
+        }
+    }
+
+    @Test
+    fun theRecordOfAPageWithFillsFollowsAfterAGrowAtTheBottom() {
+        // Many fills, so that some points lie where rounding turns; the sheet's size stored last, as another writer may.
+        val fills = (0 until 12).map { fill(20.0 + it * 13.37, 60.0 + it) }.toTypedArray()
+        val before = stamped(*fills)
+        val grown = ch.fasrv.fanotes.ink.growInkPage(before, before.sourceWidth, 9000.0, 0.0, 0.0)
+        val v2 = serializeFamd(body, emptyFamdPayload(now).also { it.put("ink", grown.toJson()) }, "v2").encodeToByteArray()
+        val stored = before.toJson().also { ink -> val height = ink["sourceHeight"]!!; ink.fields.remove("sourceHeight"); ink.put("sourceHeight", height) }
+        val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to v2), stored.stringify().encodeToByteArray())
+        val note = f.store.readNote("Heft.md")
+        val session = InkSession(note.document).also { draw(it, 7) }
+        f.save(note, session.document)
+        assertEquals(13, ch.fasrv.fanotes.famd.readInkRecord(f.library(), "Heft").strokes.size)
+    }
+
+    @Test
+    fun aStrokeWithTimesIsTheSameWhereverItIs() {
+        val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(fill(100.0, 80.0, time = 8)))), inkJsonBytes(stamped(fill(160.0, 80.0, time = 8))))
+        val note = f.store.readNote("Heft.md")
+        val session = InkSession(note.document).also { draw(it, 7) }
+        f.save(note, session.document)
+        assertEquals(2, ch.fasrv.fanotes.famd.readInkRecord(f.library(), "Heft").strokes.size)
     }
 }
