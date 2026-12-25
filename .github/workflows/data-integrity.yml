@@ -32,6 +32,10 @@ on:
       - 'fanotes/electron/share-list.cjs'
       - 'fanotes/electron/config-leftovers.cjs'
       - 'fanotes/electron/audit/**'
+      - 'fanotes/electron/local-mcp*.cjs'
+      - 'fanotes/electron/folder-guard*.cjs'
+      - 'fanotes/electron/note-history.cjs'
+      - 'fanotes/electron/entry-presence.cjs'
       # What the audit tools take their rules for links and names from (rules.bundle.cjs).
       - 'fanotes/src/lib/hyperlinks.ts'
       - 'fanotes/src/lib/markdownCode.ts'
@@ -109,6 +113,8 @@ jobs:
       - run: node scripts/check-server-backup-settings.mjs
       - run: npm run check:setting-classes
       # Also in desktop-windows.yml. Links, pipes and the time a file was last read can only be tested here.
+      # A vault that is away is not made again; the copy of the AI access in an AppImage has every file it loads.
+      - run: node --test electron/folder-guard.test.cjs electron/local-mcp-host.test.cjs
       - run: npm run -s check:audit
       - run: npm run -s check:audit-server
       - run: npm run check:share-secret-storage
