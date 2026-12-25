@@ -17,7 +17,10 @@ export const reached = (text, { files, npmScripts, source }) => {
   const seenScripts = new Set()
   /** The switches a command sets (NAME=1, or NAME: '1' in a workflow). */
   const switches = new Set()
+  /** The unit tests named anywhere on the way (electron/x.test.cjs). */
+  const tests = new Set()
   const scan = (part) => {
+    for (const [test] of part.matchAll(/[\w./-]+\.test\.[cm]js\b/g)) tests.add(path.posix.basename(test))
     for (const [, name] of part.matchAll(/\b([A-Z][A-Z0-9_]+)\s*[=:]\s*['"]?1\b/g)) switches.add(name)
     for (const [, name = 'test'] of part.matchAll(/npm (?:run|test)(?: -s| --silent)*(?: ([\w:.-]+))?/g)) {
       if (seenScripts.has(name) || !npmScripts[name]) continue
@@ -32,7 +35,7 @@ export const reached = (text, { files, npmScripts, source }) => {
     }
   }
   scan(text)
-  return { found, switches }
+  return { found, switches, tests }
 }
 
 /** The switches a check wants before it runs its part in the real app or browser. */
@@ -54,7 +57,7 @@ const running = (yaml) => yaml.replace(/^\s*- '[^'\n]*'\s*$/gm, '').replace(/^\s
 const files = new Set(fs.readdirSync(path.join(root, 'scripts')).filter((file) => /^check-.*\.(?:mjs|cjs|js|ts|sh)$/.test(file)))
 const workflows = path.join(root, '../.github/workflows')
 const flows = fs.readdirSync(path.join(root, 'scripts')).filter((file) => /-flows\.json$/.test(file))
-const { found, switches } = reached([
+const { found, switches, tests } = reached([
   ...fs.readdirSync(workflows).map((file) => running(fs.readFileSync(path.join(workflows, file), 'utf8'))),
   ...flows.flatMap((file) => JSON.parse(read(`scripts/${file}`)).map((check) => check.run)),
   read('scripts/ci-fast-checks.txt').replace(/^#.*$/gm, ''),
@@ -72,6 +75,9 @@ for (const [file, reason] of Object.entries(byHand)) {
 // A check that runs only its small part unless a switch is set, and nobody sets it: green, and the app was never started.
 const halves = [...found].filter((file) => file !== 'check-checks-run.mjs').flatMap((file) => partSwitches(read(`scripts/${file}`)).filter((name) => !switches.has(name)).map((name) => `${file} (${name})`)).sort()
 assert.deepEqual(halves, [], 'no workflow sets the switch these checks need for their part in the app: run them with it too')
+
+const units = fs.readdirSync(path.join(root, 'electron'), { recursive: true }).map(String).filter((file) => /\.test\.[cm]js$/.test(file))
+assert.deepEqual(units.filter((file) => !tests.has(path.basename(file))).sort(), [], 'no workflow runs these unit tests: add each to check:main-units or check:audit in package.json')
 
 // A skipped check guarded nothing: it exits with 77, which both runners count as not passed.
 const quiet = [...files].filter((file) => file !== 'check-checks-run.mjs' && /^.*\bskipped\b.*process\.exit\(0\)/m.test(read(`scripts/${file}`))).sort()
