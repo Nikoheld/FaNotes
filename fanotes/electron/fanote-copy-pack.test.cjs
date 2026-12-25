@@ -126,6 +126,20 @@ test('the version before is offered to the history with entries that are read wh
   assert.deepEqual(kept, [{ names: [...entries.keys()], text: 'eins', pdf: 0, hash: before }])
 })
 
+test('the kept version of a note packed by copying is the one made from its bytes', async (t) => {
+  const { recordSnapshot } = require('./fanote-history.cjs')
+  let root = ''
+  const { note, sessions, save, root: made } = await setup(t, { options: { snapshotPrevious: (_path, archive, manifest) => recordSnapshot({ root, relative: 'Lazy.fanote', bytes: archive, manifest, force: true }) } })
+  root = made
+  const before = await store.readFanoteFile(note)
+  await recordSnapshot({ root, relative: 'Bytes.fanote', bytes: before.bytes, manifest: before.archive.manifest, force: true })
+  await save('note.famd', utf8('zwei'))
+  assert.equal((await sessions.pack(note)).written, true)
+  const kept = fs.readdirSync(path.join(root, '.fanotes', 'history'), { recursive: true }).filter((name) => String(name).endsWith('.fanote-snapshot')).map((name) => fs.readFileSync(path.join(root, '.fanotes', 'history', String(name))))
+  assert.equal(kept.length, 2)
+  assert.equal(Buffer.compare(kept[0], kept[1]), 0)
+})
+
 test('the merge base keeps what did not change and follows what did', async (t) => {
   const { note, sessions, session, save } = await setup(t)
   const picture = path.join(session.baseDir, 'pictures', 'a.png')

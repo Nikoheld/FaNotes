@@ -146,3 +146,12 @@ test('invoke() channels are registered with handle() and send() channels with ip
     else assert.ok(listened.has(mainKey) && !handled.has(mainKey), `${key}: send needs ipcMain.on`)
   }
 })
+
+// Electron refuses a second handler for a channel while the app starts, so the window never opens. A merge that keeps
+// both sides of the same lines can leave one twice.
+test('main.cjs registers a handler for every channel only once', () => {
+  const main = otherSources.find(([file]) => file === 'main.cjs')[1]
+  const channels = [...main.matchAll(/^\s*(?:ipcMain\.)?handle\(IPC\.(\w+)/gmu)].map((match) => match[1])
+  assert.ok(channels.length > 100, `only ${channels.length} handlers found: this test no longer reads main.cjs`)
+  assert.deepEqual(channels.filter((channel, index) => channels.indexOf(channel) !== index), [])
+})
