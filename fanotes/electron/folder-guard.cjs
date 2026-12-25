@@ -5,7 +5,7 @@
 // main.cjs names every root it opens; folders outside all of them (FaNotes' own data) are made as usual.
 const fsp = require('node:fs/promises')
 const path = require('node:path')
-const { isStillFolder, showsEntries } = require('./entry-presence.cjs')
+const { isSameAfterReconnect, isStillFolder, showsEntries } = require('./entry-presence.cjs')
 
 /** Root folder -> gives its identity from when it held something (entry-presence.cjs), or null when none is known. */
 const roots = new Map()
@@ -14,18 +14,30 @@ function guardRoot(root, identity = () => null) {
   if (typeof root === 'string' && root) roots.set(path.resolve(root), identity)
 }
 
+/** Another vault is opened: a root below it (a vault opened before) is an ordinary folder of it now, which may be deleted. */
+function forgetRootsInside(vault) {
+  const inside = path.resolve(vault) + (path.resolve(vault).endsWith(path.sep) ? '' : path.sep)
+  for (const root of [...roots.keys()]) if (root.startsWith(inside)) roots.delete(root)
+}
+
 // The system's own wording: the interface goes by the code and has its own sentence for a vault that is away.
 const awayError = (root) => Object.assign(new Error(`ENOENT: no such file or directory, lstat '${root}'`), { code: 'ENOENT' })
 
 /**
  * Whether the folder is there and not only the empty mount point its drive left behind: that is another folder than the
- * one that held something. Another folder that shows entries is a vault put back or mounted anew.
+ * one that held something. Another folder that shows entries is a vault put back or mounted anew. In doubt it is there:
+ * nobody is to be locked out of a healthy vault. An empty one that is another folder is refused until the vault is opened
+ * again (or FaNotes starts again), which records it anew.
  */
-async function rootIsThere(root, recorded = null) {
-  const info = await fsp.lstat(root).catch(() => null)
+async function rootIsThere(root, recorded = null, platform = process.platform) {
+  // Reached through a link: what counts is the folder behind it, whose identity was recorded.
+  const real = await fsp.realpath(root).catch(() => null)
+  const info = real && await fsp.lstat(real).catch(() => null)
   if (!info?.isDirectory()) return false
-  if (!recorded || await isStillFolder(recorded, root)) return true
-  return showsEntries(await fsp.readdir(root).catch(() => []))
+  // Windows takes the whole drive letter away with a drive; no empty folder stays, and folder numbers there may change.
+  if (!recorded || platform === 'win32') return true
+  if (await isStillFolder(recorded, real) || await isSameAfterReconnect(recorded, real)) return true
+  return showsEntries(await fsp.readdir(real).catch(() => []))
 }
 
 /** The innermost known root that is, or holds, this folder. */
@@ -52,4 +64,4 @@ async function makeFolders(directory, { mode } = {}) {
   }
 }
 
-module.exports = { awayError, guardRoot, makeFolders, rootIsThere }
+module.exports = { awayError, forgetRootsInside, guardRoot, makeFolders, rootIsThere }
