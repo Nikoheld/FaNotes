@@ -187,12 +187,14 @@ fun isMicrosoftLoginHost(host: String): Boolean {
 }
 
 /**
- * Whether two stored school addresses name the same school: double and trailing slashes, index.php and letter case
- * do not count. The server compares the same way (sameSchool in schulnetz-logic.mjs). For comparing only.
+ * Whether two stored school addresses name the same school: a leading www., double and trailing slashes, index.php
+ * and letter case do not count. The server compares the same way (sameSchool in schulnetz-logic.mjs). For comparing
+ * only: requests go to the address the user signed in to.
  */
 fun sameSchool(a: String, b: String): Boolean = schoolKey(a) == schoolKey(b)
 
 private fun schoolKey(address: String): String = address.lowercase()
+    .replace(Regex("^(https?://)www\\."), "$1")
     .replace(Regex("(?<!:)/{2,}"), "/").replace(Regex("/index\\.php(?=/|$)"), "").trimEnd('/')
 
 /** HTTPS Schulnetz host. Rejects arbitrary bases so a linked account cannot retarget the poller. */

@@ -390,6 +390,8 @@
     <string name="new_grades_arrive_instantly_no_background_check">Neue Noten kommen sofort. Keine Hintergrundprüfung, solange Push funktioniert.</string>
     <string name="new_mark">Neue Note</string>
     <string name="new_mark_in">Neue Note in %1$s</string>
+    <string name="new_mark_in_tap">Neue Note in %1$s – tippen zum Aufdecken</string>
+    <string name="changed_mark_in_tap">Notenänderung in %1$s – tippen zum Aufdecken</string>
     <string name="new_note">Neue Notiz</string>
     <string name="new_or_changed_marks">Neue oder geänderte Noten</string>
     <string name="new_task">Neue Aufgabe</string>
@@ -903,6 +905,13 @@
     <string name="school_page_failed">Die Schulseite wurde nicht geladen. Prüfe die Verbindung und versuch es noch einmal.</string>
     <string name="schulnetz_connected">Schulnetz verbunden.</string>
     <string name="schulnetz_disconnected">Schulnetz getrennt.</string>
+    <string name="schulnetz_disconnect_waiting">Auf diesem Handy getrennt. Der Server war noch nicht erreichbar, er behält darum vielleicht die Schulanmeldung und liest weiter. Kanti+ sendet das Trennen erneut, bis der Server es bestätigt.</string>
+    <string name="connection_removed_waiting">Von diesem Handy entfernt. Der Server war noch nicht erreichbar, er behält diese Schule darum vielleicht und liest weiter. Kanti+ sendet das Entfernen erneut, bis der Server es bestätigt.</string>
+    <string name="disconnect_waiting_title">Trennen noch nicht bestätigt</string>
+    <string name="disconnect_waiting_body">Der Server behält vielleicht die Schulanmeldung und liest weiter. Kanti+ sendet das Trennen erneut, bis der Server es bestätigt.</string>
+    <string name="disconnect_waiting_account_body">Ein Trennen gehört zu deinem FaNotes-Konto. Melde dich dort wieder an, damit es gesendet werden kann; bis dahin liest der Server vielleicht weiter.</string>
+    <string name="disconnect_superseded_title">Schule wieder verbunden</string>
+    <string name="disconnect_superseded_body">Die Schule wurde auf einem anderen Gerät wieder verbunden, nachdem du sie hier getrennt hast. Dort bleibt sie verbunden.</string>
     <string name="share_diagnostics">Diagnose teilen</string>
     <string name="sign_in_failed">Anmeldung fehlgeschlagen.</string>
     <string name="signin_cancelled">Schulanmeldung abgebrochen.</string>
@@ -973,6 +982,22 @@
     <plurals name="new_grades_tap">
         <item quantity="one">%d neue Note – tippen zum Aufdecken</item>
         <item quantity="other">%d neue Noten – tippen zum Aufdecken</item>
+    </plurals>
+    <plurals name="changed_grades">
+        <item quantity="one">%d Notenänderung</item>
+        <item quantity="other">%d Notenänderungen</item>
+    </plurals>
+    <plurals name="changed_grades_tap">
+        <item quantity="one">%d Notenänderung – tippen zum Aufdecken</item>
+        <item quantity="other">%d Notenänderungen – tippen zum Aufdecken</item>
+    </plurals>
+    <plurals name="new_or_changed_grades">
+        <item quantity="one">%d neue oder geänderte Note</item>
+        <item quantity="other">%d neue oder geänderte Noten</item>
+    </plurals>
+    <plurals name="new_or_changed_grades_tap">
+        <item quantity="one">%d neue oder geänderte Note – tippen zum Aufdecken</item>
+        <item quantity="other">%d neue oder geänderte Noten – tippen zum Aufdecken</item>
     </plurals>
     <plurals name="upload_started">
         <item quantity="one">%d Datei wird hochgeladen</item>

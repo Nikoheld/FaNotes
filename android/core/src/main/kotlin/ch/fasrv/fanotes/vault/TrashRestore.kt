@@ -224,6 +224,12 @@ internal class TrashRestore(
             }
             // Something is there already: the same bytes mean it is restored; anything else stays in the trash.
             val part = files.first { it.file == file }
+            if (places.getValue(file) == null) {
+                // An ink asset stayed in the vault. Written since, it is the newer one: with all strokes of the copy it stands
+                // for it. The copy goes with the bundle.
+                if (matches(target, part) || inkRecordHoldsAll(io, target, from)) at[file] = target else leftBehind = true
+                return
+            }
             if (matches(target, part) && matches(from, part)) {
                 io.delete(from)
                 at[file] = target
@@ -256,6 +262,8 @@ internal class TrashRestore(
         // A folder that cannot be read may answer as an empty one, so the files are counted, not the ones left over. An
         // empty folder has none to count.
         for (part in files) if (places.getValue(part.file) == null) at.putIfAbsent(part.file, part.file)
+        // Not in the bundle (the trash was cut off before its copy): it never left the vault.
+        for (file in proof.files.orEmpty()) if (file.startsWith(ASSET_DIR) && file != item.path) at.putIfAbsent(file, file)
         val seen = at.filterValues { io.exists(it) }.keys
         val complete = !proof.files.isNullOrEmpty() && seen.containsAll(proof.files) && files.all { it.file in seen }
         return RestoreOutcome(path, leftBehind, complete)

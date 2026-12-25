@@ -3500,6 +3500,9 @@ class NotePageView(context: Context) : FrameLayout(context) {
         return true
     }
 
+    /** What takes the keys while nothing has the focus: the text in text mode, else the page. */
+    fun keyField(): View = if (textMode) editor else this
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             val sheetName = when (event.keyCode) {

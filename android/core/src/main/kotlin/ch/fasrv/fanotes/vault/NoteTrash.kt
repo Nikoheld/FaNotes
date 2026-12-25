@@ -346,6 +346,11 @@ private fun looksEmpty(io: VaultIo, trash: List<VaultEntry>, item: TrashItem): B
     if (!dir.directory) return false
     val inside = io.list(dir)
     if (inside.all { isTrashRecord(it.path.substringAfterLast('/')) }) return true
+    // After a complete restore the copies of ink assets go with the bundle (the assets themselves never left the vault).
+    fun nameOf(entry: VaultEntry) = entry.path.trimEnd('/').substringAfterLast('/')
+    if (inside.any { nameOf(it) == TRASH_RESTORED } && inside.filter { !isTrashRecord(nameOf(it)) }.all { child ->
+            if (nameOf(child) == ".fanotes") !holdsFile(io, io.list(child).filter { nameOf(it) != "assets" }) else !holdsFile(io, listOf(child))
+        }) return true
     if (holdsFile(io, inside)) return false
     !item.folder || inside.any { isRestoreRecord(it.path.substringAfterLast('/')) }
 }.getOrDefault(false)

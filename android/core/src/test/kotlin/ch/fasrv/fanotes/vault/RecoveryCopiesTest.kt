@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.FamdTooLargeException
+import ch.fasrv.fanotes.famd.inkJsonBytes
 import ch.fasrv.fanotes.famd.noteInkId
 import ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown
 import ch.fasrv.fanotes.ink.InkSession
@@ -124,6 +125,36 @@ class RecoveryCopiesTest {
         assertContentEquals(bytes, copy.file.readBytes())
     }
 
+    /** Its handwriting is only in the library record its ink line names; the copy holds that page plus what was drawn since. */
+    @Test
+    fun aCopyOfALibraryOnlyNoteGetsItsOwnInkIdAndTheRecordStays() = inBothFormats { root, store ->
+        val id = "heft-1"
+        val body = "# Heft\n\nText\n\n<!-- fanotes-ink:$id -->\n"
+        val record = root.resolve(".fanotes/assets/$id.json")
+        Files.createDirectories(record.parent)
+        Files.write(record, inkJsonBytes(ink(3)))
+        Files.write(root.resolve("Heft.md"), body.encodeToByteArray())
+        assertEquals(3, store.readNote("Heft.md").document.strokes.size)
+        val copy = copyOf("Heft.md", body)
+        val before = files(root)
+        val restored = restore(store, root, copy)
+        assertTrue(restored.complete)
+        assertSameStrokes(ink(5).strokes, store.readNote(restored.path).document.strokes)
+        // As the app reads it after a restart: from the archive, not from the working copy of this run.
+        if (isFanotePath(restored.path)) store.fanote!!.pack(restored.path)
+        val note = NoteStore(DirectoryVault(root), fanote = workspace(DirectoryVault(root))).readNote(restored.path)
+        assertSameStrokes(ink(5).strokes, note.document.strokes)
+        val own = noteInkId(note.markdown)
+        assertNotNull(own)
+        assertEquals(own, note.inkId)
+        assertFalse(own == id || own == ownInkId("Heft.md", id) || own == ownInkId(restored.path, id), own)
+        // A further save of the new note does not go to the old record either.
+        store.save(store.readNote(restored.path), ink(1), note.markdown, now)
+        val after = files(root)
+        for ((name, content) in before) assertEquals(content, after[name], name)
+        assertEquals(3, store.readNote("Heft.md").document.strokes.size)
+    }
+
     @Test
     fun aCopyOfAGoneFolderComesBackAtTheTop() = inBothFormats { root, store ->
         val restored = restore(store, root, copyOf("Weg/Tief/Notiz.md"))
@@ -241,12 +272,14 @@ class RecoveryCopiesTest {
         }
     }
 
+    private fun workspace(io: VaultIo) =
+        FanoteWorkspace(io, Files.createTempDirectory("fanotes-work").toFile(), FanoteWorkspaceOptions(FanoteTestVault.generator, writable = { true }))
+
     private fun inBothFormats(block: (Path, NoteStore) -> Unit) {
         for (archive in listOf(false, true)) {
             val root = Files.createTempDirectory("fanotes-restore")
             val io = DirectoryVault(root)
-            val workspace = FanoteWorkspace(io, Files.createTempDirectory("fanotes-work").toFile(), FanoteWorkspaceOptions(FanoteTestVault.generator, writable = { true }))
-            block(root, NoteStore(io, fanote = workspace, newArchiveGenerator = { if (archive) FanoteTestVault.generator else null }))
+            block(root, NoteStore(io, fanote = workspace(io), newArchiveGenerator = { if (archive) FanoteTestVault.generator else null }))
         }
     }
 }

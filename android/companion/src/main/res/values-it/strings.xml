@@ -392,6 +392,8 @@
     <string name="new_grades_arrive_instantly_no_background_check">I nuovi voti arrivano subito. Nessun controllo in background finché il push funziona.</string>
     <string name="new_mark">Nuovo voto</string>
     <string name="new_mark_in">Nuovo voto in %1$s</string>
+    <string name="new_mark_in_tap">Nuovo voto in %1$s – tocca per scoprirlo</string>
+    <string name="changed_mark_in_tap">Modifica del voto in %1$s – tocca per scoprirlo</string>
     <string name="new_note">Nuova nota</string>
     <string name="new_or_changed_marks">Voti nuovi o modificati</string>
     <string name="new_task">Nuovo compito</string>
@@ -905,6 +907,13 @@
     <string name="school_page_failed">La pagina della scuola non è stata caricata. Controlla la connessione e riprova.</string>
     <string name="schulnetz_connected">Schulnetz connesso.</string>
     <string name="schulnetz_disconnected">Schulnetz disconnesso.</string>
+    <string name="schulnetz_disconnect_waiting">Disconnesso su questo telefono. Il server non era ancora raggiungibile: forse conserva l’accesso alla scuola e continua a leggere. Kanti+ invia di nuovo la disconnessione finché il server la conferma.</string>
+    <string name="connection_removed_waiting">Rimossa da questo telefono. Il server non era ancora raggiungibile: forse conserva questa scuola e continua a leggere. Kanti+ invia di nuovo la rimozione finché il server la conferma.</string>
+    <string name="disconnect_waiting_title">Disconnessione non ancora confermata</string>
+    <string name="disconnect_waiting_body">Il server forse conserva l’accesso alla scuola e continua a leggere. Kanti+ invia di nuovo la disconnessione finché il server la conferma.</string>
+    <string name="disconnect_waiting_account_body">Una disconnessione appartiene al tuo account FaNotes. Accedi di nuovo perché possa essere inviata; fino ad allora il server forse continua a leggere.</string>
+    <string name="disconnect_superseded_title">Scuola ricollegata</string>
+    <string name="disconnect_superseded_body">La scuola è stata ricollegata su un altro dispositivo dopo che l’hai disconnessa qui. Lì resta collegata.</string>
     <string name="share_diagnostics">Condividi diagnostica</string>
     <string name="sign_in_failed">Accesso non riuscito.</string>
     <string name="signin_cancelled">Accesso alla scuola annullato.</string>
@@ -983,6 +992,26 @@
         <item quantity="one">%d nuovo voto – tocca per scoprirlo</item>
         <item quantity="many">%d nuovi voti – tocca per scoprirli</item>
         <item quantity="other">%d nuovi voti – tocca per scoprirli</item>
+    </plurals>
+    <plurals name="changed_grades">
+        <item quantity="one">%d voto modificato</item>
+        <item quantity="many">%d voti modificati</item>
+        <item quantity="other">%d voti modificati</item>
+    </plurals>
+    <plurals name="changed_grades_tap">
+        <item quantity="one">%d voto modificato – tocca per scoprirlo</item>
+        <item quantity="many">%d voti modificati – tocca per scoprirli</item>
+        <item quantity="other">%d voti modificati – tocca per scoprirli</item>
+    </plurals>
+    <plurals name="new_or_changed_grades">
+        <item quantity="one">%d voto nuovo o modificato</item>
+        <item quantity="many">%d voti nuovi o modificati</item>
+        <item quantity="other">%d voti nuovi o modificati</item>
+    </plurals>
+    <plurals name="new_or_changed_grades_tap">
+        <item quantity="one">%d voto nuovo o modificato – tocca per scoprirlo</item>
+        <item quantity="many">%d voti nuovi o modificati – tocca per scoprirli</item>
+        <item quantity="other">%d voti nuovi o modificati – tocca per scoprirli</item>
     </plurals>
     <plurals name="upload_started">
         <item quantity="one">Caricamento di %d file in corso</item>

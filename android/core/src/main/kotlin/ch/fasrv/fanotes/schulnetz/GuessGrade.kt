@@ -189,7 +189,7 @@ fun hiddenMarkHint(longPress: Boolean): String =
 
 fun hiddenGradeTitle(change: SchulnetzChange, course: String): String {
     val subject = course.ifBlank { "einem Fach" }
-    val kind = if (change.title.contains("änderung", ignoreCase = true) || change.title.contains("aenderung", ignoreCase = true)) {
+    val kind = if (isChangedGradeTitle(change.title)) {
         "Notenänderung"
     } else {
         "Neue Note"
