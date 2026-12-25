@@ -96,7 +96,7 @@ try {
 
   // wiring
   const cal = read('src/components/CalendarView.tsx')
-  assert.match(cal, /popHistory\(historyRef\.current\)/u)
+  assert.match(cal, /void store\.undo\(\)/u)
   assert.match(cal, /key === 'z'/u, 'Ctrl+Z undoes')
   assert.match(cal, /key === '\/'/u, '/ focuses the search')
   assert.match(cal, /event\.key === 'Escape'\) \{ event\.preventDefault\(\); event\.stopPropagation\(\); onClose\(\)/u, 'Escape closes the editor from any field')
@@ -104,14 +104,15 @@ try {
   assert.match(cal, /onDoubleClick=/u, 'double click on a month day creates an event')
   assert.match(cal, /readStoredView/u)
   // N1-CA2/3/4: reload on outside change, keys blocked behind dialogs, mutations from the pending document
-  assert.match(cal, /onDisk !== diskMarkdown\.current/u, 'a save compares with the last known file first')
+  // That a save starts from the file as it is on disk is run in check-managed-notes.mjs.
+  assert.match(cal, /createManagedNoteStore\(CALENDAR_FORMAT/u, 'the calendar saves through the shared store')
   assert.match(cal, /aria-modal="true"/u, 'global keys ignore open dialogs')
   assert.match(cal, /if \(editor \|\| window\.document\.querySelector/u)
   assert.doesNotMatch(cal, /persist\((moveOccurrence|resizeOccurrence|saveOccurrenceEdit|skipOccurrence|deleteEvent|duplicateEvent|createCalendar)\(document,/u, 'mutations never start from stale state')
   assert.match(read('src/App.tsx'), /reloadToken=\{calendarReloadToken\}/u)
   const hw = read('src/components/HomeworkBoard.tsx')
-  assert.match(hw, /historyRef\.current = \[\]\n\s+setUndoCount\(0\)/u, 'a reload clears the homework undo history')
-  assert.match(hw, /persistUndoable/u)
+  // What a reload does to the undo steps is run in check-managed-notes.mjs (they keep what arrived).
+  assert.match(hw, /persist\(store\.undo\(\)\)/u)
   assert.match(hw, /nextDayFor\(task\.dueDate\)/u)
   assert.match(hw, /readChoice\('filter'/u)
   console.log('qol night calendar: checks passed')

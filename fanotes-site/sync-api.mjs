@@ -17,7 +17,7 @@
 //   accounts/<id>/blobs/<fileId>      -> ciphertext
 //   accounts/<id>/revisions/<fileId>/ -> the last 8 blobs, and the largest
 //     older blob, so a shrink or a bad overwrite can be restored
-//   accounts/<id>/quarantine/<fileId>/ -> rejected empty or truncated uploads
+//   accounts/<id>/quarantine/<fileId>/ -> rejected empty or truncated uploads (limited, 90 days)
 //   accounts/<id>/held/<fileId>/<revision> -> a body no row could describe
 //     (see releaseHeldRow), kept for good once another note replaces it
 //   accounts/<id>/partials/<uploadId>/ -> a resumable upload (meta.json, body.bin)
@@ -117,6 +117,9 @@ export const revisionNamesToKeep = (files, keep = MAX_REVISIONS_KEPT, nextSize =
   }
   return names
 }
+// Refused uploads (quarantine/): all of one account together, inside its quota, and how long one is kept.
+const MAX_QUARANTINE_BYTES = byteEnv('FANOTES_SYNC_MAX_QUARANTINE_BYTES', 256 * 1024 * 1024, 1024)
+const QUARANTINE_MAX_AGE_MS = Number(process.env.FANOTES_SYNC_QUARANTINE_DAYS || 90) * 24 * 60 * 60 * 1000
 const MAX_FILES = Number(process.env.FANOTES_SYNC_MAX_FILES || 50_000)
 
 // Tests set FANOTES_SYNC_FILE_CAP=1 and a per-account cap on globalThis.
@@ -1384,19 +1387,27 @@ const handlePassword = async (request, response, auth) => {
   const nextKey = parseAuthKey(body.newAuthKey)
   const kdf = parseKdf(body.kdf)
   const vaultKeyWrap = parseKeyWrap(body.vaultKeyWrap)
+  // The same password with today's key derivation (an app does that by itself after a sign-in): nobody is signed out.
+  // The current key is needed all the same, and anything but the literal true is a password change.
+  const keepSessions = body.keepSessions === true
   await withAccountLock(auth.account.id, async () => {
     const account = await loadAccountById(auth.account.id)
     const expected = Buffer.from(account.auth.hash, 'base64')
     if (!safeEqual(expected, await scryptHash(currentKey, Buffer.from(account.auth.salt, 'base64')))) fail(403, 'Das aktuelle Passwort stimmt nicht.')
     const salt = randomBytes(16)
+    // Kanti+ web sessions hold this stamp and end when it changes.
+    if (keepSessions) account.authStamp = authStampOf(account)
+    else delete account.authStamp
     account.auth = { salt: salt.toString('base64'), hash: (await scryptHash(nextKey, salt)).toString('base64') }
     account.kdf = kdf
     account.vaultKeyWrap = vaultKeyWrap
     // Setting a password turns a device-key account into a normal one: the password now opens it on any device.
     account.credential = 'password'
-    account.sessions = { [auth.tokenHash]: account.sessions[auth.tokenHash] }
-    for (const id of Object.keys(account.devices)) if (id !== auth.deviceId) delete account.devices[id]
-    releaseMissingLeader(account, fanoteNow())
+    if (!keepSessions) {
+      account.sessions = { [auth.tokenHash]: account.sessions[auth.tokenHash] }
+      for (const id of Object.keys(account.devices)) if (id !== auth.deviceId) delete account.devices[id]
+      releaseMissingLeader(account, fanoteNow())
+    }
     await saveAccount(account)
   })
   sendEmpty(request, response, 204)
@@ -2263,7 +2274,7 @@ const handlePutFile = async (request, response, auth, fileId) => {
     const decision = decisionForHeldMeta(evaluateSyncWrite({ current: judged.current ?? null, base: judged.base, nextSize: incoming.size, blank, clear, archivedSize }), current, incoming.size, declaredSha, blank, clear)
     if (decision === 'stale') return conflict(request, response, current ?? { id: fileId, revision: 0, deleted: true, updatedAt: null, deviceId: null })
     if (decision === 'guard') {
-      committed = await moveToQuarantine(auth.account.id, fileId, base, incoming.path)
+      if (await quarantineHasRoom(auth.account, table, fileId, base, incoming.size)) committed = await moveToQuarantine(auth.account.id, fileId, base, incoming.path)
       return guardRejected(request, response, current)
     }
     const previousBytes = current && !current.deleted ? Number(current.size) || 0 : 0
@@ -2323,6 +2334,60 @@ const removeOrphanAccountDirectory = async (accountId) => {
     if (await syncAccountGone(accountId)) await fs.rm(accountDirectory(accountId), { recursive: true, force: true })
   } catch (error) {
     console.warn('Sync orphan account directory cleanup failed:', error?.code ?? 'unknown')
+  }
+}
+
+/** Every refused upload of this account that is still kept. */
+const listQuarantine = async (accountId) => {
+  const root = safeJoin(accountDirectory(accountId), 'quarantine')
+  const names = async (directory) => fs.readdir(directory).catch((error) => (error?.code === 'ENOENT' ? [] : Promise.reject(error)))
+  const found = []
+  for (const fileId of await names(root)) {
+    if (!FILE_ID_PATTERN.test(fileId)) continue
+    for (const name of await names(safeJoin(root, fileId))) {
+      if (!/^\d+$/u.test(name)) continue
+      const path = safeJoin(root, fileId, name)
+      const stat = await fs.lstat(path).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+      if (stat?.isFile()) found.push({ fileId, name, path, size: stat.size, mtimeMs: stat.mtimeMs })
+    }
+  }
+  return found
+}
+
+/**
+ * Refused uploads count: together with the notes they stay inside the account's quota, and inside a limit of their own.
+ * They never take room from a note (an accepted write does not count them), and a refused upload without room is
+ * refused the same way, only not kept: the device that sent it still has it.
+ */
+const quarantineHasRoom = async (account, table, fileId, base, size, exceptUploadId = '') => {
+  const kept = (await listQuarantine(account.id)).reduce((sum, item) => sum + (item.fileId === fileId && item.name === String(base) ? 0 : item.size), 0)
+  if (kept + size > MAX_QUARANTINE_BYTES) return false
+  const { before } = usageChange(table, await reservedPartialBytes(account.id, exceptUploadId))
+  return before + kept + size <= quotaFor(account) && diskHasRoom(syncRoot(), size)
+}
+
+const INCOMING_MAX_IDLE_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Uploads that were never confirmed and that nothing names: refused ones after QUARANTINE_MAX_AGE_MS, and spool files of a
+ * process that died in the middle of a request. A body that is the one its note's row names stays. Caller holds the account lock.
+ */
+const sweepUnconfirmedUploads = async (accountId, now) => {
+  const old = (await listQuarantine(accountId)).filter((item) => now - item.mtimeMs > QUARANTINE_MAX_AGE_MS)
+  const table = old.length ? await loadTable(accountId) : null
+  for (const item of old) {
+    if (await hashFile(item.path) === table.entries.get(item.fileId)?.sha256) continue
+    await fs.rm(item.path, { force: true })
+    // Fails while other refused bodies of this note are still kept.
+    await fs.rmdir(dirname(item.path)).catch(() => {})
+  }
+  const incoming = safeJoin(accountDirectory(accountId), 'incoming')
+  for (const name of await fs.readdir(incoming).catch(() => [])) {
+    if (!/^\d+\.[a-f0-9]{12}\.part$/u.test(name)) continue
+    const path = safeJoin(incoming, name)
+    const stat = await fs.lstat(path).catch(() => null)
+    // A running upload writes to its file, so its time is never old.
+    if (stat?.isFile() && now - stat.mtimeMs > INCOMING_MAX_IDLE_MS) await fs.rm(path, { force: true })
   }
 }
 
@@ -2390,6 +2455,49 @@ const handleListRevisions = async (request, response, auth, fileId) => {
     .filter(Boolean)
     .map((file) => ({ revision: file.revision, size: file.size, collapse: file.name.startsWith('c-') }))
   sendJson(request, response, 200, { revisions })
+}
+
+/** Deleted files whose archived versions still take space: what "delete permanently" offers. Names are in `meta`, encrypted. */
+const handleListDeleted = async (request, response, auth) => {
+  rateLimit(`sync:deleted:${auth.account.id}`, 60, 60 * 1000)
+  const table = await loadTable(auth.account.id)
+  const deleted = []
+  for (const entry of [...table.entries.values()]) {
+    if (!entry.deleted) continue
+    const files = await listRevisionFiles(revisionsDirectory(auth.account.id, entry.id))
+    if (!files.length) continue
+    deleted.push({ id: entry.id, revision: entry.revision, deletedAt: entry.updatedAt, meta: entry.meta ?? null, bytes: files.reduce((sum, file) => sum + file.size, 0) })
+  }
+  sendJson(request, response, 200, { deleted, bytes: deleted.reduce((sum, item) => sum + item.bytes, 0) })
+}
+
+/**
+ * "Delete permanently", only ever by the user's own click: the archived versions of one file that is deleted already. The
+ * mark that it is deleted stays, so a device that was away for long still learns it and does not bring the file back.
+ */
+const handlePurgeDeleted = async (request, response, auth, fileId) => {
+  if (request.headers['x-fanotes-delete'] !== '1') fail(428, 'Eine Löschung braucht eine ausdrückliche Bestätigung.')
+  const base = parseIfMatch(request)
+  await withAccountLock(auth.account.id, async () => {
+    const table = await loadTable(auth.account.id)
+    const current = table.entries.get(fileId)
+    if (!current) fail(404, 'Diese Datei gibt es nicht.')
+    // Put back or changed since the list was shown.
+    if (!current.deleted || current.revision !== base) return conflict(request, response, current)
+    // A body in the live slot of a deleted file is an interrupted write; its archived copy may be needed to settle it.
+    const live = await fs.lstat(safeJoin(accountDirectory(auth.account.id), 'blobs', fileId)).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+    if (live) return conflict(request, response, current)
+    const directory = revisionsDirectory(auth.account.id, fileId)
+    const before = (await listRevisionFiles(directory)).reduce((sum, file) => sum + file.size, 0)
+    try {
+      await fs.rm(directory, { recursive: true, force: true })
+    } finally {
+      const after = (await listRevisionFiles(directory)).reduce((sum, file) => sum + file.size, 0)
+      table.historyBytes = Math.max(0, (table.historyBytes || 0) - before + after)
+    }
+    await syncDirectory(dirname(directory))
+    sendJson(request, response, 200, { freedBytes: before })
+  })
 }
 
 const handleRestoreFile = async (request, response, auth, fileId) => {
@@ -2576,9 +2684,10 @@ export const sweepAllStalePartials = async (now = Date.now()) => {
   }
   for (const accountId of names) {
     if (!ACCOUNT_ID_PATTERN.test(accountId)) continue
-    const partials = await fs.stat(safeJoin(accountDirectory(accountId), 'partials')).catch(() => null)
-    if (!partials?.isDirectory()) continue
-    await withAccountLock(accountId, () => sweepStalePartials(accountId, now)).catch((error) => {
+    await withAccountLock(accountId, async () => {
+      await sweepStalePartials(accountId, now)
+      await sweepUnconfirmedUploads(accountId, now)
+    }).catch((error) => {
       console.warn('Sync upload sweep failed:', error?.code ?? 'unknown')
     })
   }
@@ -2960,8 +3069,10 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
     if (decision === 'guard') {
       // The live blob stays. Drop the partial only after the rejected body is
       // in quarantine, so a failed move can be retried.
-      const kept = await moveToQuarantine(auth.account.id, fileId, base, bodyPath)
-      if (kept) await removePartial(auth.account.id, uploadId)
+      // Without room for it the body goes with its partial: the refusal is the same, and the device still has its note.
+      const room = await quarantineHasRoom(auth.account, table, fileId, base, Number(meta.size) || 0, uploadId)
+      const kept = room && await moveToQuarantine(auth.account.id, fileId, base, bodyPath)
+      if (kept || !room) await removePartial(auth.account.id, uploadId)
       return guardRejected(request, response, current)
     }
     const previousBytes = current && !current.deleted ? Number(current.size) || 0 : 0
@@ -3019,15 +3130,18 @@ export const syncPreloginKdf = async (email) => {
   return preloginKdf({ kind: 'email', value: normalized })
 }
 
+/** `authStamp` is stored when the key was renewed with `keepSessions`: it stays what it was before. */
+const authStampOf = (account) => account.authStamp || sha256(`kanti-web:${account.auth.salt}:${account.auth.hash}`)
+
 /**
- * A fingerprint of the account's current authentication key, or '' when the account is gone.
+ * A fingerprint of the account's authentication, or '' when the account is gone.
  * Sessions outside the sync API (the Kanti+ web app) keep it and end when it changes, the same way
  * a password change signs every other sync session out.
  */
 export const syncAuthStamp = async (accountId) => {
   const account = await loadAccountById(String(accountId || ''))
   if (!account?.auth?.hash) return ''
-  return sha256(`kanti-web:${account.auth.salt}:${account.auth.hash}`)
+  return authStampOf(account)
 }
 
 export const accountAcceptsAuthKey = async (account, authKey) => {
@@ -3159,7 +3273,7 @@ export const handleSyncRequest = async (request, response, url) => {
     rateLimit(`sync:account:${auth.account.id}`, 1200, 60 * 1000)
     await touchSession(auth.account, auth.tokenHash)
     await recordDeviceClient(auth, request.fanoteClient)
-    if (route === '/changes' || route.startsWith('/files/')) requireFanoteClient(request, auth)
+    if (route === '/changes' || route === '/deleted' || route.startsWith('/files/')) requireFanoteClient(request, auth)
 
     if (route === '/account' && method === 'GET') { await handleAccount(request, response, auth); return true }
     if (route === '/formats/fanote' && method === 'GET') { await handleFanoteState(request, response, auth); return true }
@@ -3201,9 +3315,14 @@ export const handleSyncRequest = async (request, response, url) => {
     if (route === '/integrity' && method === 'GET') { await handleIntegrity(request, response, auth); return true }
     const deviceMatch = /^\/devices\/([a-f0-9]{24})$/u.exec(route)
     if (deviceMatch && method === 'DELETE') { await handleRemoveDevice(request, response, auth, deviceMatch[1]); return true }
+    if (route === '/deleted' && method === 'GET') { await handleListDeleted(request, response, auth); return true }
     const revisionsMatch = /^\/files\/([a-f0-9]{64})\/revisions$/u.exec(route)
     if (revisionsMatch && method === 'GET') {
       await handleListRevisions(request, response, auth, parseFileId(revisionsMatch[1]))
+      return true
+    }
+    if (revisionsMatch && method === 'DELETE') {
+      await handlePurgeDeleted(request, response, auth, parseFileId(revisionsMatch[1]))
       return true
     }
     const restoreMatch = /^\/files\/([a-f0-9]{64})\/restore$/u.exec(route)
