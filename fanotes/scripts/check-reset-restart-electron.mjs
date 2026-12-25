@@ -1,7 +1,7 @@
 // Real Electron: "Reset app data" in an AppImage closes FaNotes and opens it again, with the notes kept.
 // An AppImage runs from a temporary mount that is gone once the app has ended. The stand-in below does the same: it runs
-// a hard-linked Electron from a folder it removes afterwards, ends what still runs from there (Electron's own restart helper
-// died that way in a real AppImage), and names itself in APPIMAGE. Needs `vite build`, xvfb-run
+// a hard-linked Electron from a folder it removes afterwards, ends Electron's own restart helper (it runs from
+// the mount and died with it in a real AppImage), and names itself in APPIMAGE. Needs `vite build`, xvfb-run
 // and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -32,11 +32,17 @@ mount=$(mktemp -d ${quote(path.join(profile.temporary, 'mount-XXXXXX'))})
 cp -al ${quote(path.dirname(fs.realpathSync(electronBinary)))} "$mount/app" 2>/dev/null || cp -a ${quote(path.dirname(fs.realpathSync(electronBinary)))} "$mount/app"
 export APPIMAGE=${quote(appImage)}
 echo "$*" >> ${quote(starts)}
-"$mount/app/electron" ${quote(root)} --no-sandbox "$@"
-code=$?
-for exe in /proc/[0-9]*/exe; do
-  case "$(readlink "$exe" 2>/dev/null)" in "$mount"/*) pid="\${exe#/proc/}"; kill -BUS "\${pid%/exe}" 2>/dev/null ;; esac
+"$mount/app/electron" ${quote(root)} --no-sandbox "$@" &
+main=$!
+# Electron's restart helper is a child from the same mount and does not outlive it.
+while kill -0 "$main" 2>/dev/null; do
+  for child in $(cat /proc/"$main"/task/*/children 2>/dev/null); do
+    case "$(tr '\\0' ' ' < "/proc/$child/cmdline" 2>/dev/null)" in *--type=relauncher*) kill -KILL "$child" 2>/dev/null ;; esac
+  done
+  sleep 0.02
 done
+wait "$main"
+code=$?
 mv "$mount/app" "$mount/gone"
 exit $code
 `, { mode: 0o755 })
