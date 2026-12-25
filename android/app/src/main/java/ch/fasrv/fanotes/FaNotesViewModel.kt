@@ -2511,7 +2511,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             if (next != path) {
-                graph.engine.markDeleted(path)
                 moveReferences(path, next)
             }
             loadTree()
@@ -2613,7 +2612,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         if (next != path) {
-            graph.engine.markDeleted(path)
             moveReferences(path, next)
         }
         loadTree()
@@ -2694,7 +2692,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { loadTree() }
                 return false
             }
-            graph.engine.markDeleted(path)
             detachTrashed(path)
             if (ch.fasrv.fanotes.desk.dropFolderColors(folderColors.value, path) != folderColors.value) {
                 changeFolderColors { ch.fasrv.fanotes.desk.dropFolderColors(it, path) }
@@ -7952,7 +7949,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         ch.fasrv.fanotes.vault.clearListName(path, look = { withContext(Dispatchers.IO) { ch.fasrv.fanotes.vault.noteInPlaceOfList(graph.vault, path) } }) { asked, name ->
             val (from, to) = relocating(asked) { graph.store.rename(it, name) }
             if (from != to) {
-                graph.engine.markDeleted(from)
                 moveReferences(from, to)
             }
         }

@@ -58,6 +58,9 @@ class IoSyncHost(
 
     override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = io().openSource(path)
 
+    override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(io(), path, bytes, merged) }
+
     /** A merged conflict copy goes to the app's trash, where it can be restored. */
     override suspend fun trash(path: String) {
         ch.fasrv.fanotes.vault.trashVaultFile(io(), path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())

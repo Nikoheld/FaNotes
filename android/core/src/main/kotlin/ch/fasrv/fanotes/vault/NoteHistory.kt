@@ -159,18 +159,62 @@ fun recordNoteHistoryBytes(
 }
 
 /**
+ * Keeps the whole note of the text or handwriting file [path], which holds [bytes], before the sync writes a merge over it:
+ * under the path the editor keeps its history (a PDF's and a handwriting note's under the `.famd`). False when that failed;
+ * then nothing may be written over it.
+ */
+fun keepVersionBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, merged: ByteArray): Boolean = if (isFanotePath(path)) keepArchiveBeforeMerge(io, path, bytes, merged) else try {
+    val famd = if (extensionOf(path) == ".famd") path else ch.fasrv.fanotes.famd.companionPath(path, ".famd")
+    val text = if (famd != path) path else listOf(".md", ".markdown").map { ch.fasrv.fanotes.famd.companionPath(path, it) }.firstOrNull { io.exists(it) }
+    val besidePdf = io.exists(ch.fasrv.fanotes.famd.companionPath(path, ".pdf"))
+    when {
+        text == null || (famd == path && besidePdf) -> recordNoteHistoryBytes(io, famd, bytes, must = true)
+        famd == path -> recordNoteHistoryBytes(io, text, io.read(text) ?: ByteArray(0), companion = bytes, must = true)
+        else -> recordNoteHistoryBytes(io, text, bytes, companion = if (besidePdf) null else io.read(famd), must = true)
+    }
+    true
+} catch (_: Exception) {
+    false
+}
+
+/**
+ * [keepVersionBeforeMerge] for an archive: its text and handwriting, under the path its working copy keeps them. The history
+ * has no place for the other entries (the PDF, side pages, pictures), so each of them must still be in [merged] as it is.
+ */
+private fun keepArchiveBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, merged: ByteArray): Boolean = try {
+    val mine = ch.fasrv.fanotes.fanote.openFanote(bytes)
+    val next = ch.fasrv.fanotes.fanote.openFanote(merged)
+    val md = ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+    val famd = ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
+    val others = mine.names.filter { it !in setOf(md, famd, ch.fasrv.fanotes.fanote.ENTRY_MIMETYPE, ch.fasrv.fanotes.fanote.ENTRY_MANIFEST, ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF) }
+    if (others.any { !next.has(it) || next.sha256Of(it) != mine.sha256Of(it) }) false else {
+        val ink = if (mine.has(famd)) mine.read(famd) else null
+        if (mine.has(md)) {
+            val ending = mine.manifest.legacyExtension?.takeIf { it == ".markdown" } ?: ".md"
+            recordNoteHistoryBytes(io, fanoteStem(path) + ending, mine.read(md), companion = ink, must = true)
+        } else if (ink != null) recordNoteHistoryBytes(io, fanoteStem(path) + ".famd", ink, must = true)
+        true
+    }
+} catch (_: Exception) {
+    false
+}
+
+/**
  * The snapshots of a renamed or moved note go with it, as the desktop's `relocateNoteHistory`: they lie in a folder named
  * after the note's path. So do the versions of an archive, under the archive's own path. A history already at the new
  * path is left alone; one that cannot be moved stays, the move of the note itself stands. For a folder see [HistoryMoves].
+ * Returns the folder the history has left, or null when none was moved.
  */
-fun relocateNoteHistory(io: VaultIo, from: String, to: String) {
+fun relocateNoteHistory(io: VaultIo, from: String, to: String): String? {
     val source = historyDirectory(from.replace('\\', '/').trim('/'))
     val new = to.replace('\\', '/').trim('/')
     val directory = historyDirectory(new)
-    if (source == directory) return
+    if (source == directory) return null
+    var left: String? = null
     runCatching {
-        if (!io.exists(source) || io.exists(directory)) return
+        if (!io.exists(source) || io.exists(directory)) return null
         io.move(source, directory)
+        left = source
         for (name in listOf("index.json", ARCHIVE_HISTORY_INDEX)) runCatching {
             // Everything but the path stays as it is, also what a newer app wrote. A damaged list is not touched.
             val index = historyIndexJson(io, "$directory/$name") ?: return@runCatching
@@ -178,6 +222,7 @@ fun relocateNoteHistory(io: VaultIo, from: String, to: String) {
             io.write("$directory/$name", (index.stringify() + "\n").encodeToByteArray())
         }
     }
+    return left
 }
 
 private fun historyIndexJson(io: VaultIo, file: String): JsonValue.Obj? =
