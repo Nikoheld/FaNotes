@@ -92,8 +92,9 @@ class VanishedFilesTest {
             return (ch.fasrv.fanotes.json.parseJson(root.resolve("sync-state/state.json").toFile().readText()) as ch.fasrv.fanotes.json.JsonValue.Obj).double("cursor")!!.toLong()
         }
 
+        /** Kept however recent the version is that the store made of the note itself (a day's first save). */
         fun version(path: String, text: String) {
-            ch.fasrv.fanotes.vault.recordNoteHistory(sync.vault, path, text)
+            ch.fasrv.fanotes.vault.recordNoteHistoryBytes(sync.vault, path, text.encodeToByteArray(), must = true)
             sync.engine.notifyLocalChange()
         }
 
@@ -377,7 +378,7 @@ class VanishedFilesTest {
         val w = heft()
         w.a.sync.vault.delete("Heft.famd")
         w.a.rename("Heft.md", "Neu")
-        assertEquals(listOf("Heft.md"), w.a.marks())
+        assertEquals(listOf("Heft.md", ch.fasrv.fanotes.vault.historyDirectory("Heft.md")), w.a.marks())
         w.exchange()
         assertEquals(listOf("Heft.famd", "Neu.md"), w.account())
         assertEquals(1, w.fresh().strokes("Heft.famd"), "the handwriting, which nobody deleted")
@@ -406,8 +407,8 @@ class VanishedFilesTest {
         val c = w.fresh()
         assertEquals(1, c.strokes("Heft.md"))
         assertEquals(1, c.strokes("Neu.md"))
-        assertEquals(listOf("old\n"), c.versions("Neu.md"))
-        assertEquals(listOf("old\n"), c.versions("Heft.md"))
+        assertEquals(oldVersions, c.versions("Neu.md").sorted())
+        assertEquals(oldVersions, c.versions("Heft.md").sorted())
     }
 
     @Test
@@ -425,10 +426,13 @@ class VanishedFilesTest {
 
     // ── "sync-history" on ──
 
+    /** The versions of the old note: the one the store kept when it got its first stroke, and the test's own. */
+    private val oldVersions = listOf("# Heft\n\n", "old\n")
+
     private fun withVersion(): World = heft(history = true).also {
         it.a.version("Heft.md", "old\n")
         it.share()
-        assertEquals(listOf("old\n"), it.b.versions("Heft.md"))
+        assertEquals(oldVersions, it.b.versions("Heft.md").sorted())
     }
 
     @Test
@@ -437,7 +441,7 @@ class VanishedFilesTest {
         w.a.rename("Heft.md", "Neu")
         w.exchange()
         for (device in listOf(w.a, w.b, w.fresh())) {
-            assertEquals(listOf("old\n"), device.versions("Neu.md"), device.name)
+            assertEquals(oldVersions, device.versions("Neu.md").sorted(), device.name)
             assertEquals(emptyList<String>(), device.versions("Heft.md"), device.name)
         }
     }
@@ -450,7 +454,7 @@ class VanishedFilesTest {
         w.a.version("Heft.md", "of the new note\n")
         w.exchange()
         for (device in listOf(w.a, w.b, w.fresh())) {
-            assertEquals(listOf("old\n"), device.versions("Neu.md"), device.name)
+            assertEquals(oldVersions, device.versions("Neu.md").sorted(), device.name)
             assertEquals(listOf("of the new note\n"), device.versions("Heft.md"), device.name)
             assertEquals(0, device.strokes("Heft.md"), device.name)
         }
@@ -479,7 +483,7 @@ class VanishedFilesTest {
         while (w.a.later.isNotEmpty()) w.a.later.removeFirst()()
         w.exchange()
         for (device in listOf(w.a, w.b, w.fresh())) {
-            assertEquals(listOf("old\n"), device.versions("Kurs/Heft.md"), device.name)
+            assertEquals(oldVersions, device.versions("Kurs/Heft.md").sorted(), device.name)
             assertEquals(listOf("of the new note\n"), device.versions("Fach/Heft.md"), device.name)
             assertEquals(0, device.strokes("Fach/Heft.md"), device.name)
             assertEquals(1, device.strokes("Kurs/Heft.md"), device.name)
@@ -494,7 +498,7 @@ class VanishedFilesTest {
         assertEquals(emptyList<String>(), w.account())
         w.a.restore(id)
         w.exchange()
-        for (device in listOf(w.a, w.b, w.fresh())) assertEquals(listOf("old\n"), device.versions("Heft.md"), device.name)
+        for (device in listOf(w.a, w.b, w.fresh())) assertEquals(oldVersions, device.versions("Heft.md").sorted(), device.name)
     }
 
     /** The report comes while the caller may hold a lock the sync waits for: it must return although the engine is busy. */
