@@ -10,6 +10,7 @@ import {
   interactSnow,
   obstaclesFromRects,
   snowLayerActive,
+  snowRuns,
   snowWind,
   stepSnowWorld,
   syncSnowObstacles,
@@ -150,6 +151,11 @@ assert.doesNotMatch(settings, /Anpassung · /)
 const appearance = settings.slice(settings.indexOf("active === 'appearance'"), settings.indexOf("active === 'editor'"))
 const appearanceRows = appearance.match(/<SettingRow\b/g)?.length ?? 0
 assert.equal(appearanceRows, 12)
+
+// FN-90: only the stretch where snow lies is painted, never the bare ledge around it.
+assert.deepEqual(snowRuns({ left: 0, right: 40, top: 10, heights: new Float32Array(10) }), [])
+assert.deepEqual(snowRuns({ left: 0, right: 40, top: 10, heights: Float32Array.from([0, 0, 3, 4, 0.1, 0, 0, 2, 2, 2]) }), [[2, 3], [7, 9]])
+assert.match(read('src/components/SnowLayer.tsx'), /for \(const \[first, last\] of runs\)/)
 
 const css = read('src/styles.css')
 const blockFor = (selector) => {

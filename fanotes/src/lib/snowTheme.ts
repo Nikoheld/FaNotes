@@ -146,6 +146,21 @@ const isFloor = (pile: SnowPile, world: SnowWorld) => pile.top === world.height 
 
 const depthOf = (pile: SnowPile, world: SnowWorld) => (isFloor(pile, world) ? SNOW_FLOOR_DEPTH : SNOW_LEDGE_DEPTH)
 
+/**
+ * The stretches of a pile where snow lies, as [first, last] column. Only these are painted: an outline around the whole
+ * ledge drew a line along the edge of every button that had one flake on it.
+ */
+export const snowRuns = (pile: SnowPile): Array<[number, number]> => {
+  const runs: Array<[number, number]> = []
+  let first = -1
+  for (let index = 0; index <= pile.heights.length; index += 1) {
+    const lies = index < pile.heights.length && pile.heights[index] > 0.25
+    if (lies && first < 0) first = index
+    if (!lies && first >= 0) { runs.push([first, index - 1]); first = -1 }
+  }
+  return runs
+}
+
 /** Snow depth of a pile at viewport x. */
 export const pileHeightAt = (pile: SnowPile, x: number) => {
   const index = Math.floor((x - pile.left) / SNOW_COLUMN)
