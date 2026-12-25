@@ -13,7 +13,6 @@ import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
-import ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE
 import ch.fasrv.fanotes.vault.placeholderPreviewPdf
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonString
@@ -156,18 +155,40 @@ private fun sameFanoteContentOrThrow(local: ByteArray, remote: ByteArray): Boole
 private fun hasPreview(archive: FanoteArchive) = archive.has(ENTRY_PREVIEW_PDF) && archive.manifest.preview != null
 
 /**
- * Not the page that only says there is no preview yet. The desktop marks that one with 64 zeros. This app gives its own
- * placeholder and what it renders itself the same source, so there the page is looked at.
+ * SHA-256 of the pages that only say there is no preview yet: this app's ([placeholderPreviewPdf]) and the desktop's
+ * (`placeholderPreviewPdf` in fanote-store.cjs). A changed page is added here; the old ones stay, notes still hold them.
  */
-private fun hasRenderedPreview(archive: FanoteArchive): Boolean {
-    if (!hasPreview(archive)) return false
-    val source = archive.manifest.preview!!.source
-    if (source.all { it == '0' }) return false
-    return source != UNRENDERED_PREVIEW_SOURCE || !archive.read(ENTRY_PREVIEW_PDF).contentEquals(placeholderPreviewPdf())
+internal val PLACEHOLDER_PREVIEWS = mapOf(
+    "69a0ef702cc45fc559ea46f7618c36f27a8f574901290443b11b2e5f2c7614a7" to 615L,
+    "0822a61cc1c7cedb854b56719327ed47b8950b19a92205426d08318111122bbf" to 820L,
+)
+
+/**
+ * A preview that shows the note. The page itself decides, never the source beside it: a note over the size limit gets
+ * the placeholder under its old source, and what this app renders has the source of a placeholder.
+ */
+private fun hasRenderedPreview(archive: FanoteArchive): Boolean =
+    hasPreview(archive) && !(archive.sizeOf(ENTRY_PREVIEW_PDF) in PLACEHOLDER_PREVIEWS.values && archive.sha256Of(ENTRY_PREVIEW_PDF) in PLACEHOLDER_PREVIEWS)
+
+/**
+ * [next] is so much shorter than [previous] that the size guard takes it for a wiped note, but only its preview is
+ * smaller: what the note holds is there, measured by the guard's own quarter.
+ */
+fun shorterOnlyByPreview(previous: ByteArray, next: ByteArray): Boolean = try {
+    if (next.size.toLong() * 4 >= previous.size && next.size > 1024) false else {
+        fun content(bytes: ByteArray) = openFanote(bytes).directory.entries.filter { !it.directory && isContentEntry(it.name) }.sumOf { it.size }
+        val kept = content(next)
+        kept > 0 && kept * 4 >= content(previous)
+    }
+} catch (_: Exception) {
+    false
 }
 
-/** [local] with the rendered preview of [remote], as old as it is there; null when it has one itself or there is none. */
-fun withPreviewOf(local: ByteArray, remote: ByteArray, generator: FanoteGenerator): ByteArray? = try {
+/**
+ * [local] with the rendered preview of [remote], as old as it is there; null when it has one itself, there is none, or
+ * the archive would pass [maxBytes], the sync's limit for one file.
+ */
+fun withPreviewOf(local: ByteArray, remote: ByteArray, generator: FanoteGenerator, maxBytes: Long = syncMaxFileBytes): ByteArray? = try {
     val left = openFanote(local)
     val right = openFanote(remote)
     val kind = left.kind
@@ -184,7 +205,7 @@ fun withPreviewOf(local: ByteArray, remote: ByteArray, generator: FanoteGenerato
             legacyExtension = left.manifest.legacyExtension,
             unknownKeys = left.manifest.unknownKeys,
         ),
-    ).also { ch.fasrv.fanotes.vault.verifyArchiveBytes(it.bytes, left.manifest.contentHash) }.bytes
+    ).also { ch.fasrv.fanotes.vault.verifyArchiveBytes(it.bytes, left.manifest.contentHash) }.bytes.takeIf { it.size <= maxBytes }
 } catch (error: kotlinx.coroutines.CancellationException) {
     throw error
 } catch (_: Exception) {
@@ -200,16 +221,16 @@ sealed class FanoteMergeOutcome {
 }
 
 /** Null: something cannot be merged losslessly (an entry changed differently on both sides, a deletion against an edit,
- * another kind, an archive this build cannot edit, an archive too large to hold here): keep both archives. */
-fun mergeFanote(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String): FanoteMergeOutcome? = try {
-    mergeFanoteOrThrow(base, local, remote, generator, nowIso)
+ * another kind, an archive this build cannot edit, an archive too large to hold here or to sync): keep both archives. */
+fun mergeFanote(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long = syncMaxFileBytes): FanoteMergeOutcome? = try {
+    mergeFanoteOrThrow(base, local, remote, generator, nowIso, maxBytes)
 } catch (error: kotlinx.coroutines.CancellationException) {
     throw error
 } catch (_: Exception) {
     null
 }
 
-private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String): FanoteMergeOutcome? {
+private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long): FanoteMergeOutcome? {
     if (local.size > MAX_FANOTE_MERGE_BYTES || remote.size > MAX_FANOTE_MERGE_BYTES) return null
     val left = openFanote(local)
     val right = openFanote(remote)
@@ -293,7 +314,13 @@ private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteA
             unknownKeys = unknownKeys,
         ),
     )
-    val written = write(nowIso)
+    var written = write(nowIso)
+    if (written.bytes.size > maxBytes && previewFrom != null && hasRenderedPreview(previewFrom)) {
+        // Past the sync limit: the placeholder under the old source, as FanoteWorkspace does it.
+        merged[ENTRY_PREVIEW_PDF] = placeholderPreviewPdf()
+        written = write(nowIso)
+    }
+    if (written.bytes.size > maxBytes) return null
     // Keep the timestamp of a side whose content the merge did not change: `modified` moves only with the content.
     for (side in listOf(left, right)) {
         if (side.manifest.contentHash == written.manifest.contentHash && side.manifest.modified != written.manifest.modified) {
