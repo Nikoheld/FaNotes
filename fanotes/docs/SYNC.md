@@ -64,7 +64,7 @@ build keeps them in the IndexedDB `meta` store of the vault database. Per-vault 
 
 Per account: username (optional on accounts made before usernames) and e-mail address (optional; either one signs in), the published sharing public key and its vault-secret-wrapped private half, scrypt hash of the auth key, KDF salt and
 iteration count, the wrapped vault secret, device names and platforms, session token hashes
-with timestamps, and a file table of `{ id, revision, size, sha256(plaintext), encrypted meta,
+with timestamps, and a file table of `{ id, revision, size, sha256(ciphertext), encrypted meta,
 deleted, updatedAt, deviceId }`. Blobs live at `accounts/<id>/blobs/<fileId>`. File names,
 folder structure and contents are never visible to the server; sizes and change times are.
 
@@ -259,6 +259,22 @@ The board takes the strokes in at its next quiet moment (`arrivedInk`). Until th
 file. A version that is no longer known (after a restart, or many pages ago) counts as the file when the save began.
 The save only replaces the file it read, five attempts at most; on a drive that reports another time or inode at every look
 the bytes decide.
+
+### The first ink of a note, drawn on two devices
+
+Each device gives new ink its own id and its own page size, so two first drawings used to be two different pages and
+always ended as a conflict copy. When the common version has no ink and no ink link, they are merged
+(`src/lib/sync/firstInk.ts`, Kotlin twin `FirstInkMerge.kt`, shared cases in `scripts/fixtures/first-ink-cases.json`):
+
+- The remote id wins; this device's link in the text is changed to it and the text is merged as usual.
+- Both drawings go on one page: the larger origin, and from there the larger rest of either page, per axis. Points move by
+  the rule of a growing page, `new = (old * old size + added paper) / new size`. A side that is on that page already keeps
+  its points as they are. All strokes stay, equal ones once.
+- `title`, `paperStyle` and `createdAt` take this device's value when both differ. What only one side has is kept.
+- The drawing record of the winning id gets the merged ink when it is on this device; the other record stays.
+- Both notes are kept as before when there is no common version, one stroke id stands for two strokes, both sides have
+  different sections, or the page sizes differ and a side has text boxes, note links, annotations, sections or a stroke
+  without readable points.
 
 ### `.fanotes/` metadata
 

@@ -527,6 +527,9 @@
           },
           {
             "$ref": "#/components/parameters/clear"
+          },
+          {
+            "$ref": "#/components/parameters/exactBase"
           }
         ],
         "responses": {
@@ -970,6 +973,9 @@
           },
           {
             "$ref": "#/components/parameters/clear"
+          },
+          {
+            "$ref": "#/components/parameters/exactBase"
           }
         ],
         "responses": {
@@ -1294,6 +1300,9 @@
           },
           {
             "$ref": "#/components/parameters/clear"
+          },
+          {
+            "$ref": "#/components/parameters/exactBase"
           }
         ],
         "responses": {
@@ -2357,6 +2366,15 @@
           "type": "string"
         }
       },
+      "exactBase": {
+        "name": "X-FaNotes-Exact-Base",
+        "in": "header",
+        "required": false,
+        "description": "1: any base other than the current revision is refused with 409 (stale), also over a deleted file. Without it a real note from an older base puts a deleted file back.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "range": {
         "name": "Range",
         "in": "header",
@@ -2742,6 +2760,30 @@
           },
           "nextSince": {
             "type": "integer"
+          },
+          "fanote": {
+            "type": "object",
+            "description": "Where the account stands on the way to .fanote, read after the entries. A server from before this field leaves it out: treat that as unknown.",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "pending",
+                  "leader-leased",
+                  "converting",
+                  "converted",
+                  "reverting"
+                ]
+              },
+              "epoch": {
+                "type": "integer"
+              }
+            }
+          },
+          "exactBase": {
+            "type": "boolean",
+            "description": "true: this server knows X-FaNotes-Exact-Base."
           }
         }
       },

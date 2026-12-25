@@ -2,6 +2,7 @@ export const SHORT_INTERVAL_MS: number
 export const SHORT_RETENTION_MS: number
 export const WEEK_INTERVAL_MS: number
 export const MAX_SNAPSHOT_BYTES: number
+export const MAX_FORCED_SNAPSHOT_BYTES: number
 
 export type HistoryTier = 'week' | 'short'
 
