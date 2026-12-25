@@ -1945,6 +1945,183 @@
         }
       },
       "expected": "refuse"
+    },
+    {
+      "id": "21",
+      "title": "paper added on the left and top of one page, and a picture or a worksheet on it",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 1008,
+          "sourceHeight": 1417,
+          "sourceOriginX": 108,
+          "sourceOriginY": 144,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.503968253968254,
+                  "y": 0.7367678193366267,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.6031746031746031,
+                  "y": 0.8779110797459422,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        },
+        "worksheets": [
+          "bild-1"
+        ]
+      },
+      "expected": "refuse"
+    },
+    {
+      "id": "22",
+      "title": "the remote page is higher, and a picture or a worksheet on one side",
+      "local": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1273,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.1111111111111111,
+                  "y": 0.2356637863315004,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.2777777777777778,
+                  "y": 0.2513747054202671,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        }
+      },
+      "remote": {
+        "ink": {
+          "schemaVersion": 1,
+          "title": "Notiz",
+          "paperStyle": "dots",
+          "sourceWidth": 900,
+          "sourceHeight": 1440,
+          "createdAt": "2026-12-25T10:00:00.000Z",
+          "updatedAt": "2026-12-25T10:00:00.000Z",
+          "strokes": [
+            {
+              "points": [
+                {
+                  "x": 0.4444444444444444,
+                  "y": 0.625,
+                  "t": 0,
+                  "pressure": 0.5
+                },
+                {
+                  "x": 0.5555555555555556,
+                  "y": 0.7638888888888888,
+                  "t": 8,
+                  "pressure": 0.5
+                }
+              ],
+              "color": "#000000",
+              "baseWidth": 2,
+              "pressureEnabled": true
+            }
+          ]
+        },
+        "worksheets": [
+          "bild-1"
+        ]
+      },
+      "expected": {
+        "sourceWidth": 900,
+        "sourceHeight": 1440,
+        "sourceOriginX": 0,
+        "sourceOriginY": 0,
+        "strokes": [
+          {
+            "points": [
+              {
+                "x": 0.1111111111111111,
+                "y": 0.20833333333333334
+              },
+              {
+                "x": 0.2777777777777778,
+                "y": 0.2222222222222222
+              }
+            ]
+          },
+          {
+            "points": [
+              {
+                "x": 0.4444444444444444,
+                "y": 0.625
+              },
+              {
+                "x": 0.5555555555555556,
+                "y": 0.7638888888888888
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }
