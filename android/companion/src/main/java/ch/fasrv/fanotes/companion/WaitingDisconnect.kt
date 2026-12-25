@@ -41,10 +41,14 @@ internal fun userActionAge(action: UserAction, now: UserAction): Long {
 
 /**
  * The age a disconnect is sent with: it must never pass for newer than it is, or it ends a sign-in made after it.
- * After a restart only the wall clock is left, and one set by hand may have been set back since.
+ * While the phone has not restarted, the time it ran says it exactly. After a restart only the wall clock is left,
+ * and one set by hand may have been set back since.
  */
-internal fun disconnectAge(made: UserAction, now: UserAction): Long =
-    if (made.boot != now.boot && !(made.autoClock && now.autoClock)) UNKNOWN_ACTION_AGE_S else userActionAge(made, now)
+internal fun disconnectAge(made: UserAction, now: UserAction): Long = when {
+    made.boot == now.boot && made.boot > 0 && made.uptime in 1L..now.uptime -> (now.uptime - made.uptime) / 1000
+    made.boot != now.boot && !(made.autoClock && now.autoClock) -> UNKNOWN_ACTION_AGE_S
+    else -> userActionAge(made, now)
+}
 
 internal data class WaitingDisconnect(
     /** The FaNotes account whose connection goes; blank for this connection's own Kanti+ identity. */

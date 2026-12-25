@@ -310,9 +310,11 @@ class DisconnectWaitingTest {
         // A clock that is simply wrong is wrong at both ends.
         val wrong = made.copy(at = made.at + 400 * 86_400_000L)
         assertEquals(600, disconnectAge(wrong, UserAction(wrong.at + 600_000, made.uptime + 600_000, 4, false)))
-        // Never negative, and set back by more than a few minutes it is unknown.
-        assertEquals(0, disconnectAge(made, UserAction(made.at - 60_000, made.uptime, 4, false)))
-        assertEquals(UNKNOWN_ACTION_AGE_S, disconnectAge(made, UserAction(made.at - anHour, made.uptime, 4, false)))
+        // Never negative. After a restart, a clock that now stands before the disconnect makes it unknown.
+        assertEquals(0, disconnectAge(made, UserAction(made.at - anHour, made.uptime, 4, false)))
+        assertEquals(UNKNOWN_ACTION_AGE_S, disconnectAge(made.copy(autoClock = true), UserAction(made.at - anHour, 5_000, 5, true)))
+        // A phone that does not count its starts falls back to both clocks.
+        assertEquals(600, disconnectAge(made.copy(boot = 0), UserAction(made.at + 600_000, made.uptime + 600_000, 0, false)))
         // The note keeps what the age is worked out from.
         val note = WaitingDisconnect("a".repeat(32), made, UnlinkHistory.KEEP, false, false, false, "route")
         assertEquals(listOf(note), parseWaitingDisconnects(waitingDisconnectsJson(listOf(note))))
