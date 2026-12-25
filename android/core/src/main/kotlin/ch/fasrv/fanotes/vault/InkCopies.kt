@@ -8,6 +8,7 @@ import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.parseStroke
 import ch.fasrv.fanotes.json.JsonLimitException
 import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.sync.canonicalMetaJson
@@ -75,7 +76,8 @@ private val STAMP_FIELDS = listOf("figureId", "figureParams", "graphExpression",
 
 /**
  * Null for a pen stroke. The desktop gives everything it places itself a [textureSeed][InkStroke.extras] of its own; it writes 1
- * for a stroke that has none. A stamp's size and turn are in page units and stay the same when the page grows.
+ * for a stroke that has none. A stamp's size is in sheet px, so it stays the same when the page grows, but on a PDF the desktop
+ * fits it to the width of its window: it only counts where no seed tells two stamps apart.
  */
 private fun whatItShows(stroke: InkStroke): String? {
     val stored = stroke.extras.fields
@@ -84,15 +86,22 @@ private fun whatItShows(stroke: InkStroke): String? {
     if (!stamp) return seed?.toString()
     val own = JsonValue.Obj()
     for (field in STAMP_FIELDS) stored[field]?.let { own.fields[field] = it }
-    val text = "${stroke.symbolId}:$seed:${stroke.baseWidth}:${stroke.symbolRotation}:${stroke.figureLineWidth}:${stroke.figurePaths}:${canonicalMetaJson(own)}"
+    val size = if (seed != null) null else "${Math.round(stroke.baseWidth)}:${stroke.figureLineWidth?.let { Math.round(it * 10) }}"
+    val text = "${stroke.symbolId}:$seed:$size:${stroke.symbolRotation}:${stroke.figurePaths}:${canonicalMetaJson(own)}"
     return UUID.nameUUIDFromBytes(text.encodeToByteArray()).toString()
 }
 
 /** The same name for a stroke in its stored form: one in a folded section, or one only the desktop can draw. */
 private fun nameOf(raw: JsonValue): String {
     val stroke = raw as? JsonValue.Obj ?: return "0:${raw.stringify()}"
-    // Without points to draw, everything it has is its name.
-    return parseStroke(stroke)?.let(::nameOf) ?: "0:${canonicalMetaJson(stroke)}"
+    parseStroke(stroke)?.let { return nameOf(it) }
+    // A damaged point: the others have their places rounded in a `.famd` v2, so it is named without any place as well.
+    val points = stroke.array("points")?.items.orEmpty().map { point ->
+        JsonValue.Obj(LinkedHashMap((point as? JsonValue.Obj)?.fields.orEmpty())).also { it.put("x", jsonNumber(0.0)); it.put("y", jsonNumber(0.0)) }
+    }
+    val placeless = JsonValue.Obj(LinkedHashMap(stroke.fields)).also { it.put("points", JsonValue.Arr(points.toMutableList())) }
+    // Without points, everything it has is its name.
+    return parseStroke(placeless)?.let(::nameOf) ?: "0:${canonicalMetaJson(stroke)}"
 }
 
 /** The strokes of folded sections, which may have folded sections in them. */

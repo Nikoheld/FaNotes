@@ -607,4 +607,26 @@ class InkCopiesTest {
             assertEquals(follows, !old.contentEquals(f.library()), "same: $follows")
         }
     }
+
+    /** Record and page have the same stamp, and the page grew since: the record goes on following the note. */
+    @Test
+    fun theRecordOfAGrownPageWithAStampFollows() {
+        val text = "$body\n".encodeToByteArray()
+        // Placed on the desktop, on the tablet, and one that the desktop fitted to another window on a PDF.
+        for ((what, inRecord, inPage) in listOf(
+            Triple("with a seed", stamp(square, seed = 77), stamp(square, seed = 77)),
+            Triple("without a seed", stamp(square), stamp(square)),
+            Triple("fitted", stamp(square, seed = 77), stamp(square.replace("\"figureLineWidth\":2", "\"figureLineWidth\":1.2345"), size = 97, seed = 77)),
+        )) {
+            val before = stamped(inPage)
+            val grown = ch.fasrv.fanotes.ink.growDocument(before, before.sourceWidth - 5, before.sourceHeight - 5).document
+            assertTrue(grown.sourceHeight > before.sourceHeight && grown.strokes[0].y(0) != before.strokes[0].y(0), what)
+            val v2 = serializeFamd(body, emptyFamdPayload(now).also { it.put("ink", grown.toJson()) }, "v2").encodeToByteArray()
+            val f = Fixture("Heft.md", mapOf("Heft.md" to text, "Heft.famd" to v2), inkJsonBytes(stamped(inRecord)))
+            val note = f.store.readNote("Heft.md")
+            val session = InkSession(note.document).also { draw(it, 7) }
+            f.save(note, session.document)
+            assertEquals(2, ch.fasrv.fanotes.famd.readInkRecord(f.library(), "Heft").strokes.size, what)
+        }
+    }
 }
