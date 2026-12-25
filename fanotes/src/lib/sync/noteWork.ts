@@ -4,7 +4,7 @@
 // either way, so the result never depends on where it ran. No DOM, no engine state, nothing is written from here.
 import { judgeNoteBytes, withLocalPageStats, type NoteSyncKind } from '../famd'
 import type { MergeWhy } from './conflictInfo'
-import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
+import { mergeManagedNote, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
 import { fanoteKindOf, mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
@@ -85,7 +85,7 @@ export const noteWork = {
    */
   mergeNote({ base, local, remote, raw }: { base: Uint8Array | null; local: Uint8Array; remote: Uint8Array; raw: Uint8Array }): Merged {
     const why: MergeWhy = {}
-    const merged = base ? mergeNoteStrict(base, local, remote, why) : mergeManagedWithoutBase(local, remote, why)
+    const merged = base ? mergeNoteStrict(base, local, remote, why) : mergeManagedNote(null, local, remote, why)
     if (!merged) return { result: null, reason: why.reason }
     if (equalBytes(merged, remote)) return { result: { kind: 'remote' }, reason: why.reason }
     return { result: { kind: 'merged', bytes: new TextEncoder().encode(withLocalPageStats(text(merged), text(raw))) }, reason: why.reason }

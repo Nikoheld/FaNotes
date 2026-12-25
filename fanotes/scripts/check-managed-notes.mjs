@@ -78,21 +78,46 @@ const LISTS = {
   calendar: { name: 'Kalender', entry: event, text: calendarText, ids: (text) => { const loaded = calendar.loadCalendarMarkdown(text); assert.ok(loaded.ok, 'the calendar reads'); return loaded.document.events.map((item) => item.id) } },
 }
 
+const GENERATOR = { app: 'FaNotes', version: '2026.12.2', platform: 'desktop' }
+const archive = async (title, text, modified = T0, { more = [], created = T0 } = {}) => (await fanote.writeFanote({ kind: 'markdown', title, created, modified, generator: GENERATOR, entries: new Map([['note.md', encoder.encode(text)], ...more]) })).bytes
+const textIn = (path, bytes) => (path.endsWith('.fanote') ? decoder.decode(fanote.extractZipEntry(bytes, fanote.openFanote(bytes).directory.byName.get('note.md'))) : decoder.decode(bytes))
+
 // ── The rule ────────────────────────────────────────────────────────────────
 /** Compared as the reader gives them, so a case need not write every default. */
 const plain = (value) => JSON.parse(JSON.stringify(value))
 const sorted = (value) => (Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value)
-const cases = JSON.parse(readFileSync(new URL('./fixtures/calendar-merge-cases.json', import.meta.url), 'utf8')).cases
-assert.ok(cases.length >= 15, 'the shared cases are there')
-for (const item of cases) {
-  await check(`rule ${item.id}: ${item.title}`, () => {
-    const merged = mergeManagedText('calendar', item.base, item.local, item.remote)
-    if (item.expected === 'refuse') { assert.equal(merged, null); return }
-    assert.notEqual(merged, null, 'merged')
-    const { document } = calendar.loadCalendarMarkdown(merged)
-    const wanted = calendar.sanitizeCalendarDocument({ version: 1, ...item.expected })
-    assert.deepEqual(sorted(plain({ events: document.events, calendars: document.calendars })), sorted(plain({ events: wanted.events, calendars: wanted.calendars })))
-  })
+const { cases, homeworkCases } = JSON.parse(readFileSync(new URL('./fixtures/calendar-merge-cases.json', import.meta.url), 'utf8'))
+assert.ok(cases.length >= 46 && homeworkCases.length >= 28, 'the shared cases are there')
+const { buildFanoteBase, mergeFanote, parseFanoteBase } = await load('/src/lib/sync/fanoteMerge.ts')
+const { locateEmbeddedJsonComment, stringifyForComment } = await load('/src/lib/embeddedJsonComment.ts')
+/** The same merge with the texts as `note.md` of archives. */
+const mergeAsArchives = async (kind, base, local, remote, entryAt) => {
+  const extra = ['assets/bild.png', new Uint8Array([1, 2, 3])]
+  const [b, l, r] = await Promise.all([[base], [local, 'local'], [remote, 'remote']].map(([text, side]) => (text === null ? null : archive(LISTS[kind].name, text, T0, side && side === entryAt ? { more: [extra] } : {}))))
+  const sha = 'a'.repeat(64)
+  const outcome = await mergeFanote({ base: b && parseFanoteBase(buildFanoteBase(b, sha), sha), local: l, remote: r, generator: GENERATOR, now: new Date(T0) })
+  if (!outcome) return null
+  const bytes = outcome.kind === 'remote' ? r : outcome.bytes
+  assert.equal(fanote.openFanote(bytes).has(extra[0]), Boolean(entryAt), 'the other entry stays')
+  return textIn('.fanote', bytes)
+}
+const readAs = {
+  calendar: { text: (text) => calendar.loadCalendarMarkdown(text).document, marker: calendar.CALENDAR_MARKER_START },
+  homework: { text: (text) => homework.loadHomeworkMarkdown(text).document, marker: homework.HOMEWORK_MARKER_START },
+}
+for (const [kind, list] of [['calendar', cases], ['homework', homeworkCases]]) for (const item of list) {
+  for (const [form, merge] of [['.md', mergeManagedText], ['.fanote', mergeAsArchives]]) {
+    await check(`rule ${item.id} (${form}): ${item.title}`, async () => {
+      const merged = await merge(kind, item.base, item.local, item.remote, item.entryAt)
+      if (item.expected === 'refuse') { assert.equal(merged, null); return }
+      assert.notEqual(merged, null, 'merged')
+      const read = readAs[kind]
+      assert.deepEqual(sorted(plain(read.text(merged))), sorted(plain(read.text(`${read.marker}\n${stringifyForComment({ version: 1, ...item.expected })}\n-->\n`))))
+      if (!item.around) return
+      const block = locateEmbeddedJsonComment(merged, read.marker)
+      assert.deepEqual({ before: merged.slice(0, block.start), after: merged.slice(block.end) }, item.around)
+    })
+  }
 }
 await check('rule: the task list keeps both new tasks, a deletion with its mark, and refuses what it cannot be sure of', () => {
   const base = tasksText([task('x'), task('y')])
@@ -125,9 +150,6 @@ await check('rule: no line merge ever touches such a list, in a note of any name
 })
 
 // ── Two devices ─────────────────────────────────────────────────────────────
-const GENERATOR = { app: 'FaNotes', version: '2026.12.2', platform: 'desktop' }
-const archive = async (title, text, modified = T0, created = T0) => (await fanote.writeFanote({ kind: 'markdown', title, created, modified, generator: GENERATOR, entries: new Map([['note.md', encoder.encode(text)]]) })).bytes
-const textIn = (path, bytes) => (path.endsWith('.fanote') ? decoder.decode(fanote.extractZipEntry(bytes, fanote.openFanote(bytes).directory.byName.get('note.md'))) : decoder.decode(bytes))
 const makeDevice = (id, name) => {
   const files = new Map()
   const store = { state: new Map(), secrets: new Map() }
@@ -367,7 +389,7 @@ for (const list of Object.values(LISTS)) for (const [kind, label] of [['pdf', 'P
       move(a)
       if (between) await a.put(path, between, list.name)
       await a.sync()
-      a.files.set(path, { bytes: await archive(list.name, doc('a'), MADE, MADE), mtimeMs: 1_700_000_900_000 })
+      a.files.set(path, { bytes: await archive(list.name, doc('a'), MADE, { created: MADE }), mtimeMs: 1_700_000_900_000 })
       await settle(a, b)
       both([a, b], ['a'])
     }
@@ -385,7 +407,7 @@ for (const list of Object.values(LISTS)) for (const [kind, label] of [['pdf', 'P
       a.engine.markDeleted(path)
       await a.sync()
       a.files.set(aside, { bytes: await otherNote(kind, 'Anderes', 'other', created), mtimeMs: 1_700_000_500_000 })
-      a.files.set(path, { bytes: await archive(list.name, doc('a'), MADE, MADE), mtimeMs: 1_700_000_600_000 })
+      a.files.set(path, { bytes: await archive(list.name, doc('a'), MADE, { created: MADE }), mtimeMs: 1_700_000_600_000 })
       await settle(a, b)
       assert.equal(kindAt(b, path), forced ? 'markdown' : null)
       assert.deepEqual(list.ids(a.text(path)), ['a'], 'the list stays here either way')
@@ -408,6 +430,25 @@ for (const list of Object.values(LISTS)) for (const [kind, label] of [['pdf', 'P
     await settle(a, b)
     for (const device of [a, b]) assert.deepEqual(device.files.get(path).bytes, bytes)
     assert.ok([...a.files.keys()].some((name) => name !== path && kindAt(a, name) === 'markdown' && list.ids(a.text(name)).includes('a')), 'the list is kept beside it')
+  })
+}
+
+for (const list of Object.values(LISTS)) {
+  await check(`names: the base of a note of another kind is no common version, also when its text is this side's (${list.name})`, async () => {
+    const { noteWork } = await load('/src/lib/sync/noteWork.ts')
+    const doc = (...ids) => list.text(ids.map((id) => list.entry(id)))
+    const [local, remote] = [await archive(list.name, doc('x', 'y')), await archive(list.name, doc('x'))]
+    const pdf = (await fanote.writeFanote({ kind: 'pdf', title: list.name, created: T0, modified: T0, generator: GENERATOR, entries: new Map([['document.pdf', encoder.encode('%PDF-1.4\n%%EOF\n')], ['note.md', encoder.encode(doc('x', 'y'))]]) })).bytes
+    const sha = 'a'.repeat(64)
+    const merged = async (base, l, r) => {
+      const { result } = await noteWork.mergeFanote({ base: buildFanoteBase(base, sha), baseSha256: sha, managed: true, local: l, remote: r, generator: GENERATOR, now: Date.parse(T0) })
+      return list.ids(textIn('.fanote', result.kind === 'remote' ? r : result.bytes)).sort()
+    }
+    // The list itself as the base: `y` was deleted on the other side.
+    assert.deepEqual(await merged(local, local, remote), ['x'])
+    assert.deepEqual(await merged(local, remote, local), ['x'])
+    assert.deepEqual(await merged(pdf, local, remote), ['x', 'y'])
+    assert.deepEqual(await merged(pdf, remote, local), ['x', 'y'])
   })
 }
 
@@ -449,6 +490,11 @@ for (const list of Object.values(LISTS)) {
   await check(`old file: a save of the list in between is kept (${loose})`, async () => {
     const { ids, result } = await unite(doc('x', 'neu'), await archive(list.name, doc('x')), () => archive(list.name, doc('x', 'spaet')))
     assert.deepEqual([ids(), result.removed], [['neu', 'spaet', 'x'], [loose]])
+  })
+  await check(`old file: byte for byte an earlier version of the list: that is no common version, nothing counts as deleted (${loose})`, async () => {
+    const earlier = doc('x', 'y')
+    const { ids, result, aside } = await unite(earlier, await archive(list.name, doc('x', 'neu')))
+    assert.deepEqual([ids(), result.removed, aside], [['neu', 'x', 'y'], [loose], [earlier]])
   })
   await check(`old file: with nothing new it leaves and the archive is not written (${loose})`, async () => {
     const bytes = await archive(list.name, doc('x', 'y'))
