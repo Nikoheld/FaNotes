@@ -2,7 +2,7 @@ import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type Co
 import { weekMonday } from './lib/agenda'
 import { useEntries } from './vault/entries'
 import { useVault } from './vault/store'
-import { VaultNotice } from './vault/ui'
+import { VaultNotice, EditorHost } from './vault/ui'
 import { courseSummaries } from './lib/grades'
 import { dateLabel } from './lib/i18n'
 import { kantiPalette, paletteVariables } from './lib/palette'
@@ -319,42 +319,44 @@ export const App = () => {
   const Current = views[route.view]
   const status = data.status
   return (
-    <div className="shell">
-      <Sidebar />
-      <main className="main">
-        <header className="topbar">
-          <div className="topbar-title">
-            <h1>{t[route.view]}</h1>
-            <span className="topbar-sub">{[dateLabel(zurichToday(), kanti.language, { weekday: 'long', day: 'numeric', month: 'long' }), active && kanti.connections.length > 1 ? active.label : ''].filter(Boolean).join(' · ')}</span>
+    <EditorHost>
+      <div className="shell">
+        <Sidebar />
+        <main className="main">
+          <header className="topbar">
+            <div className="topbar-title">
+              <h1>{t[route.view]}</h1>
+              <span className="topbar-sub">{[dateLabel(zurichToday(), kanti.language, { weekday: 'long', day: 'numeric', month: 'long' }), active && kanti.connections.length > 1 ? active.label : ''].filter(Boolean).join(' · ')}</span>
+            </div>
+            {demo ? <div className="demo-chip" title={t.demoActive}><Icon name="play" size={16} /><span>{t.demoActive}</span><Button tone="outline" onClick={kanti.endDemo}>{t.demoEnd}</Button></div> : null}
+            <button type="button" className="search-box" onClick={() => setPalette(true)}>
+              <Icon name="search" size={18} /><span>{t.search}</span><Kbd>/</Kbd>
+            </button>
+            <div className="topbar-actions">
+              {!demo ? <IconButton icon="refresh" label={`${t.refresh} (r)`} onClick={refreshAll} /> : null}
+              <IconButton icon="keyboard" label={`${t.shortcuts} (?)`} onClick={() => setHelp(true)} />
+            </div>
+          </header>
+          <div className="content">
+          <div className="banners">
+            <VaultNotice view={route.view} />
+            {kanti.offline ? <Banner tone="warning" icon="warning">{t.offline}</Banner> : null}
+            {status?.needsReauth ? <Banner tone="warning" icon="phone">{t.reauth}</Banner> : null}
+            {status && !status.linked && !demo ? <Banner icon="info">{t.notLinked}</Banner> : null}
+            {data.error && !kanti.offline ? <Banner tone="danger" icon="warning" action={<Button tone="outline" onClick={() => void kanti.refresh()}>{t.tryAgain}</Button>}>{data.error}</Banner> : null}
+            {data.snapshot?.readErrors?.length ? <Banner tone="warning" icon="info">{t.readErrors}: {data.snapshot.readErrors.join(' · ')}</Banner> : null}
           </div>
-          {demo ? <div className="demo-chip" title={t.demoActive}><Icon name="play" size={16} /><span>{t.demoActive}</span><Button tone="outline" onClick={kanti.endDemo}>{t.demoEnd}</Button></div> : null}
-          <button type="button" className="search-box" onClick={() => setPalette(true)}>
-            <Icon name="search" size={18} /><span>{t.search}</span><Kbd>/</Kbd>
-          </button>
-          <div className="topbar-actions">
-            {!demo ? <IconButton icon="refresh" label={`${t.refresh} (r)`} onClick={refreshAll} /> : null}
-            <IconButton icon="keyboard" label={`${t.shortcuts} (?)`} onClick={() => setHelp(true)} />
+          {data.loading && !data.snapshot ? <ViewLoading /> : <Suspense fallback={<ViewLoading />}><Current /></Suspense>}
+          <footer className="foot">
+            <span>{data.loading && data.snapshot ? <span className="updating" role="status"><span className="spinner spinner-small" aria-hidden="true" />{t.updating}</span> : data.snapshot?.fetchedAt ? t.lastUpdated(dateLabel(data.snapshot.fetchedAt.slice(0, 10), kanti.language) + ' ' + new Date(data.snapshot.fetchedAt).toLocaleTimeString(kanti.language === 'de' ? 'de-CH' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Zurich' })) : ''}</span>
+            <a href="https://fanotes.fasrv.ch/kantiplus/datenschutz/" target="_blank" rel="noopener noreferrer">{t.privacy}</a>
+          </footer>
           </div>
-        </header>
-        <div className="content">
-        <div className="banners">
-          <VaultNotice view={route.view} />
-          {kanti.offline ? <Banner tone="warning" icon="warning">{t.offline}</Banner> : null}
-          {status?.needsReauth ? <Banner tone="warning" icon="phone">{t.reauth}</Banner> : null}
-          {status && !status.linked && !demo ? <Banner icon="info">{t.notLinked}</Banner> : null}
-          {data.error && !kanti.offline ? <Banner tone="danger" icon="warning" action={<Button tone="outline" onClick={() => void kanti.refresh()}>{t.tryAgain}</Button>}>{data.error}</Banner> : null}
-          {data.snapshot?.readErrors?.length ? <Banner tone="warning" icon="info">{t.readErrors}: {data.snapshot.readErrors.join(' · ')}</Banner> : null}
-        </div>
-        {data.loading && !data.snapshot ? <ViewLoading /> : <Suspense fallback={<ViewLoading />}><Current /></Suspense>}
-        <footer className="foot">
-          <span>{data.loading && data.snapshot ? <span className="updating" role="status"><span className="spinner spinner-small" aria-hidden="true" />{t.updating}</span> : data.snapshot?.fetchedAt ? t.lastUpdated(dateLabel(data.snapshot.fetchedAt.slice(0, 10), kanti.language) + ' ' + new Date(data.snapshot.fetchedAt).toLocaleTimeString(kanti.language === 'de' ? 'de-CH' : 'en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Zurich' })) : ''}</span>
-          <a href="https://fanotes.fasrv.ch/kantiplus/datenschutz/" target="_blank" rel="noopener noreferrer">{t.privacy}</a>
-        </footer>
-        </div>
-      </main>
-      <BottomBar />
-      {palette ? <CommandPalette onClose={() => setPalette(false)} /> : null}
-      {help ? <ShortcutHelp onClose={() => setHelp(false)} /> : null}
-    </div>
+        </main>
+        <BottomBar />
+        {palette ? <CommandPalette onClose={() => setPalette(false)} /> : null}
+        {help ? <ShortcutHelp onClose={() => setHelp(false)} /> : null}
+      </div>
+    </EditorHost>
   )
 }
