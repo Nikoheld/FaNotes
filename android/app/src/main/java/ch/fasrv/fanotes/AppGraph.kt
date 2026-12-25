@@ -470,6 +470,7 @@ class AppGraph(context: Context) {
                         quietMs = fanoteQuietMs,
                         gate = noteGate,
                         exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
+                        rename = { path, name -> store.rename(path, name) },
                     )
                 },
                 syncCycle = {

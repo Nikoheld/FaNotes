@@ -2,7 +2,7 @@ package ch.fasrv.fanotes.vault
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Test
+import kotlin.test.Test
 
 class NoteGateTest {
     private val note = setOf("Bio/Zelle 2.md", "Bio/Zelle 2.famd")

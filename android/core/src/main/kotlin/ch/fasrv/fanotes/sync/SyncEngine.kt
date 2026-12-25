@@ -2271,18 +2271,18 @@ class SyncEngine(
         val total = changed.size + deleted.size
         var savedAt = options.now()
         // Uploads run in parallel (bounded count and byte budget) like desktop; the progress is live.
-        runLimited(changed, PUSH_CONCURRENCY, PUSH_BYTE_BUDGET, { it.size }) { entry ->
+        val send: suspend (SyncScanEntry) -> Unit = send@{ entry ->
             // Once a stop is requested the files still waiting are left alone; the ones in flight finish normally.
-            if (stopRequested) return@runLimited
+            if (stopRequested) return@send
             expressPaths[entry.path]?.let { express ->
                 // On its way already (notifyFilesAdded): this cycle is done only when the file is.
                 express.await()
-                if (stopRequested) return@runLimited
+                if (stopRequested) return@send
                 val sent = table.files[entry.path]
                 if (sent != null && sent.size == entry.size && sent.mtimeMs == entry.mtimeMs) {
                     uploads += 1
                     done += 1
-                    return@runLimited
+                    return@send
                 }
             }
             uploadProblems.remove(entry.path)
@@ -2320,6 +2320,10 @@ class SyncEngine(
                 publish(state.value.copy(pendingLocal = (total - done).coerceAtLeast(0), progress = SyncProgress("push", done, total)))
             }
         }
+        // The two lists last: one that got its name back from another note needs that note on the server first ([judgeMovedAside]).
+        val (lists, notes) = changed.partition { managedKindOfPath(it.path) != null }
+        runLimited(notes, PUSH_CONCURRENCY, PUSH_BYTE_BUDGET, { it.size }) { send(it) }
+        for (entry in lists) send(entry)
         checkStop()
         for (path in deleted) {
             checkStop()
@@ -3042,6 +3046,78 @@ class SyncEngine(
         }
     }
 
+    private enum class MovedAside { KEPT, WAITS, STALE, GUARD }
+
+    private fun isListArchivePath(path: String) = managedKindOfPath(path) != null && ch.fasrv.fanotes.vault.isFanotePath(path)
+
+    private fun isListArchive(bytes: ByteArray) = try {
+        ch.fasrv.fanotes.fanote.openFanote(bytes).let { !it.readOnly && it.kind == ch.fasrv.fanotes.fanote.FanoteKind.MARKDOWN }
+    } catch (_: Exception) {
+        false
+    }
+
+    /** The bytes of [entry] and whether the server has exactly them; null when they cannot be read now. */
+    private suspend fun readOther(entry: SyncScanEntry, table: EngineState, currentHost: SyncHost): Pair<ByteArray, Boolean>? {
+        val bytes = try {
+            currentHost.read(entry.path)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val synced = table.files[entry.path]
+        return bytes to (synced != null && synced.revision > 0 && synced.sha256.isNotEmpty() && synced.sha256 == sha256Hex(bytes) && !uploadProblems.containsKey(entry.path))
+    }
+
+    /**
+     * [path] is the task list or the calendar here, and the server's version under this name is a note of another kind
+     * (fanotes/docs/MANAGED_NOTES_MERGE.md, "The two names"). KEPT: that very note is on the server under another name, so the
+     * list may replace it here, with the clear flag. WAITS: it is here under its new name and not on the server yet. STALE:
+     * the server has another version by now, which the upload finds out. GUARD: any other case, the size guard as ever.
+     */
+    private suspend fun judgeMovedAside(path: String, base: LocalBase, raw: ByteArray, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost): MovedAside {
+        if (!isListArchive(raw)) return MovedAside.GUARD
+        // The usual case, a list that lost most of its entries, needs no download: the kept version says it was a list.
+        val known = loadNoteBase(path, base, syncKeys, currentHost)?.let { parseFanoteBase(it, base.sha256) }
+        if (known?.kind == ch.fasrv.fanotes.fanote.FanoteKind.MARKDOWN.id) return MovedAside.GUARD
+        val download = when (val response = api.download(active, base.id, base.size)) {
+            is DownloadResult.Deleted -> return MovedAside.STALE
+            is DownloadResult.Blob -> response
+        }
+        if (download.revision != base.revision) return MovedAside.STALE
+        if (sha256Hex(download.bytes) != download.sha256) return MovedAside.GUARD
+        val before = try {
+            decryptBytes(syncKeys, base.id, download.bytes).takeIf { !isListArchive(it) }
+        } catch (_: Exception) {
+            null
+        } ?: return MovedAside.GUARD
+        val stem = path.dropLast(ch.fasrv.fanotes.fanote.FANOTE_EXTENSION.length)
+        var waits = false
+        for (other in currentHost.scan()) {
+            if (other.path == path || !ch.fasrv.fanotes.vault.isFanotePath(other.path) || !acceptsPath(other.path)) continue
+            val same = table.files[other.path]?.contentSha256?.let { it.isNotEmpty() && it == base.contentSha256 } == true
+            if (!same && !other.path.startsWith("$stem (")) continue
+            val (bytes, onServer) = readOther(other, table, currentHost) ?: continue
+            if (!isNoteKept(bytes, before)) continue
+            if (onServer) return MovedAside.KEPT
+            waits = true
+        }
+        return if (waits) MovedAside.WAITS else MovedAside.GUARD
+    }
+
+    /**
+     * [path] is a list whose name is a deleted one on the server, and a note of another kind that can have made room for it is
+     * there. A PDF that merely has such a name is no proof: it must be older than the list.
+     */
+    private suspend fun isListAfterMove(path: String, raw: ByteArray, table: EngineState, currentHost: SyncHost): Boolean {
+        if (!isListArchive(raw)) return false
+        val stem = path.dropLast(ch.fasrv.fanotes.fanote.FANOTE_EXTENSION.length)
+        return currentHost.scan().any { other ->
+            other.path.startsWith("$stem (") && ch.fasrv.fanotes.vault.isFanotePath(other.path) &&
+                readOther(other, table, currentHost)?.let { (bytes, onServer) -> onServer && isOlderOtherKind(bytes, raw) } == true
+        }
+    }
+
     /** [decide] false (the express lane): a version on the server that this upload would clash with is left to the cycle. */
     private suspend fun uploadPath(entry: SyncScanEntry, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost, depth: Int = 0, decide: Boolean = true): String {
         if (decide && streamsUpload(entry, currentHost)) uploadStreamed(entry, table, syncKeys, active, currentHost)?.let { return it }
@@ -3084,7 +3160,14 @@ class SyncEngine(
         val clearing = entry.path in cleared
         // The user cut the note down in the editor: meant, not a file that lost its content.
         val cutHere = entry.path in table.edited && kind == NoteSyncKind.PRESENT
-        val severeShrink = base != null && !base.blank && base.size >= SHRINK_GUARD_BYTES && (raw.size <= 1024 || raw.size * 4 < base.size)
+        var severeShrink = base != null && !base.blank && base.size >= SHRINK_GUARD_BYTES && (raw.size <= 1024 || raw.size * 4 < base.size)
+        // The list that got its name back from a PDF (or another note) which is kept under a name of its own.
+        var movedAside = if ((severeShrink || kind == NoteSyncKind.BLANK) && base != null && !base.blank && !clearing && !cutHere && isListArchivePath(entry.path)) {
+            judgeMovedAside(entry.path, base, raw, table, syncKeys, active, currentHost)
+        } else MovedAside.GUARD
+        // Until the other note is on the server, or while the new list is still empty, this one waits.
+        if (movedAside == MovedAside.WAITS || (movedAside == MovedAside.KEPT && kind == NoteSyncKind.BLANK)) return "skipped"
+        if (movedAside != MovedAside.GUARD) severeShrink = false
         // Or only the preview is smaller (the size limit, another device's rendering): compared, entry by entry, with the
         // very revision this upload replaces. Without that version at hand it is not claimed.
         val previewCut = severeShrink && !cutHere && kind == NoteSyncKind.PRESENT && ch.fasrv.fanotes.vault.isFanotePath(entry.path) &&
@@ -3121,7 +3204,7 @@ class SyncEngine(
             try {
                 phase = "upload"
                 val revision = sendBody(
-                    entry.path, id, sentBase, meta, BytesUploadPlain(bytes), hash, { blob }, blank, (clearing && blank) || storyClear || (cut && base != null && raw.size < base.size && (!previewCut || sentBase == base.revision)),
+                    entry.path, id, sentBase, meta, BytesUploadPlain(bytes), hash, { blob }, blank, (clearing && blank) || storyClear || (cut && base != null && raw.size < base.size && (!previewCut || sentBase == base.revision)) || movedAside == MovedAside.KEPT,
                     syncKeys, active, table,
                 )
                 cleared.remove(entry.path)
@@ -3161,6 +3244,17 @@ class SyncEngine(
                     ?.takeIf { it.id == id }
                     ?: return "conflict"
                 if (!decide && !remote.deleted) return "skipped"
+                // Refused again with the flag: the server's version is another one by now. Nothing more is claimed.
+                val flagged = movedAside == MovedAside.KEPT
+                if (flagged) movedAside = MovedAside.GUARD
+                // The other note's move was sent before the list was there: the name is a deleted one, and that note is on the server.
+                if (!flagged && remote.deleted && error.reason == "guard" && kind == NoteSyncKind.PRESENT && isListArchivePath(entry.path) &&
+                    isListAfterMove(entry.path, raw, table, currentHost)
+                ) {
+                    movedAside = MovedAside.KEPT
+                    sentBase = remote.revision
+                    continue
+                }
                 val guard = !remote.deleted && (error.reason == "guard" || (error.reason == null && remote.revision == sentBase))
                 if (guard && storyShrinkable && base != null && !storyClear) {
                     // The server's guard counts encrypted bytes; check the story file the same way.

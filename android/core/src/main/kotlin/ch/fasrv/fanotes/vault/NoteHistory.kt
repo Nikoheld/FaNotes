@@ -126,7 +126,7 @@ fun recordNoteHistoryBytes(
     }
     val tier = if (changed) nextHistoryTier(retained.kept, nowMs) ?: if (must) "short" else null else null
     val storeCompanion = ext != ".famd" && companionBytes.isNotEmpty() && companionBytes.size <= HISTORY_LARGE_MAX_BYTES
-    if (must && changed && ext != ".famd" && !storeCompanion) throw java.io.IOException("No room in the history of $notePath")
+    if (must && changed && ext != ".famd" && companionBytes.isNotEmpty() && !storeCompanion) throw java.io.IOException("No room in the history of $notePath")
     if (!changed || tier == null || (bytes.isEmpty() && !storeCompanion)) {
         if (index.path == null) index.path = notePath.replace('\\', '/')
         commitHistory(io, directory, index, retained.kept, retained.removed)

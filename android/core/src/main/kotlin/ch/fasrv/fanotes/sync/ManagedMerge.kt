@@ -292,11 +292,13 @@ fun mergeManagedFanote(kind: ManagedKind, base: FanoteBase?, local: ByteArray, r
     null
 }
 
-private fun mergeManagedFanoteOrThrow(kind: ManagedKind, base: FanoteBase?, local: ByteArray, remote: ByteArray, nowMs: Long): ByteArray? {
+private fun mergeManagedFanoteOrThrow(kind: ManagedKind, stored: FanoteBase?, local: ByteArray, remote: ByteArray, nowMs: Long): ByteArray? {
     if (local.size > MAX_FANOTE_MERGE_BYTES || remote.size > MAX_FANOTE_MERGE_BYTES) return null
     val left = openFanote(local)
     val right = openFanote(remote)
     if (left.readOnly || right.readOnly || left.kind != right.kind) return null
+    // Another note had the name before (a PDF that moved aside): the two lists have no common version.
+    val base = stored?.takeIf { it.kind == right.manifest.kind }
     val leftPrints = fingerprintsOf(left)
     val rightPrints = fingerprintsOf(right)
     val replace = LinkedHashMap<String, ByteArray>()

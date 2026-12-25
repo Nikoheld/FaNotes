@@ -332,6 +332,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         quietMs = fanoteQuietMs,
                         gate = noteGate,
                         exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
+                        rename = { path, name -> store.rename(path, name) },
                     )
                 },
                 syncCycle = {
@@ -390,6 +391,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private fun managedText(legacy: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(vault, legacy)
 
     private fun writeManaged(legacy: String, text: String) {
+        // A PDF or page called like the list gives the name back first; if it cannot, nothing is saved and the screen says so.
+        ch.fasrv.fanotes.vault.clearListName(vault, legacy) { path, name ->
+            check(!busy.heldByOtherThan(PLANNER_HOLD_OWNER, path))
+            store.rename(path, name)
+            kotlinx.coroutines.runBlocking { engine.markDeleted(path) }
+        }
         // The working copy of the archive is packed and `note.md` rewritten in one locked step (no save in between).
         ch.fasrv.fanotes.vault.writeManagedNoteClosing(fanoteWorkspace, vault, legacy, text, fanoteGenerator(), isoNow(), fanoteWritable())
     }

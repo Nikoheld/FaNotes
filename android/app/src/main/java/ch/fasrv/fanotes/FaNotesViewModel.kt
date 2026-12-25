@@ -7952,6 +7952,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun managedText(legacyPath: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(graph.vault, legacyPath)
 
     private suspend fun persistSpecialNow(path: String, title: String, text: String) {
+        // A PDF or page called like the list gives the name back first, renamed as the user would. If it cannot, nothing is saved.
+        ch.fasrv.fanotes.vault.clearListName(graph.vault, path) { asked, name ->
+            val (from, to) = relocating(asked) { graph.store.rename(it, name) }
+            if (from != to) {
+                graph.engine.markDeleted(from)
+                moveReferences(from, to)
+            }
+        }
         withContext(Dispatchers.IO) { graph.noteGate.holding(path) {
             val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(path)
             if (graph.vault.exists(twin)) {

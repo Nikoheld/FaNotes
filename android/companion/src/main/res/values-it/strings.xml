@@ -921,6 +921,7 @@
     <string name="starts_at">Inizio</string>
     <string name="sync_failed_local">Sincronizzazione non riuscita. I tuoi dati locali sono disponibili.</string>
     <string name="task_file_unreadable">Impossibile leggere il tuo file dei compiti. È rimasto invariato.</string>
+    <string name="list_name_taken">Un’altra nota si chiama «%1$s». Rinominala per poter salvare la voce.</string>
     <string name="task_saved">Compito salvato</string>
     <string name="test_notification_sent">Notifica di prova inviata.</string>
     <string name="time_label">Ora</string>

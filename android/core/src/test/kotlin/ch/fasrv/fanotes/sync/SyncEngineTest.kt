@@ -676,6 +676,108 @@ class SyncEngineTest {
         }
     }
 
+    private val listGenerator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+    private fun pdfCalled(name: String, seed: Int, created: String = "2026-12-01T10:00:00.000Z") =
+        ch.fasrv.fanotes.vault.newPdfFanote(name, "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(seed).nextBytes(30_000), listGenerator, created)
+    private fun calendarOf(vararg ids: String, created: String = "2026-12-20T10:00:00.000Z") = ch.fasrv.fanotes.vault.newMarkdownFanote(
+        "Kalender",
+        ch.fasrv.fanotes.desk.serializeCalendarMarkdown(ch.fasrv.fanotes.desk.emptyCalendar().copy(events = ids.map { ch.fasrv.fanotes.desk.CalendarEvent(it, "school", it, "2026-05-04T10:00", "2026-05-04T11:00", allDay = false) })).encodeToByteArray(),
+        listGenerator, created,
+    )
+    private fun MemoryHost.eventIds() = ch.fasrv.fanotes.desk.parseCalendarMarkdown(ch.fasrv.fanotes.fanote.openFanote(files.getValue("Kalender.fanote").first).read("note.md").decodeToString()).events.map { it.id }.toSet()
+    private suspend fun Pair2.movePdfAside(host: MemoryHost, engine: SyncEngine, bytes: ByteArray) {
+        host.put("Kalender (PDF).fanote", bytes, 2_000)
+        host.remove("Kalender.fanote")
+        engine.markDeleted("Kalender.fanote")
+    }
+
+    /** A PDF had the calendar's name and moved aside: the calendar replaces it on the server, though it is much shorter. */
+    @Test
+    fun theCalendarTakesItsNameBackFromAPdfThatIsOnTheServer() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        val pdf = pdfCalled("Kalender", 1)
+        hostA.put("Kalender.fanote", pdf, 1_000)
+        a.syncNow()
+        b.syncNow()
+        movePdfAside(hostA, a, pdf)
+        hostA.put("Kalender.fanote", calendarOf("a"), 3_000)
+        a.syncNow()
+        b.syncNow()
+        for (host in listOf(hostA, hostB)) {
+            assertEquals(setOf("Kalender.fanote", "Kalender (PDF).fanote"), host.files.keys.toSet())
+            assertTrue(pdf.contentEquals(host.read("Kalender (PDF).fanote")))
+            assertEquals(setOf("a"), host.eventIds())
+        }
+        assertEquals(0, a.state.value.conflicts.size + b.state.value.conflicts.size)
+    }
+
+    /** While the PDF is not on the server under its new name, the calendar waits. When it is nowhere, the size guard acts as ever. */
+    @Test
+    fun theCalendarNeverReplacesAPdfThatIsNotKeptOnTheServer() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        val pdf = pdfCalled("Kalender", 1)
+        hostA.put("Kalender.fanote", pdf, 1_000)
+        a.syncNow()
+        movePdfAside(hostA, a, pdf)
+        hostA.put("Kalender.fanote", calendarOf("a"), 3_000)
+        hostA.reportedSizes["Kalender (PDF).fanote"] = Long.MAX_VALUE
+        a.syncNow()
+        b.syncNow()
+        assertTrue(pdf.contentEquals(hostB.read("Kalender.fanote")), "the server still has the PDF")
+        assertEquals(setOf("a"), hostA.eventIds())
+        assertEquals(0, a.state.value.conflicts.size)
+        // Gone here, and another PDF merely has such a name.
+        hostA.reportedSizes.clear()
+        hostA.put("Kalender (PDF).fanote", pdfCalled("Kalender", 2), 4_000)
+        a.syncNow()
+        assertTrue(pdf.contentEquals(hostA.read("Kalender.fanote")), "the PDF is back")
+        assertTrue(hostA.files.values.any { calendarOf("a").contentEquals(it.first) }, "and the calendar is kept beside it")
+    }
+
+    /** The move was synced before the calendar was there: the server knows only a deleted name. The other note must be older than the list. */
+    @Test
+    fun theCalendarComesBackOverADeletedNameOnlyWithProof() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        server.guardTombstones = true
+        val pdf = pdfCalled("Kalender", 1)
+        hostA.put("Kalender.fanote", pdf, 1_000)
+        a.syncNow()
+        movePdfAside(hostA, a, pdfCalled("Kalender", 2, created = "2026-12-24T10:00:00.000Z"))
+        a.syncNow()
+        hostA.put("Kalender.fanote", calendarOf("a"), 3_000)
+        a.syncNow()
+        b.syncNow()
+        assertEquals(setOf("Kalender (PDF).fanote"), hostB.files.keys.toSet(), "a younger PDF of such a name proves nothing")
+        assertEquals(setOf("a"), hostA.eventIds())
+        hostA.put("Kalender (PDF 2).fanote", pdf, 4_000)
+        hostA.put("Kalender.fanote", calendarOf("a", "b"), 5_000)
+        a.syncNow()
+        b.syncNow()
+        assertEquals(setOf("Kalender.fanote", "Kalender (PDF).fanote", "Kalender (PDF 2).fanote"), hostB.files.keys.toSet())
+        assertEquals(setOf("a", "b"), hostB.eventIds())
+    }
+
+    /** Both devices moved the same PDF aside and made a calendar: one calendar with the events of both. */
+    @Test
+    fun twoCalendarsMadeAfterTheSamePdfMovedAsideBecomeOne() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        val pdf = pdfCalled("Kalender", 1)
+        hostA.put("Kalender.fanote", pdf, 1_000)
+        a.syncNow()
+        b.syncNow()
+        movePdfAside(hostA, a, pdf)
+        hostA.put("Kalender.fanote", calendarOf("a"), 3_000)
+        movePdfAside(hostB, b, pdf)
+        hostB.put("Kalender.fanote", calendarOf("b"), 3_500)
+        a.syncNow()
+        b.syncNow()
+        a.syncNow()
+        for (host in listOf(hostA, hostB)) {
+            assertEquals(setOf("Kalender.fanote", "Kalender (PDF).fanote"), host.files.keys.toSet())
+            assertEquals(setOf("a", "b"), host.eventIds())
+        }
+    }
+
     /** A version that arrived while the note with the shorter preview was on its way is never replaced unseen. */
     @Test
     fun aShorterPreviewNeverReplacesAVersionThatCameMeanwhile() = runBlocking {
@@ -5421,6 +5523,9 @@ private class MemorySyncServer : SyncTransport {
     /** The size guard refuses every PUT over a live entry, as for a blank or collapsed body. */
     @Volatile var refuseOverwrites = false
 
+    /** As sync-api.mjs: a short body over a deleted name is judged against the version that was deleted, before the revision is. */
+    @Volatile var guardTombstones = false
+
     /** `/changes` leaves these files out but still moves `nextSince` past them, as for a lost entry. */
     @Volatile var hiddenIds: Set<String> = emptySet()
 
@@ -5761,6 +5866,10 @@ private class MemorySyncServer : SyncTransport {
         val base = header(request, "If-Match")?.trim('"')?.toLongOrNull() ?: return json(428, """{"error":"if-match"}""")
         val current = account.files[id]
         val currentRevision = current?.revision ?: 0L
+        if (guardTombstones && current?.deleted == true && current.archived >= 4096L && header(request, "X-FaNotes-Clear") != "1") {
+            val size = request.body?.size ?: 0
+            if (size <= 1024 || size * 4 < current.archived) return conflict(current, id, "guard")
+        }
         if (currentRevision != base) return conflict(current, id, "stale")
         val declared = header(request, "X-FaNotes-Sha256") ?: return json(400, """{"error":"sha"}""")
         val body = request.body ?: ByteArray(0)
@@ -5785,7 +5894,7 @@ private class MemorySyncServer : SyncTransport {
         val current = account.files[id]
         if ((current?.revision ?: 0L) != base) return conflict(current, id, "stale")
         account.revision += 1
-        account.files[id] = FileEntry(id, account.revision, true, 0, null, null, ByteArray(0))
+        account.files[id] = FileEntry(id, account.revision, true, 0, null, null, ByteArray(0), current?.size ?: 0L)
         return json(200, """{"revision":${account.revision}}""")
     }
 
@@ -5854,5 +5963,7 @@ private class MemorySyncServer : SyncTransport {
         val sha256: String?,
         val meta: String?,
         val blob: ByteArray,
+        /** Of a deleted one: how large the last version was. */
+        val archived: Long = 0L,
     )
 }

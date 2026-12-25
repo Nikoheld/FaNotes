@@ -363,6 +363,38 @@ class FanoteTabletTest {
         assertTrue(file("Spalte/Zelle.md").readText().contains("neu vom Tablet"))
     }
 
+    /** A PDF stored as `Kalender.fanote`: the first event moves it aside and gets the name, the open PDF goes on under its new one. */
+    @Test
+    fun theFirstEventMovesAPdfWithTheCalendarsNameAside() {
+        val pdf = ch.fasrv.fanotes.vault.newPdfFanote("Kalender", "%PDF-1.4\n%%EOF\n".toByteArray(), generator, "2026-12-01T08:00:00.000Z")
+        flag(true)
+        put("Kalender.fanote", pdf)
+        val model = FaNotesViewModel(app)
+        settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
+        assertArrayEquals("reading changes nothing", pdf, file("Kalender.fanote").readBytes())
+        model.addCalendarEvent("Prüfung", "2026-12-28", "school")
+        settle("the event is saved", 30_000) {
+            val text = readManagedNote(DirectoryVault(graph.defaultRoot.toPath()), "Kalender.md")
+            text != null && ch.fasrv.fanotes.desk.parseCalendarMarkdown(text.decodeToString()).events.any { it.title == "Prüfung" }
+        }
+        assertEquals("document.pdf is whole", "%PDF-1.4\n%%EOF\n", openFanote(file("Kalender (PDF).fanote").readBytes()).read(ENTRY_DOCUMENT_PDF).decodeToString())
+        assertFalse(file("Kalender 2.fanote").exists() || file("Kalender 2.md").exists())
+    }
+
+    /** An archive nobody can read is not known to be another note: nothing is saved and nothing is moved. */
+    @Test
+    fun anEventIsNotSavedOverADamagedCalendar() {
+        flag(true)
+        put("Kalender.fanote", "damaged".toByteArray())
+        val model = FaNotesViewModel(app)
+        settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
+        model.message.value = null
+        model.addCalendarEvent("Prüfung", "2026-12-28", "school")
+        settle("the message", 30_000) { model.message.value != null }
+        assertEquals("damaged", file("Kalender.fanote").readText())
+        assertEquals(listOf("Kalender.fanote"), graph.defaultRoot.list()!!.filter { it.startsWith("Kalender") })
+    }
+
     /** The sidebar still names the old file: renaming takes the archive the note is in now. */
     @Test
     fun aNoteConvertedSinceTheListWasReadIsRenamedAndTrashed() {

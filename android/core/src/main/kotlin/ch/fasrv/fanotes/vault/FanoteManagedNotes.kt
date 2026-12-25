@@ -39,18 +39,11 @@ fun isManagedNotePath(path: String, legacyPath: String): Boolean = path == legac
 
 /**
  * The text bytes of a managed note, or null when there is none. An archive that cannot be read throws (the caller
- * must not treat a damaged file as "no tasks" and write an empty one over it).
+ * must not treat a damaged file as "no tasks" and write an empty one over it). Another note that has the name is no list:
+ * then the old file counts, and before a save [clearListName] moves that note aside.
  */
-fun readManagedNote(io: VaultIo, legacyPath: String): ByteArray? {
-    val twin = fanoteTwinOf(legacyPath)
-    if (io.exists(twin)) {
-        val bytes = io.read(twin) ?: return null
-        val archive = openFanote(bytes)
-        if (archive.readOnly) throw IllegalStateException(FANOTE_NEEDS_UPDATE_MESSAGE)
-        return if (archive.has(ENTRY_NOTE_MD)) archive.read(ENTRY_NOTE_MD) else null
-    }
-    return io.read(legacyPath)
-}
+fun readManagedNote(io: VaultIo, legacyPath: String): ByteArray? =
+    listArchive(io, legacyPath)?.second?.read(ENTRY_NOTE_MD) ?: io.read(legacyPath)
 
 /**
  * Archive bytes of [archive] with [replace] entries swapped in. Everything else (other entries, unknown entries and
@@ -158,7 +151,7 @@ fun writeManagedNote(
 ): String {
     val twin = fanoteTwinOf(legacyPath)
     if (io.exists(twin)) {
-        val current = io.read(twin) ?: throw IllegalStateException("$twin could not be read")
+        val (current, _) = listArchive(io, legacyPath) ?: throw ManagedNameTakenException(legacyPath)
         val next = replaceFanoteEntries(current, mapOf(ENTRY_NOTE_MD to text), generator, now) ?: return twin
         io.write(twin, next)
         return twin

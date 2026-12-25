@@ -24,6 +24,7 @@ import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
+import ch.fasrv.fanotes.sync.ManagedKind
 import ch.fasrv.fanotes.sync.managedKindOfPath
 import ch.fasrv.fanotes.sync.uniteManagedLists
 import java.io.File
@@ -226,6 +227,8 @@ class FanoteMigration(
      * its working copy first.
      */
     private val exclusive: (String, () -> Unit) -> Unit = { _, action -> action() },
+    /** The app's ordinary rename (path, new name), for a note that has the name of a list (see [clearListName]). */
+    private val rename: (String, String) -> Unit = { path, name -> NoteStore(io, deviceName = deviceName).rename(path, name) },
     /** Test seam: called after each item state change; throwing simulates a kill at that point. */
     internal var checkpoint: (MigrationItem) -> Unit = {},
 ) {
@@ -454,7 +457,11 @@ class FanoteMigration(
         val stemsBegun = begun.associate { it.main.substringBeforeLast('.').lowercase() to it.main }
         // A file in the place of one that was converted already is a new note.
         val filesBegun = begun.filter { it.state != MigrationItemState.REMOVED }.flatMapTo(HashSet()) { it.legacy.keys }
-        fun freeTarget(stemPath: String): String {
+        fun freeTarget(main: String, kind: FanoteKind): String {
+            val stemPath = main.substringBeforeLast('.')
+            if (isOtherAtListName(main)) {
+                return labelledArchive(main, kind) { it.lowercase() in taken || it.lowercase() in claimed }.also { claimed.add(it.lowercase()) }
+            }
             var candidate = "$stemPath$FANOTE_EXTENSION"
             var number = 2
             while (candidate.lowercase() in taken || candidate.lowercase() in claimed) {
@@ -503,16 +510,17 @@ class FanoteMigration(
                             legacy = legacy, main = main, kind = family.kind.id, target = twin,
                             state = MigrationItemState.PLANNED, moved = listOf(main),
                         )
-                        // Not certain (also with handwriting or pictures beside it): both files stay as they are.
+                        // Handwriting or pictures beside it, or no answer about the archive: both files stay as they are.
                         if (legacy.keys == setOf(main) && united(item) != null) besideArchive.add(item)
-                        continue
+                        if (legacy.keys != setOf(main) || !mergeRefused(item)) continue
+                        // The merge refuses exactly these bytes: the old file becomes a note of its own, where it is seen.
                     }
                     items.add(
                         MigrationItem(
                             legacy = legacy,
                             main = main,
                             kind = family.kind.id,
-                            target = freeTarget(main.substringBeforeLast('.')),
+                            target = freeTarget(main, family.kind),
                             state = MigrationItemState.PLANNED,
                             moved = family.movedFiles(),
                         ),
@@ -535,6 +543,9 @@ class FanoteMigration(
         }
     }
 
+    /** A PDF, a page or a `.markdown` note called like the calendar or the task list in the main folder. */
+    private fun isOtherAtListName(main: String) = takesManagedPlace(main) && extensionOf(main) != ".md"
+
     /**
      * [family] as an item of the archive that holds all of it already: the one of its own name (FANOTE_FORMAT.md 11.4)
      * or a numbered copy an earlier run made of it, when the sync brings the same leftover once more. Not for a PDF: the same document put there again may be meant for new notes. Its pictures stay, others may show them.
@@ -542,7 +553,10 @@ class FanoteMigration(
     private fun heldAlready(family: LegacyFamily, legacy: Map<String, String>, taken: Set<String>): MigrationItem? {
         if (family.kind == FanoteKind.PDF) return null
         val stem = family.main.substringBeforeLast('.')
-        val archives = sequenceOf(fanoteTwinOf(family.main)) + generateSequence(2) { it + 1 }.map { "$stem ($it)$FANOTE_EXTENSION" }
+        val archives = if (isOtherAtListName(family.main)) {
+            val seen = HashSet<String>()
+            generateSequence { labelledArchive(family.main, family.kind) { it in seen }.also(seen::add) }
+        } else sequenceOf(fanoteTwinOf(family.main)) + generateSequence(2) { it + 1 }.map { "$stem ($it)$FANOTE_EXTENSION" }
         for (archive in archives.takeWhile { it.lowercase() in taken }) {
             if (!exists(archive)) continue
             val item = MigrationItem(
@@ -570,6 +584,17 @@ class FanoteMigration(
             val merged = uniteManagedLists(kind, old, archive.read(ENTRY_NOTE_MD)) ?: return null
             bytes to (replaceFanoteEntries(bytes, mapOf(ENTRY_NOTE_MD to merged), archive.manifest.generator, archive.manifest.modified) ?: bytes)
         }.getOrNull()
+    }
+
+    /** The archive of [item] is the list and whole, and still its entries and those of the old file cannot be united. */
+    private fun mergeRefused(item: MigrationItem): Boolean {
+        val kind = managedKindOfPath(item.main) ?: return false
+        val old = look(item.main) { io.read(item.main) } ?: throw NoAnswer(item.main)
+        return runCatching {
+            val (_, archive) = listArchive(io, item.main) ?: return false
+            archive.verifyAll()
+            uniteManagedLists(kind, old, archive.read(ENTRY_NOTE_MD)) == null
+        }.getOrDefault(false)
     }
 
     /**
@@ -761,6 +786,19 @@ class FanoteMigration(
         // Without the list of old names no note is converted: a later run could not tell which archive is whose.
         if (!aliasListReadable() && (journalForSure()?.takeIf { !it.reverted && it.finishedAt == null }?.items ?: plan()).isNotEmpty()) {
             return MigrationReport(0, 0, emptyList(), finished = false, aliases = emptyMap(), aliasListUnreadable = true)
+        }
+        for (list in ManagedKind.entries) {
+            // An old list beside another note that has its archive's name: that note is renamed first. If not now, both stay.
+            val twin = fanoteTwinOf(list.path)
+            if (!exists(list.path) || !exists(twin) || inUse(twin)) continue
+            try {
+                clearListName(io, list.path) { path, name ->
+                    gate.holding(path) { rename(path, name) }
+                    hooks.archiveRemoved(path)
+                }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+            }
         }
         var journal = prepare()
         removeAlreadyHeld(journal.id)

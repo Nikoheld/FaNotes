@@ -34,6 +34,38 @@ private const val MAX_BASE_BYTES = 8 * 1024 * 1024
 /** Archives larger than this are not merged on this device (they are held in memory here): both are kept. */
 const val MAX_FANOTE_MERGE_BYTES = 48 * 1024 * 1024
 
+/** Every entry of [before] is still there, and no text, ink or drawing record shrank to less than a quarter. */
+private fun holdsEntriesOf(kept: FanoteArchive, before: FanoteArchive): Boolean {
+    fun sizes(archive: FanoteArchive) = archive.directory.entries.filter { !it.directory && isContentEntry(it.name) }.associate { it.name to it.size }
+    val now = sizes(kept)
+    return sizes(before).all { (name, size) -> now[name]?.let { !Regex("\\.(?:md|famd|json)$", RegexOption.IGNORE_CASE).containsMatchIn(name) || it * 4 >= size } == true }
+}
+
+/** Whether [kept] is the note of [before] under another name, with everything it held (it may have been edited since). */
+fun isNoteKept(kept: ByteArray, before: ByteArray): Boolean = try {
+    val left = openFanote(kept)
+    val right = openFanote(before)
+    val pdf = ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
+    !left.readOnly && !right.readOnly && left.kind != null && left.kind == right.kind &&
+        left.manifest.created.isNotEmpty() && left.manifest.created == right.manifest.created &&
+        fingerprintsOf(left)[pdf] == fingerprintsOf(right)[pdf] && holdsEntriesOf(left, right)
+} catch (_: Exception) {
+    false
+}
+
+/**
+ * Whether [other] is a note of another kind that was there before [list] was made: only such a note can have made room for
+ * it. False when either does not open or has no usable date.
+ */
+fun isOlderOtherKind(other: ByteArray, list: ByteArray): Boolean = try {
+    val left = openFanote(other)
+    val right = openFanote(list)
+    fun made(archive: FanoteArchive) = java.time.OffsetDateTime.parse(archive.manifest.created).toInstant()
+    !left.readOnly && !right.readOnly && left.kind != null && left.kind != right.kind && made(left) < made(right)
+} catch (_: Exception) {
+    false
+}
+
 /** The merge base of one archive: the manifest facts and the small text entries, never `document.pdf` or the preview. */
 class FanoteBase(
     val archiveSha256: String,
