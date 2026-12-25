@@ -46,10 +46,13 @@ const createNoteTags = (options) => {
 
   const sourceOf = async (notes, relative) => {
     const { target, archive, live } = await options.locate(relative)
-    // An open note is ahead of its archive: read as it is now, and not remembered.
+    // An open note may be ahead of its archive: read as it is now, and remembered only when the archive says the same.
     if (live) {
       const text = await options.readText(live).catch(() => null)
-      if (text !== null) return { text, key: null }
+      if (text !== null) {
+        const saved = await options.readArchiveText(target).catch(() => null)
+        return { text, key: saved?.text === text ? keyOf(saved.info) : null }
+      }
     }
     const info = await fsp.stat(target)
     const known = notes.get(relative)

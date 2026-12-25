@@ -60,13 +60,16 @@ test('an unchanged note is answered from memory after a restart, a changed one i
   assert.deepEqual(same, { tags: ['zwei'] })
 })
 
-test('an open note is read as it is now and is not remembered under the time of its archive', async (t) => {
+test('an open note is read as it is now and is remembered only when its archive says the same', async (t) => {
   const world = setup(t)
   await world.archive('A', 'alt #alt')
   const live = path.join(world.root, 'live.md')
   fs.writeFileSync(live, 'neu #neu')
   world.open.set('A.md', live)
   assert.deepEqual(await world.start().sources(world.root, ['A.md']), [{ text: 'neu #neu', key: null }])
+  fs.writeFileSync(live, 'alt #alt')
+  const info = fs.statSync(path.join(world.root, 'A.fanote'))
+  assert.deepEqual(await world.start().sources(world.root, ['A.md']), [{ text: 'alt #alt', key: `${info.size}:${Math.trunc(info.mtimeMs)}` }])
 })
 
 test('another version of the app, a damaged memory and wrong records read the notes again', async (t) => {

@@ -59,18 +59,9 @@ try {
   const skizze = await writeArchive('Kurs/Skizze.fanote', 'famd', { 'note.famd': text('# Skizze\n\nErste Zeile\n') })
   const story = await writeArchive('Geschichte.fanote', 'story', { 'story.json': text('{"title":"Geschichte"}\n'), 'scenes/abc123.json': text('{"text":"Es war einmal."}\n') })
 
-  await writeArchive('Kurs/Anhang.fanote', 'markdown', { 'note.md': text('# Anhang\n\n#gemerkt\n'), 'assets/anhang.bin': new Uint8Array(3_000_000).fill(5) })
+  await writeArchive('Kurs/Anhang.fanote', 'markdown', { 'note.md': text('# Anhang\n\n#gemerkt\n'), 'assets/anhang.bin': new Uint8Array(3_000_000).fill(5) }, { preview: 'current' })
 
   await relaunch()
-
-  // ---- the tags for the filter: found in notes nobody opened, and remembered -------------------
-  const userData = profile.userData
-  const rememberedTags = () => {
-    const folder = path.join(userData, 'note-tags-v1')
-    const files = fs.existsSync(folder) ? fs.readdirSync(folder).filter((name) => name.endsWith('.json')) : []
-    return files.length ? JSON.parse(fs.readFileSync(path.join(folder, files[0]), 'utf8')).notes['Kurs/Anhang.md']?.[1] ?? null : null
-  }
-  ok('the tags of a note nobody opened are found and remembered', (await until(() => rememberedTags(), 'remembered tags', 45_000, 250).catch(() => null))?.join() === 'gemerkt', describeApp(app))
 
   // ---- tree: logical names, archive path kept -----------------------------------------------------------------
   const tree = await page.evaluate(() => window.fanotes.getTree())
@@ -196,6 +187,15 @@ try {
     ok('the trashed archive is gone from the tree', gone)
   }
 
+  // ---- the tags for the filter: found in notes nobody opened, and remembered -------------------
+  const userData = profile.userData
+  const rememberedTags = () => {
+    const folder = path.join(userData, 'note-tags-v1')
+    const files = fs.existsSync(folder) ? fs.readdirSync(folder).filter((name) => name.endsWith('.json')) : []
+    return files.length ? JSON.parse(fs.readFileSync(path.join(folder, files[0]), 'utf8')).notes['Kurs/Anhang.md']?.[1] ?? null : null
+  }
+  ok('the tags of a note nobody opened are found and remembered', (await until(() => rememberedTags(), 'remembered tags', 45_000, 250).catch(() => null))?.join() === 'gemerkt', describeApp(app))
+
   // ---- quit packs ------------------------------------------------------------------------------------------------
   // A note no tab has open: a write behind an open tab's back is overwritten by the tab at quit (legacy notes too).
   ok('the quit note is not open in a tab', !(await page.evaluate(() => document.title + [...document.querySelectorAll('[aria-selected="true"]')].map((node) => node.textContent).join(' '))).includes('Ende'))
@@ -217,7 +217,7 @@ try {
   ok('after a restart the tag filter shows a note nobody opened', filtered, await rows())
   await page.getByLabel('Suche leeren').click()
   const unpacked = fs.readdirSync(path.join(userData, 'fanote-work'), { recursive: true }).filter((name) => String(name).endsWith('anhang.bin'))
-  ok('and unpacks nothing for it (the document search read the new note once, in the first run)', unpacked.length === 0, unpacked.join(', '))
+  ok('and unpacks nothing for it (the document search reads a new note once, in the first run)', unpacked.length === 0, unpacked.join(', '))
 
   await page.evaluate(() => window.fanotes.writeFile('Mathe/Vektoren.md', '# Vektoren\n\nnach dem Absturz\n'))
   await sleep(300)
