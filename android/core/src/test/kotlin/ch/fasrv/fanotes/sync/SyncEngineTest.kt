@@ -493,6 +493,59 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * A short note is mostly its rendered preview. An edit made with only the placeholder, on top of a version whose preview
+     * was rendered elsewhere, must not look like a note that was wiped.
+     */
+    @Test
+    fun anEditStaysWhenAnotherDeviceRenderedThePreviewOfAShortNote() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val path = "Bio/Zelle.fanote"
+        val text = "# Zelle\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        val picture = "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(1).nextBytes(20_000)
+        fun archive(note: String, preview: ByteArray, source: String) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z", generator = generator,
+                entries = mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to note.encodeToByteArray(), ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source(source),
+            ),
+        ).bytes
+        val own = ch.fasrv.fanotes.vault.placeholderPreviewPdf()
+        val placeholders = listOf(own to ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE, own to "0".repeat(64))
+        // The other device only rendered the preview, or it also changed a line of its own.
+        for ((placeholder, mark) in placeholders) for (alsoEdited in listOf(false, true)) {
+            val server = MemorySyncServer()
+            server.fanoteFormat = "converted"
+            val hostA = MemoryHost("vault-a")
+            val hostB = MemoryHost("vault-b")
+            val a = engine(SyncApi(server), hostA, "Tablet")
+            val b = engine(SyncApi(server), hostB, "Computer")
+            try {
+                a.registerAndSettle("ada@example.com", "correct horse")
+                hostA.put(path, archive(text, placeholder, mark), 1_000)
+                a.syncNow()
+                b.loginAndSettle("ada@example.com", "correct horse")
+                b.syncNow()
+                val there = if (alsoEdited) text.replace("six", "SIX") else text
+                hostB.put(path, archive(there, picture, "a".repeat(64)), 2_000)
+                b.syncNow()
+                hostA.put(path, archive(text.replace("two", "TWO"), placeholder, mark), 3_000)
+                repeat(3) { a.syncNow(); b.syncNow() }
+                for (host in listOf(hostA, hostB)) {
+                    assertEquals(setOf(path), host.files.keys.toSet(), "no conflict copy (edited there: $alsoEdited)")
+                    val opened = ch.fasrv.fanotes.fanote.openFanote(host.read(path))
+                    assertEquals(there.replace("two", "TWO"), opened.readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD))
+                    assertContentEquals(picture, opened.read(ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF))
+                    assertEquals("a".repeat(64), opened.manifest.preview!!.source, "it stays old and is rendered again")
+                }
+                assertTrue(a.state.value.conflicts.isEmpty() && b.state.value.conflicts.isEmpty())
+            } finally {
+                a.close()
+                b.close()
+            }
+        }
+    }
+
     @Test
     fun aFanoteEditedOnTwoDevicesIsMergedEntryWise() = runBlocking {
         val server = MemorySyncServer()

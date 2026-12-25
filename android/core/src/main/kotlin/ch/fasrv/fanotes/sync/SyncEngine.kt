@@ -2078,10 +2078,15 @@ class SyncEngine(
                         // The server's version differs from the one this device synced only in what is no edit (a preview,
                         // page statistics): the local edit stays on top of it and is uploaded next.
                         if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                        // Without a preview of its own the archive takes that one: it is most of a short note's bytes, and an
+                        // archive of a tenth of the size looks like a wiped note to the size guards here and on the server.
+                        val previewed = if (!ch.fasrv.fanotes.vault.isFanotePath(path) || local.bytes.size > MAX_FANOTE_MERGE_BYTES || plain.size > MAX_FANOTE_MERGE_BYTES) null
+                        else withPreviewOf(local.bytes, plain, ch.fasrv.fanotes.fanote.openFanote(local.bytes).manifest.generator)
+                        if (previewed != null) currentHost.writeIfUnchanged(path, previewed, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
                         table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                         keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
                         idIndex[entry.id] = path
-                        return ApplyResult("noop", path)
+                        return ApplyResult(if (previewed != null) "written" else "noop", path)
                     }
                     if (ch.fasrv.fanotes.vault.isFanotePath(path)) {
                         val baseRecord = loadNoteBase(path, base, syncKeys, currentHost)?.let { parseFanoteBase(it, base!!.sha256) }

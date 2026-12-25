@@ -13,6 +13,8 @@ import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE
+import ch.fasrv.fanotes.vault.placeholderPreviewPdf
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
@@ -151,6 +153,44 @@ private fun sameFanoteContentOrThrow(local: ByteArray, remote: ByteArray): Boole
     return true
 }
 
+private fun hasPreview(archive: FanoteArchive) = archive.has(ENTRY_PREVIEW_PDF) && archive.manifest.preview != null
+
+/**
+ * Not the page that only says there is no preview yet. The desktop marks that one with 64 zeros. This app gives its own
+ * placeholder and what it renders itself the same source, so there the page is looked at.
+ */
+private fun hasRenderedPreview(archive: FanoteArchive): Boolean {
+    if (!hasPreview(archive)) return false
+    val source = archive.manifest.preview!!.source
+    if (source.all { it == '0' }) return false
+    return source != UNRENDERED_PREVIEW_SOURCE || !archive.read(ENTRY_PREVIEW_PDF).contentEquals(placeholderPreviewPdf())
+}
+
+/** [local] with the rendered preview of [remote], as old as it is there; null when it has one itself or there is none. */
+fun withPreviewOf(local: ByteArray, remote: ByteArray, generator: FanoteGenerator): ByteArray? = try {
+    val left = openFanote(local)
+    val right = openFanote(remote)
+    val kind = left.kind
+    if (left.readOnly || kind == null || hasRenderedPreview(left) || !hasRenderedPreview(right)) null
+    else writeFanote(
+        FanoteWriteInput(
+            kind = kind.id,
+            title = left.manifest.title,
+            created = left.manifest.created,
+            modified = left.manifest.modified,
+            generator = generator,
+            entries = fingerprintsOf(left).keys.associateWithTo(LinkedHashMap()) { left.read(it) }.also { it[ENTRY_PREVIEW_PDF] = right.read(ENTRY_PREVIEW_PDF) },
+            preview = FanotePreviewInput.Source(right.manifest.preview!!.source),
+            legacyExtension = left.manifest.legacyExtension,
+            unknownKeys = left.manifest.unknownKeys,
+        ),
+    ).also { ch.fasrv.fanotes.vault.verifyArchiveBytes(it.bytes, left.manifest.contentHash) }.bytes
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
 sealed class FanoteMergeOutcome {
     /** The archive that keeps both sides' edits. */
     class Merged(val bytes: ByteArray) : FanoteMergeOutcome()
@@ -233,11 +273,9 @@ private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteA
     }
     if (fromLocal.isEmpty() && merged.size == rightPrints.size) return FanoteMergeOutcome.Remote
     // The preview is rendering, not content: either side's, kept with its old source so it stays stale.
-    val previewFrom = when {
-        left.has(ENTRY_PREVIEW_PDF) && left.manifest.preview != null -> left
-        right.has(ENTRY_PREVIEW_PDF) && right.manifest.preview != null -> right
-        else -> null
-    }
+    // A rendered one goes before a placeholder: it is most of a short note's bytes, and a merge without it would look like
+    // a note that was wiped (the size guards here and on the server).
+    val previewFrom = listOf(left, right).let { sides -> sides.firstOrNull(::hasRenderedPreview) ?: sides.firstOrNull(::hasPreview) }
     if (previewFrom != null) merged[ENTRY_PREVIEW_PDF] = previewFrom.read(ENTRY_PREVIEW_PDF)
     val title = if (left.manifest.title != base.title) left.manifest.title else right.manifest.title
     val unknownKeys = LinkedHashMap(right.manifest.unknownKeys).also { it.putAll(left.manifest.unknownKeys) }
