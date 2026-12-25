@@ -20,14 +20,16 @@
 // result is the local list minus what the remote side erased, plus what the remote side added, in
 // order. Any other part of the payload must be changed on one side only (or identically on both).
 // Duplicate strokes in one list, an unparseable side, or anything both sides changed differently
-// means null.
+// means null. The first ink of a note, drawn on both devices, is put on one page before that (firstInk.ts).
 //
 // An ink page also carries data that is no drawing (INK_DERIVED): the invisible search transcript
 // and its time, which the editor rewrites in a second save a few seconds after every ink edit, each
 // device's recognition setting, the overlay quality stamp. They never decide whether the drawing can
 // be merged; each is settled on its own and no transcript line of either side is dropped.
 import type { MergeWhy } from './conflictInfo'
+import { linkFirstInk, shareFirstInkPage } from './firstInk'
 import { managedKindOf, mergeManagedText } from './managedMerge'
+import { strokeForm } from './strokeForm'
 import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
 import { mergeNoteTextFieldParts } from '../../../electron/noteTextFieldMerge.mjs'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload, type FamdPayload } from '../famd'
@@ -248,27 +250,38 @@ const laterStamp = (local: unknown, remote: unknown) => {
   return (Date.parse(r) || 0) > (Date.parse(l) || 0) ? remote : local
 }
 
+/** A stroke's text for comparing it (strokeForm.ts), worked out once per stroke. */
+const strokeForms = new WeakMap<object, string>()
+const strokeKey = (stroke: unknown): string => {
+  if (typeof stroke !== 'object' || stroke === null) return stable(stroke)
+  const known = strokeForms.get(stroke) ?? strokeForm(stroke, stable)
+  strokeForms.set(stroke, known)
+  return known
+}
+
 /** Strokes by content. Null when a list holds the same stroke twice (then identity by content is ambiguous). */
-const strokeKeys = (list: unknown[]): string[] | null => {
-  const keys = list.map(stable)
+const strokeKeys = (list: unknown[], keyOf: (value: unknown) => string): string[] | null => {
+  const keys = list.map(keyOf)
   return new Set(keys).size === keys.length ? keys : null
 }
 
-export const mergeStrokesStrict = (base: unknown, local: unknown, remote: unknown): unknown[] | null => {
+/** `keyOf`: what makes two entries the same. A stroke both sides have is written as the remote side has it. */
+export const mergeStrokesStrict = (base: unknown, local: unknown, remote: unknown, keyOf: (value: unknown) => string = strokeKey): unknown[] | null => {
   const asList = (value: unknown) => (value === undefined || value === null ? [] : Array.isArray(value) ? value : null)
   const [b, l, r] = [asList(base), asList(local), asList(remote)]
   if (!b || !l || !r) return null
-  const [bk, lk, rk] = [strokeKeys(b), strokeKeys(l), strokeKeys(r)]
+  const [bk, lk, rk] = [strokeKeys(b, keyOf), strokeKeys(l, keyOf), strokeKeys(r, keyOf)]
   if (!bk || !lk || !rk) return null
   const baseSet = new Set(bk)
   const localSet = new Set(lk)
   const remoteSet = new Set(rk)
+  const theirs = new Map(rk.map((key, index) => [key, r[index]]))
   const removedRemote = new Set(bk.filter((key) => !remoteSet.has(key)))
   const result: unknown[] = []
   const resultKeys = new Set<string>()
   l.forEach((stroke, index) => {
     if (removedRemote.has(lk[index])) return
-    result.push(stroke)
+    result.push(theirs.get(lk[index]) ?? stroke)
     resultKeys.add(lk[index])
   })
   r.forEach((stroke, index) => {
@@ -323,9 +336,19 @@ const mergeDerivedInk = (key: string, base: unknown, local: unknown, remote: unk
   if (key === 'transcriptUpdatedAt') return laterStamp(local, remote)
   if (key === 'searchTranscript') return typeof local === 'string' && typeof remote === 'string' ? uniteTranscripts(typeof base === 'string' ? base : '', local, remote) : NO_MERGE
   // Results the solver gave on each device: every entry of both, none twice.
-  if (key === 'mathSolverHistory') return mergeStrokesStrict(base, local, remote) ?? NO_MERGE
+  if (key === 'mathSolverHistory') return mergeStrokesStrict(base, local, remote, stable) ?? NO_MERGE
   // A setting both devices changed differently: this device's stays.
   return local
+}
+
+/** An origin of 0 and an empty list are written by one app and left out by the other. */
+const pagePart = (key: string, value: unknown) => (
+  value === null || (Array.isArray(value) && !value.length) || (value === 0 && (key === 'sourceOriginX' || key === 'sourceOriginY')) ? undefined : value
+)
+
+const sameStrokes = (left: unknown, right: unknown) => {
+  const [l, r] = [left ?? [], right ?? []]
+  return l === r || (Array.isArray(l) && Array.isArray(r) ? l.length === r.length && l.every((stroke, index) => strokeKey(stroke) === strokeKey(r[index])) : stable(l) === stable(r))
 }
 
 const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
@@ -340,7 +363,9 @@ const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
   // or its strokes are united with the other side's when everything else about the drawing is the same on both
   // sides: a stroke from a smaller frame would land in the wrong place.
   const drawing = [...keys].filter((key) => !INK_DERIVED.has(key) && key !== 'updatedAt' && key !== 'inkHistory')
-  const sameDrawing = (left: Record<string, unknown>, right: Record<string, unknown>, strokes: boolean) => drawing.every((key) => (key === 'strokes' && !strokes) || stable(left[key]) === stable(right[key]))
+  const sameDrawing = (left: Record<string, unknown>, right: Record<string, unknown>, strokes: boolean) => drawing.every((key) => (
+    key === 'strokes' ? !strokes || sameStrokes(left[key], right[key]) : stable(pagePart(key, left[key])) === stable(pagePart(key, right[key]))
+  ))
   // One side left the drawing as it was (it only rewrote the transcript, say): the other side's drawing, as it is.
   const whole = sameDrawing(local, remote, true) || sameDrawing(remote, b, true) ? local : sameDrawing(local, b, true) ? remote : null
   if (!whole && !sameDrawing(local, remote, false)) return NO_MERGE
@@ -352,7 +377,8 @@ const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
     else if (INK_DERIVED.has(key)) value = mergeDerivedInk(key, b[key], local[key], remote[key])
     else if (whole) value = whole[key]
     else if (key === 'strokes') value = mergeStrokesStrict(b[key], local[key], remote[key]) ?? NO_MERGE
-    else value = mergeValue(b[key], local[key], remote[key])
+    // The same on both sides, but for what one app leaves out.
+    else value = remote[key] ?? local[key]
     if (value === NO_MERGE) return NO_MERGE
     if (value !== undefined) out[key] = value
   }
@@ -474,6 +500,28 @@ const strokesOf = (payload: FamdPayload | null) => {
   return Array.isArray(ink?.strokes) ? (ink!.strokes as unknown[]).map(stable) : []
 }
 
+type Parsed = ReturnType<typeof parseFamd>
+
+/**
+ * The three versions of a note; one that got its first ink on both sides, with one ink link and one page (firstInk.ts).
+ * Null: such a note, and it is not certain.
+ */
+const withOneFirstInk = (sides: Parsed[]): Parsed[] | null => {
+  const [base, local, remote] = sides
+  const [b, l, r] = [base.payload!, local.payload!, remote.payload!]
+  if (b.ink || !l.ink || !r.ink || stable(l.ink) === stable(r.ink)) return sides
+  const linked = linkFirstInk(base.markdown, local.markdown, remote.markdown)
+  if (!linked) return sides
+  const inks = shareFirstInkPage(l, r, (key) => INK_DERIVED.has(key), (left, right) => stable(left) === stable(right), strokeKey)
+  if (!inks) return null
+  return [
+    // Another paper on each side: this device's, as for the one in the ink.
+    { markdown: linked.base, payload: { ...b, ...(l.paperStyle && r.paperStyle ? { paperStyle: r.paperStyle } : {}), ink: inks.base } },
+    { markdown: linked.local, payload: { ...l, ink: inks.local } },
+    { markdown: remote.markdown, payload: { ...r, ink: inks.remote } },
+  ]
+}
+
 /** The prose of a note: by lines, or entry by entry when it holds the task list or the calendar (JSON, never by lines). */
 const mergeProse = (base: string | null, local: string, remote: string, why: MergeWhy): string | null => {
   const managed = managedKindOf(local, remote)
@@ -516,8 +564,11 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
     try { return parseFamd(text) } catch { return null }
   })
   if (parsed.some((item) => item === null)) return null
-  const [pb, pl, pr] = parsed as Array<ReturnType<typeof parseFamd>>
-  const withPayload = [pb, pl, pr].filter((item) => item.payload).length
+  const withPayload = parsed.filter((item) => item!.payload).length
+  why.reason = 'ink-frame'
+  const sides = withPayload === 3 ? withOneFirstInk(parsed as Parsed[]) : parsed as Parsed[]
+  if (!sides) return null
+  const [pb, pl, pr] = sides
   if (withPayload === 0) {
     // Plain Markdown on all three sides: merge the exact bytes.
     if ([baseText, localText, remoteText].some((text) => text.includes('fanotes-famd:'))) return null
