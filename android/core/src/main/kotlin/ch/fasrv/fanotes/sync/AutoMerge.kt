@@ -14,7 +14,7 @@ import ch.fasrv.fanotes.json.JsonValue
 // implementations to the same answers, refusals included.
 //
 // Text: three-way line merge; hunks of one side may not overlap or touch the other side's, the result is proven by
-// projection. Ink: a stroke's identity is its content; the result is the local list minus what the remote side erased,
+// projection. Ink: a stroke's identity is its content (StrokeForm.kt: defaults one app writes out are no difference); the result is the local list minus what the remote side erased,
 // plus what the remote side added. Items (text boxes, annotations) merge by id; tombstones unite.
 
 private const val MAX_MERGE_CHARS = 8 * 1024 * 1024
@@ -252,8 +252,9 @@ private fun stampMs(value: JsonValue?): Long {
 
 private fun laterStamp(local: JsonValue?, remote: JsonValue?): JsonValue? = if (stampMs(remote) > stampMs(local)) remote else local
 
-private fun strokeKeys(list: List<JsonValue>): List<String>? {
-    val keys = list.map { stable(it) }
+/** Null when a list holds the same entry twice: which one is meant is not known then. */
+private fun strokeKeys(list: List<JsonValue>, keyOf: (JsonValue) -> String): List<String>? {
+    val keys = list.map(keyOf)
     return if (keys.toSet().size == keys.size) keys else null
 }
 
@@ -263,22 +264,24 @@ private fun asList(value: JsonValue?): List<JsonValue>? = when (value) {
     else -> null
 }
 
-fun mergeStrokesStrict(base: JsonValue?, local: JsonValue?, remote: JsonValue?): List<JsonValue>? {
+/** [keyOf]: what makes two entries the same (StrokeForm.kt). A stroke both sides have is written as the remote side has it. */
+internal fun mergeStrokesStrict(base: JsonValue?, local: JsonValue?, remote: JsonValue?, keyOf: (JsonValue) -> String = ::strokeForm): List<JsonValue>? {
     val b = asList(base) ?: return null
     val l = asList(local) ?: return null
     val r = asList(remote) ?: return null
-    val bk = strokeKeys(b) ?: return null
-    val lk = strokeKeys(l) ?: return null
-    val rk = strokeKeys(r) ?: return null
+    val bk = strokeKeys(b, keyOf) ?: return null
+    val lk = strokeKeys(l, keyOf) ?: return null
+    val rk = strokeKeys(r, keyOf) ?: return null
     val baseSet = bk.toSet()
     val localSet = lk.toSet()
     val remoteSet = rk.toSet()
+    val theirs = rk.zip(r).toMap()
     val removedRemote = bk.filter { it !in remoteSet }.toSet()
     val result = ArrayList<JsonValue>()
     val resultKeys = HashSet<String>()
     l.forEachIndexed { index, stroke ->
         if (lk[index] in removedRemote) return@forEachIndexed
-        result.add(stroke)
+        result.add(theirs[lk[index]] ?: stroke)
         resultKeys.add(lk[index])
     }
     r.forEachIndexed { index, stroke ->
@@ -334,11 +337,28 @@ private fun mergeDerivedInk(key: String, base: JsonValue?, local: JsonValue?, re
         "searchTranscript" ->
             if (local is JsonValue.Str && remote is JsonValue.Str) JsonValue.Str(uniteTranscripts((base as? JsonValue.Str)?.value.orEmpty(), local.value, remote.value)) else NO_MERGE
         // Results the solver gave on each device: every entry of both, none twice.
-        "mathSolverHistory" -> mergeStrokesStrict(base, local, remote)?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
+        "mathSolverHistory" -> mergeStrokesStrict(base, local, remote, ::stable)?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
         // A setting both devices changed differently: this device's stays.
         else -> local
     }
 }
+
+/** An origin of 0 and an empty list are written by one app and left out by the other. */
+private fun pagePart(key: String, value: JsonValue?): JsonValue? = value.takeUnless {
+    it == JsonValue.Null || (it is JsonValue.Arr && it.items.isEmpty()) || ((key == "sourceOriginX" || key == "sourceOriginY") && it is JsonValue.Num && it.value == 0.0)
+}
+
+private fun sameStrokes(left: JsonValue?, right: JsonValue?): Boolean {
+    val l = asList(left) ?: return stable(left) == stable(right)
+    val r = asList(right) ?: return false
+    return l === r || (l.size == r.size && l.indices.all { l[it] === r[it] || strokeForm(l[it]) == strokeForm(r[it]) })
+}
+
+/** Whether two drawings are the same, but for what one app leaves out and for what is no drawing. */
+internal fun sameDrawing(left: Map<String, JsonValue>, right: Map<String, JsonValue>, strokes: Boolean = true): Boolean =
+    (left.keys + right.keys).filter { it !in INK_DERIVED && it != "updatedAt" && it != "inkHistory" }.all { key ->
+        if (key == "strokes") !strokes || sameStrokes(left[key], right[key]) else stable(pagePart(key, left[key])) == stable(pagePart(key, right[key]))
+    }
 
 private fun mergeInk(base: JsonValue?, local: JsonValue?, remote: JsonValue?): JsonValue? {
     val simple = mergeValue(base, local, remote)
@@ -350,9 +370,6 @@ private fun mergeInk(base: JsonValue?, local: JsonValue?, remote: JsonValue?): J
     // The drawing: the strokes and everything they are stored against. Stroke points are fractions of the drawing's
     // frame, so the drawing of one side is only ever taken whole, or its strokes are united with the other side's when
     // everything else about the drawing is the same on both sides.
-    val drawing = keys.filter { it !in INK_DERIVED && it != "updatedAt" && it != "inkHistory" }
-    fun sameDrawing(left: Map<String, JsonValue>, right: Map<String, JsonValue>, strokes: Boolean) =
-        drawing.all { key -> (key == "strokes" && !strokes) || stable(left[key]) == stable(right[key]) }
     // One side left the drawing as it was (it only rewrote the transcript, say): the other side's drawing, as it is.
     val whole: Map<String, JsonValue>? = when {
         sameDrawing(local.fields, remote.fields, true) || sameDrawing(remote.fields, b, true) -> local.fields
@@ -368,7 +385,8 @@ private fun mergeInk(base: JsonValue?, local: JsonValue?, remote: JsonValue?): J
             key in INK_DERIVED -> mergeDerivedInk(key, b[key], local.fields[key], remote.fields[key])
             whole != null -> whole[key]
             key == "strokes" -> mergeStrokesStrict(b[key], local.fields[key], remote.fields[key])?.let { JsonValue.Arr(it.toMutableList()) } ?: NO_MERGE
-            else -> mergeValue(b[key], local.fields[key], remote.fields[key])
+            // The same on both sides, but for what one app leaves out.
+            else -> remote.fields[key]?.takeUnless { it == JsonValue.Null } ?: local.fields[key]
         }
         if (value === NO_MERGE) return NO_MERGE
         if (value != null) out.fields[key] = value

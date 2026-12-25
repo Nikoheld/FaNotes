@@ -145,11 +145,14 @@ private fun onePage(local: JsonValue.Obj, remote: JsonValue.Obj): Triple<JsonVal
     val here = pageOf(l) ?: return null
     val there = pageOf(r) ?: return null
     if (here != there && (placedOnPage(local) || placedOnPage(remote))) return null
+    // A placed picture is moved with the page's origin, in a record of its own. The list names pictures and worksheets by
+    // id only, so every entry counts. A page that only got higher or wider moves nothing.
+    if ((here.originX != there.originX || here.originY != there.originY) && listOf(local, remote).any { it.array("worksheets")?.items?.isNotEmpty() == true }) return null
     val page = if (here == there) here else commonPage(here, there) ?: return null
     val mine = onPage(l, here, page) ?: return null
     val theirs = onPage(r, there, page) ?: return null
     // One id for two different strokes: which of them it means is not known.
-    fun byId(ink: JsonValue.Obj) = ink.array("strokes")?.items.orEmpty().mapNotNull { stroke -> (stroke as? JsonValue.Obj)?.string("id")?.let { it to stable(stroke) } }
+    fun byId(ink: JsonValue.Obj) = ink.array("strokes")?.items.orEmpty().mapNotNull { stroke -> (stroke as? JsonValue.Obj)?.string("id")?.let { it to strokeForm(stroke) } }
     val known = byId(mine).toMap()
     if (byId(theirs).any { (id, stroke) -> known[id].let { it != null && it != stroke } }) return null
     val shared = JsonValue.Obj()

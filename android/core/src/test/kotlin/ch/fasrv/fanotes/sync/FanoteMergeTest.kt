@@ -135,6 +135,15 @@ class FanoteMergeTest {
         assertEquals(null, merge(mine, theirs, 500), "too large even so: both are kept")
     }
 
+    /** With the server's preview a wiped note would be large enough to pass the size guard. */
+    @Test
+    fun aNoteThatLostItsTextDoesNotTakeTheServersPreview() {
+        val generator = FanoteGenerator("FaNotes", "2026.12.3", "android")
+        assertEquals(null, withPreviewOf(note("# Zelle\n", ownPlaceholder, unrendered), note(noteText.repeat(3), picture), generator))
+        val merged = merge(note("# Zelle\n", ownPlaceholder, unrendered), note("$noteText\n", picture))
+        assertTrue(merged == null || !picture.contentEquals(previewOf(merged)))
+    }
+
     @Test
     fun onlyAMissingPreviewIsNoWipedNote() {
         val text = ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD

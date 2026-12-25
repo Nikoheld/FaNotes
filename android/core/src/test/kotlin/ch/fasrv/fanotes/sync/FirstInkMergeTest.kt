@@ -27,7 +27,7 @@ class FirstInkMergeTest {
     @Test
     fun theSharedCasesGiveTheSameResultAsOnTheDesktop() {
         val cases = (parseJson(file.readText()) as JsonValue.Obj).array("cases")!!.items.map { it as JsonValue.Obj }
-        assertTrue(cases.size >= 10)
+        assertTrue(cases.size >= 22)
         for (case in cases) for (encoding in listOf("v1", "v2")) {
             val name = "${case.string("id")} ${case.string("title")} ($encoding)"
             val merged = mergeFirstFamd("# Notiz\n", null, note("l", case.obj("local")!!, encoding), note("r", case.obj("remote")!!, encoding))

@@ -170,6 +170,15 @@ internal val PLACEHOLDER_PREVIEWS = mapOf(
 private fun hasRenderedPreview(archive: FanoteArchive): Boolean =
     hasPreview(archive) && !(archive.sizeOf(ENTRY_PREVIEW_PDF) in PLACEHOLDER_PREVIEWS.values && archive.sha256Of(ENTRY_PREVIEW_PDF) in PLACEHOLDER_PREVIEWS)
 
+private fun sizesOf(fingerprints: Map<String, String>) = fingerprints.mapValues { it.value.substringAfter(':').toLong() }
+
+/** Every entry of [before] is still there in [now], none with text or ink is under a quarter of its size there, nor is the whole. */
+private fun keepsContent(before: Map<String, Long>, now: Map<String, Long>): Boolean =
+    before.isNotEmpty() && now.values.sum() * 4 >= before.values.sum() && before.all { (name, size) ->
+        val kept = now[name]
+        kept != null && (listOf(".md", ".famd", ".json").none { name.endsWith(it, ignoreCase = true) } || kept * 4 >= size)
+    }
+
 /**
  * [next] is much shorter than the version [base] was taken from, but only by its preview: every entry of that version is
  * still there, no text or drawing is under a quarter of its size there, and neither is the whole without the previews.
@@ -177,14 +186,7 @@ private fun hasRenderedPreview(archive: FanoteArchive): Boolean =
  */
 fun shorterOnlyByPreview(base: FanoteBase, next: ByteArray): Boolean = try {
     val archive = openFanote(next)
-    val before = base.fingerprints.mapValues { it.value.substringAfter(':').toLong() }
-    val now = fingerprintsOf(archive).mapValues { it.value.substringAfter(':').toLong() }
-    val written = listOf(".md", ".famd", ".json")
-    !archive.readOnly && archive.manifest.kind == base.kind && before.isNotEmpty() && now.values.sum() * 4 >= before.values.sum() &&
-        before.all { (name, size) ->
-            val kept = now[name]
-            kept != null && (written.none { name.endsWith(it, ignoreCase = true) } || kept * 4 >= size)
-        }
+    !archive.readOnly && archive.manifest.kind == base.kind && keepsContent(sizesOf(base.fingerprints), sizesOf(fingerprintsOf(archive)))
 } catch (error: kotlinx.coroutines.CancellationException) {
     throw error
 } catch (_: Exception) {
@@ -193,13 +195,14 @@ fun shorterOnlyByPreview(base: FanoteBase, next: ByteArray): Boolean = try {
 
 /**
  * [local] with the rendered preview of [remote], as old as it is there; null when it has one itself, there is none, or
- * the archive would pass [maxBytes], the sync's limit for one file.
+ * the archive would pass [maxBytes], the sync's limit for one file. Null also when [local] lost content [remote] still
+ * has: with the preview a wiped note would be large enough to pass the size guard.
  */
 fun withPreviewOf(local: ByteArray, remote: ByteArray, generator: FanoteGenerator, maxBytes: Long = syncMaxFileBytes): ByteArray? = try {
     val left = openFanote(local)
     val right = openFanote(remote)
     val kind = left.kind
-    if (left.readOnly || kind == null || hasRenderedPreview(left) || !hasRenderedPreview(right)) null
+    if (left.readOnly || kind == null || hasRenderedPreview(left) || !hasRenderedPreview(right) || !keepsContent(sizesOf(fingerprintsOf(right)), sizesOf(fingerprintsOf(left)))) null
     else writeFanote(
         FanoteWriteInput(
             kind = kind.id,
@@ -302,8 +305,10 @@ private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteA
     if (fromLocal.isEmpty() && merged.size == rightPrints.size) return FanoteMergeOutcome.Remote
     // The preview is rendering, not content: either side's, kept with its old source so it stays stale.
     // A rendered one goes before a placeholder: it is most of a short note's bytes, and a merge without it would look like
-    // a note that was wiped (the size guards here and on the server).
-    val previewFrom = listOf(left, right).let { sides -> sides.firstOrNull(::hasRenderedPreview) ?: sides.firstOrNull(::hasPreview) }
+    // a note that was wiped (the size guards here and on the server). The server's is taken only when the merge still holds
+    // what is there, so that it never hides a note that was wiped.
+    val takesRemote = !hasRenderedPreview(right) || keepsContent(sizesOf(rightPrints), merged.mapValues { it.value.size.toLong() })
+    val previewFrom = listOfNotNull(left, right.takeIf { takesRemote }).let { sides -> sides.firstOrNull(::hasRenderedPreview) ?: sides.firstOrNull(::hasPreview) }
     if (previewFrom != null) merged[ENTRY_PREVIEW_PDF] = previewFrom.read(ENTRY_PREVIEW_PDF)
     val title = if (left.manifest.title != base.title) left.manifest.title else right.manifest.title
     val unknownKeys = LinkedHashMap(right.manifest.unknownKeys).also { it.putAll(left.manifest.unknownKeys) }
