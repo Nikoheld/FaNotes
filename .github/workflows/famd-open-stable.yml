@@ -35,6 +35,7 @@ on:
       - 'fanotes/src/lib/inkPointerSession.ts'
       - 'fanotes/src/lib/shapeHold.ts'
       - 'fanotes/src/lib/carriedInk.ts'
+      - 'fanotes/src/lib/tabSnapshot.ts'
       - 'fanotes/scripts/check-ink-pointer-session.mjs'
       - 'fanotes/scripts/check-ink-pause-electron.mjs'
       - 'fanotes/scripts/check-ink-note-switch-electron.mjs'

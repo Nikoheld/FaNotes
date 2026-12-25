@@ -38,13 +38,15 @@ export const keepGesture = (down: PointerEvent): KeptGesture => {
 
 /**
  * Strokes made while the note on the screen is not the one a board would write them into: they are kept off the boards, in
- * the order they were made, and the board that comes takes them. `where`: the part of the window where the note lies; a function is asked at the pen's contact.
+ * the order they were made, and the board that comes takes them. `where`: the part of the window where the note lies; a function is asked at the pen's contact,
+ * and with null from it the contact belongs to the board on the screen.
  */
 export const keepStrokes = (where: DOMRect | null | (() => DOMRect | null)): { gestures: KeptGesture[]; stop: () => void } => {
   const gestures: KeptGesture[] = []
   const keepOff = (event: PointerEvent) => {
     if (!(event.target instanceof Element)) return
     const view = typeof where === 'function' ? where() : where
+    if (!view && typeof where === 'function') return
     const stroke = view !== null && (event.pointerType === 'pen' || (event.pointerType === 'mouse' && event.button === 0)) && gestures.length < 500 && gestures.every((gesture) => gesture.ended)
       && event.clientX >= view.left && event.clientX <= view.right && event.clientY >= view.top && event.clientY <= view.bottom && !event.target.closest('button, a, input, select, textarea, [role="button"], [role="dialog"], [role="menu"]')
     if (stroke || event.target.closest('.unified-paper')) event.stopImmediatePropagation()

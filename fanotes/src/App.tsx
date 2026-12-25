@@ -331,7 +331,7 @@ import {
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
-import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, startTabSnapshots } from './lib/tabSnapshot'
+import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, tabSnapshotShown, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
@@ -2891,7 +2891,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Pen strokes made when the screen shows the next note already (its picture, or its sheet without a board) go onto that note. */
   const keepStrokesFor = useCallback((path: string) => {
     if (isPdfNotePath(path) || !(readDocInputMode(path) ?? drawingOpenRef.current)) return null
-    const { gestures, stop } = keepStrokes(() => unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null)
+    const { gestures, stop } = keepStrokes(() => (activePathRef.current !== path && !tabSnapshotShown() ? null : unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null))
     const end = () => { stop(); for (const gesture of gestures) gesture.stop() }
     return {
       end,

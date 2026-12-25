@@ -43,7 +43,8 @@ const entries: Snapshot[] = []
 let host: TabSnapshotHost | null = null
 let timer = 0
 let epoch = 0
-let overlay: { element: HTMLCanvasElement; shownAt: number; stop: () => void } | null = null
+/** `waiting`: the note of the picture is not the open one yet. */
+let overlay: { element: HTMLCanvasElement; shownAt: number; waiting: boolean; stop: () => void } | null = null
 
 const environmentKey = () => `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}:${document.documentElement.dataset.theme ?? ''}:${document.documentElement.style.zoom ?? ''}`
 const viewRect = (): Rect | null => {
@@ -124,13 +125,18 @@ const hide = () => {
   shown.element.remove()
 }
 
+/** The screen shows the picture of a note. */
+export const tabSnapshotShown = () => overlay !== null
+
 /** Removes the picture now (the switch it was shown for did not happen). */
 export const hideTabSnapshot = () => hide()
 
 /** Anything the person does in the note invalidates what was captured of it. */
-const noteInput = () => {
+const noteInput = (contact = false) => {
   epoch += 1
-  hide()
+  // A pen on the picture of a note that is still being opened: the stroke is kept for that note (`keepStrokes`), and taking
+  // the picture away would show the note that leaves under the pen.
+  if (!(contact && overlay?.waiting)) hide()
   const path = host?.activePath() ?? null
   if (path) drop(path)
   schedule()
@@ -150,7 +156,7 @@ export const startTabSnapshots = (next: TabSnapshotHost) => {
     // Chrome outside the note (tabs, sidebar) is not input to the note; the switch itself must not drop its target.
     const target = event.target
     if (target instanceof Element && target.closest('.note-tab, .sidebar, .tabs-bar')) { if (overlay) hide(); return }
-    noteInput()
+    noteInput(event.type === 'pointerdown' || event.type === 'touchstart')
   }
   const options = { capture: true, passive: true } as const
   const events = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input'] as const
@@ -206,6 +212,8 @@ export const showTabSnapshot = (path: string, content: string, pen: boolean) => 
   element.getContext('2d')?.drawImage(snapshot.bitmap, 0, 0)
   document.body.append(element)
   const shownAt = performance.now()
+  // The next note is still being read: until it is the open one, the note that leaves is.
+  const leaving = host?.activePath() ?? null
   let frame = 0
   let lastMoved = shownAt
   let lastTop = -1
@@ -218,10 +226,13 @@ export const showTabSnapshot = (path: string, content: string, pen: boolean) => 
     if (document.documentElement.hasAttribute('data-tab-snapshot-hold')) { frame = requestAnimationFrame(poll); return }
     const painted = livePaintedAt()
     const settled = painted !== null && painted >= shownAt && now - painted >= SETTLE_MS && now - lastMoved >= SETTLE_MS
-    if (settled || now - shownAt > MAX_SHOWN_MS || host?.activePath() !== path) { hide(); schedule(); return }
+    const active = host?.activePath() ?? null
+    if (overlay && active === path) overlay.waiting = false
+    const gone = active !== path && !(overlay?.waiting && active === leaving)
+    if (settled || now - shownAt > MAX_SHOWN_MS || gone) { hide(); schedule(); return }
     frame = requestAnimationFrame(poll)
   }
   frame = requestAnimationFrame(poll)
-  overlay = { element, shownAt, stop: () => cancelAnimationFrame(frame) }
+  overlay = { element, shownAt, waiting: leaving !== path, stop: () => cancelAnimationFrame(frame) }
   return true
 }
