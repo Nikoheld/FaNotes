@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { ArrowLeftRight, Bell, Check, ChevronRight, Clock, CloudOff, Globe, KeyRound, Laptop, LoaderCircle, LogOut, Mail, RefreshCw, ScrollText, Share2, ShieldCheck, SlidersHorizontal, Smartphone, Trash2, TriangleAlert, UserPlus } from 'lucide-react'
 import { DeletedCloudNotes } from './DeletedCloudNotes'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
@@ -182,7 +183,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
       if (success) setNotice({ kind: 'success', text: success })
       return true
     } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Das hat nicht geklappt.' })
+      setNotice({ kind: 'error', text: readableError(error, 'Das hat nicht geklappt.') })
       return false
     } finally {
       setBusy(null)

@@ -227,7 +227,10 @@ class TouchSelectionPlugin {
     for (const button of this.menu.querySelectorAll<HTMLButtonElement>('[data-action="cut"], [data-action="copy"]')) button.hidden = main.empty
     if (!this.menu.hidden) {
       const width = this.menu.offsetWidth || 280
-      const left = Math.min(Math.max(8, (from.left + to.left) / 2 - width / 2), window.innerWidth - width - 8)
+      // Over the note, not over the sidebar beside it, as far as the pane is wide enough for the bar.
+      const pane = (this.view.dom.closest('.workspace') ?? this.view.dom).getBoundingClientRect()
+      const leftEdge = Math.max(8, Math.min(pane.left + 4, window.innerWidth - width - 8))
+      const left = Math.min(Math.max(leftEdge, (from.left + to.left) / 2 - width / 2), window.innerWidth - width - 8)
       const top = from.top - 52
       this.menu.style.left = `${left}px`
       this.menu.style.top = `${top < 8 ? to.bottom + HANDLE_SIZE + 6 : top}px`

@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Archive, ChevronLeft, FilePlus2, LoaderCircle, RotateCcw, Save, Search, Trash2 } from 'lucide-react'
 import { DialogFrame } from './DialogFrame'
@@ -57,7 +58,7 @@ const CONCURRENCY = 6
 const historyPathFor = (path: string) => (isPdfNotePath(path) ? companionNotePath(path, '.famd') : path)
 /** The automatic safety backup carries a German label in the data; show it in the UI language. */
 const labelText = (label: string) => (label === NOTE_BACKUP_BEFORE_RESTORE_LABEL ? uiText(label, 'Before restore') : label)
-const message = (error: unknown, fallback: string) => (error instanceof Error && error.message ? error.message : fallback)
+const message = (error: unknown, fallback: string) => readableError(error, fallback)
 
 const formatClock = (value: string) => {
   const date = new Date(value)

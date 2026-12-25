@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { BarChart3, BookOpenCheck, Cloud, FileText, Flame, GraduationCap, HardDrive, Layers, PenLine, Timer } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { getUiLanguage, getUiLocale } from '../i18n'
@@ -154,7 +155,7 @@ export function StatisticsPage({ settings, update, syncState }: {
     const store = getAccountStatsStore()
     const statsHost: StatsHost = store ? { ...host, accountStats: () => store.snapshot() } : host
     loadVaultStats(statsHost, controller.signal, (next, step) => { if (!controller.signal.aborted) { setStats(next); setProgress(step) } }, { force, scope })
-      .catch((reason) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Statistik konnte nicht gelesen werden.') })
+      .catch((reason) => { if (!controller.signal.aborted) setError(readableError(reason, 'Statistik konnte nicht gelesen werden.')) })
     return () => controller.abort()
   }, [reload]) // eslint-disable-line react-hooks/exhaustive-deps
 

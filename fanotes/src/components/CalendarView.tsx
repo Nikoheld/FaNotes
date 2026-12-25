@@ -52,6 +52,7 @@ import {
   parseDateKey,
   parseWall,
   resizeOccurrence,
+  ruleChangeNeedsSeries,
   sameDay,
   rebaseEditedEvent,
   saveOccurrenceEdit,
@@ -137,6 +138,9 @@ const COPY = {
     scopeOne: 'Nur dieser Termin',
     scopeSeries: 'Ganze Serie',
     movedOne: 'Nur dieser Termin geändert.',
+    ruleNeedsSeries: 'Die Wiederholung gehört zur ganzen Serie. Für diesen Termin allein lässt sie sich nicht ändern.',
+    ruleToSeries: 'Ganze Serie ändern',
+    ruleBack: 'Zurück',
     changedOutside: 'Kalender.md wurde außerhalb geändert und neu geladen. Bitte die Änderung noch einmal ausführen.',
     location: 'Ort',
     notes: 'Notizen',
@@ -207,6 +211,9 @@ const COPY = {
     scopeOne: 'This event only',
     scopeSeries: 'Whole series',
     movedOne: 'Changed this event only.',
+    ruleNeedsSeries: 'The repeat rule belongs to the whole series. It cannot be changed for this event only.',
+    ruleToSeries: 'Change the whole series',
+    ruleBack: 'Back',
     changedOutside: 'Kalender.md was changed elsewhere and reloaded. Please repeat the change.',
     location: 'Location',
     notes: 'Notes',
@@ -234,7 +241,7 @@ const COPY = {
 }
 
 type Copy = (typeof COPY)['de']
-type EditorState = { key: string | null, event: CalendarEvent, /** The event as the dialog opened it: what the user changed is the difference to this. */ opened?: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope }
+type EditorState = { key: string | null, event: CalendarEvent, /** The event as the dialog opened it: what the user changed is the difference to this. */ opened?: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope, /** Save was pressed with a changed repeat rule for one event only: the choice is shown. */ askRule?: boolean }
 
 const text = (): Copy => (getUiLanguage() === 'en' ? COPY.en : COPY.de)
 
@@ -594,18 +601,22 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     armTouch(event)
   }
 
-  const saveEditor = () => {
+  const saveEditor = (scope: OccurrenceScope = editor?.scope ?? 'one') => {
     if (!editor) return
+    if (editor.key && editor.opened && editor.recurring && ruleChangeNeedsSeries(editor.opened, editor.event, scope)) {
+      setEditor({ ...editor, askRule: true })
+      return
+    }
     // Only the fields the user changed go over the event as it is now: it may have been synced meanwhile.
     const latest = editor.key ? pendingDocument.current.events.find((event) => event.id === editor.event.id) : undefined
     const edited = editor.opened ? rebaseEditedEvent(editor.opened, editor.event, latest, editor.recurring) : editor.event
     const title = edited.title.trim() || copy.untitled
-    void persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...edited, title }, editor.scope ?? 'one'))
+    void persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...edited, title }, scope))
     setEditor(null)
   }
 
   const patchEditor = (patch: Partial<CalendarEvent>) => {
-    setEditor((current) => current ? { ...current, event: { ...current.event, ...patch } } : current)
+    setEditor((current) => current ? { ...current, askRule: false, event: { ...current.event, ...patch } } : current)
   }
 
   const heading = view === 'month'
@@ -855,7 +866,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
           copy={copy}
           state={editor}
           calendars={document.calendars}
-          onScope={(scope) => setEditor((current) => current ? { ...current, scope } : current)}
+          onScope={(scope) => setEditor((current) => current ? { ...current, scope, askRule: false } : current)}
+          onRule={(change) => { if (change) saveEditor('series'); else setEditor((current) => current ? { ...current, askRule: false } : current) }}
           onChange={patchEditor}
           onClose={() => setEditor(null)}
           onSave={saveEditor}
@@ -988,7 +1000,7 @@ function Agenda({
 }
 
 function Editor({
-  copy, state, calendars, onChange, onClose, onSave, onDuplicate, onDeleteOne, onDeleteSeries, onOpenNote, onScope,
+  copy, state, calendars, onChange, onClose, onSave, onDuplicate, onDeleteOne, onDeleteSeries, onOpenNote, onScope, onRule,
 }: {
   copy: Copy
   state: EditorState
@@ -1001,6 +1013,8 @@ function Editor({
   onDeleteSeries: () => void
   onOpenNote?: () => void
   onScope: (scope: OccurrenceScope) => void
+  /** The answer to `askRule`: change the whole series, or go on editing. */
+  onRule: (change: boolean) => void
 }) {
   const event = state.event
   const startDate = event.start.slice(0, 10)
@@ -1073,6 +1087,13 @@ function Editor({
               </label>
             ))}
           </fieldset>
+        )}
+        {state.askRule && (
+          <div className="cal-rule-choice" role="alert">
+            <p>{copy.ruleNeedsSeries}</p>
+            <button type="button" autoFocus onClick={() => onRule(false)}>{copy.ruleBack}</button>
+            <button type="button" onClick={() => onRule(true)}>{copy.ruleToSeries}</button>
+          </div>
         )}
         <div className="cal-editor-actions">
           {state.key && <button type="button" onClick={onDuplicate}><Copy size={13} />{copy.duplicate}</button>}

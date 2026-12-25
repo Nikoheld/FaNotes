@@ -125,7 +125,7 @@ import { watchDevicePixelRatio } from './lib/devicePixelRatio'
 import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
 import { clipboardImageFile, clipboardPdfFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
-import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
+import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, readableError, sanitizeToastMessage } from './lib/fileErrors'
 import { isForeignFilePath, isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
@@ -333,6 +333,7 @@ import {
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { remapSavedNoteCarets } from './lib/noteCaretMemory'
+import { CLOSE_WRITING_EVENT } from './lib/closeWriting'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
 import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
@@ -550,6 +551,8 @@ type InsertPdfRequest = {
 }
 
 const UNDO_TOAST_MS = 9000
+/** Here the sidebar covers most of the page. */
+const NARROW_WINDOW = '(max-width: 720px)'
 const LIGHT_THEMES: string[] = ['light', 'sepia', 'snow']
 /** Shortcuts that are handled outside the command list (tabs, zoom, dialogs), so the overview is complete. */
 const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; keywords?: string }> = [
@@ -1080,7 +1083,20 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [settings.viewZoomMax, splitPaperViewStore])
   const [saveState, setSaveState] = useState<SaveState>('saved')
-  const [sidebarVisible, setSidebarVisible] = useState(true)
+  const [sidebarVisible, setSidebarVisible] = useState(() => !window.matchMedia(NARROW_WINDOW).matches)
+  // A window made narrow folds the sidebar away, a wide one shows it again unless it was folded by hand before.
+  const foldedByWidthRef = useRef(!sidebarVisible)
+  const sidebarVisibleRef = useRef(sidebarVisible)
+  sidebarVisibleRef.current = sidebarVisible
+  useEffect(() => {
+    const narrow = window.matchMedia(NARROW_WINDOW)
+    const follow = () => {
+      if (narrow.matches) foldedByWidthRef.current = sidebarVisibleRef.current
+      if (narrow.matches || foldedByWidthRef.current) setSidebarVisible(!narrow.matches)
+    }
+    narrow.addEventListener('change', follow)
+    return () => narrow.removeEventListener('change', follow)
+  }, [])
   const [inspectorVisible, setInspectorVisible] = useState(false)
   // Window fullscreen where only the toolbar and the document stay. Pure CSS hides the rest, so leaving restores the layout as it was.
   const [toolbarFullscreen, setToolbarFullscreen] = useState(false)
@@ -3050,7 +3066,13 @@ export default function App({ startupBootstrap }: AppProps) {
       settle(activePathRef.current === path)
     }
   }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
+  const openNoteFromSidebar = useCallback((path: string) => openNoteRef.current(path).then((opened) => {
+    // In a narrow window the sidebar lies over the page: it makes room once the note is there.
+    if (opened && window.matchMedia(NARROW_WINDOW).matches) setSidebarVisible(false)
+    return opened
+  }), [])
   const openNote = useCallback((path: string) => {
+    if (!/\.story$/iu.test(path)) window.dispatchEvent(new Event(CLOSE_WRITING_EVENT))
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
     return insertStepDone().then((done) => {
       if (done) return trackActivity('open', openNoteUntracked(path))
@@ -6026,7 +6048,7 @@ export default function App({ startupBootstrap }: AppProps) {
     void window.fanotes.getFolderLocations(path).then((result) => {
       setFolderPathInitial(result.paths)
     }).catch((error: unknown) => {
-      setFolderPathError(error instanceof Error ? error.message : 'Ordnerpfad konnte nicht gelesen werden.')
+      setFolderPathError(readableError(error, 'Ordnerpfad konnte nicht gelesen werden.'))
     })
   }, [])
 
@@ -6050,7 +6072,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
-        setFolderPathError(error instanceof Error ? error.message : 'Ordnerpfad konnte nicht gespeichert werden.')
+        setFolderPathError(readableError(error, 'Ordnerpfad konnte nicht gespeichert werden.'))
       }
     } finally {
       if (session === vaultSessionGenerationRef.current) setFolderPathBusy(false)
@@ -9574,7 +9596,7 @@ export default function App({ startupBootstrap }: AppProps) {
         })
       }
     } catch (error) {
-      setInsertPdfError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Das PDF konnte nicht eingefügt werden.')
+      setInsertPdfError(readableError(error, 'Das PDF konnte nicht eingefügt werden.'))
       setInsertPdfProgress(null)
     } finally {
       setInsertPdfBusy(false)
@@ -10597,7 +10619,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const treePinnedPaths = useMemo(() => new Set(pinnedNotes), [pinnedNotes])
   const treeHandlers = useStableHandlers({
     onToolbarForFolder: toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined,
-    onOpen: openNote,
+    onOpen: openNoteFromSidebar,
+    onError: (message: string) => toast(message, 'error'),
     onOpenInSplit: openInSplit,
     onPopOut: popouts.available ? popouts.popOut : undefined,
     onCreateNote: (parent) => createNote(parent, true),
@@ -10766,7 +10789,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 exists={(path) => quickAccess.existing.has(path)}
                 trashed={(path) => [...trashedPathsRef.current].some((gone) => path === gone || path.startsWith(`${gone}/`))}
                 storageKey={`fanotes.quickAccessFolded.v1:${bootstrap?.vaultPath || 'default'}`}
-                onOpen={(path) => { markNoteOpenOrigin('sidebar', path); void openNote(path) }}
+                onOpen={(path) => { markNoteOpenOrigin('sidebar', path); void openNoteFromSidebar(path) }}
                 onUnpin={togglePinnedNote}
               />
             )}
