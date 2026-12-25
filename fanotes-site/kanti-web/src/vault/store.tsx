@@ -236,6 +236,9 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const onWriteFailure = useCallback((problem: unknown) => {
     if (problem instanceof VaultError && problem.code === 'unauthorized') { fail(problem); return }
     if (problem instanceof VaultError && problem.code === 'refused') { fail(problem); setWriteError(kanti.t.vaultRefusedSave); return }
+    if (problem instanceof VaultError && problem.code === 'too-large') { setWriteError(kanti.t.vaultTooLargeSave); return }
+    if (problem instanceof VaultError && problem.code === 'gone') { setWriteError(kanti.t.vaultEntryGone); return }
+    if (problem instanceof VaultError && problem.code === 'calendar') { setWriteError(kanti.t.vaultCalendarGone); return }
     if (problem instanceof ArchivedNoteError) { setWriteError(problem.path === HOMEWORK_NOTE_PATH ? kanti.t.taskUnreadable : kanti.t.calendarUnreadable); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
   }, [fail, kanti.t])
