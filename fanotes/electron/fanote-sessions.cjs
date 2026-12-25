@@ -930,7 +930,7 @@ class FanoteSessions {
     const title = contentChanged ? stem : (diskManifest?.title ?? session.manifest.title ?? stem)
     if (!force && !session.needsRewrite && diskManifest && !contentChanged
       && (diskManifest.preview?.source ?? null) === previewSource && diskManifest.title === title) {
-      await this.afterPack(session, state, onDisk, diskManifest, entries, remoteTaken)
+      await this.afterPack(session, state, onDisk, diskManifest, entries, remoteTaken, working)
       return { written: false, contentHash, reason: 'unchanged' }
     }
     const nowIso = new Date(this.now()).toISOString()
@@ -979,7 +979,7 @@ class FanoteSessions {
     })
     session.needsRewrite = false
     session.lastPackAt = this.now()
-    await this.afterPack(session, state, written, manifest, entries, remoteTaken)
+    await this.afterPack(session, state, written, manifest, entries, remoteTaken, working)
     this.onPacked({ archivePath, contentHash, previewFresh: previewInput === 'current', contentChanged, reason })
     return { written: true, contentHash, contentChanged }
   }
@@ -994,11 +994,15 @@ class FanoteSessions {
     const pending = session.pending
     if (!pending || onDisk.sha256 === session.archiveSha256 || onDisk.sha256 !== pending.archiveSha256) return false
     const written = new Set()
+    let missed = false
     for (const [name, before] of Object.entries(pending.taken)) {
-      if ((entries.has(name) ? await sha256(entries.get(name)) : null) !== before) continue
       const data = onDisk.archive.has(name) ? await onDisk.archive.read(name) : null
-      if (await this.writeTaken(session, name, data, state)) written.add(name)
+      const unedited = (entries.has(name) ? await sha256(entries.get(name)) : null) === before
+      const taken = (unedited && await this.writeTaken(session, name, data, state)) || await this.takeLater(session, name, data, await this.readBaseEntry(session, name))
+      if (taken === true) written.add(name)
+      else if (taken === 'missed') missed = true
     }
+    if (missed) await this.writeConflictCopy(session, await onDisk.archive.readAll())
     session.archiveSha256 = pending.archiveSha256
     session.baseEntries = pending.baseEntries
     session.pending = null
@@ -1037,6 +1041,25 @@ class FanoteSessions {
     return true
   }
 
+  /**
+   * For an entry of the other side that writeTaken left out because the working copy was saved meanwhile. A save that only
+   * moved statistics (`before`: the entry without it) is no edit: the other side's entry goes in after all (true). 'same': the
+   * copy has it already. 'missed': a real edit. The copy stays as it is and wins the next pack, so the caller has to keep the
+   * other version first.
+   */
+  async takeLater(session, name, data, before) {
+    const target = entryTarget(session.entriesDir, name)
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const info = await fsp.lstat(target).then((stat) => ({ size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino }), () => null)
+      const here = info ? toUint8(await fsp.readFile(target)) : null
+      if (!here && !data) return 'same'
+      if (here && data && await sameLogically(name, here, data)) return 'same'
+      if (!here || !before || !await sameLogically(name, here, before)) return 'missed'
+      if (await this.writeTaken(session, name, data, new Map([[name, info]]))) return true
+    }
+    return 'missed'
+  }
+
   /** What was taken from the other side is a file nobody saved here, like an unpacked one. */
   rememberTaken(session, written, current) {
     session.unpacked = { ...session.unpacked }
@@ -1066,8 +1089,9 @@ class FanoteSessions {
    * written into the working copy, the merge base becomes what is on disk now, and the session is clean unless the
    * working copy changed while packing. `archive` is the version read or written, with its file information of that
    * moment: looked up here, the file could already be a newer one of another program, taken for known and never loaded.
+   * `working`: the working copy as it was packed.
    */
-  async afterPack(session, state, archive, manifest, entries, remoteTaken) {
+  async afterPack(session, state, archive, manifest, entries, remoteTaken, working = null) {
     const updates = new Map(remoteTaken ?? [])
     let packedPreview = entries.get(ENTRY.preview)
     // Not touched here: the copy already holds the same bytes. A preview that is the document is copied like one.
@@ -1081,11 +1105,15 @@ class FanoteSessions {
     }
     // An entry taken from the other side is only written when the working copy still is what was packed. A file the
     // editor wrote while the archive was being written is newer than the merge: it stays, the session stays dirty and
-    // the next pack sees it as a local change on top of the (now merged) base, so it wins.
+    // the next pack sees it as a local change on top of the (now merged) base, so it wins. The other side's version is
+    // then kept as a conflict copy, before the base moves on (a kill or a full disk here: the next pack does it).
     const written = new Set()
+    let missed = false
     for (const [name, data] of updates) {
       if (name !== ENTRY.preview) {
-        if (await this.writeTaken(session, name, data, state)) written.add(name)
+        const taken = await this.writeTaken(session, name, data, state) || await this.takeLater(session, name, data, working?.get(name) ?? null)
+        if (taken === true) written.add(name)
+        else if (taken === 'missed') missed = true
         continue
       }
       const target = entryTarget(session.entriesDir, name)
@@ -1099,6 +1127,7 @@ class FanoteSessions {
       else await writeNewFile(temporary, data)
       await renameWithRetry(temporary, target)
     }
+    if (missed) await this.writeConflictCopy(session, entries)
     // Worked out before the session changes: it is never seen with a new archive and the old base.
     const contentEntries = [...entries].filter(([name]) => name !== ENTRY.preview)
     const baseEntries = Object.fromEntries(await hashesOf(contentEntries))

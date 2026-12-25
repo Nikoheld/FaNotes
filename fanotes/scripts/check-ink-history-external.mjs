@@ -300,16 +300,20 @@ try {
   const last = (await boardIds()).find((id) => !known.includes(id))
   await writeNoteDuringSave([...(await diskRaw()).filter((stroke) => stroke.id !== gone), T2])
   await arrive((ids) => ids.includes(T2.id) && !ids.includes(gone), 'what the other program wrote')
-  await sleep(3000)
+  // The save that was held can be one from before my stroke. The stroke is then only in the app's working copy until the next
+  // save, 4 s after the last edit: waited for, with a limit, instead of looking at a fixed moment. A lost stroke never comes.
+  const everywhere = async () => (await Promise.all([NOTE, ...conflictCopies()].map((file) => savedIds(file)))).flat()
+  await until(async () => (await everywhere()).includes(last), 'my stroke in a file', 45_000, 300).catch(() => undefined)
+  await until(async () => sameSet(await boardIds(), await savedIds()), 'the board shows the file', 45_000, 300).catch(() => undefined)
+  // Everything is saved and at rest: what holds now is not turned back by a later save.
+  await sleep(14_000)
   const afterMoment = await savedIds()
   check('its stroke is in the file and the one it removed is not', afterMoment.includes(T2.id) && !afterMoment.includes(gone), `${afterMoment.length} strokes`)
   check('the board shows the file', sameSet(await boardIds(), afterMoment))
-  const copies = await Promise.all(conflictCopies().map((file) => savedIds(file)))
-  check('my stroke is not lost: in the note or in a conflict copy', [afterMoment, ...copies].some((ids) => ids.includes(last)), `${copies.length} conflict copies`)
+  check('my stroke is not lost: in the note or in a conflict copy', (await everywhere()).includes(last), `${conflictCopies().length} conflict copies`)
 
   // ── 8. a stroke arrives while the app saves the page statistics: read before it, written after it ──
   const T3 = makeStroke('tablet')
-  await sleep(14_000) // what is still unsaved is saved by now (10 s of rest), so the arriving file replaces the open copy
   const copiesBefore = conflictCopies().length
   const hold = `${profile.dialogs}.hold-compose`
   const heldCompose = `${profile.dialogs}.held-compose`
