@@ -398,6 +398,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     /** Edits that could not be saved into the vault, kept in app storage (see NoteRecovery). */
     val noteRecovery = ch.fasrv.fanotes.vault.NoteRecovery(File(context.filesDir, "note-recovery"))
     val textRecovery = TextRecovery(File(context.filesDir, "text-recovery"))
+    /** For small preferences of a screen (see [RecoveryList]). */
+    val appContext: Context get() = context.applicationContext
     val snapshot = MutableStateFlow(SchulnetzSnapshot())
     val link = MutableStateFlow(SchulnetzLinkState())
     private val realMensaStore by lazy { MensaStore(File(context.filesDir, "mensa.json"), client) }

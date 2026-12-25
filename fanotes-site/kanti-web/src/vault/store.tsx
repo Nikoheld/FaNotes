@@ -4,11 +4,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { deriveFromPassword, type SyncKdf } from '@sync/crypto'
 import { SyncApi } from '@sync/api'
 import { useKanti } from '../state'
+import { ArchivedNoteError, guardArchivedNotes } from './archiveGuard'
 import { MemoryBackend, type VaultBackend } from './backend'
 import { VaultClient, VaultError } from './client'
 import { pickKeyStore, type KeyStore } from './keystore'
 import { emptyOwn, loadOwn, type OwnData } from './own'
-import { isSlot, slotsInVault } from './files'
+import { HOMEWORK_NOTE_PATH, isSlot, slotsInVault } from './files'
 import { demoVaultFiles } from './demo'
 import { createOwnActions, type OwnActions } from './actions'
 
@@ -91,7 +92,8 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const ownRef = useRef(own)
   ownRef.current = own
   const demoBackend = useMemo(() => (demo ? new MemoryBackend(demoVaultFiles()) : null), [demo])
-  const backend: VaultBackend | null = injected || demoBackend || client
+  const raw: VaultBackend | null = injected || demoBackend || client
+  const backend = useMemo(() => (raw ? guardArchivedNotes(raw) : null), [raw])
   const fanotesAccount = session?.account === 'fanotes'
 
   const keyStore = useCallback(async () => {
@@ -205,8 +207,9 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
 
   const onWriteFailure = useCallback((problem: unknown) => {
     if (problem instanceof VaultError && problem.code === 'unauthorized') { fail(problem); return }
+    if (problem instanceof ArchivedNoteError) { setWriteError(problem.path === HOMEWORK_NOTE_PATH ? kanti.t.taskUnreadable : kanti.t.calendarUnreadable); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
-  }, [fail])
+  }, [fail, kanti.t])
   const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn(next); setWriteError('') }, () => ownRef.current, { slot, onFailure: onWriteFailure }), [backend, slot, onWriteFailure])
 
   const mode: VaultMode = demo || injected ? 'ready'
