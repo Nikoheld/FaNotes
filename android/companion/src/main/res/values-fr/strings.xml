@@ -923,6 +923,7 @@
     <string name="starts_at">Début</string>
     <string name="sync_failed_local">Échec de la synchronisation. Tes données locales sont disponibles.</string>
     <string name="task_file_unreadable">Ton fichier de tâches n’a pas pu être lu. Il n’a pas été modifié.</string>
+    <string name="list_name_taken">Une autre note s’appelle « %1$s ». Renomme-la pour pouvoir enregistrer l’entrée.</string>
     <string name="task_saved">Tâche enregistrée</string>
     <string name="test_notification_sent">Notification de test envoyée.</string>
     <string name="time_label">Heure</string>

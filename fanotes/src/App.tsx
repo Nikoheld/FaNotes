@@ -396,7 +396,8 @@ import {
   type RemoteSupportCommand,
   type RemoteSupportSession,
 } from './lib/remoteSupport'
-import { rewriteManagedNote } from './lib/managedNoteStore'
+import { notesInTheWay } from './lib/managedNames'
+import { rewriteManagedNote, setManagedNameClearer } from './lib/managedNoteStore'
 import { HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
@@ -1161,6 +1162,8 @@ export default function App({ startupBootstrap }: AppProps) {
     setStudyOpen(false)
     setHtmlActivePath(null)
   }, [])
+  const mainViewOpenRef = useRef(false)
+  mainViewOpenRef.current = overviewOpen || homeworkOpen || calendarOpen || kantiOpen || glyphenWerkOpen || studyOpen || htmlActivePath !== null
   const [cardsOpen, setCardsOpen] = useState(false)
   const [searchLoading, setSearchLoading] = useState(false)
   const [focusToken, setFocusToken] = useState(0)
@@ -3307,7 +3310,8 @@ export default function App({ startupBootstrap }: AppProps) {
               nextNote = created.relativePath
             }
             if (!sync.accept(freshTicket, nextTree)) nextTree = treeRef.current
-            if (nextNote && !activePathRef.current) await openNote(nextNote)
+            // This runs up to 48 s after the start: a page the user opened meanwhile is not replaced by a note.
+            if (nextNote && !activePathRef.current && !mainViewOpenRef.current) await openNote(nextNote)
             if (alive) await restoreWorkspace(data.vaultPath, nextTree)
           }
 
@@ -3536,6 +3540,8 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!prose && !inkHasMarks(parsed.payload) && !fieldText) {
           syncEngine.markCleared(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path)
         }
+        // `expect` held: the tab was made from the whole file on the disk, so a much shorter text is a real cut.
+        if (expect && !options?.untyped) syncEngine.markEdited(path)
         syncEngine.notifyLocalChange()
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
@@ -4297,8 +4303,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote, reloadCleanTab, syncPathNotes])
 
   const openSharesRef = useRef<() => void>(() => undefined)
-  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict })
-  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict }
+  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') })
+  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') }
   // Test-only: a check writes a file into the vault and reports it here, as the sync layer does when a change is applied
   // (the sync layer itself holds a change back while the note is busy). Does nothing unless the check set `__beautifyTest`.
   useEffect(() => {
@@ -4377,7 +4383,12 @@ export default function App({ startupBootstrap }: AppProps) {
         // Old-format files that arrive from another device are converted in place, silently, a few seconds later.
         fanoteMigration.noteApplied(change)
       },
-      onConflict: (conflict) => syncDepsRef.current.toast(`Sync-Konflikt bei „${fileName(conflict.path)}“ – beide Fassungen sind gesichert. Vergleichen unter Einstellungen → Konflikte.`, 'info'),
+      onNewConflicts: (groups) => syncDepsRef.current.toast(
+        groups.length === 1
+          ? uiFormat('„{p1}“ hat zwei Fassungen. Beide sind gesichert.', '“{p1}” has two versions. Both are kept.', { p1: groups[0].title })
+          : uiFormat('{p1} Notizen haben zwei Fassungen. Alle sind gesichert.', '{p1} notes have two versions. All are kept.', { p1: String(groups.length) }),
+        'info', { label: uiText('Vergleichen', 'Compare'), run: () => syncDepsRef.current.openConflicts() }),
+      onNotice: (text) => syncDepsRef.current.toast(text, 'info', undefined, 'stay'),
       onSignedOut: (reason) => syncDepsRef.current.toast(reason, 'error'),
       onDiagnostic: createSyncDiagnostics({
         platform: window.fanotes.platform,
@@ -6359,6 +6370,15 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     return nextPath
   }, [flushDocumentLayers, followRenamedPath, toast, updateContentFor])
+
+  // A PDF, page or writing project called like the task list or the calendar makes room for it (docs/MANAGED_NOTES_MERGE.md).
+  useEffect(() => {
+    setManagedNameClearer(async (title) => {
+      const tree = await refreshTree()
+      for (const { path, name } of notesInTheWay(tree, title)) await renameEntry(path, name)
+    })
+    return () => setManagedNameClearer(async () => undefined)
+  }, [refreshTree, renameEntry])
 
   /** After an import of old notes: open notes and the sidebar first, then the notice, so it never speaks of a state the sidebar does not show. */
   showOldNotesImportRef.current = async (result) => {

@@ -1210,8 +1210,8 @@ try {
     // The status label.
     assert.equal(syncStatusLabel({ status: 'idle', heldRemote: 0, failed: [] }), 'Synchron')
     assert.equal(syncStatusLabel({ status: 'idle', heldRemote: 0, failed: [{ path: 'a.md', reason: 'x' }, { path: 'b.md', reason: 'y' }, { path: 'c.md', reason: 'z' }] }), '3 Dateien nicht hochgeladen')
-    assert.equal(syncStatusLabel({ status: 'idle', heldRemote: 1, failed: [] }), 'Synchron · 1 Änderung von einem anderen Gerät wartet')
-    assert.equal(syncStatusLabel({ status: 'idle', heldRemote: 3, failed: [] }), 'Synchron · 3 Änderungen von anderen Geräten warten')
+    assert.equal(syncStatusLabel({ status: 'idle', heldRemote: 1, failed: [] }), '1 Änderung von einem anderen Gerät wartet')
+    assert.equal(syncStatusLabel({ status: 'idle', heldRemote: 3, failed: [] }), '3 Änderungen von anderen Geräten warten')
     assert.equal(syncStatusLabel({ status: 'paused', pausedUntil: new Date(2026, 10, 16, 9, 5, 30).getTime(), heldRemote: 0, failed: [] }), 'Sync pausiert – geht um 09:05 weiter')
     assert.equal(syncStatusLabel({ status: 'paused', pausedUntil: new Date(2026, 10, 16, 14, 32, 0).getTime(), heldRemote: 2, failed: [] }), 'Sync pausiert – geht um 14:32 weiter · 2 Änderungen von anderen Geräten warten')
     assert.equal(syncStatusLabel({ status: 'paused', pausedUntil: null, heldRemote: 0, failed: [] }), 'Sync pausiert')
@@ -1247,7 +1247,17 @@ try {
       assert.match(render({ account: { ...account, username: null } }), /Ohne Benutzernamen kann niemand direkt mit dir teilen[\s\S]*Benutzernamen festlegen/u, 'an account without a username can still set one')
       assert.match(render({ account: { ...account, credential: 'device-key' } }), /Ohne Passwort verlierst du das Konto mit diesem Gerät[\s\S]*Ohne Passwort\/E-Mail ist dein Konto weg/u)
       assert.match(render({ account, failed: [{ path: 'a.md', reason: 'Der Speicher des Kontos ist voll: x' }] }), /Speicher voll · [\s\S]*1 Datei nicht hochgeladen/u)
-      assert.match(render({ status: 'idle', heldRemote: 2 }), /Synchron · 2 Änderungen von anderen Geräten warten/u)
+      const heldHtml = render({ status: 'idle', heldRemote: 2, lastSyncAt: new Date().toISOString() })
+      assert.match(heldHtml, /2 Änderungen von anderen Geräten warten/u)
+      assert.doesNotMatch(heldHtml, /Synchronisiert ·|>Synchron ·/u, 'not "synced" beside changes that wait')
+      // Notes held back for the conversion: never "synced", with the reason and the button beside the count.
+      const formatHtml = render({ account, formatHeld: 62, lastSyncAt: new Date().toISOString() })
+      assert.doesNotMatch(formatHtml, /Synchronisiert ·|Synced ·/u)
+      assert.match(formatHtml, /Nicht alles synchronisiert/u)
+      assert.match(formatHtml, /62 Notizen im neuen Format warten[\s\S]*Sie bleiben auf diesem Gerät, bis das Konto umgewandelt ist[\s\S]*Umwandeln/u)
+      // A sign-in that could not be read at the start can be tried again without a restart.
+      assert.match(render({ account: null, status: 'error', error: 'Schlüsselbund gesperrt' }), /Schlüsselbund gesperrt[\s\S]*data-sync-restore[\s\S]*Erneut versuchen/u)
+      assert.doesNotMatch(render({ account: null, status: 'signed-out', error: 'Bitte erneut anmelden.' }), /data-sync-restore/u)
     }
 
     // 1 + 2. The server's request budget runs out: the pause is shown with its end, a manual sync waits for
@@ -1427,7 +1437,7 @@ try {
       assert.equal(hostR.text('Held/B.md'), '# B eins', 'an open note is not replaced')
       assert.equal(R.engine.getState().status, 'idle')
       assert.equal(R.engine.getState().heldRemote, 1, 'the waiting change is counted')
-      assert.equal(syncStatusLabel(R.engine.getState()), 'Synchron · 1 Änderung von einem anderen Gerät wartet')
+      assert.equal(syncStatusLabel(R.engine.getState()), '1 Änderung von einem anderen Gerät wartet')
       const held = savedState(hostR, 'vault-r13-held-r')
       assert.ok(held.cursor >= revisionC, 'the cursor is not held in front of the open note')
       assert.equal(held.skipped.length, 1, 'the open note waits on the retry list')
