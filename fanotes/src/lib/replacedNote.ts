@@ -9,6 +9,11 @@ export type ReplacedNoteIo = {
   unsaved: () => boolean
   /** Lets the tab be edited again. */
   unlock: () => void
+  /**
+   * Whoever this path is shared with had the old note: live sessions of it end, and nothing joins or is sent from here until the
+   * shares have looked at the new one. Before the new note can be read, so no lookup that fails or comes late matters.
+   */
+  leaveShares: () => Promise<void>
   /** `copyPath`: the conflict copy of the old note, when something of it was edited here. */
   take: () => Promise<{ taken: boolean; notePath?: string | null; copyPath?: string }>
   /**
@@ -37,6 +42,7 @@ export async function takeReplacedNote(io: ReplacedNoteIo): Promise<ReplacedNote
     if (round >= SAVE_ROUNDS) return { taken: false }
   }
   try {
+    await io.leaveShares()
     const { taken, notePath = null, copyPath: kept } = await io.take()
     if (!taken) return { taken: false }
     const copyPath = await io.load(notePath, kept)

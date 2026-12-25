@@ -10,7 +10,7 @@ after(() => vite.close())
 const { takeReplacedNote } = await vite.ssrLoadModule('/src/lib/replacedNote.ts')
 
 /** `typedDuringSave`: rounds in which something is typed or drawn between the save and the lock. */
-const world = ({ text = 'alt', ink = [], typedDuringSave = 0, saves = true, take = null, late = '' } = {}) => {
+const world = ({ text = 'alt', ink = [], typedDuringSave = 0, saves = true, take = null, late = '', shares = false } = {}) => {
   const steps = []
   const state = { window: { text, ink: [...ink] }, work: { text: 'alt', ink: [] }, copy: null, locked: false, slips: typedDuringSave }
   const unsaved = () => state.window.text !== state.work.text || state.window.ink.join() !== state.work.ink.join()
@@ -25,6 +25,7 @@ const world = ({ text = 'alt', ink = [], typedDuringSave = 0, saves = true, take
       },
       unsaved,
       unlock: () => { state.locked = false },
+      leaveShares: async () => { steps.push('leave shares'); if (shares) throw new Error('shares') },
       take: async () => {
         steps.push('take')
         assert.ok(state.locked && !unsaved(), 'nothing is taken while the window holds something')
@@ -48,7 +49,7 @@ test('unsaved text and strokes are in the copy of the old note before the new on
   assert.deepEqual(await takeReplacedNote(io), { taken: true, copyPath: 'X (Konflikt).md' })
   assert.deepEqual(state.copy, { text: 'alt, getippt', ink: ['strich'] })
   assert.deepEqual(state.window, { text: 'neu:X.md', ink: [] })
-  assert.deepEqual(steps, ['save', 'take', 'load', 'loaded'])
+  assert.deepEqual(steps, ['save', 'leave shares', 'take', 'load', 'loaded'])
   assert.equal(state.locked, false)
 })
 test('nothing unsaved: no copy to tell about', async () => {
@@ -60,7 +61,7 @@ test('what slips in between the save and the lock is saved in another round', as
   const { io, state, steps } = world({ typedDuringSave: 2 })
   await takeReplacedNote(io)
   assert.deepEqual(state.copy, { text: 'alt++', ink: ['s1', 's0'] })
-  assert.deepEqual(steps, ['save', 'save', 'save', 'take', 'load', 'loaded'])
+  assert.deepEqual(steps, ['save', 'save', 'save', 'leave shares', 'take', 'load', 'loaded'])
 })
 test('keys that waited in the locked editor get a copy of their own when there was none', async () => {
   const { io, state } = world({ late: ' und mehr' })
@@ -71,6 +72,7 @@ for (const [what, options] of [
   ['the text cannot be saved', { text: 'alt, getippt', saves: false }],
   ['the strokes cannot be saved', { ink: ['strich'], saves: false }],
   ['the main process could not write the copy', { text: 'alt, getippt', take: () => ({ taken: false }) }],
+  ['its shares cannot be left', { text: 'alt, getippt', shares: true }],
   ['it fails with an error', { text: 'alt, getippt', take: () => { throw new Error('ENOSPC') } }],
 ]) {
   test(`${what}: the window keeps everything and can be edited again`, async () => {

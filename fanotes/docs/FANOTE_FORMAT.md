@@ -628,7 +628,8 @@ appears only in archives from a platform that has never been able to render one.
 - **Another note at an open path.** When the archive on the disk was made later (`created`) than the one the working copy came
   from, the two are never merged (the task list and the calendar are exempt). While the note is in a tab of the window, its
   working copy stays the old note and the window is told (`fanotes:note-replaced`): it locks the tab, saves what it still has
-  through the usual saves, and then asks for the new note. Only that packs the old one as a conflict copy (when it was edited)
+  through the usual saves, takes the path out of its live shares (they go on once they find their own note there again), and
+  then asks for the new note. Only that packs the old one as a conflict copy (when it was edited)
   and unpacks the new one. If a step fails nothing is replaced. Saves that set out before the window shows the new note are
   refused (`NOTE_STALE`). Without the window (quit, start after a crash) the pack makes the same conflict copy.
 - **Packing** writes the archive with the core library and replaces the file atomically (7.4). Then the renderer is

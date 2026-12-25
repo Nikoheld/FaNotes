@@ -6304,6 +6304,7 @@ export default function App({ startupBootstrap }: AppProps) {
         saveAndLock: async () => { await prepareConflictFiles([path], { lock: true }) },
         unsaved: () => conflictBusyReason(path) !== null,
         unlock: () => releaseConflictFiles([path]),
+        leaveShares: async () => { userShares.leaveNote(path); await publicShareLive.leaveNote(path) },
         take: () => api.takeReplacedNote!(archivePath),
         load: (notePath, copyPath) => loadReplacedNote(path, notePath, copyPath),
         loaded: () => api.showsReplacedNote!(archivePath),
