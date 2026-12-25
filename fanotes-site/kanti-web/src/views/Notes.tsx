@@ -158,7 +158,7 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, o
     } catch (problem) {
       const code = problem instanceof VaultError ? problem.code : ''
       setStatus(code === 'conflict' ? 'conflict' : 'failed')
-      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'refused' ? t.vaultRefusedSave : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
+      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'refused' ? t.vaultRefusedSave : code === 'too-large' ? t.vaultTooLargeSave : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
       // The page learns of the refusal; it switches once the editor is closed.
       if (code === 'refused') void reload()
     }
