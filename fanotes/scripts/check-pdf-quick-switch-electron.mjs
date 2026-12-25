@@ -17,7 +17,8 @@ if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
 if (!fs.existsSync(electronBinary)) skip('no electron')
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
-const scan = await buildScanJpegPdf(1)
+// Several pages: their painting keeps the queue busy, so the search's own picture is still waiting in it when the PDF closes.
+const scan = await buildScanJpegPdf(4)
 if (!scan) skip('no @napi-rs/canvas')
 
 const SCANS = 30
