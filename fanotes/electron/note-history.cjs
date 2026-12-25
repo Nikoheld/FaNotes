@@ -365,6 +365,7 @@ const removeNoteHistory = async (vaultRoot, relativePath, nested = false) => {
 }
 
 module.exports = {
+  MAX_SNAPSHOT_BYTES,
   historyFoldersFor,
   relocateNoteHistory,
   copyNoteHistory,
