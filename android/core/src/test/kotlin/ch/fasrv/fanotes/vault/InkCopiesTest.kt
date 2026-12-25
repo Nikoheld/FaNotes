@@ -527,4 +527,84 @@ class InkCopiesTest {
         }
         assertEquals(0, walks)
     }
+
+    /** Stamps as the desktop stores them (`commitStampStroke`): one point, no pressure, what they are in fields of their own. */
+    private fun stamp(own: String, size: Int = 160, seed: Int? = null, x: Double = 0.5) = parseJson(
+        """{"points":[{"x":$x,"y":0.4,"t":0,"pressure":0.5,"tiltX":0,"tiltY":0,"pointerType":"pen"}],"baseWidth":$size,"pressureEnabled":false,"color":"#111827","purpose":"art","brush":"fineliner","colorEffect":"solid","opacity":1,${seed?.let { "\"textureSeed\":$it," }.orEmpty()}$own}""",
+    )
+    private fun graph(formula: String, path: String) = """"graphExpression":"$formula","graphXMin":-5,"graphXMax":5,"graphPaths":["$path"],"figureLineWidth":2,"symbolRotation":0"""
+    private fun figure(id: String, param: String) = """"figureId":"$id","figureParams":{$param},"figureLineWidth":2,"figurePaths":["M2 2L22 22"],"symbolRotation":0"""
+    private fun stamped(vararg strokes: JsonValue): InkDocument {
+        val ink = page().toJson().also { it.put("strokes", JsonValue.Arr(strokes.toMutableList())) }
+        return parseInkDocument(ink, "Heft", "dots", now)
+    }
+    private val square = graph("x^2", "M2 2L12 20L22 2")
+
+    @Test
+    fun aRecordWithAnotherStampIsNeverReplaced() {
+        val pairs = linkedMapOf(
+            "formula" to (stamp(square) to stamp(graph("x^3", "M2 22L12 12L22 2"))),
+            "range" to (stamp(square) to stamp(square.replace("-5", "-9"))),
+            "figure" to (stamp(figure("unit-circle", "\"angle\":30")) to stamp(figure("triangle", "\"angle\":30"))),
+            "figure's numbers" to (stamp(figure("triangle", "\"a\":3,\"b\":4")) to stamp(figure("triangle", "\"a\":3,\"b\":5"))),
+            "size" to (stamp(square) to stamp(square, size = 240)),
+            "two placed one after the other" to (stamp(square, seed = 1200345) to stamp(square, seed = 9400121)),
+            "symbol this app does not know" to (stamp(""""symbolId":"new-1"""") to stamp(""""symbolId":"new-2"""")),
+            "fill" to (stamp(""""layerId":"a"""", seed = 5) to stamp(""""layerId":"a"""", seed = 6)),
+            "stroke without points" to (parseJson("""{"points":[],"color":"#111827","note":"a"}""") to parseJson("""{"points":[],"color":"#111827","note":"b"}""")),
+        )
+        val replaced = ArrayList<String>()
+        for ((what, pair) in pairs) for (path in listOf("Heft.md", "Heft.fanote")) {
+            val (inPage, inRecord) = pair
+            val own = famd(stamped(inPage))
+            val text = "$body\n".encodeToByteArray()
+            val old = inkJsonBytes(stamped(inRecord))
+            val f = if (path == "Heft.md") Fixture(path, mapOf("Heft.md" to text, "Heft.famd" to own), old)
+            else Fixture(path, mapOf("note.md" to text, "note.famd" to own, "assets/heft-1.json" to old), null)
+            val note = f.store.readNote(path)
+            val session = InkSession(note.document).also { draw(it, 7) }
+            f.save(note, session.document)
+            f.again()
+            val now = if (f.archive) openFanote(f.io.read(path)!!).read("assets/heft-1.json") else f.library()
+            if (!old.contentEquals(now)) replaced += "$what in $path"
+        }
+        assertEquals(emptyList(), replaced)
+    }
+
+    @Test
+    fun oneOfTwoStampsTwiceInThePageIsNotBoth() {
+        val a = stamp(square)
+        val b = stamp(graph("x^3", "M2 22L12 12L22 2"))
+        val old = inkJsonBytes(stamped(a, b))
+        val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(a, a))), old)
+        val note = f.store.readNote("Heft.md")
+        f.save(note, note.document, note.markdown + "\nMehr")
+        assertContentEquals(old, f.library())
+    }
+
+    @Test
+    fun aStampIsTheSameWhereverItIsAndHoweverItIsWritten() {
+        val turned = JsonValue.Obj().also { out -> (stamp(square, seed = 77, x = 0.25) as JsonValue.Obj).fields.entries.reversed().forEach { (key, value) -> out.put(key, value) } }
+        for ((one, other) in listOf(stamp(square, seed = 77) to turned, stamp(""""symbolId":"star","symbolRotation":0""", seed = 1) to stamp(""""symbolId":"star"""", x = 0.1))) {
+            val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(one))), inkJsonBytes(stamped(other)))
+            val note = f.store.readNote("Heft.md")
+            val session = InkSession(note.document).also { draw(it, 7) }
+            f.save(note, session.document)
+            assertEquals(2, parseInkDocument(parseJson(f.library().decodeToString()) as JsonValue.Obj, "Heft", "dots", now).strokes.size)
+        }
+    }
+
+    @Test
+    fun aStampInAFoldedSectionHasTheSameName() {
+        fun folded(stamp: JsonValue) = page().toJson().also {
+            it.put("sections", parseJson("""[{"id":"s","hidden":{"strokes":[${stamp.stringify()}],"sections":[]}}]"""))
+        }
+        for ((other, follows) in listOf(stamp(square, x = 0.1) to true, stamp(graph("x^3", "M2 22L12 12L22 2")) to false)) {
+            val old = folded(other).stringify().encodeToByteArray()
+            val f = Fixture("Heft.md", mapOf("Heft.md" to "$body\n".encodeToByteArray(), "Heft.famd" to famd(stamped(stamp(square)))), old)
+            val note = f.store.readNote("Heft.md")
+            f.save(note, note.document, note.markdown + "\nMehr")
+            assertEquals(follows, !old.contentEquals(f.library()), "same: $follows")
+        }
+    }
 }

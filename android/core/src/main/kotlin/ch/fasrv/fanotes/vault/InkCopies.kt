@@ -3,7 +3,6 @@ package ch.fasrv.fanotes.vault
 import ch.fasrv.fanotes.famd.documentHasMarks
 import ch.fasrv.fanotes.famd.eachInkRecordStroke
 import ch.fasrv.fanotes.famd.readInkRecord
-import ch.fasrv.fanotes.ink.DEFAULT_PEN_COLOR
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.parseStroke
@@ -11,6 +10,7 @@ import ch.fasrv.fanotes.json.JsonLimitException
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
+import ch.fasrv.fanotes.sync.canonicalMetaJson
 import java.text.Normalizer
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -58,24 +58,41 @@ private const val EMPTIED = "{\"extras\":[],\"undo\":[[]],\"redo\":[]}"
 
 /**
  * A stroke whatever its place on the sheet: a page that grew stores other coordinates for it, and a `.famd` v2 rounds them.
- * Pressure and time are stored as they are. The point count comes first, see [holds].
+ * Pressure and time are stored as they are. A stamp has one point and neither of them, so what it shows is in its name too.
+ * The point count comes first, see [holds].
  */
-private fun nameOf(points: Int, pressure: (Int) -> Double, time: (Int) -> Double, color: String, symbol: String?): String {
+private fun nameOf(stroke: InkStroke): String {
     var hash = 17L
-    for (index in 0 until points) {
-        hash = hash * 31 + Math.round(pressure(index) * 1000)
-        hash = hash * 31 + Math.round(time(index) * 1000)
+    for (index in 0 until stroke.pointCount) {
+        hash = hash * 31 + Math.round(stroke.pressure(index) * 1000)
+        hash = hash * 31 + Math.round(stroke.t(index) * 1000)
     }
-    return "$points:$hash:$color:$symbol"
+    return "${stroke.pointCount}:$hash:${stroke.color}:${whatItShows(stroke)}"
 }
-private fun nameOf(stroke: InkStroke) = nameOf(stroke.pointCount, stroke::pressure, stroke::t, stroke.color, stroke.symbolId)
+
+/** The fields of a stamp (figure, function graph, symbol) that say what it is, as the desktop and this app store them. */
+private val STAMP_FIELDS = listOf("figureId", "figureParams", "graphExpression", "graphXMin", "graphXMax", "graphPaths", "symbolId", "symbolPaths")
+
+/**
+ * Null for a pen stroke. The desktop gives everything it places itself a [textureSeed][InkStroke.extras] of its own; it writes 1
+ * for a stroke that has none. A stamp's size and turn are in page units and stay the same when the page grows.
+ */
+private fun whatItShows(stroke: InkStroke): String? {
+    val stored = stroke.extras.fields
+    val seed = if (stored.isEmpty()) null else stroke.extras.double("textureSeed")?.takeIf { it != 1.0 }
+    val stamp = stroke.symbolId != null || stroke.figurePaths.isNotEmpty() || stored.isNotEmpty() && STAMP_FIELDS.any(stored::containsKey)
+    if (!stamp) return seed?.toString()
+    val own = JsonValue.Obj()
+    for (field in STAMP_FIELDS) stored[field]?.let { own.fields[field] = it }
+    val text = "${stroke.symbolId}:$seed:${stroke.baseWidth}:${stroke.symbolRotation}:${stroke.figureLineWidth}:${stroke.figurePaths}:${canonicalMetaJson(own)}"
+    return UUID.nameUUIDFromBytes(text.encodeToByteArray()).toString()
+}
 
 /** The same name for a stroke in its stored form: one in a folded section, or one only the desktop can draw. */
 private fun nameOf(raw: JsonValue): String {
     val stroke = raw as? JsonValue.Obj ?: return "0:${raw.stringify()}"
-    parseStroke(stroke)?.let { return nameOf(it) }
-    val points = stroke.array("points")?.items.orEmpty().map { it as? JsonValue.Obj }
-    return nameOf(points.size, { (points[it]?.double("pressure") ?: 0.5).coerceIn(0.0, 1.0) }, { points[it]?.double("t") ?: 0.0 }, stroke.string("color") ?: DEFAULT_PEN_COLOR, stroke.string("symbolId"))
+    // Without points to draw, everything it has is its name.
+    return parseStroke(stroke)?.let(::nameOf) ?: "0:${canonicalMetaJson(stroke)}"
 }
 
 /** The strokes of folded sections, which may have folded sections in them. */
