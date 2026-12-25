@@ -130,8 +130,13 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /** A sheet the text names has no record here yet: where it lies is unknown, so no section edit may move ink. */
     private var sheetMissing = false
     private var sheetsJob: Job? = null
-    /** Picture places moved by section edits, written to their records only after the ink is saved; later moves win. */
+    /**
+     * Picture places moved by section edits and not yet in their records; later moves win. A place is written only
+     * after the ink is saved, and stays here until that worked (see [writePlaces]).
+     */
     private val pendingPlacements = LinkedHashMap<String, Pair<ch.fasrv.fanotes.desk.SheetImagePlacement, Double?>>()
+    /** Each picture's place as its record holds it, as far as known: another one there was set by someone else. */
+    private val recordPlaces = HashMap<String, ch.fasrv.fanotes.desk.SheetImagePlacement>()
 
     /** Text box places of section edits, tied to their ink undo steps; starts over with every loaded page. */
     private val boxHistory = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
@@ -370,6 +375,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         sheetsJob?.cancel()
         sheets = emptyList(); sheetsReady = false; sheetMissing = false
         pendingPlacements.clear()
+        recordPlaces.clear()
         sectionPlacing = null; sectionMergePicks = null; sectionMenu = null; sectionTitleEdit = null
     }
 
@@ -390,6 +396,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 }
             }
             sheets = read.distinctBy { it.id }
+            sheets.forEach { recordPlaces[it.id] = it.placement }
             sheetMissing = missing
             sheetsReady = true
         }
@@ -453,17 +460,61 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     }
 
     /**
-     * Same as the app's `writeSheetPlacements`: only the placement, the aspect and `updatedAt` of a record change.
-     * Runs on IO inside [saveLocked], after the ink was written.
+     * Writes the picture places the saved ink moved; the ink must be on disk. A record that cannot be written keeps its
+     * place pending for the next save, leaving the app or [close], and the user is told. False while one is left.
+     * The places live in memory only: should the app be killed first, the pictures stay where their records have them.
      */
-    private fun writePendingPlacements(pending: Map<String, Pair<ch.fasrv.fanotes.desk.SheetImagePlacement, Double?>>) {
-        for ((id, entry) in pending) {
-            val path = ".fanotes/worksheets/$id.json"
-            val root = graph.vault.read(path)?.decodeToString()?.let { runCatching { ch.fasrv.fanotes.json.parseJson(it) }.getOrNull() } as? JsonValue.Obj ?: continue
-            ch.fasrv.fanotes.desk.writeSheetPlacement(root, entry.first, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: entry.second)
-            root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(ch.fasrv.fanotes.famd.isoNow()))
-            graph.vault.write(path, root.stringify().encodeToByteArray())
+    private suspend fun writePlaces(places: Map<String, Pair<ch.fasrv.fanotes.desk.SheetImagePlacement, Double?>>): Boolean {
+        if (places.isEmpty()) return true
+        val known = HashMap(recordPlaces)
+        val found = withContext(Dispatchers.IO) { writePlacements(places, known) }
+        for ((id, entry) in places) {
+            if (id !in found) continue
+            val now = found[id]
+            if (now == entry.first) {
+                recordPlaces[id] = entry.first
+                if (pendingPlacements[id] === entry) pendingPlacements.remove(id)
+            } else {
+                // The record is gone, or someone else placed the picture meanwhile: that stands, and ours is dropped.
+                pendingPlacements.remove(id)
+                if (now != null) {
+                    recordPlaces[id] = now
+                    sheets = sheets.map { if (it.id == id) it.copy(placement = now) else it }
+                }
+            }
         }
+        if (found.isNotEmpty()) graph.engine.notifyLocalChange()
+        val left = places.size - found.size
+        if (left > 0) graph.schulnetzLog.info("notes save pictures failed id=${shortHash(path)} left=$left")
+        error = if (left > 0) t(R.string.could_not_save_draft) else null
+        return left == 0
+    }
+
+    /**
+     * Same as the app's `writeSheetPlacements`: only the placement, the aspect and `updatedAt` of a record change.
+     * Returns the place each handled record holds now (null: no readable record); one that failed is left out.
+     */
+    private fun writePlacements(
+        places: Map<String, Pair<ch.fasrv.fanotes.desk.SheetImagePlacement, Double?>>,
+        known: Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement>,
+    ): Map<String, ch.fasrv.fanotes.desk.SheetImagePlacement?> {
+        val found = HashMap<String, ch.fasrv.fanotes.desk.SheetImagePlacement?>()
+        for ((id, entry) in places) {
+            try {
+                val path = ".fanotes/worksheets/$id.json"
+                val root = graph.vault.read(path)?.decodeToString()?.let { runCatching { ch.fasrv.fanotes.json.parseJson(it) }.getOrNull() } as? JsonValue.Obj
+                val current = root?.let { ch.fasrv.fanotes.desk.readSheetPlacement(it) }
+                if (root == null || (current != known[id] && current != entry.first)) { found[id] = current; continue }
+                ch.fasrv.fanotes.desk.writeSheetPlacement(root, entry.first, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: entry.second)
+                root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(ch.fasrv.fanotes.famd.isoNow()))
+                graph.vault.write(path, root.stringify().encodeToByteArray())
+                found[id] = entry.first
+            }
+            // Left out: it stays pending.
+            catch (_: Exception) {}
+            catch (_: OutOfMemoryError) {}
+        }
+        return found
     }
 
     /** True when the pictures are read (tests poll it). */
@@ -666,7 +717,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /** [urgent]: a failure stores the recovery copy now, not at the latest half a minute after the last one. */
     private suspend fun saveLocked(urgent: Boolean): Boolean = mutex.withLock {
         val opened = note ?: return@withLock !loading
-        if (savedRevision == revision) return@withLock true
+        // The ink is on disk; only picture places may still be missing from their records.
+        if (savedRevision == revision) return@withLock writePlaces(LinkedHashMap(pendingPlacements))
         // Never write a sidecar for a note whose handwriting has not arrived (see OpenNote.inkPending).
         if (opened.inkPending || opened.inkTooLarge) return@withLock true
         val target = revision
@@ -709,13 +761,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 withContext(Dispatchers.IO) {
                     beforeSave()
                     graph.store.save(opened, ink, stored, textFieldBase = base, guardDisk = true, payloadPatch = patch).also {
-                        // The ink is on disk: now the pictures it moved.
-                        if (places.isNotEmpty()) writePendingPlacements(places)
                         graph.engine.notifyLocalChange()
                     }
                 }
             }
-            for (id in places.keys) if (pendingPlacements[id] === places[id]) pendingPlacements.remove(id)
             // The first save with ink ends the text with the marker's own newline, which reading takes off again.
             note = if (noteInkId(stored) == null && noteInkId(saved.markdown) != null) saved.copy(markdown = saved.markdown.removeSuffix("\n")) else saved
             if (editor != null) {
@@ -728,7 +777,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             dirty = revision != target
             error = null
             dropRecovery(copy)
-            true
+            // Only now the pictures the ink moved: the note with its new disk stamp is kept whether or not they can be written.
+            writePlaces(places)
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (changed: NoteChangedOnDiskException) {
             // The edit is in the conflict copy; the note shows the version on disk again.
