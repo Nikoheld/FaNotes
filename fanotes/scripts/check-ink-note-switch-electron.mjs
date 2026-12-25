@@ -94,7 +94,7 @@ try {
     await under
     await settle()
     const [left, right] = NOTES.map(own)
-    ok('a stroke under way during the switch is whole and stays in its note', right.length === before[1] + 1 && left.length === before[0] && spanOf(right.at(-1)) > 0.08, `${before} -> ${left.length},${right.length}, width ${right.length ? spanOf(right.at(-1)).toFixed(3) : '-'}`)
+    ok('a stroke under way during the switch is whole and stays in its note', right.length === before[1] + 1 && left.length === before[0] && right.length > 1 && spanOf(right.at(-1)) > 0.97 * spanOf(right[0]), `${before} -> ${left.length},${right.length}, width ${right.length ? spanOf(right.at(-1)).toFixed(4) : '-'} of ${right.length ? spanOf(right[0]).toFixed(4) : '-'}, points ${right.at(-1)?.points.length}`)
     ok('the switch still happens', await openNow() === 'Links')
     made = sum(counts())
   }
@@ -102,9 +102,15 @@ try {
   // ---- 3. a stroke on the picture of the next note ---------------------------------------------------------------
   {
     let hit = false
+    // The app takes the picture of a note once it has been quiet for a while: both notes need one.
+    const pictures = (count) => page.waitForFunction((n) => Number(document.documentElement.dataset.tabSnapshots) >= n, count, { timeout: 12_000 }).then(() => true, () => false)
+    await go('Rechts')
+    await settle()
+    await pictures(2)
     for (let attempt = 0; attempt < 4 && !hit; attempt += 1) {
       const target = await openNow() === 'Links' ? 'Rechts' : 'Links'
       const at = NOTES.indexOf(target)
+      await pictures(2)
       const before = counts()
       await throttle(4)
       await go(target)

@@ -1175,6 +1175,8 @@ export type DrawingBoardHandle = {
   replay: (gestures: KeptGesture[]) => void
   /** Right now a stroke, an erasure or a move is under the pen, or the canvas is being exported. `butPen`: leaves pen strokes out. */
   atWork: (butPen?: boolean) => boolean
+  /** Right now a stroke, an erasure or a move is under the pen. A page that only loads or is exported does not count. */
+  penDown: () => boolean
   release: () => void
   handOver: (carry: (ink: CarriedInk<InkStroke>) => void) => void
   /** The strokes on the page now, by their id in the live document. Null: the page is not in one (yet), or something is still being drawn. */
@@ -10632,6 +10634,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // Not ready yet: when its page is (`markInkReadyRef`).
       flushPendingInkRef.current()
     },
+    penDown: () => handAtWork(),
     atWork: (butPen) => Boolean(handAtWork(butPen) || exportingCanvasRef.current || restoringCanvasRef.current),
     flush: async () => {
       if (!await mayWriteInk()) return

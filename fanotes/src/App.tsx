@@ -2882,7 +2882,7 @@ export default function App({ startupBootstrap }: AppProps) {
    */
   const settleLeavingInk = useCallback(async (path: string) => {
     if (!activePathRef.current || activePathRef.current === path) return true
-    for (let round = 0; round < 4 && (drawingDirtyRef.current || drawingBoardRef.current?.atWork()); round += 1) {
+    for (let round = 0; round < 4 && (drawingDirtyRef.current || drawingBoardRef.current?.penDown()); round += 1) {
       await penLifted()
       if (!await flushLayersNow()) return false
     }
@@ -2890,9 +2890,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushLayersNow, penLifted])
   /** Pen strokes made when the screen shows the next note already (its picture, or its sheet without a board) go onto that note. */
   const keepStrokesFor = useCallback((path: string) => {
-    const pen = !isPdfNotePath(path) && (readDocInputMode(path) ?? drawingOpenRef.current)
-    const { gestures, stop } = keepStrokes(pen ? unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null : null)
-    if (!pen) { stop(); return { end: () => undefined, deliver: () => undefined } }
+    if (isPdfNotePath(path) || !(readDocInputMode(path) ?? drawingOpenRef.current)) return null
+    const { gestures, stop } = keepStrokes(() => unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null)
     const end = () => { stop(); for (const gesture of gestures) gesture.stop() }
     return {
       end,
@@ -2914,7 +2913,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const request = ++openRequestRef.current
     if (activePathRef.current && activePathRef.current !== path) {
       // Saving ends the stroke under the pen, so a stroke under way is finished first.
-      if (drawingBoardRef.current?.atWork()) {
+      if (drawingBoardRef.current?.penDown()) {
         await penLifted()
         // Another note was chosen meanwhile: that one opens.
         if (request !== openRequestRef.current) return false
