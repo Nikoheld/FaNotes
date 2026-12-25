@@ -313,3 +313,30 @@ private fun mergeManagedFanoteOrThrow(kind: ManagedKind, base: FanoteBase?, loca
     replace[ENTRY_NOTE_MD] = note
     return replaceFanoteEntries(remote, replace, right.manifest.generator, isoMillis(nowMs)) ?: remote
 }
+
+/**
+ * The list [current] (what the apps show) with the entries of [old], a second file of the same list, taken in. There is no
+ * common version, so nothing counts as deleted. An event [current] holds already as the second one of a differing pair is
+ * not added again, so this can run as often as it likes. Returns [current] itself when it holds everything, null when
+ * the merge is not certain.
+ */
+fun uniteManagedLists(kind: ManagedKind, old: ByteArray, current: ByteArray): ByteArray? = try {
+    mergeManagedNote(kind, if (kind == ManagedKind.CALENDAR) eventsTakenIn(old, current)?.encodeToByteArray() else null, old, current)
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
+/** The events of [old] that [current] has beside its own version of them (id `ID-2`, ...), as a list; null without any. */
+private fun eventsTakenIn(old: ByteArray, current: ByteArray): String? {
+    val mine = readSide(ManagedKind.CALENDAR, strictText(old) ?: return null)?.document as? CalendarDocument ?: return null
+    val held = (readSide(ManagedKind.CALENDAR, strictText(current) ?: return null)?.document as? CalendarDocument ?: return null).events.associateBy { it.id }
+    val taken = mine.events.filter { event ->
+        held[event.id].let { it != null && it != event } &&
+            generateSequence(2) { it + 1 }.map { held["${event.id.take(70)}-$it"] }.takeWhile { it != null }.any { it?.copy(id = event.id) == event }
+    }
+    if (taken.isEmpty()) return null
+    val used = taken.mapTo(HashSet()) { it.calendarId }
+    return serializeCalendarMarkdown(CalendarDocument(mine.calendars.filter { it.id in used }, taken))
+}

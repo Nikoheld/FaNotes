@@ -25,7 +25,7 @@ import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.sync.managedKindOfPath
-import ch.fasrv.fanotes.sync.mergeManagedNote
+import ch.fasrv.fanotes.sync.uniteManagedLists
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -567,7 +567,7 @@ class FanoteMigration(
             val archive = openFanote(bytes)
             if (archive.readOnly || archive.kind != FanoteKind.MARKDOWN) return null
             archive.verifyAll()
-            val merged = mergeManagedNote(kind, null, old, archive.read(ENTRY_NOTE_MD)) ?: return null
+            val merged = uniteManagedLists(kind, old, archive.read(ENTRY_NOTE_MD)) ?: return null
             bytes to (replaceFanoteEntries(bytes, mapOf(ENTRY_NOTE_MD to merged), archive.manifest.generator, archive.manifest.modified) ?: bytes)
         }.getOrNull()
     }

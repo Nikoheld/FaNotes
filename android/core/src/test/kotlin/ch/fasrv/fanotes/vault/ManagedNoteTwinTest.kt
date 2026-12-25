@@ -65,13 +65,20 @@ class ManagedNoteTwinTest {
     @Test
     fun theCalendarTakesItsEventsInAlsoOneThatDiffers() {
         val root = vault("Kalender", events(event("a"), event("both", "mine")), events(event("b"), event("both", "yours")))
+        // Stopped after the archive was written, as often as it may be: the event that differs is there twice, not more.
+        val inner = DirectoryVault(root)
+        repeat(3) {
+            run(root, object : VaultIo by inner {
+                override fun delete(path: String) { if (path.endsWith(".md")) throw java.io.IOException("stopped") else inner.delete(path) }
+            })
+            assertEquals(listOf("Kalender.fanote", "Kalender.md"), notes(root))
+        }
+        assertEquals(emptyList(), removed)
         run(root)
-        run(root)
+        assertEquals(listOf("Kalender.fanote"), notes(root))
         val all = parseCalendarMarkdown(text(root, "Kalender")).events
-        assertTrue(all.map { it.title }.containsAll(listOf("a", "b", "yours")), all.toString())
-        assertEquals(all.size, all.map { it.id }.toSet().size)
-        assertTrue(notes(root).none { "(2)" in it }, notes(root).toString())
-        if ("Kalender.md" !in notes(root)) assertTrue(all.any { it.title == "mine" }, "gone only when the archive holds it")
+        assertEquals(mapOf("b" to "b", "both" to "yours", "both-2" to "mine", "a" to "a"), all.associate { it.id to it.title })
+        assertEquals(4, all.size)
     }
 
     @Test
