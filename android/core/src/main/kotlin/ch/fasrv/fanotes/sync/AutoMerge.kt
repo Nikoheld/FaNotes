@@ -550,7 +550,8 @@ private fun mergeNoteStrictOrThrow(base: ByteArray, local: ByteArray, remote: By
         if (firstInk) return mergeFirstInkText(baseText, localText, remoteText)?.toByteArray(Charsets.UTF_8)
         return mergeTextStrict(baseText, localText, remoteText)?.toByteArray(Charsets.UTF_8)
     }
-    if (withPayload != 3 || managedKindOf(pb.markdown, pl.markdown, pr.markdown) != null) return null
+    // With ink or text boxes in the same file as well: not decided here, and never by line.
+    if (withPayload != 3 || managedKindOf(baseText, localText, remoteText) != null) return null
     val markdown = mergeTextStrict(pb.markdown, pl.markdown, pr.markdown) ?: return null
     return mergeParsedNotes(pb, pl, pr, markdown, listOf(baseText, localText, remoteText), firstInk = false)
 }

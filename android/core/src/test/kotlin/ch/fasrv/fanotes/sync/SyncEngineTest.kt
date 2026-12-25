@@ -546,6 +546,41 @@ class SyncEngineTest {
         }
     }
 
+    /** What the merge by entries refuses at the place of the calendar or the task list ends in a conflict copy, never in a line merge. */
+    @Test
+    fun aRefusedCalendarOrTaskListIsKeptTwiceAndNeverMergedByLine() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val plain = "# Mine\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        for (name in listOf("Kalender", "Hausaufgaben", "Notiz")) for (fanote in listOf(false, true)) {
+            val path = name + if (fanote) ".fanote" else ".md"
+            val server = MemorySyncServer()
+            if (fanote) server.fanoteFormat = "converted"
+            val hostA = MemoryHost("vault-a")
+            val hostB = MemoryHost("vault-b")
+            val a = engine(SyncApi(server), hostA, "Tablet")
+            val b = engine(SyncApi(server), hostB, "Kanti+")
+            val first = if (fanote) ch.fasrv.fanotes.vault.newMarkdownFanote(name, plain.encodeToByteArray(), generator, "2026-12-01T00:00:00.000Z") else plain.encodeToByteArray()
+            fun file(text: String) = if (fanote) ch.fasrv.fanotes.vault.replaceFanoteEntries(first, mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to text.encodeToByteArray()), generator, "2026-12-02T00:00:00.000Z")!! else text.encodeToByteArray()
+            fun text(host: MemoryHost, at: String) = if (fanote) ch.fasrv.fanotes.fanote.openFanote(host.read(at)).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD) else host.read(at).decodeToString()
+            try {
+                a.registerAndSettle("ada@example.com", "correct horse")
+                hostA.put(path, first, 1_000)
+                a.syncNow()
+                b.loginAndSettle("ada@example.com", "correct horse")
+                b.syncNow()
+                hostA.put(path, file(plain.replace("two", "TWO")), 2_000)
+                hostB.put(path, file(plain.replace("six", "SIX")), 3_000)
+                repeat(2) { a.syncNow(); b.syncNow() }
+                val texts = hostB.files.keys.map { text(hostB, it) }.toSet()
+                if (name == "Notiz") assertEquals(setOf(plain.replace("two", "TWO").replace("six", "SIX")), texts, "$path: an ordinary note is merged by line")
+                else assertEquals(setOf(plain.replace("two", "TWO"), plain.replace("six", "SIX")), texts, "$path: both versions are there, unmixed")
+            } finally {
+                a.close()
+                b.close()
+            }
+        }
+    }
+
     @Test
     fun aNoteWhosePreviewHasToGoForTheSizeLimitIsNotTakenForAWipedOne() = runBlocking {
         val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")

@@ -221,6 +221,8 @@ class PlannerTwoDeviceSyncTest {
             check(engine.state.value.status == SyncStatus.IDLE) { "$name sync ended ${engine.state.value.status}: ${engine.state.value.error}" }
         }
 
+        /** Stored merge bases of notes: the slots are SHA-256 names; the host keeps the key-setting floor of a sign-in beside them. */
+        fun mergeBases(): Int = stateDir.listFiles().orEmpty().count { Regex("base-[0-9a-f]{64}").matches(it.name) }
         /** Forgets every merge base, as when the app's private state was lost or never kept one. */
         fun dropMergeBases() = stateDir.listFiles().orEmpty().filter { it.name.startsWith("base-") }.forEach { it.delete() }
 
@@ -691,6 +693,15 @@ class PlannerTwoDeviceSyncTest {
         all to Expect(setOf("c", "a1", "b1", "c1", "a2", "b2", "c2", "z"))
     }
 
+    /** `Kalender.md` counts as a text note for the sync, so both devices hold a common version of it to merge against. */
+    @org.junit.jupiter.api.Test
+    fun aSharedKalenderMdHasAMergeBaseOnBothDevices() {
+        val world = World(Kind.EVENT, false)
+        world.shared("c")
+        kotlin.test.assertEquals(1, world.a.mergeBases(), "A")
+        kotlin.test.assertEquals(1, world.b.mergeBases(), "B")
+    }
+
     /** What any save of an app does with a field it does not know (rule c): read, then written back. */
     @org.junit.jupiter.api.Test
     fun rcASaveKeepsUnknownFieldsOfEventsAndCalendars() {
@@ -727,7 +738,8 @@ class PlannerTwoDeviceSyncTest {
         a.addLikeTheDesktop("a")
         b.addLikeTheDesktop("b")
         exchange()
-        listOf(a, b) to Expect(setOf(*shared, "a", "b"))
+        // `raw`: whether B's title is still anywhere in the file once the app no longer shows it.
+        listOf(a, b) to Expect(setOf(*shared, "a", "b"), raw = listOf(if (kind == Kind.TASK) "Aufgabe b" else "Termin b"))
     }
 
     @TestFactory
@@ -736,9 +748,24 @@ class PlannerTwoDeviceSyncTest {
     @TestFactory
     fun desktopLayoutBothAddToAnEmptyList() = desktopLayoutCase("desktop-layout-r1-empty-list")
 
-    // ── The desktop syncs second: what a Kanti+ user gets when the desktop's merge runs (recorded, never fails) ──
-    // It checks nothing, so it only runs when asked for: FANOTES_RECORD_DESKTOP_SECOND=1.
+    /**
+     * A desktop and a phone, the phone syncs second: the file and A's entry in the desktop's layout, B's entry saved
+     * by the Kotlin serializer as Kanti+ saves it.
+     */
+    @TestFactory
+    fun desktopLayoutOnTheServerAndKantiPlusSyncsSecond() = matrix("desktop-then-kanti-01-both-add") {
+        a.save(desktopLayout(kind.withAdded(null, "c", stampBase, null)))
+        a.sync()
+        b.sync()
+        a.save(desktopLayout(kind.withAdded(a.text(), "a", "2026-12-02T10:00:00.000Z", null)))
+        b.add("b")
+        exchange()
+        listOf(a, b) to Expect(setOf("c", "a", "b"))
+    }
 
+    // ── The desktop syncs second: what a Kanti+ user gets when the desktop's merge runs (recorded, never fails) ──
+
+    // It checks nothing, so it only runs when asked for: FANOTES_RECORD_DESKTOP_SECOND=1.
     @TestFactory
     fun theDesktopSyncsSecond(): List<DynamicTest> = if (System.getenv("FANOTES_RECORD_DESKTOP_SECOND") != "1") emptyList() else Kind.entries.flatMap { kind ->
         listOf(false, true).flatMap { fanote ->

@@ -165,6 +165,17 @@ class ManagedMergeTest {
         assertSame(theirs, mergeManagedNote(ManagedKind.CALENDAR, same, same, theirs))
     }
 
+    /** A list in a note that also holds ink or text boxes: the lines are not merged then either. */
+    @Test
+    fun aListBesideInkIsNeverMergedByLine() {
+        fun drawn(vararg events: CalendarEvent) = ch.fasrv.fanotes.famd.serializeFamd(note(*events), ch.fasrv.fanotes.famd.emptyFamdPayload("2026-12-25T10:00:00.000Z"), "v1").toByteArray()
+        // Far enough apart that a line merge would take both.
+        val many = (1..12).map { event("x$it") }.toTypedArray()
+        assertNull(mergeNoteStrict(drawn(*many), drawn(event("a"), *many), drawn(*many, event("b"))))
+        val text = { body: String -> ch.fasrv.fanotes.famd.serializeFamd(body, ch.fasrv.fanotes.famd.emptyFamdPayload("2026-12-25T10:00:00.000Z"), "v1").toByteArray() }
+        assertNotNull(mergeNoteStrict(text("one\ntwo\nthree\nfour\n"), text("ONE\ntwo\nthree\nfour\n"), text("one\ntwo\nthree\nFOUR\n")), "an ordinary note is")
+    }
+
     @Test
     fun aScreenSavesItsEventOverAChangedFile() {
         val base = note(event("x"), event("y"))

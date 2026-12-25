@@ -2,6 +2,9 @@ package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.desk.isMarkdownConflictPath
 import ch.fasrv.fanotes.desk.resolveMarkdownConflict
+import ch.fasrv.fanotes.sync.managedKindOf
+import ch.fasrv.fanotes.sync.managedKindOfPath
+import ch.fasrv.fanotes.sync.mergeManagedText
 
 /**
  * Applies the choice made in the conflict review. [path] is the note under its own name (the server copy), [copyPath]
@@ -21,7 +24,11 @@ fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: St
             if (!isMarkdownConflictPath(path)) throw IllegalArgumentException("Nur Markdown-Notizen lassen sich zusammenführen.")
             val remote = io.read(path)?.decodeToString() ?: throw IllegalStateException("Die Serverfassung fehlt.")
             val local = io.read(copyPath)?.decodeToString() ?: throw IllegalStateException("Die lokale Fassung fehlt.")
-            io.write(path, resolveMarkdownConflict(remote, local, "both").encodeToByteArray())
+            // The task list and the calendar are JSON: entry by entry, or not at all. Two blocks in one file cannot be read.
+            val managed = managedKindOf(remote, local) ?: managedKindOfPath(path)
+            val both = if (managed == null) resolveMarkdownConflict(remote, local, "both")
+            else mergeManagedText(managed, null, local, remote) ?: throw IllegalStateException("Die beiden Fassungen lassen sich nicht sicher vereinen.")
+            io.write(path, both.encodeToByteArray())
             io.delete(copyPath)
         }
         else -> throw IllegalArgumentException("Unbekannte Konfliktlösung.")
