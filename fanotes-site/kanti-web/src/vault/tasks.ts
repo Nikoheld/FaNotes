@@ -54,7 +54,8 @@ export type TaskInput = NonNullable<ReturnType<typeof prepareTask>>
 const stampAfter = (now: string, document: HomeworkDocument, id: string): string => {
   const known = [document.tasks.find((task) => task.id === id)?.updatedAt, ...(document.deletedTasks ?? []).filter((mark) => mark.id === id).map((mark) => mark.deletedAt)]
   const latest = Math.max(0, ...known.map((time) => Date.parse(time ?? '')).filter(Number.isFinite))
-  return latest < Date.parse(now) ? now : new Date(latest + 1).toISOString()
+  // A stamp at the far end of what a date can hold must not make the change throw.
+  return latest < Date.parse(now) ? now : new Date(Math.min(latest + 1, 8_640_000_000_000_000)).toISOString()
 }
 
 /** Adds a task or replaces the one with the same id (Kotlin saveHomeworkTask). */

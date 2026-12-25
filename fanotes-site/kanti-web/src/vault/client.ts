@@ -6,7 +6,7 @@ import {
   randomBytes, sha256Hex, toBase64, unwrapVaultSecret, type SyncKdf, type SyncKeys,
 } from '@sync/crypto'
 import { SyncApi, SyncApiError, type SyncRemoteEntry, type SyncSession } from '@sync/api'
-import { CLIENT_HEADER, formatOf, stampOf, type FormatAnswer, type FormatState } from './format'
+import { CLIENT_HEADER, EXACT_BASE_HEADER, formatOf, stampOf, type FormatAnswer, type FormatState } from './format'
 import type { KeyStore, StoredVault } from './keystore'
 
 const encoder = new TextEncoder()
@@ -38,9 +38,19 @@ const fromApiError = (error: unknown): VaultError => {
   return new VaultError('failed', error instanceof Error ? error.message : String(error))
 }
 
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((value, index) => value === b[index])
+
+/** Every upload names the revision it was decided on and nothing else counts (see format.ts). */
+const exactUploads = (init: RequestInit | undefined, url: string): RequestInit | undefined => {
+  if (init?.method !== 'PUT' || !url.includes('/api/v1/sync/files/')) return init
+  const headers = new Headers(init.headers)
+  headers.set(EXACT_BASE_HEADER, '1')
+  return { ...init, headers }
+}
+
 /** Every request says which formats this build reads (see format.ts). */
 export const createSyncApi = (origin: string, fetchImpl?: typeof fetch): SyncApi => {
-  const api = new SyncApi(origin, fetchImpl)
+  const api = new SyncApi(origin, (input, init) => (fetchImpl ?? fetch)(input, exactUploads(init, String(input))))
   api.clientHeader = () => CLIENT_HEADER
   return api
 }
@@ -63,6 +73,11 @@ export interface ClientOptions {
   store: KeyStore
   fetchImpl?: typeof fetch
   now?: () => number
+}
+
+export interface WriteOptions {
+  /** A new task list or calendar: it may be far smaller than a deleted one before it. */
+  anew?: boolean
 }
 
 /** `mutate` gets the current bytes (null when the file does not exist) and returns the next bytes, or null for "leave it". */
@@ -251,14 +266,17 @@ export class VaultClient {
    * and the same change is applied to the fresh content (at most MAX_WRITE_ATTEMPTS times). A newer remote
    * version is never overwritten blindly.
    */
-  async update(path: string, mutate: Mutation): Promise<{ revision: number; bytes: Uint8Array } | null> {
+  async update(path: string, mutate: Mutation, options: WriteOptions = {}): Promise<{ revision: number; bytes: Uint8Array } | null> {
     const id = await fileIdFor(this.keys, path)
     if (!this.indexed) await this.sync()
+    let sent: Uint8Array | null = null
     for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
       // After a stale rejection what the server holds has changed: look again before re-applying the change.
       if (attempt > 1) await this.sync()
       const decidedOn = stampOf(this.format)
       const current = await this.readId(id, path)
+      // The server holds what was just sent: the upload arrived, was sent again when its answer was lost, and met itself.
+      if (sent && current.bytes && sameBytes(current.bytes, sent)) return { revision: current.revision, bytes: sent }
       const next = await mutate(current.bytes)
       if (next === null) return null
       // A check inside `mutate` heard of another state or conversion run than the bytes were read under: start again.
@@ -269,8 +287,11 @@ export class VaultClient {
       const sha256 = await sha256Hex(next)
       const meta = await encryptMeta(this.keys, id, { path, mtimeMs: (this.options.now ?? Date.now)(), size: next.byteLength, sha256 })
       const blob = await encryptBytes(this.keys, id, next)
+      // The server's flag against its shrink guard, only for a list that is started again where one was deleted.
+      const clear = options.anew === true && current.bytes === null && current.revision > 0
       try {
-        const revision = await this.api.upload(this.session, id, current.revision, meta, await sha256Hex(blob), blob, { blank: next.byteLength === 0 })
+        sent = next
+        const revision = await this.api.upload(this.session, id, current.revision, meta, await sha256Hex(blob), blob, { blank: next.byteLength === 0, clear })
         this.index.set(id, { id, revision, deleted: false, size: blob.byteLength, sha256: await sha256Hex(blob), meta, updatedAt: null, deviceId: this.session.deviceId })
         return { revision, bytes: next }
       } catch (error) {

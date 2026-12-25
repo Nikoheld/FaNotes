@@ -10,6 +10,8 @@ import { bytesOf, textOf } from './files'
 export const saveNoteText = async (backend: VaultBackend, path: string, base: string, draft: string): Promise<void> => {
   await backend.update(path, (current) => {
     if (current === null) throw new VaultError('gone', 'The note is gone.')
+    // The text is there already: an earlier save arrived and only its answer was lost.
+    if (textOf(current) === draft) return null
     if (textOf(current) !== base) throw new VaultError('conflict', 'The note was changed elsewhere.')
     return bytesOf(draft)
   })

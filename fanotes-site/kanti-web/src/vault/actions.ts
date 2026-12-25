@@ -155,7 +155,8 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       return run(async () => { await editHomework((document) => upsertTask(document, prepared as TaskInput, id, now())) })
     },
     deleteTask: (id) => run(async () => { await editHomework((document) => deleteTask(document, id, now())) }),
-    setTaskDone: (id, done) => run(async () => { await editHomework((document) => setTaskDone(document, id, done, now())) }),
+    // A tick that is there already (its first answer was lost, or another device set it) writes nothing.
+    setTaskDone: (id, done) => run(async () => { await editHomework((document) => (document.tasks.find((task) => task.id === id)?.done === done ? null : setTaskDone(document, id, done, now()))) }),
     addSchoolHomework: async (homework) => {
       let result: 'added' | 'exists' | 'failed' = 'failed'
       const ok = await run(async () => {

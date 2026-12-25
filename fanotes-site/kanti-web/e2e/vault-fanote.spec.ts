@@ -67,7 +67,7 @@ test('an old .md beside the archive: the archive is shown, and the page says the
   await client.create('Hausaufgaben.md', new TextEncoder().encode(serializeHomework({ publishedIds: [], tasks: [] })))
   await signIn(page, email)
   await expect(page.getByText(TASK).first()).toBeVisible()
-  await expect(page.getByText('Es gibt noch eine zweite, ältere Aufgabendatei.')).toBeVisible()
+  await expect(page.getByText('Es gibt noch eine zweite Aufgabendatei.')).toBeVisible()
   await page.screenshot({ path: info.outputPath('second-file.png'), fullPage: true })
 })
 

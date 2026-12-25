@@ -17,7 +17,7 @@ export const guardWrites = (backend: VaultBackend): VaultBackend => {
   return {
     read: (path) => backend.read(path),
     // Inside the change, so that it is asked again when the upload was stale and the change is applied anew.
-    update: (path, mutate) => backend.update(path, async (current) => { await refuse(path); return mutate(current) }),
+    update: (path, mutate, options) => backend.update(path, async (current) => { await refuse(path); return mutate(current) }, options),
     create: async (path, bytes) => {
       await refuse(path)
       // A note file beside `<name>.fanote` would be a second file of that note.

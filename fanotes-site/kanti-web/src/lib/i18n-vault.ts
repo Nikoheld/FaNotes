@@ -229,17 +229,18 @@ export const vaultDe = {
   editNote: 'Bearbeiten',
   readNote: 'Lesen',
   saveNote: 'Notiz speichern',
-  taskArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer'): string => (problem === 'newer' ? 'Deine Aufgabenliste wurde mit einer neueren FaNotes-Version gespeichert. Sie wird hier weder angezeigt noch verändert; öffne sie in der App.'
+  taskArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'Eine Datei namens „Hausaufgaben“ belegt den Platz deiner Aufgabenliste. Sie kann hier nicht geändert werden; du findest sie unter Notizen.' : problem === 'newer' ? 'Deine Aufgabenliste wurde mit einer neueren FaNotes-Version gespeichert. Sie wird hier weder angezeigt noch verändert; öffne sie in der App.'
     : problem === 'too-large' ? 'Deine Aufgabenliste ist zu gross für den Browser. Sie wird hier nicht verändert; öffne sie in der App.' : 'Die Aufgabendatei ist beschädigt. Öffne sie in der App; hier wird sie nicht verändert.'),
-  taskSecondFile: 'Es gibt noch eine zweite, ältere Aufgabendatei. Die FaNotes-App fügt ihre Einträge später hinzu.',
-  calendarArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer'): string => (problem === 'newer' ? 'Dein Kalender wurde mit einer neueren FaNotes-Version gespeichert. Er wird hier weder angezeigt noch verändert; öffne ihn in der App.'
+  taskSecondFile: 'Es gibt noch eine zweite Aufgabendatei. Die FaNotes-App führt die beiden zusammen.',
+  calendarArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'Eine Datei namens „Kalender“ belegt den Platz deines Kalenders. Sie kann hier nicht geändert werden; du findest sie unter Notizen.' : problem === 'newer' ? 'Dein Kalender wurde mit einer neueren FaNotes-Version gespeichert. Er wird hier weder angezeigt noch verändert; öffne ihn in der App.'
     : problem === 'too-large' ? 'Dein Kalender ist zu gross für den Browser. Er wird hier nicht verändert; öffne ihn in der App.' : 'Die Kalenderdatei ist beschädigt. Öffne sie in der App; hier wird sie nicht verändert.'),
-  calendarSecondFile: 'Es gibt noch eine zweite, ältere Kalenderdatei. Die FaNotes-App fügt ihre Einträge später hinzu.',
-  archiveNotSaved: (problem: 'damaged' | 'too-large' | 'newer'): string => (problem === 'newer' ? 'Nicht gespeichert: Die Datei stammt von einer neueren FaNotes-Version.'
+  calendarSecondFile: 'Es gibt noch eine zweite Kalenderdatei. Die FaNotes-App führt die beiden zusammen.',
+  archiveNotSaved: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'Nicht gespeichert: Eine andere Datei belegt diesen Platz und kann hier nicht geändert werden.' : problem === 'newer' ? 'Nicht gespeichert: Die Datei stammt von einer neueren FaNotes-Version.'
     : problem === 'too-large' ? 'Nicht gespeichert: Die Datei ist zu gross für den Browser.' : 'Nicht gespeichert: Die Datei ist beschädigt.'),
   archiveNoteReadOnly: 'Diese Notiz lässt sich hier nur lesen. Bearbeite sie in FaNotes.',
   archiveNoteNewer: 'Diese Notiz wurde mit einer neueren FaNotes-Version gespeichert. Hier siehst du höchstens ihre Vorschau.',
   archiveNoteDamaged: 'Diese Notiz lässt sich nicht lesen. Sie wird hier nicht verändert.',
+  archiveNoteHasMore: 'Diese Notiz enthält mehr, als hier angezeigt wird.',
   noteGone: 'Die Notiz wurde inzwischen gelöscht oder umgestellt. Es wurde nichts gespeichert. Kopiere deinen Text, bevor du neu lädst.',
   noteChangedElsewhere: 'Die Notiz wurde inzwischen woanders geändert. Es wurde nichts überschrieben. Lade sie neu und füge deine Änderung dort ein.',
   noteUnsaved: 'Ungespeicherte Änderungen',
@@ -478,17 +479,18 @@ export const vaultEn: VaultStrings = {
   editNote: 'Edit',
   readNote: 'Read',
   saveNote: 'Save note',
-  taskArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer'): string => (problem === 'newer' ? 'Your task list was saved by a newer FaNotes. It is neither shown nor changed here; open it in the app.'
+  taskArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'A file named “Hausaufgaben” takes the place of your task list. It cannot be changed here; you find it under Notes.' : problem === 'newer' ? 'Your task list was saved by a newer FaNotes. It is neither shown nor changed here; open it in the app.'
     : problem === 'too-large' ? 'Your task list is too large for the browser. It is not changed here; open it in the app.' : 'The task file is damaged. Open it in the app; it is not changed here.'),
-  taskSecondFile: 'There is a second, older task file. The FaNotes app will add its entries later.',
-  calendarArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer'): string => (problem === 'newer' ? 'Your calendar was saved by a newer FaNotes. It is neither shown nor changed here; open it in the app.'
+  taskSecondFile: 'There is a second task file. The FaNotes app unites the two.',
+  calendarArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'A file named “Kalender” takes the place of your calendar. It cannot be changed here; you find it under Notes.' : problem === 'newer' ? 'Your calendar was saved by a newer FaNotes. It is neither shown nor changed here; open it in the app.'
     : problem === 'too-large' ? 'Your calendar is too large for the browser. It is not changed here; open it in the app.' : 'The calendar file is damaged. Open it in the app; it is not changed here.'),
-  calendarSecondFile: 'There is a second, older calendar file. The FaNotes app will add its entries later.',
-  archiveNotSaved: (problem: 'damaged' | 'too-large' | 'newer'): string => (problem === 'newer' ? 'Not saved: the file is from a newer FaNotes.'
+  calendarSecondFile: 'There is a second calendar file. The FaNotes app unites the two.',
+  archiveNotSaved: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'Not saved: another file takes this place and cannot be changed here.' : problem === 'newer' ? 'Not saved: the file is from a newer FaNotes.'
     : problem === 'too-large' ? 'Not saved: the file is too large for the browser.' : 'Not saved: the file is damaged.'),
   archiveNoteReadOnly: 'This note can only be read here. Edit it in FaNotes.',
   archiveNoteNewer: 'This note was saved by a newer FaNotes. At most its preview is shown here.',
   archiveNoteDamaged: 'This note cannot be read. It is not changed here.',
+  archiveNoteHasMore: 'This note holds more than is shown here.',
   noteGone: 'The note was deleted or converted in the meantime. Nothing was saved. Copy your text before you reload.',
   noteChangedElsewhere: 'The note was changed elsewhere in the meantime. Nothing was overwritten. Reload it and add your change there.',
   noteUnsaved: 'Unsaved changes',

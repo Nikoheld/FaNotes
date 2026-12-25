@@ -45,8 +45,15 @@ export interface ManagedNote {
 
 /** Throws ManagedArchiveError for an archive that cannot be read: never an empty list in its place. */
 export const readManaged = async (backend: VaultBackend, path: string): Promise<ManagedNote> => {
-  const archive = await readArchive(backend, ARCHIVE_PATHS[path])
-  if (archive === null) return { text: textOf((await backend.read(path)).bytes), secondFile: false }
+  let archive = await readArchive(backend, ARCHIVE_PATHS[path])
+  if (archive === null) {
+    const md = (await backend.read(path)).bytes
+    if (md !== null) return { text: textOf(md), secondFile: false }
+    // Neither: the account may have been converted between the two looks. Look once more before saying "empty".
+    await backend.sync?.()
+    archive = await readArchive(backend, ARCHIVE_PATHS[path])
+    if (archive === null) return { text: textOf((await backend.read(path)).bytes), secondFile: false }
+  }
   const [text, md] = await Promise.all([readArchiveNote(archive), backend.read(path).then((file) => file.bytes !== null, () => true)])
   return { text, secondFile: md }
 }
@@ -84,7 +91,7 @@ export const editManaged = async (backend: VaultBackend, path: string, change: (
           if (current !== null || (await backend.read(path)).bytes !== null) throw new Moved()
           written = change(null)
           return written === null ? null : newArchiveNote(title, written, now())
-        })
+        }, { anew: true })
       } else {
         await backend.update(path, async (current) => {
           await stillHolds()
@@ -92,7 +99,7 @@ export const editManaged = async (backend: VaultBackend, path: string, change: (
           if ((current === null && md !== null) || await hasArchive(backend, path)) throw new Moved()
           written = change(textOf(current))
           return written === null ? null : bytesOf(written)
-        })
+        }, { anew: md === null })
       }
       return written
     } catch (problem) {

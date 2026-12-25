@@ -5,7 +5,8 @@ import { FanoteError } from '@fanote/errors'
 import { ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, FANOTE_FORMAT_VERSION, type FanoteGenerator } from '@fanote/manifest'
 import pkg from '../../package.json' with { type: 'json' }
 
-export type ArchiveProblem = 'damaged' | 'too-large' | 'newer'
+/** `other`: a note of another kind (a converted `Kalender.pdf`) has the name the list or calendar would have. */
+export type ArchiveProblem = 'damaged' | 'too-large' | 'newer' | 'other'
 
 export class ManagedArchiveError extends Error {
   constructor(readonly problem: ArchiveProblem, message: string = problem) {
@@ -37,7 +38,8 @@ const openManaged = async (bytes: Uint8Array): Promise<{ archive: FanoteArchive;
     // A newer format may hold things this writer would drop (it writes format version 1).
     if (archive.readOnly || archive.manifest.formatVersion > FANOTE_FORMAT_VERSION) throw new ManagedArchiveError('newer')
     // A listed entry that is gone is lost data; rewriting would also drop the trace of it.
-    if (archive.kind !== 'markdown' || archive.warnings.some((warning) => warning.code === 'listed-entry-missing')) throw new ManagedArchiveError('damaged')
+    if (archive.kind !== 'markdown') throw new ManagedArchiveError('other')
+    if (archive.warnings.some((warning) => warning.code === 'listed-entry-missing')) throw new ManagedArchiveError('damaged')
     const entries = await archive.readAll()
     return { archive, entries, text: decoder.decode(entries.get(ENTRY_NOTE_MD)) }
   } catch (error) { throw problemOf(error) }

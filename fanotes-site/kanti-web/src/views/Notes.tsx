@@ -188,12 +188,15 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, o
 }
 
 const ArchivePicture = ({ pictures, entry, alt }: { pictures: ArchivePictures; entry: string; alt: string }) => {
+  const { ref, seen } = useSeen()
   const [url, setUrl] = useState<string | null>(null)
   useEffect(() => {
+    if (!seen) return undefined
     let live = true
     pictures.read(entry).then((bytes) => { if (live) setUrl(bytesToDataUrl(bytes, mimeOf(entry))) }, () => { if (live) setUrl('') })
     return () => { live = false }
-  }, [pictures, entry])
+  }, [pictures, entry, seen])
+  if (!seen) return <span ref={ref} className="muted">{alt || '…'}</span>
   if (url === null) return <span className="spinner spinner-small" aria-hidden="true" />
   return url ? <img className="md-image" src={url} alt={alt} /> : <span className="muted">{alt}</span>
 }
@@ -249,6 +252,7 @@ const ArchiveNote = ({ backend, note, notes, paths, onOpen }: { backend: VaultBa
   return (
     <>
       <p className="muted small">{t.archiveNoteReadOnly}</p>
+      {view.more || (view.kind === 'pdf' && ink.payload && !ink.ink && (ink.payload.ink as { kind?: unknown } | undefined)?.kind === 'fanotes-pdf-side-pages') ? <p className="muted small">{t.archiveNoteHasMore}</p> : null}
       {view.kind === 'markdown' ? <ArchiveMarkdown view={view} backend={backend} note={note} notes={notes} paths={paths} onOpen={onOpen} /> : null}
       {view.kind === 'famd' ? <InkPages source={view.source} /> : null}
       {view.kind === 'famd' ? view.pictures.names.map((entry) => <ArchivePicture key={entry} pictures={view.pictures} entry={entry} alt={entry.slice(entry.indexOf('/') + 1)} />) : null}
@@ -376,7 +380,9 @@ export const Notes = () => {
     await load()
   }, [backend, load, reload, t])
 
-  const notes = useMemo(() => libraryNotes(entries || []), [entries])
+  const { tasksProblem, calendarProblem } = vault.own
+  // A note of another kind under the name of the task list or calendar is opened here, as its own pages cannot.
+  const notes = useMemo(() => libraryNotes(entries || [], [...(tasksProblem === 'other' ? ['Hausaufgaben.fanote'] : []), ...(calendarProblem === 'other' ? ['Kalender.fanote'] : [])]), [entries, tasksProblem, calendarProblem])
   const paths = useMemo(() => new Set((entries || []).map((entry) => entry.path)), [entries])
   const found = notes.find((note) => note.path === selectedPath) || null
   if (found) shown.current = found
