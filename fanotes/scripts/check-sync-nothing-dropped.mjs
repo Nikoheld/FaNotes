@@ -498,7 +498,14 @@ try {
     const { metaSyncPolicy } = await vite.ssrLoadModule('/src/lib/sync/metaMerge.ts')
     const { conflictCopyPath } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
     assert.equal(conflictCopyPath('Fach/Plan.fanote', 'Laptop', new Date(2026, 11, 25, 9, 5)), 'Fach/Plan (Konflikt Laptop 2026-12-25 09-05).fanote', 'installed versions look for this word')
+    const { CONFLICT_COPY } = createRequire(import.meta.url)('../electron/share-source.cjs')
+    for (const own of ['War (Conflict in Asia)', 'Plan (Conflit)', 'Plan (Conflitto 2026)', 'Konflikt']) {
+      assert.equal(CONFLICT_COPY.test(`${own}.fanote`), false, `${own}: a note of the user`)
+      assert.equal(parseConflictCopyPath(`${own}.fanote`), null)
+    }
+    assert.ok(CONFLICT_COPY.test('Plan (Konflikt importiert).fanote'), 'as before')
     for (const word of ['Konflikt', 'Conflict', 'Conflit', 'Conflitto']) {
+      assert.ok(CONFLICT_COPY.test(`Plan (${word} Laptop 2026-12-25 09-05).fanote`))
       const copy = `Fach/Plan (${word} Laptop 2026-12-25 09-05).fanote`
       assert.equal(parseConflictCopyPath(copy)?.originalPath, 'Fach/Plan.fanote', word)
       assert.equal(parseConflictCopyPath(copy).device, 'Laptop')

@@ -96,8 +96,11 @@ const locateLinked = ({ links, root, locate, samePlace }) => async (logical, exp
 // of the folder. Pictures count where there is no note, a folder in it that cannot be looked into (linked, offline) as one place.
 const HELD_NOTES = 64
 const NOTE_FILE = /\.(?:fanote|md|markdown|pdf|famd)$/iu
-/** Conflict copies of the app, the sync and the importer (src/lib/sync/conflictNames.ts). */
-const CONFLICT_COPY = / \((?:Konflikt|Conflict|Conflit|Conflitto) [^/]*\)\.fanote$/iu
+/**
+ * Conflict copies of the app, the sync and the importer (src/lib/sync/conflictNames.ts). With a word of another language only
+ * with device and time: "War (Conflict in Asia)" is a note of the user.
+ */
+const CONFLICT_COPY = / \((?:Konflikt [^/]*|(?:Conflict|Conflit|Conflitto) [^/]+ \d{4}-\d{2}-\d{2} \d{2}-\d{2}(?: \d{1,13})?)\)\.fanote$/iu
 const PICTURE_FILE = /\.(?:png|jpe?g|webp|gif)$/iu
 /** With the same hash the window takes the app's own renames and deletions along (`movedInFolder` in shareSource.ts). */
 const placeOf = (relative) => hashText(relative.normalize('NFC'))
@@ -507,4 +510,4 @@ const lookUpShareSource = async ({ logical, archive: remembered, held = '', file
   }
 }
 
-module.exports = { HELD_NOTES, fileMark, lookUpShareSource, placeOf, savingSeenFile }
+module.exports = { CONFLICT_COPY, HELD_NOTES, fileMark, lookUpShareSource, placeOf, savingSeenFile }
