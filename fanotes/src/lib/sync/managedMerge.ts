@@ -20,6 +20,7 @@ import {
   HOMEWORK_NOTE_TITLE,
   loadHomeworkMarkdown,
   mergeHomeworkDocuments,
+  TASK_FIELDS,
   serializeHomeworkMarkdown,
   type HomeworkDocument,
 } from '../homeworkStore'
@@ -112,11 +113,17 @@ const mergeUnknown = (base: Entry | undefined, local: Entry | undefined, remote:
   const [b, l, r] = [base, local, remote].map((entry) => (entry ? unknownFields(entry, fields) : {}))
   const merged: Record<string, unknown> = {}
   for (const key of new Set([...Object.keys(r), ...Object.keys(l), ...Object.keys(b)])) {
-    const [mine, theirs] = [l[key] ?? b[key], r[key] ?? b[key]]
+    // `null` is a value too.
+    const [mine, theirs] = [key in l ? l[key] : b[key], key in r ? r[key] : b[key]]
     merged[key] = theirs === undefined || (key in b && same(theirs, b[key])) ? mine : theirs
   }
   return merged
 }
+
+/** `entry`, one of two versions that are both kept, with the unknown fields it lacks: from the other one, then from `base`. */
+const whole = <T extends Entry>(entry: T, other: T, base: T | undefined, fields: ReadonlySet<string>): T => ({
+  ...unknownFields(base ?? {}, fields), ...unknownFields(other, fields), ...entry,
+})
 
 /** The three-way rule for one id: the entry to keep, null (deleted), or undefined (its known fields changed on both sides). */
 const settle = <T extends Entry>(base: T | undefined, local: T | undefined, remote: T | undefined, fields: ReadonlySet<string>): T | null | undefined => {
@@ -125,7 +132,7 @@ const settle = <T extends Entry>(base: T | undefined, local: T | undefined, remo
   if (kept === undefined) return null
   if (local === undefined || remote === undefined) {
     const untouched = base !== undefined && same(b, l ?? r) && same(mergeUnknown(base, kept, undefined, fields), unknownFields(base, fields))
-    return untouched ? null : kept
+    return untouched ? null : { ...(known(kept, fields) as T), ...mergeUnknown(base, local, remote, fields) }
   }
   const winner = same(l, r) || same(l, b) ? remote : same(r, b) ? local : undefined
   return winner && { ...(known(winner, fields) as T), ...mergeUnknown(base, local, remote, fields) }
@@ -174,7 +181,7 @@ export const mergeCalendarDocuments = (base: CalendarDocument | null, local: Cal
     while (taken.has(`${id.slice(0, 70)}-${number}`)) number += 1
     const copyId = `${id.slice(0, 70)}-${number}`
     taken.add(copyId)
-    events.push(r!, { ...l!, id: copyId })
+    events.push(whole(r!, l!, b, EVENT_FIELDS), { ...whole(l!, r!, b, EVENT_FIELDS), id: copyId })
   }
   const [calendarsB, calendarsL, calendarsR] = [byId(base?.calendars ?? []), byId(local.calendars), byId(remote.calendars)]
   const used = new Set(events.map((event) => event.calendarId))
@@ -195,16 +202,37 @@ export const mergeCalendarDocuments = (base: CalendarDocument | null, local: Cal
   return { version: 1, calendars, events }
 }
 
-/** The text around the block, three-way; null when both sides changed it differently. */
+/**
+ * The text around the block, three-way; null when both sides changed it differently. An older app writes its fixed
+ * heading over whatever stood there. That is no edit, so it is looked at before `base`: the other side's text stays,
+ * also when it is the same as in `base`.
+ */
 const mergeAround = (standard: Around, base: Around | undefined, local: Around, remote: Around): Around | null => {
-  // An older app writes its fixed heading over whatever stood there: that is no edit.
-  if (same(local, remote) || same(local, standard) || same(local, base)) return remote
-  return same(remote, standard) || same(remote, base) ? local : null
+  if (same(local, remote) || same(local, standard)) return remote
+  if (same(remote, standard)) return local
+  if (same(local, base)) return remote
+  return same(remote, base) ? local : null
+}
+
+/**
+ * The list when one side is still the common version `before`: the side that changed says alone which entries there are, in
+ * which order and with which marks. An entry it no longer has was deleted, also without a mark (2026.12.2-beta.5 and older
+ * set none). Only what an older app cannot keep comes back from `before`: fields it does not know and the text around.
+ */
+const restoreDropped = <D extends Documents[ManagedKind]>(changed: D, before: D): D => {
+  const fill = <T extends { id: string }>(entries: readonly T[], old: readonly T[], fields: ReadonlySet<string>): T[] => {
+    const known = byId(old)
+    return entries.map((entry) => ({ ...unknownFields(known.get(entry.id) ?? {}, fields), ...entry }))
+  }
+  if ('tasks' in changed) return { ...changed, tasks: fill(changed.tasks, (before as HomeworkDocument).tasks, TASK_FIELDS) }
+  const old = before as CalendarDocument
+  return { ...changed, calendars: fill(changed.calendars, old.calendars, CALENDAR_FIELDS), events: fill(changed.events, old.events, EVENT_FIELDS) }
 }
 
 /**
  * Two versions of a managed note as one text. `base`: the last common version (null: not known, then nothing counts
- * as deleted). Returns `remote` itself when it holds everything, and null when the merge is not certain.
+ * as deleted). One side is `base` itself: the other one with what an older app dropped (restoreDropped). Returns `remote`
+ * itself when it holds everything, and null when the merge is not certain.
  */
 export const mergeManagedText = (kind: ManagedKind, base: string | null, local: string, remote: string): string | null => {
   if (local === remote) return remote
@@ -215,8 +243,11 @@ export const mergeManagedText = (kind: ManagedKind, base: string | null, local: 
   const stored = base === null ? null : readSide(kind, base)
   const b = stored?.empty ? null : stored
   const write = (document: Documents[ManagedKind]) => (kind === 'homework' ? serializeHomeworkMarkdown(document as HomeworkDocument) : serializeCalendarMarkdown(document as CalendarDocument))
-  const merged = kind === 'homework'
-    ? mergeHomeworkDocuments(l.document as HomeworkDocument, r.document as HomeworkDocument)
+  const oneSided = b !== null && (local === base || remote === base)
+  const merged = oneSided
+    ? restoreDropped((local === base ? r : l).document as Documents[ManagedKind], b.document as Documents[ManagedKind])
+    : kind === 'homework'
+    ? mergeHomeworkDocuments(l.document as HomeworkDocument, r.document as HomeworkDocument, b?.document as HomeworkDocument ?? null)
     : mergeCalendarDocuments(b?.document as CalendarDocument ?? null, l.document as CalendarDocument, r.document as CalendarDocument)
   if (!merged) return null
   const standardText = write(merged)
@@ -228,7 +259,7 @@ export const mergeManagedText = (kind: ManagedKind, base: string | null, local: 
   // Nothing is written that does not read back as exactly this merge.
   const check = readSide(kind, text)
   if (!check || !same(check.document, merged)) return null
-  if (kind === 'homework') {
+  if (kind === 'homework' && !oneSided) {
     const gone = byId((merged as HomeworkDocument).deletedTasks ?? [])
     const kept = byId((merged as HomeworkDocument).tasks)
     for (const side of [l, r]) for (const task of (side.document as HomeworkDocument).tasks) if (!kept.has(task.id) && !gone.has(task.id)) return null
