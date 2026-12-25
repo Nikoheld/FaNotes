@@ -34,7 +34,6 @@ const FOLDER = /^[0-9a-f]{40}$/u
 const CONFLICT_COPY = / \(Konflikt [^/]*\)\.fanote$/iu
 const DOCUMENT = 'document.pdf'
 
-const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const folderOf = (root, relative) => path.join(historyRoot(root), historyFolderName(relative))
 const snapshotPath = (directory, id) => path.join(directory, `${id}.fanote-snapshot`)
 const gone = () => new Error('Diese Version gibt es nicht mehr.')
@@ -158,9 +157,11 @@ const handOnDocument = async (directory, holder, dependent) => {
   const targetBytes = new Uint8Array(await fsp.readFile(target))
   const targetZip = core.readZipDirectory(targetBytes)
   if (targetZip.byName.has(DOCUMENT)) return
-  const entries = targetZip.entries.filter((entry) => !entry.directory)
-    .map((entry) => ({ name: entry.name, data: core.extractZipEntry(targetBytes, entry), method: methodOf(entry.name) }))
-  entries.push({ name: DOCUMENT, data: core.extractZipEntry(holderBytes, pdf), method: methodOf(DOCUMENT) })
+  const entries = []
+  for (const entry of targetZip.entries) {
+    if (!entry.directory) entries.push({ name: entry.name, data: await core.extractZipEntryAsync(targetBytes, entry), method: methodOf(entry.name) })
+  }
+  entries.push({ name: DOCUMENT, data: await core.extractZipEntryAsync(holderBytes, pdf), method: methodOf(DOCUMENT) })
   await writeWhole(target, await zipPool.writeZip(core, entries.sort(compareSnapshotNames)))
 }
 
@@ -346,14 +347,14 @@ const readVersion = async (root, folder, id, { only = null, documentIn = null } 
       const holder = await documentHolder(directory, index.snapshots, documentSha)
       for (const source of holder ? [snapshotPath(directory, holder.id)] : await documentIn?.(documentSha) ?? []) {
         const pdf = await store.readFanoteEntries(source, [DOCUMENT]).then((read) => read.entries.get(DOCUMENT), () => null)
-        if (!pdf || sha256(pdf) !== documentSha) continue
+        if (!pdf || await core.sha256Hex(pdf) !== documentSha) continue
         entries.set(DOCUMENT, pdf)
         break
       }
     }
     for (const name of wanted) {
       const data = entries.get(name)
-      if (data && sha256(data) === manifest.entries[name].sha256) continue
+      if (data && await core.sha256Hex(data) === manifest.entries[name].sha256) continue
       throw new Error(name === DOCUMENT ? 'Das PDF dieser Version ist nicht mehr vorhanden.' : 'Diese Version ist beschädigt.')
     }
     return { manifest, entries }
