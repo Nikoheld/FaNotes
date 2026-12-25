@@ -63,7 +63,7 @@ try {
 
   await relaunch()
 
-  // ---- the tags for the filter: only the text of a note nobody opened is read, and they are remembered ---------
+  // ---- the tags for the filter: found in notes nobody opened, and remembered -------------------
   const userData = profile.userData
   const rememberedTags = () => {
     const folder = path.join(userData, 'note-tags-v1')
@@ -71,13 +71,6 @@ try {
     return files.length ? JSON.parse(fs.readFileSync(path.join(folder, files[0]), 'utf8')).notes['Kurs/Anhang.md']?.[1] ?? null : null
   }
   ok('the tags of a note nobody opened are found and remembered', (await until(() => rememberedTags(), 'remembered tags', 45_000, 250).catch(() => null))?.join() === 'gemerkt', describeApp(app))
-  const unpacked = fs.readdirSync(path.join(userData, 'fanote-work'), { recursive: true }).filter((name) => String(name).endsWith('anhang.bin'))
-  ok('its attachment was not unpacked for that', unpacked.length === 0, unpacked.join(', '))
-  await page.getByLabel('Im ganzen Vault suchen').fill('#gemerkt')
-  const rows = () => page.locator('.file-tree__row').allInnerTexts().then((texts) => texts.join(' ')).catch(() => '')
-  const filtered = await until(async () => { const shown = await rows(); return shown.includes('Kurs') && !shown.includes('Zuletzt') ? true : null }, 'tag filter', 20_000, 200).catch(() => false)
-  ok('the tag filter shows it', filtered, await rows())
-  await page.getByLabel('Suche leeren').click()
 
   // ---- tree: logical names, archive path kept -----------------------------------------------------------------
   const tree = await page.evaluate(() => window.fanotes.getTree())
@@ -216,6 +209,16 @@ try {
   // ---- crash recovery: edit, SIGKILL before the idle pack, restart --------------------------------------------
   process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 600_000, maxDirtyMs: 600_000, previewIdleMs: 600_000 })
   await relaunch()
+
+  // The next start knows the tags without opening the notes.
+  await page.getByLabel('Im ganzen Vault suchen').fill('#gemerkt')
+  const rows = () => page.locator('.file-tree__row').allInnerTexts().then((texts) => texts.join(' ')).catch(() => '')
+  const filtered = await until(async () => { const shown = await rows(); return shown.includes('Kurs') && !shown.includes('Zuletzt') ? true : null }, 'tag filter', 20_000, 200).catch(() => false)
+  ok('after a restart the tag filter shows a note nobody opened', filtered, await rows())
+  await page.getByLabel('Suche leeren').click()
+  const unpacked = fs.readdirSync(path.join(userData, 'fanote-work'), { recursive: true }).filter((name) => String(name).endsWith('anhang.bin'))
+  ok('and unpacks nothing for it (the document search read the new note once, in the first run)', unpacked.length === 0, unpacked.join(', '))
+
   await page.evaluate(() => window.fanotes.writeFile('Mathe/Vektoren.md', '# Vektoren\n\nnach dem Absturz\n'))
   await sleep(300)
   ok('edit is not packed yet', !(await archiveNote(vektoren)).text?.includes('nach dem Absturz'))
