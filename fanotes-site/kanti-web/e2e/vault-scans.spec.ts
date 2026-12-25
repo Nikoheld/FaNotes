@@ -1,6 +1,7 @@
 // The PDF viewer of the notes page: scanned pages, whose pictures need pdf.js's own decoders, and what the page
 // says when something cannot be drawn. Every PDF here is made up.
 import { readFileSync } from 'node:fs'
+import { crc32 } from 'node:zlib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { PASSWORD, vaultAccount } from './seed'
 
@@ -182,7 +183,7 @@ for (const [what, bytes] of Object.entries(UNDRAWABLE)) {
     await signIn(page, email)
     await openPdf(page, 'Kaputt')
     const note = page.locator('.pdf-page-note')
-    await expect(note).toContainText('Diese Seite konnte nicht vollständig gezeichnet werden.')
+    await expect(note).toContainText('Diese Seite konnte hier nicht vollständig gezeichnet werden. Lade das PDF herunter und öffne es in einer anderen App.')
     const saving = page.waitForEvent('download')
     await note.getByRole('button', { name: 'Herunterladen' }).click()
     const download = await saving
@@ -190,3 +191,34 @@ for (const [what, bytes] of Object.entries(UNDRAWABLE)) {
     expect(readFileSync(await download.path())).toEqual(Buffer.from(bytes))
   })
 }
+
+/** A red line across the upper part of one page, as the `.famd` beside a PDF holds it. */
+const inkBeside = () => {
+  const points = Array.from({ length: 40 }, (_, i) => ({ x: 0.1 + i * 0.02, y: 0.2, pressure: 0.6 }))
+  const json = JSON.stringify({ schema: 'fanotes-famd-v2', paperStyle: 'grid', ink: { sourceWidth: 900, sourceHeight: 1273, strokes: [{ points, baseWidth: 8, color: '#d00000', pressureEnabled: true }] } })
+  return `<!-- fanotes-famd:v2 chars=${json.length} crc=${crc32(Buffer.from(json)).toString(16).padStart(8, '0')} -->\n${json}`
+}
+
+test('notes: handwriting on an empty page is there before the second reading of that page is done', async ({ page }) => {
+  const { email } = await vaultAccount(base(), { 'E2E Fach/Leer.pdf': onePage('<< >>', 'q 1 0 0 1 0 0 cm Q'), 'E2E Fach/Leer.famd': inkBeside() })
+  await signIn(page, email)
+  // The second reading opens a worker of its own: its script is held back.
+  let workers = 0
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/assets/pdf.worker.min-*.js', async (route) => {
+    workers += 1
+    if (workers > 1) await held
+    await route.continue()
+  })
+  await openPdf(page, 'Leer')
+  const ink = page.locator('.pdf-page canvas[aria-hidden="true"]')
+  await expect.poll(() => workers).toBe(2)
+  await expect.poll(() => ink.evaluate((node: HTMLCanvasElement) => {
+    const { data } = node.getContext('2d')!.getImageData(0, 0, node.width, node.height)
+    return data.some((value, index) => index % 4 === 0 && value > 150 && data[index + 1] < 80 && data[index + 3] > 200)
+  })).toBe(true)
+  release()
+  await page.waitForLoadState('networkidle')
+  await expect(page.locator('.pdf-page-note')).toHaveCount(0)
+})

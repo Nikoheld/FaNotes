@@ -74,12 +74,14 @@ const serveStatic = async (url, response) => {
   response.end(body)
 }
 
+let signIns = 0
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://localhost')
-    // The whole suite signs in more often than one address may in 15 minutes: each browser project counts as its own
-    // client, named the way nginx names one.
-    request.headers['x-real-ip'] = /Mobile/u.test(request.headers['user-agent'] || '') ? '192.0.2.2' : '192.0.2.1'
+    // The whole suite signs in more often than one address may in 15 minutes (20 times): after 10 sign-ins the browsers
+    // come from the next address, named the way nginx names one.
+    if (url.pathname === '/api/v1/kanti-web/login') signIns += 1
+    request.headers['x-real-ip'] = `192.0.2.${1 + Math.floor(signIns / 10) % 250}`
     // Like nginx: a browser's body over the limit does not reach the sync API. The seeding calls of the tests play the
     // apps, which have a server name of their own with a higher limit.
     if (url.pathname.startsWith('/api/v1/sync/') && /Mozilla/u.test(request.headers['user-agent'] || '') && Number(request.headers['content-length'] || 0) > bodyLimit) {

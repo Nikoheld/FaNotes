@@ -73,6 +73,16 @@ const PageCanvas = ({ document, number, zoom, width, frame, ink, box, strictStep
       if (!context) return
       task = page.render({ canvas: target, canvasContext: context, viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] })
       try { await task.promise } catch { return /* cancelled by a zoom change */ }
+      if (cancelled) return
+      // The handwriting goes over the page canvas, at the same size and pixel ratio; it does not wait for the check below.
+      const top = overlay.current
+      if (top && ink && box) {
+        top.width = target.width
+        top.height = target.height
+        top.style.width = target.style.width
+        top.style.height = target.style.height
+        renderPdfInkPage(top, ink, box)
+      }
       // pdf.js draws the page without what it cannot decode. For a picture it keeps null in its place. A picture used
       // as a stencil or inside the page's content leaves no trace at all: a page that came out blank is read once more,
       // strictly, and gets fewer steps there when something was left out.
@@ -81,14 +91,6 @@ const PageCanvas = ({ document, number, zoom, width, frame, ink, box, strictStep
         try { missing = (await strictSteps(number)) < (await page.getOperatorList()).fnArray.length } catch { missing = true }
       }
       if (!cancelled) setIncomplete(missing)
-      // The handwriting goes over the page canvas, at the same size and pixel ratio.
-      const top = overlay.current
-      if (cancelled || !top || !ink || !box) return
-      top.width = target.width
-      top.height = target.height
-      top.style.width = target.style.width
-      top.style.height = target.style.height
-      renderPdfInkPage(top, ink, box)
     })()
     return () => { cancelled = true; task?.cancel() }
   }, [document, number, zoom, width, near, frame, ink, box, strictSteps])
