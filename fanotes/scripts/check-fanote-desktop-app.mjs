@@ -215,9 +215,16 @@ try {
   await relaunch()
 
   // The next start knows the tags without opening the notes. No tab holds this one, and the document search begins later.
-  await page.getByLabel('Im ganzen Vault suchen').fill('#gemerkt')
   const rows = () => page.locator('.file-tree__row').allInnerTexts().then((texts) => texts.join(' ')).catch(() => '')
-  const filtered = await until(async () => { const shown = await rows(); return shown.includes('Zuletzt') && !shown.includes('Mathe') ? true : null }, 'tag filter', 20_000, 200).catch(() => false)
+  // A #word is a filter once its tag is known; typed before that (slow machine) it opens the document search over the field.
+  const search = page.getByLabel('Im ganzen Vault suchen')
+  const filtered = await until(async () => {
+    await search.fill('')
+    await search.fill('#gemerkt')
+    await sleep(400)
+    const shown = await rows()
+    return shown.includes('Zuletzt') && !shown.includes('Mathe') && !await page.locator('.search-panel').count()
+  }, 'tag filter', 45_000, 600).catch(() => false)
   ok('after a restart the tag filter shows a note nobody opened', filtered, await rows())
   await page.getByLabel('Suche leeren').click()
   const unpacked = fs.readdirSync(path.join(userData, 'fanote-work'), { recursive: true }).filter((name) => String(name).endsWith('anhang.bin'))
