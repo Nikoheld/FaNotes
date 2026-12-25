@@ -194,12 +194,17 @@ test('a vault with 5,000 notes: every tool answers, and a second call is quick',
   assert.ok(Object.values(times).every((ms) => ms < 25_000))
 
   // Too little time: it says how far it came, and the next call goes on.
-  const short = createReader({ userData: area.profile })
-  const whole = await short.run('vault_list', { limit: 1 }, { budgetMs: 25_000 })
-  assert.equal(whole.complete, true)
+  let short
   // The list of files may take more than one call as well.
   const patient = async (...call) => { for (let round = 0; ; round += 1) { try { return await short.run(...call) } catch (error) { if (error.code !== 'timeout' || round > 400) throw error } } }
-  let answer = await patient('check_integrity', { folder: 'Fach 1' }, { budgetMs: 40 })
+  // How much is too little depends on the machine: a fast one checks the whole folder in 40 ms, so it gets less.
+  let answer
+  for (const budgetMs of [40, 20, 10, 5, 2, 1]) {
+    short = createReader({ userData: area.profile })
+    assert.equal((await short.run('vault_list', { limit: 1 }, { budgetMs: 25_000 })).complete, true)
+    answer = await patient('check_integrity', { folder: 'Fach 1' }, { budgetMs })
+    if (!answer.complete) break
+  }
   assert.equal(answer.complete, false)
   const all = answer.data.notes
   let { checked } = answer.data
