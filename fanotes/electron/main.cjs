@@ -164,7 +164,7 @@ const { toLf, stripBom } = require('./line-endings.cjs')
 const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError, unchangedFile } = require('./note-save-guard.cjs')
 const { composeInkSave } = require('./ink-arrival.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
-const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecord, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
+const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecords, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { listLmStudioModels, transformWithLmStudio } = require('./lm-studio.cjs')
 const {
@@ -3749,80 +3749,87 @@ function readCompanionInkDocument(loaded, famdRelative, markerHint) {
   }
 }
 
-/**
- * An existing `.fanotes/assets/<id>.json`, read without creating anything.
- * Null when it is missing, unsafe, or unreadable.
- */
-async function readExistingDrawingRecord(id) {
-  try {
-    const root = await assertCurrentVaultRoot()
-    const directory = path.join(root, INTERNAL_VAULT_DIRECTORY, 'assets')
+/** The board shows a page with this error read-only (src/App.tsx readNoteInk): nothing is written over what nobody could read. */
+const RECORD_UNREADABLE = 'Die gespeicherte Handschrift der Notiz ist beschädigt oder kann nicht sicher gelesen werden.'
+
+/** A drawing record at `file`, read without creating anything. Null when it is not there; rejects when it cannot be read safely. */
+async function readRecordFile(file) {
+  const missing = (error) => { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null; throw error }
+  if (!await fsp.lstat(file).catch(missing)) return null
+  const info = await statRegularFileNoFollow(file, MAX_DRAWING_JSON_BYTES)
+  return { file, drawingJson: (await readRegularFileNoFollow(file, MAX_DRAWING_JSON_BYTES)).toString('utf8'), modifiedAt: info.mtime.toISOString() }
+}
+
+/** The records of the ink id `id` that belong to a note: the vault's `.fanotes/assets/<id>.json`, and the copy its archive took along. */
+async function readNoteRecords(notePath, id) {
+  const root = await assertCurrentVaultRoot()
+  const directory = path.join(root, INTERNAL_VAULT_DIRECTORY, 'assets')
+  const records = []
+  const inVault = path.join(directory, `${id}.json`)
+  if (await fsp.lstat(directory).then(() => true, (error) => { if (error?.code === 'ENOENT') return false; throw error })) {
     for (const cursor of [path.join(root, INTERNAL_VAULT_DIRECTORY), directory]) {
       const info = await fsp.lstat(cursor)
-      if (!info.isDirectory() || info.isSymbolicLink()) return null
+      if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('unsafe')
     }
-    if (!isInsideRoot(root, await fsp.realpath(directory))) return null
-    const dataPath = path.join(directory, `${id}.json`)
-    const [dataInfo, buffer] = await Promise.all([
-      statRegularFileNoFollow(dataPath, MAX_DRAWING_JSON_BYTES),
-      readRegularFileNoFollow(dataPath, MAX_DRAWING_JSON_BYTES),
-    ])
-    return { drawingJson: buffer.toString('utf8'), modifiedAt: dataInfo.mtime.toISOString() }
-  } catch {
-    return null
+    if (!isInsideRoot(root, await fsp.realpath(directory))) throw new Error('unsafe')
+    records.push(await readRecordFile(inVault))
   }
+  const { target } = await noteInkFile(notePath)
+  if (target && fanoteVaultInstance?.isWorkPath(target)) records.push(await readRecordFile(path.join(path.dirname(target), fanoteLayout.ENTRY.assets, `${id}.json`)))
+  return records.filter(Boolean)
 }
 
 /**
- * A `.famd` whose ink is an empty page with no undo step, while the drawing
- * record under the note's ink id still has strokes. Empty saves from a board
- * that never loaded its page left notes like that: the record was written
- * in full again later, the companion was not. The record is the page then.
- * Nothing is written here; the next real save heals the companion. Null in
- * every other case, so those notes open exactly as before.
+ * The handwriting of a note that is only in a drawing record, as the board opens it. `ink`: what the note's own file holds,
+ * null without a page. That is the state of notes from before the `.famd`, of a file that was passed on without the vault
+ * around it, and of an empty save by a board that never loaded its page. Null when the note's own file decides, or nothing
+ * else is there. A record that cannot be read rejects, so nobody starts an empty page over the strokes in it.
+ * Nothing is written here; the next save puts the strokes into the note's own file.
  */
-async function recordInkForEmptyCompanion(loaded, markerId) {
-  if (!markerId || !companionInkNeedsRecord(loaded)) return null
-  let id
-  try {
-    id = assertDrawingId(markerId)
-  } catch {
-    return null
-  }
-  const record = await readExistingDrawingRecord(id)
-  const document = record ? recordDocumentForEmptyCompanion(loaded, record.drawingJson) : null
-  if (!document) return null
-  console.warn('FaNotes: a note companion held an empty handwriting page; opened its drawing record instead.')
-  return openedRecord(document, id, record)
-}
-
-/**
- * The handwriting of a note whose own file has no page (`companion`: its text, null without a file): the drawing record its
- * ink line names, as the board opens it. Null without such a line or record. One that is there and cannot be read rejects,
- * so whoever adds strokes to the note (an add-on, a shared page) never starts an empty page over the ones it has.
- */
-async function recordInkWithoutPage(notePath, companion) {
-  const markdownPath = noteMarkdownSourcePath(notePath)
-  const markdown = companion ?? await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))
-  const markerId = noteInkMarkerId(markdown)
+async function recordInkOfNote(notePath, ink, markerId) {
   if (!markerId) return null
-  const id = assertDrawingId(markerId)
-  const root = await assertCurrentVaultRoot()
-  const there = await fsp.lstat(path.join(root, INTERNAL_VAULT_DIRECTORY, 'assets', `${id}.json`)).catch((error) => {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
-    throw error
-  })
-  if (!there) return null
-  const record = await readExistingDrawingRecord(id)
-  let document = null
   try {
-    if (!record) throw new Error('unreadable')
-    document = pageOnlyInRecord(null, record.drawingJson)
-    if (!document) return null
-    const opened = openedRecord(document, id, record)
-    if (opened) return opened
-  } catch { /* the message below */ }
-  throw new Error('Die gespeicherte Handschrift der Notiz ist beschädigt oder kann nicht sicher gelesen werden.')
+    const id = assertDrawingId(markerId)
+    const records = await readNoteRecords(notePath, id)
+    const found = pageOnlyInRecords(ink, records.map((record) => record.drawingJson))
+    if (!found) return null
+    const opened = openedRecord(found.document, id, records[found.index])
+    if (!opened) throw new Error('metadata')
+    const left = found.left === null ? null : records[found.left]
+    // The next save writes the vault's record. One with strokes the shown page does not have goes into the history first.
+    if (left && !fanoteVaultInstance.isWorkPath(left.file)) recordsToKeep.set(left.file, left.drawingJson)
+    return opened
+  } catch (error) {
+    console.warn('FaNotes: the drawing record of a note could not be read:', error?.message ?? error)
+    throw new Error(RECORD_UNREADABLE)
+  }
+}
+
+/** Vault records with strokes of their own beside the page a note was opened with: file -> text. */
+const recordsToKeep = new Map()
+
+/** Puts such a record into the note's history before a save replaces it. False: that was not possible, the record has to stay. */
+async function keepOtherRecord(file, notePath) {
+  const text = recordsToKeep.get(file)
+  if (text === undefined) return true
+  if (typeof notePath !== 'string' || !notePath.trim()) return false
+  try {
+    if ((await readRecordFile(file))?.drawingJson === text) {
+      const normalized = normalizeRelativePath(notePath).split(path.sep).join('/')
+      const markdownPath = noteMarkdownSourcePath(normalized)
+      const markdown = stripFamdPayload((await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? '')
+      const page = serializeFamd(markdown, { ...emptyFamdPayload(), ink: JSON.parse(text) })
+      const history = require('./note-history.cjs')
+      if (Buffer.byteLength(page, 'utf8') > history.MAX_SNAPSHOT_BYTES) return false
+      const own = path.extname(markdownPath).toLocaleLowerCase('en-US') === '.famd'
+      await history.recordNoteHistorySnapshot(currentVaultPath, markdownPath, own ? page : markdown, { force: true, ...(own ? {} : { companion: page }) })
+    }
+    recordsToKeep.delete(file)
+    return true
+  } catch (error) {
+    console.warn('FaNotes: the other handwriting of a note could not be put into its history:', error?.message ?? error)
+    return false
+  }
 }
 
 /** A drawing record in the open shape of a companion's ink. Null when it has no valid title or time. */
@@ -7510,7 +7517,9 @@ function registerIpcHandlers() {
       return savedResult()
     }
     if (png) await queueFileWrite(imagePath, async () => atomicWrite(imagePath, png, { mode: 0o600 }))
-    await queueFileWrite(dataPath, async () => atomicWrite(dataPath, payload.drawingJson, { encoding: 'utf8', mode: 0o600 }))
+    await queueFileWrite(dataPath, async () => {
+      if (await keepOtherRecord(dataPath, payload.noteRelativePath)) await atomicWrite(dataPath, payload.drawingJson, { encoding: 'utf8', mode: 0o600 })
+    })
     let inkSaved = {}
     if (typeof payload.noteRelativePath === 'string' && payload.noteRelativePath.trim()) {
       // The note opens its ink from the .famd first, so a failed embed is a
@@ -7690,13 +7699,16 @@ function registerIpcHandlers() {
     assertNotePath(notePath)
     const famdRelative = companionNotePath(notePath, '.famd')
     const { loaded, inkVersion } = await loadCompanionVersion(notePath)
-    if (!loaded?.ink) return recordInkWithoutPage(notePath, loaded?.markdown)
+    if (!loaded?.ink) {
+      const markdownPath = noteMarkdownSourcePath(notePath)
+      return recordInkOfNote(notePath, null, noteInkMarkerId(loaded?.markdown ?? await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))))
+    }
     // The embedded ink is the note's own page. Report it under the library id
     // the note's ink marker points at, so the renderer's next save updates
     // that record instead of a `famd-ink` record shared by every note.
     const parsed = { markdown: loaded.markdown, payload: loaded }
     const markerId = noteInkMarkerId(parsed.markdown)
-    const document = await recordInkForEmptyCompanion(loaded, markerId) ?? readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
+    const document = (companionInkNeedsRecord(loaded) ? await recordInkOfNote(notePath, loaded.ink, markerId) : null) ?? readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
     return document && { ...document, inkVersion }
   })
 
@@ -7873,7 +7885,7 @@ function registerIpcHandlers() {
     let ink = null
     if (loaded.ink) {
       try {
-        ink = await recordInkForEmptyCompanion(loaded, noteInkMarkerId(loaded.markdown))
+        ink = (companionInkNeedsRecord(loaded) ? await recordInkOfNote(notePath, loaded.ink, noteInkMarkerId(loaded.markdown)) : null)
           ?? readCompanionInkDocument(loaded, famdRelative)
       } catch (error) {
         if (whole === true) throw error

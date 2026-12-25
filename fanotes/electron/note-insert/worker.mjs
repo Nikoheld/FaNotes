@@ -15,7 +15,7 @@ import { applyPages, notePartFromPages, pagesFromNote, partFromPdf, placedPageWo
 const require = createRequire(import.meta.url)
 const famd = require('../famd.cjs')
 const { toLf, stripBom } = require('../line-endings.cjs')
-const { pageHasStrokes, pageOnlyInRecord, readRecord } = require('../ink-save-guard.cjs')
+const { pageHasStrokes, pageOnlyInRecords, readRecord } = require('../ink-save-guard.cjs')
 
 const MAX_SOURCE_NOTE = 256 * 1024 * 1024
 const PICTURE = /^\.(?:png|jpe?g|webp|gif)$/u
@@ -42,13 +42,13 @@ const payloadOf = (text) => {
 }
 /**
  * The same with the handwriting an old note has only in its drawing record (`.fanotes/assets/<id>.json`), as the app shows
- * it. A record that is there but cannot be read stops the insertion: the note may have ink nobody sees here.
+ * it: the vault's `record`, or `inner`, the copy the note's archive took along. One that is there but cannot be read stops the insertion: the note may have ink nobody sees here.
  */
-const withRecordPage = (payload, record) => {
+const withRecordPage = (payload, record, inner) => {
   let page
   try {
     readRecord(record)
-    page = pageOnlyInRecord(payload.ink, record)
+    page = pageOnlyInRecords(payload.ink, [record, inner])?.document
   } catch { throw new NoteInsertError('ink-record') }
   return page ? { ...payload, ink: page } : payload
 }
@@ -98,10 +98,11 @@ const loadArchive = async (file) => {
   const companion = get('note.famd')
   const companionText = companion ? utf8(companion) : ''
   const body = kind === 'markdown' && archive.has('note.md') ? toLf(stripBom(utf8(get('note.md')))) : famd.stripFamdPayload(companionText)
+  const inkId = /<!--\s*fanotes-ink:([A-Za-z0-9_-]{1,96})\s*-->/u.exec(body)?.[1]
   return {
     kind: kind === 'pdf' ? 'pdf' : 'note',
     body: famd.stripFamdPayload(body),
-    payload: payloadOf(companionText),
+    payload: withRecordPage(payloadOf(companionText), null, inkId && get(`assets/${inkId}.json`) ? utf8(get(`assets/${inkId}.json`)) : null),
     side: get('side-pages.famd') ? sideOf(utf8(get('side-pages.famd'))) : null,
     pdf: () => get('document.pdf'),
     worksheets: worksheetsFrom(worksheetIdsIn(body), (name) => get(`pictures/${name}`)),
@@ -109,7 +110,7 @@ const loadArchive = async (file) => {
   }
 }
 
-const loadFiles = ({ kind, text, companion, side, pdf, worksheets, record }) => {
+const loadFiles = ({ kind, text, companion, side, pdf, worksheets, record, innerRecord }) => {
   const companionText = companion ? readFile(companion).toString('utf8') : ''
   const body = famd.stripFamdPayload(text && text !== companion ? toLf(stripBom(readFile(text).toString('utf8'))) : companionText)
   const directories = new Map(worksheets ?? [])
@@ -117,7 +118,7 @@ const loadFiles = ({ kind, text, companion, side, pdf, worksheets, record }) => 
     kind,
     body,
     // A Markdown note of an old version may hold its drawing in the text file itself.
-    payload: withRecordPage(companionText ? payloadOf(companionText) : payloadOf(text && text !== companion ? readFile(text).toString('utf8') : ''), record ?? null),
+    payload: withRecordPage(companionText ? payloadOf(companionText) : payloadOf(text && text !== companion ? readFile(text).toString('utf8') : ''), record ?? null, innerRecord ?? null),
     side: side ? sideOf(readFile(side).toString('utf8')) : null,
     pdf: () => (pdf ? readFile(pdf, 512 * 1024 * 1024) : null),
     worksheets: worksheetsFrom(worksheetIdsIn(body), (name) => {
@@ -167,7 +168,7 @@ const describe = () => ({
 
 const readTarget = (target) => ({
   body: target.text,
-  payload: withRecordPage(payloadOf(target.companion), target.record ?? null),
+  payload: withRecordPage(payloadOf(target.companion), target.record ?? null, target.innerRecord ?? null),
   side: sideOf(target.side),
   worksheets: target.worksheets ?? [],
 })
