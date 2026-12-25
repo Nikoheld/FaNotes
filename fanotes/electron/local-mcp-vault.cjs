@@ -591,7 +591,7 @@ const badSegment = (segment) => (
   || segment.includes(':') || /[. ]$/u.test(segment) || RESERVED_DEVICE.test(segment) || /~\d/u.test(segment)
 )
 
-/** Real path of an archive -> contentHash of what this access wrote there last. Outlives a vault object made anew for changed settings. */
+/** Real path of a note -> hash of what this access wrote there last (an archive: its contentHash). Outlives a vault object made anew for changed settings. */
 const lastWritten = new Map()
 
 /** `newNotes` (`{ archives, excluded }`): where the app makes new notes `.fanote` files now; without it they are loose files, which the app converts. */
@@ -1311,10 +1311,15 @@ const createVault = ({ root, excluded = [], newNotes = null, version, now = () =
     }
   }
 
-  /** Replaces a file only if it still has the size and mtime that were read. */
-  const replaceIfUnchanged = async (rel, expected, data) => {
+  const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex')
+
+  /** Replaces a file only if it still has the size and mtime that were read. `before`: its text then, for the version history. */
+  const replaceIfUnchanged = async (rel, expected, data, before) => {
     if (expected?.fanoteArchive) return replaceInArchive(rel, expected, data)
     const real = await resolveReal(rel)
+    // As in replaceInArchive. A forced version is never thinned out later and replaces none.
+    const force = lastWritten.get(real) !== hashOf(before)
+    await require('./note-history.cjs').recordNoteHistorySnapshot(await realRoot(), rel, before, { force }).catch(() => {})
     const temp = await writeTemp(real, data, expected.mode & 0o777)
     try {
       const current = await fsp.stat(real)
@@ -1326,6 +1331,7 @@ const createVault = ({ root, excluded = [], newNotes = null, version, now = () =
       await fsp.rm(temp, { force: true }).catch(() => {})
       throw error
     }
+    lastWritten.set(real, hashOf(data))
     cacheDrop(rel)
   }
 
@@ -1377,9 +1383,7 @@ const createVault = ({ root, excluded = [], newNotes = null, version, now = () =
       const next = `${current.replace(/\s+$/u, '')}${current.trim() ? '\n\n' : ''}${text.trim()}\n`
       if (Buffer.byteLength(next, 'utf8') > MAX_FILE_BYTES) throw new McpError('The note would become too large.', 'too_large')
       try {
-        // The version before the AI change goes into the note's version history, as an app save does.
-        if (!info.fanoteArchive) await require('./note-history.cjs').recordNoteHistorySnapshot(await realRoot(), rel, current).catch(() => {})
-        await replaceIfUnchanged(rel, info, next)
+        await replaceIfUnchanged(rel, info, next, current)
         return { path: rel, appended: true }
       } catch (error) {
         if (!(error instanceof McpError) || error.code !== 'conflict' || attempt === 2) throw error
@@ -1397,7 +1401,7 @@ const createVault = ({ root, excluded = [], newNotes = null, version, now = () =
       const result = mutate(loaded)
       const data = serializeHomework(loaded, file?.text)
       try {
-        if (file) await replaceIfUnchanged(HOMEWORK_PATH, file.info, data)
+        if (file) await replaceIfUnchanged(HOMEWORK_PATH, file.info, data, file.text)
         else if (await archiveFor(HOMEWORK_PATH)) throw new McpError(ARCHIVE_READ_ONLY, 'unavailable')
         else await (newNoteIsArchive('') ? publishNewArchive : publishNew)(path.join(await realRoot(), HOMEWORK_PATH), data)
         cacheDrop(HOMEWORK_PATH)

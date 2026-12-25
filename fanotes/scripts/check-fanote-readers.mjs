@@ -178,6 +178,36 @@ try {
     assert.deepEqual(await versions(), ['alt', 'weitergeschrieben', 'von Hand'])
   })
 
+  await test('MCP keeps the state right before its change of a loose note and of the task list, for good', async () => {
+    const loose = path.join(vault, 'Lose')
+    fs.mkdirSync(loose)
+    const history = require(path.join(root, 'electron', 'note-history.cjs'))
+    const own = mcp.createVault({ root: loose })
+    const versions = async (name, now) => Promise.all((await history.listNoteHistory(loose, name, now)).reverse().map(async ({ id }) => (await history.readNoteHistory(loose, name, id)).content))
+    const tasks = (title) => mcp.serializeHomework({ ok: true, tasks: [{ id: title, title, notes: '', subject: '', dueDate: null, dueTime: null, done: false, createdAt: '2026-05-01T08:00:00.000Z', updatedAt: '2026-05-01T08:00:00.000Z' }] })
+    const cases = [
+      ['Notiz.md', ['alt\n', 'weitergeschrieben\n', 'von Hand\n'], (step) => own.appendToNote({ path: 'Notiz.md', text: `KI ${step}` })],
+      ['Hausaufgaben.md', ['alt', 'weitergeschrieben', 'von Hand'].map(tasks), (step) => own.addTask({ title: `KI ${step}` })],
+    ]
+    for (const [name, [old, current, byHand], change] of cases) {
+      // The app kept two versions, the last one three minutes ago, then the owner wrote on.
+      await history.recordNoteHistorySnapshot(loose, name, `${old}früher\n`, { now: Date.now() - 13 * 3600_000 })
+      await history.recordNoteHistorySnapshot(loose, name, old, { now: Date.now() - 3 * 60_000 })
+      fs.writeFileSync(path.join(loose, name), current)
+      for (let step = 1; step <= 10; step += 1) await change(step)
+      assert.deepEqual(await versions(name), [`${old}früher\n`, old, current], `${name}: ten changes in a row add one version and replace none`)
+      fs.writeFileSync(path.join(loose, name), byHand)
+      await change(11)
+      assert.deepEqual(await versions(name), [`${old}früher\n`, old, current, byHand], name)
+      // The app saves again, now and much later: its thinning takes its own 12-hour version, never these.
+      await history.recordNoteHistorySnapshot(loose, name, `${byHand}gespeichert\n`)
+      const later = Date.now() + 30 * 24 * 3600_000
+      await history.recordNoteHistorySnapshot(loose, name, `${byHand}später\n`, { now: later })
+      const left = await versions(name, later)
+      assert.ok(left.includes(current) && left.includes(byHand) && !left.includes(old), `${name}: ${left.length} left`)
+    }
+  })
+
   await test('MCP makes a new note a .fanote where the app does, and a loose file elsewhere', async () => {
     const own = mcp.createVault({ root: vault, newNotes: { archives: true, excluded: ['Geteilt'] } })
     assert.deepEqual(await own.createNote({ path: 'Neu/Version 1.2.md', content: 'eins' }), { path: 'Neu/Version 1.2.md', created: true })
