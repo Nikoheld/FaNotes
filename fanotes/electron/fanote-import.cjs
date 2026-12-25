@@ -899,6 +899,7 @@ const NO_SPACE = new Set(['ENOSPC', 'EDQUOT'])
  *   folderLocations(root)         -> { logicalFolder: [absolute] }; throws when the links cannot be read: no import
  *   vaultHasSyncHistory(root)     -> whether this vault ever synced on this device: then only an account that is ready imports
  *   renderPreview(family)         -> PDF bytes or null (a placeholder the app replaces when the note is opened)
+ *   writeFanote(input)            the archive writer (default: the format core on this thread)
  *   freeBytes(root), log(message, data), now()
  *   quietMs (15 s)                a file modified more recently than that waits
  *   isStatisticsSave(path, mtimeMs)  ... unless the app itself gave it that time and only moved page statistics on
@@ -912,6 +913,7 @@ const createImporter = (config = {}) => {
     deviceName: config.deviceName || 'Gerät',
     now: config.now || (() => Date.now()),
     renderPreview: config.renderPreview || null,
+    writeFanote: config.writeFanote || core.writeFanote,
     withNoteLock: config.withNoteLock || (async (_paths, operation) => operation()),
     isBusy: config.isBusy || (async () => false),
     isStatisticsSave: config.isStatisticsSave || (() => false),
@@ -1149,7 +1151,7 @@ const createImporter = (config = {}) => {
   /** The archive with other entries: the same note (names, dates, unknown keys), changed at `modified`. */
   const rebuilt = async (archive, entries, modified) => {
     const { manifest } = archive
-    const { bytes } = await core.writeFanote({
+    const { bytes } = await cfg.writeFanote({
       kind: manifest.kind, title: manifest.title, created: manifest.created,
       modified: new Date(Math.max(Date.parse(manifest.modified) || 0, Number(modified) || Date.parse(modified) || 0)).toISOString(),
       generator: store.generatorFor(cfg.appVersion),
@@ -1971,7 +1973,7 @@ const createImporter = (config = {}) => {
         const rendered = await previewOf(ctx, family, target.name, entries)
         if (await arrived()) return { problem: 'changed' }
         entries.set(layout.ENTRY.preview, rendered ?? store.placeholderPreviewPdf())
-        const { bytes } = await core.writeFanote({
+        const { bytes } = await cfg.writeFanote({
           kind: family.kind,
           title: path.posix.basename(target.name, layout.FANOTE_EXTENSION),
           created: item.created,

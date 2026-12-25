@@ -14,6 +14,7 @@ on:
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
       - 'fanotes/scripts/check-held-note-typing-electron.mjs'
       - 'fanotes/scripts/check-loose-list-electron.mjs'
+      - 'fanotes/scripts/check-reset-restart-electron.mjs'
       - 'fanotes/scripts/check-vault-path-persist.mjs'
       - 'fanotes/scripts/check-quit-save-failed.mjs'
       - 'fanotes/scripts/check-note-popout-electron.mjs'

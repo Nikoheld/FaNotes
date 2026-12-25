@@ -31,6 +31,7 @@ import { readBackupStatus } from './backup-status.mjs'
 import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
 import { FEED_PATH, buildReleaseFeed } from './release-feed.mjs'
 import { readReleaseShare } from './release-list.mjs'
+import { flushLiveRelay } from './live-relay.mjs'
 import { FAVICON_TARGET, clientAddress, countsAsDownload, cleanPageFile, createPublicLimiter, publicCacheControl } from './public-http.mjs'
 import {
   DELTA_ROUTE_PATTERN,
@@ -913,7 +914,7 @@ server.listen(PORT, HOST, () => {
 // systemd never has to SIGKILL the service.
 const shutdown = createShutdown({
   server,
-  flush: flushShareLive,
+  flush: () => Promise.all([flushShareLive(), flushLiveRelay()]),
   release: releaseShareLive,
 })
 process.on('SIGTERM', shutdown)

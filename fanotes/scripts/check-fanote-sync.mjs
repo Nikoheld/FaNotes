@@ -768,6 +768,8 @@ try {
       assert.equal(kept.length, 1, `${title}: the short version is kept beside it`)
       assert.equal(await readEntry(A.host.bytes(kept[0]), 'note.md'), left)
     }
+    A.engine.dispose()
+    B.engine.dispose()
   }
 
   // ── Guards: blank over content, unreadable, a removed PDF ──

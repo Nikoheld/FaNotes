@@ -59,6 +59,9 @@ R; size = that origin + the larger of (size - own origin). A side on another pag
 page grows: new = (old x own size + (common origin - own origin)) / common size. A side that is on the common page
 already keeps its points as they are.
 
+Known difference: the tablet refuses a common page larger than its paper can get (18,000 x 50,920 px), the desktop has no
+such limit. Both notes are kept then, so nothing is lost.
+
 1. The link (`fanotes-ink:<id>`) of the remote version wins; the text is merged as always.
 2. The ink is merged on the common page against that page without strokes. `title`, `paperStyle` and `createdAt`: the
    merging device's value.

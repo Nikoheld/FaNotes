@@ -66,10 +66,21 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     try { await task(); return true } catch (problem) { fail(problem); return false }
   }
 
-  /** Reads `path`, applies `op` to the parsed fresh content, writes it, and shows what was written. */
-  const edit = async <T>(path: string, read: (text: string | null) => T, write: (value: T) => string, op: (value: T) => T, show: (own: OwnData, value: T) => OwnData) => {
-    const result = await need().update(path, (current) => bytesOf(write(op(read(textOf(current))))))
+  /**
+   * Reads `path`, applies `op` to the parsed fresh content, writes it, and shows what was written. `write` gets the
+   * file's fresh text too. An `op` that returns null writes nothing and shows the fresh content.
+   */
+  const edit = async <T>(path: string, read: (text: string | null) => T, write: (value: T, previous: string | null) => string, op: (value: T) => T | null, show: (own: OwnData, value: T) => OwnData) => {
+    let unchanged = null as T | null
+    const result = await need().update(path, (current) => {
+      const text = textOf(current)
+      const value = read(text)
+      const next = op(value)
+      unchanged = next === null ? value : null
+      return next === null ? null : bytesOf(write(next, text))
+    })
     if (result) setOwn(show(getOwn(), read(textOf(result.bytes))))
+    else if (unchanged !== null) setOwn(show(getOwn(), unchanged))
   }
   /** A school file that exists but does not parse is never rewritten from an empty default (as for homework and calendar). */
   const strict = <T>(read: (text: string | null) => T) => (text: string | null): T => {
@@ -83,7 +94,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       HOMEWORK_NOTE_PATH,
       (text) => { const loaded = loadHomework(text); if (!loaded) throw new VaultError('corrupt', UNREADABLE); return loaded },
       serializeHomework,
-      (document) => { const next = op(document); if (!next) { skipped = true; return document } return next },
+      (document) => { const next = op(document); skipped = next === null; return next },
       (own, document) => ({ ...own, tasks: document.tasks, tasksReadable: true }),
     ).then(() => skipped)
   }
@@ -128,7 +139,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       if (!prepared) return Promise.resolve(false)
       return run(async () => { await editHomework((document) => upsertTask(document, prepared as TaskInput, id, now())) })
     },
-    deleteTask: (id) => run(async () => { await editHomework((document) => deleteTask(document, id)) }),
+    deleteTask: (id) => run(async () => { await editHomework((document) => deleteTask(document, id, now())) }),
     setTaskDone: (id, done) => run(async () => { await editHomework((document) => setTaskDone(document, id, done, now())) }),
     addSchoolHomework: async (homework) => {
       let result: 'added' | 'exists' | 'failed' = 'failed'

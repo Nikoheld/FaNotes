@@ -46,6 +46,12 @@ const str = (value: Json): string | undefined => (typeof value === 'string' ? va
 const num = (value: Json): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
 const list = (value: Json): Json[] => (Array.isArray(value) ? value : [])
 
+/** The fields of an object this app does not know (another client wrote them), to be written back on the next save. */
+const unknownFields = (item: Record<string, Json>, known: ReadonlySet<string>): { extra?: Record<string, unknown> } => {
+  const entries = Object.entries(item).filter(([key]) => !known.has(key) && key !== '__proto__')
+  return entries.length ? { extra: Object.fromEntries(entries) } : {}
+}
+
 /** A Kotlin Double as text: 1 is written 1.0. */
 const dbl = (value: number): string => (Number.isInteger(value) ? value.toFixed(1) : String(value))
 const q = (value: string): string => JSON.stringify(value)
@@ -269,6 +275,10 @@ const extraFields = (item: Record<string, Json>, lesson: HomeworkLesson | null):
 /** JSON for the comment block: ">" can only occur inside a string, so \u003e keeps "-->" out of the file. */
 const kjson = (value: unknown): string => (JSON.stringify(value) ?? 'null').replace(/>/gu, '\\u003e')
 
+/** `,"key":value` for every unknown field; empty when there is none. */
+const extraTail = (extra: Record<string, unknown> | undefined, known: ReadonlySet<string>): string =>
+  Object.entries(extra ?? {}).filter(([key]) => !known.has(key)).map(([key, value]) => `,${kq(key)}:${kjson(value)}`).join('')
+
 /** The fields after `updatedAt` of a task object: lesson (contract order) and the unknown fields. */
 const taskTail = (task: HomeworkTask): string => {
   let out = ''
@@ -279,18 +289,59 @@ const taskTail = (task: HomeworkTask): string => {
   }
   return out
 }
-export interface HomeworkDocument { tasks: HomeworkTask[]; publishedIds: string[] }
+/** A deleted task: kept in the file so that a merge with another device does not bring it back. */
+export interface HomeworkTombstone { id: string; deletedAt: string }
+export interface HomeworkDocument {
+  tasks: HomeworkTask[]
+  publishedIds: string[]
+  deletedTasks?: HomeworkTombstone[]
+  extra?: Record<string, unknown>
+}
+
+const HOMEWORK_ROOT_FIELDS = new Set(['version', 'tasks', 'publishedIds', 'deletedTasks'])
 
 /**
- * The JSON object of a marker block. Older files may hold a bare "-->" inside a string, so every "-->" after the
- * start is tried until the text up to it parses as an object. `null`: no end marker, or nothing parses.
+ * The desktop's sanitizeTombstones (lib/homeworkStore.ts): entries with an id and a readable time, the id cut to 80
+ * characters, the later delete per id in first-seen order, at most the last 500.
  */
-const blockRoot = (markdown: string, from: number): Record<string, Json> | null => {
+export const sanitizeTombstones = (value: unknown): HomeworkTombstone[] => {
+  const byId = new Map<string, HomeworkTombstone>()
+  for (const entry of list(value)) {
+    if (!isObject(entry)) continue
+    const { id, deletedAt } = entry
+    if (typeof id !== 'string' || !id.trim() || typeof deletedAt !== 'string' || !Number.isFinite(Date.parse(deletedAt))) continue
+    const key = id.trim().slice(0, 80)
+    const known = byId.get(key)
+    if (!known || Date.parse(deletedAt) > Date.parse(known.deletedAt)) byId.set(key, { id: key, deletedAt })
+  }
+  return [...byId.values()].slice(-500)
+}
+
+/**
+ * The JSON object of a marker block and where the block ends. Older files may hold a bare "-->" inside a string, so
+ * every "-->" after the start is tried until the text up to it parses as an object. `null`: no end marker, or nothing
+ * parses.
+ */
+const blockRoot = (markdown: string, from: number): { root: Record<string, Json>; end: number } | null => {
   for (let end = markdown.indexOf(MARKER_END, from); end >= 0; end = markdown.indexOf(MARKER_END, end + 1)) {
     const root = parse(markdown.slice(from, end).trim())
-    if (isObject(root)) return root
+    if (isObject(root)) return { root, end: end + MARKER_END.length }
   }
   return null
+}
+
+/**
+ * A managed note with its marker block replaced; everything around it stays. `fresh`, the app's own heading and the
+ * block, is used for a new or blank file. A file with text but no block keeps the text and gets the block at the end.
+ */
+const withBlock = (previous: string | null, marker: string, block: string, fresh: string): string => {
+  if (previous === null || !previous.trim()) return fresh
+  const start = previous.indexOf(marker)
+  if (start < 0) return `${previous}${previous.endsWith('\n\n') ? '' : previous.endsWith('\n') ? '\n' : '\n\n'}${block}\n`
+  const found = blockRoot(previous, start + marker.length)
+  // The readers refuse such a file before anything is written; never replace it with a guess.
+  if (!found) throw new Error('The marker block does not parse.')
+  return `${previous.slice(0, start)}${block}${previous.slice(found.end)}`
 }
 
 /** `null`: the marker is there but does not parse. The file must then stay as it is. */
@@ -298,7 +349,7 @@ export const loadHomework = (markdown: string | null): HomeworkDocument | null =
   if (markdown === null) return { tasks: [], publishedIds: [] }
   const start = markdown.indexOf(HOMEWORK_START)
   if (start < 0) return { tasks: [], publishedIds: [] }
-  const root = blockRoot(markdown, start + HOMEWORK_START.length)
+  const root = blockRoot(markdown, start + HOMEWORK_START.length)?.root
   if (!root) return null
   const tasks = list(root.tasks).flatMap((item): HomeworkTask[] => {
     if (!isObject(item)) return []
@@ -324,7 +375,13 @@ export const loadHomework = (markdown: string | null): HomeworkDocument | null =
       ...(Object.keys(extra).length ? { extra } : {}),
     }]
   })
-  return { tasks, publishedIds: list(root.publishedIds).filter((item): item is string => typeof item === 'string') }
+  const deletedTasks = sanitizeTombstones(root.deletedTasks)
+  return {
+    tasks,
+    publishedIds: list(root.publishedIds).filter((item): item is string => typeof item === 'string'),
+    ...(deletedTasks.length ? { deletedTasks } : {}),
+    ...unknownFields(root, HOMEWORK_ROOT_FIELDS),
+  }
 }
 
 /**
@@ -340,36 +397,45 @@ export const kq = (value: string) => `"${value.replace(/[\\">\u0000-\u001f\u2028
   return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`
 })}"`
 
-export const serializeHomework = (document: HomeworkDocument): string => {
+/** `previous` is the file's current text: what it holds around the marker block is kept. */
+export const serializeHomework = (document: HomeworkDocument, previous: string | null = null): string => {
   const tasks = document.tasks.map((task) => `{"id":${kq(task.id)},"title":${kq(task.title)},"notes":${kq(task.notes)},"subject":${kq(task.subject)},"dueDate":${task.dueDate ? kq(task.dueDate) : 'null'},"dueTime":${task.dueTime ? kq(task.dueTime) : 'null'},"done":${task.done},"kind":${kq(task.kind)},"priority":${kq(task.priority)},"createdAt":${kq(task.createdAt)},"updatedAt":${kq(task.updatedAt)}${taskTail(task)}}`).join(',\n')
   const published = document.publishedIds.length ? `,"publishedIds":[${document.publishedIds.map(kq).join(',')}]` : ''
-  return `# Hausaufgaben
-
-Diese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.
-Trage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.
-
-${HOMEWORK_START}
+  const marks = sanitizeTombstones(document.deletedTasks)
+  const deleted = marks.length ? `,"deletedTasks":[${marks.map((mark) => `{"id":${kq(mark.id)},"deletedAt":${kq(mark.deletedAt)}}`).join(',')}]` : ''
+  const block = `${HOMEWORK_START}
 {
   "version": 1,
   "tasks": [
 ${tasks}
-  ]${published}
+  ]${published}${deleted}${extraTail(document.extra, HOMEWORK_ROOT_FIELDS)}
 }
-${MARKER_END}
-`
+${MARKER_END}`
+  return withBlock(previous, HOMEWORK_START, block, `# Hausaufgaben
+
+Diese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.
+Trage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.
+
+${block}
+`)
 }
 
 // ── Own calendar (Kalender.md) ───────────────────────────────────────────────
 
 const CALENDAR_START = '<!-- fanotes-calendar-v1'
 
-export interface CalendarDef { id: string; name: string; color: string; visible: boolean }
+export interface CalendarDef { id: string; name: string; color: string; visible: boolean; extra?: Record<string, unknown> }
 export type Recurrence = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly'
 export interface CalendarEvent {
   id: string; calendarId: string; title: string; start: string; end: string; allDay: boolean
   location: string; notes: string; notePath: string; recurrence: Recurrence; recurrenceUntil: string | null; exceptionDates: string[]
+  extra?: Record<string, unknown>
 }
-export interface CalendarDocument { calendars: CalendarDef[]; events: CalendarEvent[] }
+export interface CalendarDocument { calendars: CalendarDef[]; events: CalendarEvent[]; extra?: Record<string, unknown> }
+
+const CALENDAR_ROOT_FIELDS = new Set(['version', 'calendars', 'events'])
+const CALENDAR_FIELDS = new Set(['id', 'name', 'color', 'visible'])
+const EVENT_FIELDS = new Set(['id', 'calendarId', 'title', 'start', 'end', 'allDay', 'location', 'notes', 'notePath', 'recurrence', 'recurrenceUntil', 'exceptionDates'])
 
 export const emptyCalendar = (): CalendarDocument => ({
   calendars: [
@@ -386,13 +452,13 @@ export const loadCalendar = (markdown: string | null): CalendarDocument | null =
   if (markdown === null) return emptyCalendar()
   const start = markdown.indexOf(CALENDAR_START)
   if (start < 0) return emptyCalendar()
-  const root = blockRoot(markdown, start + CALENDAR_START.length)
+  const root = blockRoot(markdown, start + CALENDAR_START.length)?.root
   if (!root) return null
   const parsedCalendars = list(root.calendars).flatMap((item): CalendarDef[] => {
     if (!isObject(item)) return []
     const name = (str(item.name) ?? '').trim()
     if (!name) return []
-    return [{ id: str(item.id) ?? name, name, color: str(item.color) ?? '#2a6f97', visible: item.visible !== false }]
+    return [{ id: str(item.id) ?? name, name, color: str(item.color) ?? '#2a6f97', visible: item.visible !== false, ...unknownFields(item, CALENDAR_FIELDS) }]
   })
   const calendars = parsedCalendars.length ? parsedCalendars : emptyCalendar().calendars
   const ids = new Set(calendars.map((calendar) => calendar.id))
@@ -410,20 +476,17 @@ export const loadCalendar = (markdown: string | null): CalendarDocument | null =
       recurrence: recurrence === 'daily' || recurrence === 'weekly' || recurrence === 'monthly' || recurrence === 'yearly' ? recurrence : 'none',
       recurrenceUntil: str(item.recurrenceUntil) ?? null,
       exceptionDates: list(item.exceptionDates).filter((value): value is string => typeof value === 'string'),
+      ...unknownFields(item, EVENT_FIELDS),
     }]
   })
-  return { calendars, events }
+  return { calendars, events, ...unknownFields(root, CALENDAR_ROOT_FIELDS) }
 }
 
-export const serializeCalendar = (document: CalendarDocument): string => {
-  const calendars = document.calendars.map((c) => `{"id":${kq(c.id)},"name":${kq(c.name)},"color":${kq(c.color)},"visible":${c.visible}}`).join(',\n')
-  const events = document.events.map((e) => `{"id":${kq(e.id)},"calendarId":${kq(e.calendarId)},"title":${kq(e.title)},"start":${kq(e.start)},"end":${kq(e.end)},"allDay":${e.allDay},"location":${kq(e.location)},"notes":${kq(e.notes)},"notePath":${kq(e.notePath)},"recurrence":${kq(e.recurrence)},"recurrenceUntil":${e.recurrenceUntil ? kq(e.recurrenceUntil) : 'null'},"exceptionDates":[${e.exceptionDates.map(kq).join(',')}]}`).join(',\n')
-  return `# Kalender
-
-Diese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.
-Termine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.
-
-${CALENDAR_START}
+/** `previous` is the file's current text: what it holds around the marker block is kept. */
+export const serializeCalendar = (document: CalendarDocument, previous: string | null = null): string => {
+  const calendars = document.calendars.map((c) => `{"id":${kq(c.id)},"name":${kq(c.name)},"color":${kq(c.color)},"visible":${c.visible}${extraTail(c.extra, CALENDAR_FIELDS)}}`).join(',\n')
+  const events = document.events.map((e) => `{"id":${kq(e.id)},"calendarId":${kq(e.calendarId)},"title":${kq(e.title)},"start":${kq(e.start)},"end":${kq(e.end)},"allDay":${e.allDay},"location":${kq(e.location)},"notes":${kq(e.notes)},"notePath":${kq(e.notePath)},"recurrence":${kq(e.recurrence)},"recurrenceUntil":${e.recurrenceUntil ? kq(e.recurrenceUntil) : 'null'},"exceptionDates":[${e.exceptionDates.map(kq).join(',')}]${extraTail(e.extra, EVENT_FIELDS)}}`).join(',\n')
+  const block = `${CALENDAR_START}
 {
   "version": 1,
   "calendars": [
@@ -431,8 +494,14 @@ ${calendars}
   ],
   "events": [
 ${events}
-  ]
+  ]${extraTail(document.extra, CALENDAR_ROOT_FIELDS)}
 }
-${MARKER_END}
-`
+${MARKER_END}`
+  return withBlock(previous, CALENDAR_START, block, `# Kalender
+
+Diese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.
+Termine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.
+
+${block}
+`)
 }

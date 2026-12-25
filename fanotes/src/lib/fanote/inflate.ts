@@ -171,3 +171,6 @@ export const inflateRaw = (input: Uint8Array, expectedSize: number): Uint8Array 
   if (outPos !== expectedSize) throw new FanoteError('size-mismatch', `Entry inflated to ${outPos} bytes, ${expectedSize} declared`)
   return out
 }
+
+/** `inflateRaw` for code that may wait; the Electron main process does the work on another thread. */
+export const inflateRawAsync = async (input: Uint8Array, expectedSize: number): Promise<Uint8Array> => inflateRaw(input, expectedSize)
