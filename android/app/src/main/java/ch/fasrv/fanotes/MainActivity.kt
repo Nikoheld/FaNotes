@@ -194,6 +194,18 @@ class MainActivity : WatchedActivity() {
     /** Closes the panel over the page; false when none is open. */
     internal var closePagePanel: () -> Boolean = { false }
 
+    internal val pageKeys = PageKeys(this)
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        pageKeys.beforeKey(event)
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        pageKeys.touched(event)
+        return super.dispatchTouchEvent(event)
+    }
+
     /** Escape that nothing on the screen took: while only the pen is in use, no field has the keys. */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
         (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers() && closePagePanel()) || super.onKeyDown(keyCode, event)
@@ -377,6 +389,7 @@ class MainActivity : WatchedActivity() {
         // A share that arrived while the writing mode was open and no editor window existed.
         ShareIntakeActivity.takeParked()?.let { handleSharedImport(it) }
         live = java.lang.ref.WeakReference(this)
+        pageKeys.watch()
         setContent {
             LaunchedEffect(model) {
                 model.glyphImports.collect {
@@ -1016,6 +1029,14 @@ fun FaNotesScreen(
             val target = ch.fasrv.fanotes.desk.escapeDismisses(currentEscapeLayer())?.takeIf { it == "editor-menu" || it == "pen-card" }
             target?.let(dismissByEscape)
             target != null
+        }
+        activity?.pageKeys?.let { keys ->
+            keys.shown = { shownPath to split }
+            keys.pageInFront = {
+                val open = currentEscapeLayer().copy(selection = false, selectedLink = false, sheet = false, pen = false, focus = false)
+                open == ch.fasrv.fanotes.desk.EscapeLayer() && (wide || !showList) && !tabsOpen && !statusOpen && !trashOpen &&
+                    movingMany == null && !model.aiAreaSelecting.value
+            }
         }
     }
     val chromeBackground = ch.fasrv.fanotes.desk.workspaceBackground(desk["background"])
@@ -3243,6 +3264,7 @@ internal fun SplitPane(
             factory = { context ->
                 InkSurfaceView(context).apply {
                     session = model.splitSession
+                    splitPane = true
                     showMarkdown = true
                     onChanged = { model.splitChanged() }
                 }

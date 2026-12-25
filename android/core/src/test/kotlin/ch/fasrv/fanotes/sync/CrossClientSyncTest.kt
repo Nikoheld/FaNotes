@@ -7,6 +7,7 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
@@ -713,6 +714,129 @@ class CrossClientSyncTest {
         assertTrue(second.files().none { it == ch.fasrv.fanotes.desk.accountStatsPath(stats.recorder.device) }, "the tablet's stats file stays out of the second account")
         assertEquals(60_000L, dwellOf(desktopTotals(second)), "the second account counts only its own time")
         assertEquals(300_000L, stats.totals(thisDevice = true).dwellMs, "the tablet keeps its history")
+    }
+
+    /**
+     * Handwriting of an old note that is only in the drawing record. The tablet types into it, or erases it, while the
+     * laptop's record gets another stroke: neither device takes the strokes of the other back.
+     */
+    @Test
+    fun handwritingOnlyInTheDrawingRecordSurvivesTheSyncOnBothSides() {
+        val marker = "<!-- fanotes-ink:alt-1 -->"
+        val body = "# Alt\n\nText\n\n$marker\n"
+        val asset = ".fanotes/assets/alt-1.json"
+        fun page(strokes: Int) = ch.fasrv.fanotes.famd.inkJsonBytes(readFamdForEdit(famdWithStrokes(body, strokes), "Alt", null).document)
+        // The laptop's fourth stroke: the only one at this height.
+        fun hasFourth(bytes: ByteArray?) = (parseJson(bytes!!.decodeToString()) as JsonValue.Obj).array("strokes")!!.items.any { stroke ->
+            ((stroke as JsonValue.Obj).array("points")!!.items.first() as JsonValue.Obj).double("y") == 12.0
+        }
+        for (erase in listOf(false, true)) {
+            val laptop = desktop("Laptop")
+            val username = desktopAccount(laptop)
+            laptop.put("Alt.md", body)
+            laptop.put(asset, page(3))
+            laptop.sync()
+            val tablet = tablet()
+            tablet.login(username, password)
+            tablet.sync()
+            val store = ch.fasrv.fanotes.vault.NoteStore(tablet.vault)
+            val note = store.readNote("Alt.md")
+            assertEquals(3, note.document.strokes.size, "shown on the tablet")
+            laptop.put(asset, page(4))
+            laptop.sync()
+            val now = "2026-12-24T10:00:00.000Z"
+            val document = if (erase) ch.fasrv.fanotes.ink.InkSession(note.document).also { it.clearInk(now) }.document else note.document
+            store.save(note, document, note.markdown + "\nVom Tablet", now, guardDisk = true)
+            repeat(2) { tablet.sync(); laptop.sync() }
+            assertEquals(if (erase) 0 else 3, strokesOn(tablet, "Alt.famd"))
+            // The page statistics stay on the device, so the ink is compared and not the bytes.
+            fun inkOf(bytes: ByteArray?) = readFamdForEdit(bytes!!, "Alt", null).document.toJson().stringify()
+            assertEquals(inkOf(tablet.bytes("Alt.famd")), inkOf(laptop.bytes("Alt.famd")))
+            assertTrue(laptop.text("Alt.md")!!.contains("Vom Tablet"))
+            // Both open the note again: what was erased is not back, and the page says so to the desktop (ink-save-guard.cjs).
+            assertEquals(if (erase) 0 else 3, ch.fasrv.fanotes.vault.NoteStore(tablet.vault).readNote("Alt.md").document.strokes.size)
+            assertEquals(erase, inkOf(laptop.bytes("Alt.famd")).contains("\"inkHistory\":{\"extras\":[],\"undo\":[[]],\"redo\":[]}"))
+            // The stroke the laptop's record got meanwhile is still there on both, in the record or in a visible copy beside it.
+            for ((name, files) in listOf("laptop" to laptop.files().associateWith { laptop.bytes(it) }, "tablet" to tablet.vault.walkFiles().associate { it.path to tablet.bytes(it.path) })) {
+                assertTrue(files.any { (path, bytes) -> path.startsWith(".fanotes/assets/") && path.endsWith(".json") && hasFourth(bytes) }, "$name, erase $erase: ${files.keys}")
+            }
+        }
+    }
+
+    /** Two devices save such a note for the first time before they hear of each other, or the desktop changes its text meanwhile. */
+    @Test
+    fun theFirstSaveOfAnOldNoteOnTwoDevicesLosesNothing() {
+        val body = "# Alt\n\nText\n\n<!-- fanotes-ink:alt-1 -->\n"
+        val now = "2026-12-24T10:00:00.000Z"
+        val session = { document: ch.fasrv.fanotes.ink.InkDocument, at: Double ->
+            ch.fasrv.fanotes.ink.InkSession(document).also { s ->
+                s.beginStroke()
+                for (step in 0..2) s.addSample(ch.fasrv.fanotes.ink.StrokePoint(0.2 + step * 0.05, at, at * 10_000 + step * 20, 0.5, 0.0, 0.0, "pen"))
+                s.endStroke(ch.fasrv.fanotes.ink.StrokeStyle(color = "#2457d6"), now)
+            }.document
+        }
+        for (other in listOf("Kanti+", "desktop text")) {
+            // As in the app: it keeps the last synced version to merge with.
+            val laptop = Desktop(d(), unique("Laptop"), mergeBases = true)
+            val username = desktopAccount(laptop)
+            laptop.put("Alt.md", body)
+            laptop.put(".fanotes/assets/alt-1.json", ch.fasrv.fanotes.famd.inkJsonBytes(readFamdForEdit(famdWithStrokes(body, 3), "Alt", null).document))
+            laptop.sync()
+            val tablet = tablet().also { it.login(username, password); it.sync() }
+            val phone = kantiPlus().also { it.login(username, password); it.sync() }
+            fun first(device: AndroidDevice, at: Double) {
+                val store = ch.fasrv.fanotes.vault.NoteStore(device.vault)
+                val note = store.readNote("Alt.md")
+                assertEquals(3, note.document.strokes.size)
+                store.save(note, session(note.document, at), note.markdown, now, guardDisk = true)
+            }
+            first(tablet, 0.3)
+            if (other == "Kanti+") first(phone, 0.6) else laptop.put("Alt.md", body.replace("Text", "Text vom Laptop"))
+            repeat(3) { tablet.sync(); phone.sync(); laptop.sync() }
+            val files = laptop.files().filter { !it.startsWith(".fanotes/") }
+            println("first save, $other: $files")
+            assertEquals(files.toSet(), tablet.vault.walkFiles().map { it.path }.filter { !it.startsWith(".fanotes/") }.toSet(), other)
+            val texts = files.filter { it.endsWith(".md") }.associateWith { laptop.text(it)!! }
+            assertEquals(setOf("Alt.md"), texts.keys, "$other: the text has no conflict copy")
+            assertEquals(1, Regex("fanotes-ink:").findAll(texts.getValue("Alt.md")).count(), other)
+            if (other != "Kanti+") assertTrue(texts.getValue("Alt.md").contains("Text vom Laptop"))
+            val pages = files.filter { it.endsWith(".famd") }.map { readFamdForEdit(laptop.bytes(it)!!, "Alt", null).document.strokes }
+            for (page in pages) assertEquals(page.size, page.map { "${it.pointCount} ${it.t(0)} ${it.y(0)}" }.toSet().size, "$other: nothing twice")
+            for (time in if (other == "Kanti+") listOf(3_000.0, 6_000.0) else listOf(3_000.0)) assertTrue(pages.any { page -> page.any { it.t(0) == time } }, "$other: stroke $time of $pages")
+            assertTrue(pages.all { it.size >= 4 }, other)
+        }
+    }
+
+    /** The text and the old record are on the tablet, the note's own page is still on its way: whoever saves first, all strokes stay. */
+    @Test
+    fun aPageThatArrivesAfterTheFirstSaveIsNotLost() {
+        val body = "# Alt\n\nText\n\n<!-- fanotes-ink:alt-1 -->\n"
+        for (tabletFirst in listOf(true, false)) {
+            val laptop = Desktop(d(), unique("Laptop"), mergeBases = true)
+            val username = desktopAccount(laptop)
+            laptop.put("Alt.md", body)
+            laptop.put(".fanotes/assets/alt-1.json", ch.fasrv.fanotes.famd.inkJsonBytes(readFamdForEdit(famdWithStrokes(body, 2), "Alt", null).document))
+            laptop.sync()
+            val tablet = tablet().also { it.login(username, password); it.sync() }
+            val store = ch.fasrv.fanotes.vault.NoteStore(tablet.vault)
+            val note = store.readNote("Alt.md")
+            assertEquals(2, note.document.strokes.size)
+            val session = ch.fasrv.fanotes.ink.InkSession(note.document)
+            session.beginStroke()
+            for (step in 0..2) session.addSample(ch.fasrv.fanotes.ink.StrokePoint(0.2 + step * 0.05, 0.5, 7_000.0 + step, 0.5, 0.0, 0.0, "pen"))
+            session.endStroke(ch.fasrv.fanotes.ink.StrokeStyle(color = "#2457d6"), "2026-12-24T10:00:00.000Z")
+            // The laptop's page has five strokes: three the record never had.
+            laptop.put("Alt.famd", famdWithStrokes(body, 5))
+            if (!tabletFirst) { laptop.sync(); tablet.sync() }
+            val refused = runCatching { store.save(note, session.document, note.markdown, "2026-12-24T10:00:00.000Z", guardDisk = true) }.exceptionOrNull()
+            assertEquals(!tabletFirst, refused is ch.fasrv.fanotes.vault.NoteChangedOnDiskException, "$refused")
+            repeat(3) { tablet.sync(); laptop.sync() }
+            for (files in listOf(laptop.files().associateWith { laptop.bytes(it) }, tablet.vault.walkFiles().associate { it.path to tablet.bytes(it.path) })) {
+                val pages = files.filter { !it.key.startsWith(".fanotes/") && it.key.endsWith(".famd") }.mapValues { readFamdForEdit(it.value!!, "Alt", null).document.strokes }
+                assertTrue(pages.values.any { page -> page.any { it.t(0) == 7_000.0 } }, "the tablet's stroke, tablet first $tabletFirst: ${pages.keys}")
+                assertTrue(pages.values.any { page -> page.count { it.t(0) != 7_000.0 } >= 5 }, "the laptop's strokes, tablet first $tabletFirst: ${pages.mapValues { it.value.size }}")
+            }
+        }
     }
 
     private fun runBlockingUnit(block: suspend () -> Unit) = kotlinx.coroutines.runBlocking { block() }

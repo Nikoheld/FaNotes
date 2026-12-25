@@ -294,6 +294,17 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                         SettingRow(Icons.Outlined.DeleteOutline, t(R.string.delete_my_kanti_data), "", tone = StateTone.Error, chevron = false) { confirm = "delete-kanti" }
                     }
                 }
+                if (!model.demo && model.disconnectNotice != DisconnectNotice.NONE) Box(Modifier.padding(top = 12.dp)) {
+                    InfoBanner(
+                        t(if (model.disconnectNotice == DisconnectNotice.CONNECTED_AGAIN) R.string.disconnect_superseded_title else R.string.disconnect_waiting_title),
+                        t(when (model.disconnectNotice) {
+                            DisconnectNotice.NEEDS_ACCOUNT -> R.string.disconnect_waiting_account_body
+                            DisconnectNotice.CONNECTED_AGAIN -> R.string.disconnect_superseded_body
+                            else -> R.string.disconnect_waiting_body
+                        }),
+                        tone = StateTone.Warning,
+                    )
+                }
                 if (model.activeLink.lastError.isNotBlank()) Box(Modifier.padding(top = 12.dp)) { InfoBanner(t(R.string.school_connection_needs_attention), shownText(model.activeLink.lastError), t(R.string.diagnostics), true, onAction = { model.navigate(Page.Diagnostics) }) }
             }
         }

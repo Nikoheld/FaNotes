@@ -421,6 +421,73 @@ export const createSchulnetzRuntime = (options = {}) => {
   }
   const saveLink = async (accountId, link) => writeJson(resolve(accountDir(accountId), 'link.json'), stripLegacyPush(link))
 
+  // An age beyond this says nothing more: it also keeps the arithmetic a date.
+  const MAX_ACTION_AGE_S = 10 * 365 * 86_400
+  /**
+   * When the user did something, from how many seconds ago the app says it was; null when it does not say. An age
+   * needs no right clock on the phone.
+   */
+  const actionTime = (age) => {
+    const text = String(age ?? '')
+    const seconds = text.trim() ? Number(text) : Number.NaN
+    if (!Number.isFinite(seconds) || seconds < 0) return null
+    return now().getTime() - Math.min(seconds, MAX_ACTION_AGE_S) * 1000
+  }
+  /** The user's last sign-in of a link; a link of an older server only says when its cookies came. */
+  const signedInTime = (link) => Date.parse(link?.signedInAt || link?.cookiesSavedAt || '') || 0
+
+  // When the user last disconnected the school of a FaNotes account, and how far the change feed had counted. Nothing
+  // about the school. It lies next to the account folders, so a disconnect still leaves none behind.
+  const disconnectPath = (accountId) => {
+    accountDir(accountId) // refuses anything that is not an account id
+    return resolve(root, 'disconnects', `${accountId}.json`)
+  }
+  /** A note that is missing, damaged or unreadable says nothing: no disconnect is known, and no request fails over it. */
+  const disconnectedTime = async (accountId) => {
+    const file = disconnectPath(accountId)
+    try {
+      const at = (await readJson(file))?.at
+      return typeof at === 'string' ? Date.parse(at) || 0 : 0
+    } catch (error) {
+      log('warn', `Trennzeitpunkt nicht lesbar (${error?.code || 'error'})`)
+      return 0
+    }
+  }
+
+  /**
+   * How far the change feed of a link that is gone had counted, from what the folder still knows: phones keep their
+   * cursor, so a new link counts on from there instead of from 0.
+   */
+  const keptRevision = async (accountId) => {
+    let highest = 0
+    const note = (revision) => { if (Number.isSafeInteger(Number(revision))) highest = Math.max(highest, Number(revision)) }
+    try { note((await readJson(disconnectPath(accountId)))?.revision) } catch { /* the other two may still say */ }
+    try { note((await readSnapshotFile(accountId))?.revision) } catch { /* a read that cannot be opened */ }
+    try { for (const change of (await changesSince(accountId, 0, '', { allDevices: true })).changes) note(change.revision) } catch { /* no feed */ }
+    return highest
+  }
+
+  /**
+   * The time of the user's sign-in that a PUT /link carries, to be kept with the link. The later action of the user
+   * wins: an app that says how long ago the sign-in was (signInAge) is refused (410) when the school was
+   * disconnected since and not connected again, or another school was signed in to since. An app that does not say
+   * may be the user signing in right now, and counts as that.
+   */
+  const signInMoment = async (accountId, existing, school, age) => {
+    const said = actionTime(age)
+    const at = said ?? now().getTime()
+    const last = signedInTime(existing)
+    if (said !== null) {
+      const gone = await disconnectedTime(accountId)
+      // The same school connected again after that disconnect, on any phone, is the later action: an older
+      // sign-in of another phone only repairs it.
+      const again = existing && sameSchool(existing.baseUrl, school) && last > gone
+      if (gone > at && !again) fail(410, 'Die Schule wurde nach dieser Anmeldung getrennt.')
+      if (existing?.baseUrl && !sameSchool(existing.baseUrl, school) && last > at) fail(410, 'Nach dieser Anmeldung wurde eine andere Schule verbunden.')
+    }
+    return new Date(Math.max(at, last)).toISOString()
+  }
+
   // Kept for the app's "sign in again by" line: a web sign-in has no end date any more, so it stays empty.
   const signInExpiresAt = () => ''
   const publicStatus = (link) => {
@@ -472,9 +539,13 @@ export const createSchulnetzRuntime = (options = {}) => {
     if (refreshToken.length < 20 || refreshToken.length > 4000) fail(400, 'Das Schulnetz-Token ist ungültig.')
     if (accessToken && accessToken.length > 8000) fail(400, 'Das Schulnetz-Token ist ungültig.')
     const existing = await readLink(accountId)
+    const signedInAt = await signInMoment(accountId, existing, baseUrl, body?.signInAge)
+    // Before a school change drops the old read.
+    const revision = existing ? existing.revision || 0 : await keptRevision(accountId)
     const expiresIn = Number(body?.expiresIn) || 600
     const record = {
       baseUrl,
+      signedInAt,
       deviceId,
       displayName: String(body?.displayName || existing?.displayName || '').slice(0, 80),
       refresh: sealToken(material, refreshToken),
@@ -485,7 +556,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       lastPollAt: existing?.lastPollAt || '',
       fcmTokens: storedFcmTokens(existing),
       settings: linkSettings(existing, baseUrl, body),
-      revision: existing?.revision || 0,
+      revision,
     }
     await withFiles(accountId, async () => {
       await settleSchool(accountId, existing, baseUrl, body?.guessGrades === true)
@@ -510,11 +581,15 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     if (!Object.keys(sealedSource).length) fail(400, 'Die Microsoft-Cookies fehlen.')
     const existing = await readLink(accountId)
+    const signedInAt = await signInMoment(accountId, existing, baseUrl, body?.signInAge)
+    // Before a school change drops the old read.
+    const revision = existing ? existing.revision || 0 : await keptRevision(accountId)
     const fcmTokens = storedFcmTokens(existing)
     const kept = new Set(fcmTokens.map(tokenKey))
     const record = {
       mode: 'web',
       baseUrl,
+      signedInAt,
       deviceId,
       displayName: String(body?.displayName || existing?.displayName || '').slice(0, 80),
       userAgent: String(body?.userAgent || '').replace(/[^\x20-\x7e]/gu, '').slice(0, 240),
@@ -532,11 +607,11 @@ export const createSchulnetzRuntime = (options = {}) => {
       // if these cookies do not work on the server either. A working read clears the flag.
       loginPushSent: existing?.needsReauth === true && existing?.loginPushSent === true,
       // A type the server switched on for a read and could not switch off before the sign-in ended: still to do.
-      ...(existing?.baseUrl === baseUrl && plainObject(existing?.agendaPending) ? { agendaPending: existing.agendaPending } : {}),
+      ...(sameSchool(existing?.baseUrl, baseUrl) && plainObject(existing?.agendaPending) ? { agendaPending: existing.agendaPending } : {}),
       // Same for the silent asks: cookies that fail on the server too do not restart them at the shortest gap.
       ...(existing?.needsReauth === true && existing?.healAskedAt ? { healAskedAt: existing.healAskedAt, healAsks: Math.floor(Number(existing.healAsks) || 0) } : {}),
       settings: linkSettings(existing, baseUrl, body),
-      revision: existing?.revision || 0,
+      revision,
     }
     await withFiles(accountId, async () => {
       await settleSchool(accountId, existing, baseUrl, body?.guessGrades === true)
@@ -558,10 +633,13 @@ export const createSchulnetzRuntime = (options = {}) => {
     const existing = await readLink(accountId)
     // A Schulnetz link carries sealed sign-in cookies; a device link must never replace it.
     if (existing && existing.mode !== 'device') fail(409, 'Diese Verbindung ist bereits mit Schulnetz verknüpft.')
+    const signedInAt = await signInMoment(accountId, existing, baseUrl, body?.signInAge)
+    const revision = existing ? existing.revision || 0 : await keptRevision(accountId)
     const record = {
       mode: 'device',
       provider: 'tam',
       baseUrl,
+      signedInAt,
       deviceId,
       displayName: String(body?.displayName || existing?.displayName || '').slice(0, 80),
       needsReauth: false,
@@ -570,7 +648,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       fcmTokens: storedFcmTokens(existing),
       settings: linkSettings(existing, baseUrl, body),
       settingsUpdatedAt: existing?.settingsUpdatedAt || '',
-      revision: existing?.revision || 0,
+      revision,
     }
     await withFiles(accountId, async () => {
       await settleSchool(accountId, existing, baseUrl, body?.guessGrades === true)
@@ -929,12 +1007,20 @@ export const createSchulnetzRuntime = (options = {}) => {
    * changed and deleted grades of this school too; 'earlier' keeps only what earlier schools left
    * (the dialog did not say so, or a TAM share ends); anything else deletes everything. A guest never
    * keeps anything.
+   *
+   * [age]: how many seconds ago the user disconnected, from an app that sends a disconnect again after the server
+   * could not be reached. A school signed in to after that stays (superseded). [deviceOnly]: a TAM share ends; a
+   * link the server reads itself stays.
    */
-  const unlink = (accountId, { history = '', hideGrades = false } = {}) => withAccount(accountId, () => withFiles(accountId, async () => {
+  const unlink = (accountId, { history = '', hideGrades = false, age = null, deviceOnly = false } = {}) => withAccount(accountId, () => withFiles(accountId, async () => {
     const guest = await readGuestRecord(accountId)
+    const said = actionTime(age)
+    let link = null
+    try { link = await readLink(accountId) } catch { /* a link of unknown shape goes like any other */ }
+    if (link && ((said !== null && signedInTime(link) > said) || (deviceOnly && link.mode !== 'device'))) return { linked: true, superseded: true }
     if (guest) {
       await removeSchoolFiles(accountId, SCHOOL_FILES)
-      return
+      return { linked: false }
     }
     // A broken guest file reads like "not a guest". The directory still belongs to that account.
     if (await guestFilePresent(accountId)) throw refuseGuestFile()
@@ -950,13 +1036,23 @@ export const createSchulnetzRuntime = (options = {}) => {
         log('warn', `Notenverlauf nicht behalten (${error?.name || 'error'})`)
       }
     }
+    // Read before the folder goes. A TAM share that ends is no disconnect of a school.
+    const disconnected = deviceOnly || link?.mode === 'device' ? 0 : Math.max(said ?? now().getTime(), await disconnectedTime(accountId))
+    const counted = disconnected ? Math.max(Number(link?.revision) || 0, await keptRevision(accountId)) : 0
     const names = await fs.readdir(accountDir(accountId)).catch((error) => { if (error?.code === 'ENOENT') return []; throw error })
     await removeSchoolFiles(accountId, names.filter((name) => !(kept.length && name === 'grade-history.json')))
     if (!kept.length) await fs.rm(accountDir(accountId), { recursive: true, force: true })
+    if (disconnected) {
+      try { await writeJson(disconnectPath(accountId), { v: 1, at: new Date(disconnected).toISOString(), ...(counted ? { revision: counted } : {}) }) } catch (error) { log('warn', `Trennzeitpunkt nicht gespeichert (${error?.name || 'error'})`) }
+    }
+    return { linked: false }
   }))
 
   /** The FaNotes account was deleted: everything stored for it goes, a kept grade history too. */
-  const forgetAccount = (accountId) => withAccount(accountId, () => withFiles(accountId, () => fs.rm(accountDir(accountId), { recursive: true, force: true })))
+  const forgetAccount = (accountId) => withAccount(accountId, () => withFiles(accountId, async () => {
+    await fs.rm(disconnectPath(accountId), { recursive: true, force: true })
+    await fs.rm(accountDir(accountId), { recursive: true, force: true })
+  }))
 
   const guestHits = new Map()
   const guestAllowed = (address) => {
@@ -1159,7 +1255,7 @@ export const createSchulnetzRuntime = (options = {}) => {
           targetLink.settings = { ...DEFAULT_SETTINGS, ...(targetLink.settings || {}), guessGrades: true }
         }
         // The guest's reads stop here: a type they left switched on is this link's to switch off.
-        if (plainObject(guestLink.agendaPending) && guestLink.baseUrl === targetLink.baseUrl) targetLink.agendaPending = { ...guestLink.agendaPending, ...(targetLink.agendaPending || {}) }
+        if (plainObject(guestLink.agendaPending) && sameSchool(guestLink.baseUrl, targetLink.baseUrl)) targetLink.agendaPending = { ...guestLink.agendaPending, ...(targetLink.agendaPending || {}) }
         await saveLink(faAccountId, targetLink)
       }
       if (reveals) await writeJson(revealsPath(faAccountId), reveals).catch((error) => log('warn', `Aufgedeckte Noten nicht übernommen (${error?.name || 'error'})`))
@@ -1198,6 +1294,10 @@ export const createSchulnetzRuntime = (options = {}) => {
         // The account may have no ledger to overwrite this one with, and its ids name no school.
         await fs.rm(revealsPath(guestId), { recursive: true, force: true })
       }
+      // Nor may it have a grade history to overwrite this one with: another school's must not stay.
+      const ownHistory = await readHistoryFile(guestId).catch(() => null)
+      const historySchool = ownHistory?.baseUrl || before?.baseUrl || ''
+      if (!ownHistory || !historySchool || !sameSchool(historySchool, faLink.baseUrl)) await fs.rm(historyPath(guestId), { recursive: true, force: true })
       await copySchoolFiles(faAccountId, guestId)
       // A guest never holds a kept history: what the account set aside stays with the account.
       try {
@@ -2425,7 +2525,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
   }
 
-  const changesSince = async (accountId, since, deviceHash = '') => {
+  const changesSince = async (accountId, since, deviceHash = '', { allDevices = false } = {}) => {
     const file = resolve(accountDir(accountId), 'changes.jsonl')
     let text = ''
     try {
@@ -2436,7 +2536,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
     const changes = text.split('\n').filter(Boolean).map((line) => {
       try { return JSON.parse(line) } catch { return null }
-    }).filter((change) => change && Number(change.revision) > since && changeVisibleToDevice(change, deviceHash))
+    }).filter((change) => change && Number(change.revision) > since && (allDevices || changeVisibleToDevice(change, deviceHash)))
     return { changes }
   }
 
@@ -2550,7 +2650,8 @@ export const createSchulnetzRuntime = (options = {}) => {
       }
       if (route === '/status' && method === 'GET') {
         // keepsGradeHistory: this server can keep a FaNotes account's changed grades after a disconnect.
-        const status = { ...publicStatus(await readLink(accountId)), ...(guestAuth ? {} : { keepsGradeHistory: true }) }
+        // lateDisconnect: this server takes a disconnect sent long after the user made it, and leaves what came later.
+        const status = { ...publicStatus(await readLink(accountId)), lateDisconnect: true, ...(guestAuth ? {} : { keepsGradeHistory: true }) }
         send(response, 200, web ? { ...status, webSessions: await web.countFor(accountId) } : status)
         return true
       }
@@ -2670,8 +2771,10 @@ export const createSchulnetzRuntime = (options = {}) => {
       }
       if (route === '/link' && method === 'DELETE') {
         // Only an app that says so keeps history (?history=keep or earlier); an older one is told everything is deleted.
-        await unlink(accountId, { history: url.searchParams.get('history') || '', hideGrades: url.searchParams.get('hidden') === '1' })
-        send(response, 200, { linked: false })
+        const age = url.searchParams.get('age')
+        // A time that cannot be read must not count as "just now": that could end what was connected since.
+        if (age !== null && actionTime(age) === null) fail(400, 'Die Zeitangabe ist ungültig.')
+        send(response, 200, await unlink(accountId, { history: url.searchParams.get('history') || '', hideGrades: url.searchParams.get('hidden') === '1', age, deviceOnly: url.searchParams.get('only') === 'device' }))
         return true
       }
       if (route === '/grade-history' && (method === 'GET' || method === 'DELETE')) {

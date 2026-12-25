@@ -77,7 +77,8 @@ internal fun blankBytes(bytes: ByteArray): Boolean {
 
 /**
  * [recordNoteHistory] for the bytes of the file as it is on disk: a big note is not decoded into a string to be
- * recorded, and the previous snapshot is compared byte for byte.
+ * recorded, and the previous snapshot is compared byte for byte. [must]: recorded however recent the last one is, for
+ * the usual short time; throws when it cannot be.
  */
 fun recordNoteHistoryBytes(
     io: VaultIo,
@@ -86,6 +87,7 @@ fun recordNoteHistoryBytes(
     createdAt: String = historyTimestamp(System.currentTimeMillis()),
     idSuffix: String = randomHistorySuffix(),
     companion: ByteArray? = null,
+    must: Boolean = false,
 ) {
     val companionBytes = companion?.takeIf { !blankBytes(it) } ?: ByteArray(0)
     val nowMs = snapshotMillis(createdAt) ?: return
@@ -99,7 +101,10 @@ fun recordNoteHistoryBytes(
     }
     val bytes = content
     val large = bytes.size > HISTORY_MAX_BYTES || companionBytes.size > HISTORY_MAX_BYTES
-    if (large && !largeSnapshotFits(io, bytes.size.toLong() + companionBytes.size)) return
+    if (large && !largeSnapshotFits(io, bytes.size.toLong() + companionBytes.size)) {
+        if (must) throw java.io.IOException("No room in the history of $notePath")
+        return
+    }
     var retained = retainHistory(index.snapshots, nowMs)
     val ext = snapshotExtension(notePath)
     val last = retained.kept.lastOrNull()
@@ -113,8 +118,9 @@ fun recordNoteHistoryBytes(
         }
         changed = previous == null || !previous.contentEquals(bytes) || !previousCompanion.contentEquals(companionBytes)
     }
-    val tier = if (changed) nextHistoryTier(retained.kept, nowMs) else null
+    val tier = if (changed) nextHistoryTier(retained.kept, nowMs) ?: if (must) "short" else null else null
     val storeCompanion = ext != ".famd" && companionBytes.isNotEmpty() && companionBytes.size <= HISTORY_LARGE_MAX_BYTES
+    if (must && changed && ext != ".famd" && !storeCompanion) throw java.io.IOException("No room in the history of $notePath")
     if (!changed || tier == null || (bytes.isEmpty() && !storeCompanion)) {
         if (index.path == null) index.path = notePath.replace('\\', '/')
         commitHistory(io, directory, index, retained.kept, retained.removed)

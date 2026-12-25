@@ -55,6 +55,7 @@ import {
   gradeTargetId,
   lessonTargetId,
   groupGradeChanges,
+  hiddenGradeTitle,
   notifyPayload,
   parseNotifyLink,
   prepareGradeNotifications,
@@ -3183,4 +3184,27 @@ test('a second 401 after a token refresh keeps the stored lists instead of stori
   } finally {
     await rm(fixture.root, { recursive: true, force: true })
   }
+})
+
+// The same cases run in GradeNoticeCasesTest.kt: the server and the app must word a notice alike.
+test('a changed mark is announced as a change, also where the row id holds the mark', () => {
+  const { cases } = JSON.parse(readFileSync(new URL('../android/core/src/test/resources/schulnetz/grade-notice-cases.json', import.meta.url), 'utf8'))
+  const blank = { grades: [], events: [], exams: [], absences: [], messages: [] }
+  const rows = (list) => list.map((grade) => ({ weight: 1, ...grade }))
+  for (const { name, previous, next, titles, grouped } of cases) {
+    const diff = (settings = {}) => diffSnapshots({ ...blank, grades: rows(previous) }, { ...blank, grades: rows(next) }, settings)
+    assert.deepEqual(diff().map((change) => change.title), titles, name)
+    // The switches in the settings follow the wording: "changed grades" off mutes the changed ones, not the new ones.
+    assert.deepEqual(diff({ gradeChanged: false }).map((change) => change.title), titles.filter((title) => title === 'Neue Note'), name)
+    assert.deepEqual(diff({ gradeNew: false }).map((change) => change.title), titles.filter((title) => title === 'Notenänderung'), name)
+    if (grouped) assert.equal(groupGradeChanges(diff())[0].title, grouped, name)
+    for (const change of diff()) assert.equal(hiddenGradeTitle(change, 'Mathematik').startsWith(change.title), true, name)
+  }
+})
+
+test('a grouped or server-translated title of changed marks keeps its kind', () => {
+  const kind = (title) => notifyAlertKind({ category: 'grade', title })
+  for (const title of ['Notenänderung', '2 Notenänderungen', 'Grade change', '2 grade changes']) assert.equal(kind(title), 'grade-changed', title)
+  for (const title of ['Neue Note', '2 neue Noten', '2 neue oder geänderte Noten', '2 new or changed grades']) assert.equal(kind(title), 'grade-new', title)
+  assert.equal(hiddenGradeTitle({ title: 'Grade change' }, 'Mathematik'), 'Notenänderung in Mathematik – tippen zum Aufdecken')
 })

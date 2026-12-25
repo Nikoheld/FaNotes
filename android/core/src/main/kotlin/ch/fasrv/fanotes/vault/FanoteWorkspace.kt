@@ -151,7 +151,7 @@ class FanoteSession internal constructor(
     val pdfTreePath: String get() = legacyMainPath(FanoteKind.PDF, folderOf(path), fanoteStem(path).substringAfterLast('/'), null)
 
     /** The store that edits the working copy. */
-    val store: NoteStore = NoteStore(treeIo, onSaved = { onEdited(this) }, noteReadLimit = noteReadLimit, deviceName = deviceName)
+    val store: NoteStore = NoteStore(treeIo, onSaved = { onEdited(this) }, noteReadLimit = noteReadLimit, deviceName = deviceName, vaultAround = vault)
 
     /**
      * The app wrote or removed [treePath]: its stamp goes, and session.json says so with the mark of the edit. At the

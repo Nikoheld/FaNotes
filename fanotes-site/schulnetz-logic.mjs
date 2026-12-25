@@ -1081,6 +1081,56 @@ const newNameOf = (track, grade) => sameDayAs(track, grade) && sameValueAs(track
 const newDayOf = (track, grade) => sameNameAs(track, grade)
   && (sameValueAs(track, grade) || (!normalizeGradeDate(grade.date) && !normalizeGradeDate(lastOf(track).date)))
 
+/** [added] begins in the very read that found [removed] missing, as the same course's grade of that day and name. */
+const falseRemoval = (removed, added) => {
+  if (removed === added || !removed.removedAt || removed.removedAt !== added.firstSeenAt) return false
+  if ((removed.courseId || removed.course) !== (added.courseId || added.course)) return false
+  const [before, after] = [lastOf(removed), added.versions[0]]
+  const day = normalizeGradeDate(before.date)
+  const name = normalizeGradeText(before.title)
+  return Boolean(day && name) && day === normalizeGradeDate(after.date) && name === normalizeGradeText(after.title)
+}
+
+/** One track of a false "removed + new" pair, under the old id and with every state of both. */
+const joinedRemoval = (removed, added) => {
+  const rest = added.versions.slice(sameGradeVersion(lastOf(removed), added.versions[0]) ? 1 : 0)
+  const versions = [...removed.versions, ...rest]
+  const sealed = [...new Set([...(removed.sealed || []), ...(added.sealed || [])])]
+  const newest = versions[versions.length - 1]
+  return {
+    ...added,
+    id: removed.id,
+    title: newest.title,
+    date: newest.date,
+    firstSeenAt: removed.firstSeenAt,
+    versions,
+    ...(sealed.length ? { sealed } : {}),
+  }
+}
+
+/**
+ * Repairs histories of before newValueOf: a changed mark under a new row id was stored as one grade deleted and
+ * another added by the same read. Joined only where that is certain: exactly one removed and one new track fit
+ * each other (falseRemoval). Anything else stays as it is, no state is dropped, and a second run finds nothing.
+ */
+export const joinFalseRemovals = (tracks) => {
+  let joined = tracks
+  for (;;) {
+    let pair = null
+    for (const removed of joined) {
+      const added = joined.filter((track) => falseRemoval(removed, track))
+      if (added.length !== 1 || joined.filter((track) => falseRemoval(track, added[0])).length !== 1) continue
+      // A longer history than is kept would lose states.
+      if (removed.versions.length + added[0].versions.length > GRADE_HISTORY_MAX_VERSIONS) continue
+      pair = [removed, added[0]]
+      break
+    }
+    if (!pair) return joined
+    const [removed, added] = pair
+    joined = joined.filter((track) => track !== added).map((track) => (track === removed ? joinedRemoval(removed, added) : track))
+  }
+}
+
 /**
  * The version history of every grade. [history] is a list of tracks, one per grade:
  * { id, gradeId, courseId, course, title, date, firstSeenAt, versions: [{ mark, weight, title, date, seenAt }], removedAt? }.
@@ -1100,10 +1150,11 @@ const newDayOf = (track, grade) => sameNameAs(track, grade)
  */
 export const updateGradeHistory = (history, previousGrades, nextGrades, { at, trusted = false } = {}) => {
   const stamp = typeof at === 'string' ? at : new Date(at ?? Date.now()).toISOString()
-  const tracks = (Array.isArray(history) ? history : []).filter((track) => track?.versions?.length).map(cloneTrack)
+  const stored = (Array.isArray(history) ? history : []).filter((track) => track?.versions?.length).map(cloneTrack)
   const next = withoutSummaryGrades(nextGrades)
   const prev = withoutSummaryGrades(previousGrades)
-  let seq = tracks.reduce((max, track) => Math.max(max, Number(/^g(\d+)$/u.exec(track.id)?.[1]) || 0), 0)
+  let seq = stored.reduce((max, track) => Math.max(max, Number(/^g(\d+)$/u.exec(track.id)?.[1]) || 0), 0)
+  const tracks = joinFalseRemovals(stored)
   const addTrack = (grade) => {
     seq += 1
     tracks.push({
@@ -1593,9 +1644,18 @@ export const parseNotifyLink = (json) => {
   }
 }
 
+/** A title that speaks of a changed mark, in German or as the server words it for an English app. */
+const isChangedGradeTitle = (title) => /änderung|aenderung|grade change/iu.test(String(title || ''))
+
+/** The title of one notice for [count] grades, [changed] of them a changed mark: that one is not called new. */
+export const groupedGradeTitle = (count, changed) => {
+  if (!changed) return `${count} neue Noten`
+  return changed === count ? `${count} Notenänderungen` : `${count} neue oder geänderte Noten`
+}
+
 export const hiddenGradeTitle = (change, course) => {
   const subject = course || 'einem Fach'
-  const kind = /änderung|aenderung/i.test(change?.title || '') ? 'Notenänderung' : 'Neue Note'
+  const kind = isChangedGradeTitle(change?.title) ? 'Notenänderung' : 'Neue Note'
   return `${kind} in ${subject} – tippen zum Aufdecken`
 }
 
@@ -1637,7 +1697,8 @@ export const groupGradeChanges = (changes) => {
   const ids = [...new Set(grades.flatMap((change) => change.targetIds || String(change.targetId || '').split(',').filter(Boolean)))]
   const courses = [...new Set(grades.map((change) => change.courseId).filter(Boolean))]
   const gradeKeys = [...new Set(grades.flatMap((change) => change.gradeKeys || []))]
-  return [linkedChange(`grades:${ids.slice().sort().join(',')}`, 'grade', `${grades.length} neue Noten`, grades.map((change) => change.body).join('\n'), {
+  const changed = grades.filter((change) => isChangedGradeTitle(change.title)).length
+  return [linkedChange(`grades:${ids.slice().sort().join(',')}`, 'grade', groupedGradeTitle(grades.length, changed), grades.map((change) => change.body).join('\n'), {
     target: 'grades',
     targetId: ids.join(','),
     courseId: courses.length === 1 ? courses[0] : '',
@@ -1766,7 +1827,7 @@ const ALERT_FINE = {
 export const notifyAlertKind = (change) => {
   const category = String(change?.category || '')
   const title = String(change?.title || '')
-  if (category === 'grade') return /änderung|aenderung/iu.test(title) ? 'grade-changed' : 'grade-new'
+  if (category === 'grade') return isChangedGradeTitle(title) ? 'grade-changed' : 'grade-new'
   if (category === 'exam') {
     if (title === 'Neue Prüfung') return 'exam-new'
     if (title === 'Prüfung verschoben') return 'exam-moved'
@@ -2028,8 +2089,32 @@ export const sameGradeContent = (matched, grade) =>
   || partKey(gradeLooseParts(matched)) === partKey(gradeLooseParts(grade))
   || gradeKey(matched) === gradeKey(grade)
 
+/**
+ * A website row has its mark in its id, so a changed mark arrives as one row gone and another one new. Of the rows
+ * the matcher paired with nothing, an old and a new one are that grade when course, day and name agree and no other
+ * such row fits either of them. Returns the positions in [next] of those rows. Only the wording of the notice
+ * depends on it: ids and notification keys stay as they are.
+ */
+const remarkedRows = (previous, next, matches) => {
+  const matched = new Set(matches)
+  const rows = new Map()
+  const add = (grade, side, value) => {
+    const day = normalizeGradeDate(grade.date)
+    const name = normalizeGradeText(grade.title)
+    if (!day || !name) return
+    const key = JSON.stringify([normalizeGradeText(courseKeyOf(grade)), day, name])
+    if (!rows.has(key)) rows.set(key, { old: [], now: [] })
+    rows.get(key)[side].push(value)
+  }
+  previous.forEach((grade, index) => { if (!matched.has(index)) add(grade, 'old', grade) })
+  next.forEach((grade, position) => { if (matches[position] == null) add(grade, 'now', position) })
+  const pairs = [...rows.values()].filter(({ old, now }) => old.length === 1 && now.length === 1 && old[0].mark != null)
+  return new Set(pairs.map(({ now }) => now[0]))
+}
+
 const diffGradeList = (previous, next, changes) => {
   const { matches, nextLooseCounts } = matchGradeLists(previous, next)
+  const remarked = remarkedRows(previous, next, matches)
   for (const [position, grade] of next.entries()) {
     const loose = partKey(gradeLooseParts(grade))
     const matchedIndex = matches[position]
@@ -2039,7 +2124,7 @@ const diffGradeList = (previous, next, changes) => {
     if (grade.mark == null) continue
     const key = gradeKey(grade)
     const course = grade.course || grade.subject || grade.courseId || 'Kurs'
-    changes.push(linkedChange(`grade:${grade.id}:${key}`, 'grade', matched && matched.mark != null ? 'Notenänderung' : 'Neue Note', `${course} · ${grade.title || 'Note'} · ${formatMark(grade.mark)} · Gewicht ${formatMark(grade.weight)}`, {
+    changes.push(linkedChange(`grade:${grade.id}:${key}`, 'grade', (matched && matched.mark != null) || remarked.has(position) ? 'Notenänderung' : 'Neue Note', `${course} · ${grade.title || 'Note'} · ${formatMark(grade.mark)} · Gewicht ${formatMark(grade.weight)}`, {
       targetId: gradeTargetId(grade),
       courseId: courseKeyOf(grade),
       date: grade.date || '',
@@ -3712,8 +3797,8 @@ export const GRADES_HEADER = 'x-kanti-grades'
 export const TIMETABLE_WEEKS_HEADER = 'x-kanti-timetable'
 /** The school a snapshot upload was read from. Newer apps send it; the server refuses another school than the linked one. */
 export const SCHOOL_HEADER = 'x-kanti-school'
-/** Stored school addresses, compared only: double and trailing slashes, index.php and letter case do not count. */
-const schoolKey = (address) => String(address || '').toLowerCase().replace(/(?<!:)\/{2,}/gu, '/').replace(/\/index\.php(?=\/|$)/u, '').replace(/\/+$/u, '')
+/** Stored school addresses, compared only: a leading www., double and trailing slashes, index.php and letter case do not count. */
+const schoolKey = (address) => String(address || '').toLowerCase().replace(/^(https?:\/\/)www\./u, '$1').replace(/(?<!:)\/{2,}/gu, '/').replace(/\/index\.php(?=\/|$)/u, '').replace(/\/+$/u, '')
 export const sameSchool = (a, b) => schoolKey(a) === schoolKey(b)
 
 /**

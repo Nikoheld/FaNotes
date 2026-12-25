@@ -603,4 +603,153 @@ class TabletPanelsTest {
             assertTrue(language, promise in ch.fasrv.fanotes.desk.loadCatalogResource(language))
         }
     }
+
+    // ---- 5: keys while nothing has the focus ----
+
+    private val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+
+    /** As after opening a note from the file list: no view has the keys. */
+    private fun nowhere() {
+        repeat(3) { focusedView()?.clearFocus() }
+        assertNull("nothing has the focus", focusedView())
+    }
+
+    private fun fromTheList(name: String) {
+        showTree()
+        treeRow(name).let { tap(it.box.center.x, it.box.center.y, it.window) }
+        settle("$name open") { model.open.value?.path == "$name.md" && model.openJob?.isCompleted != false }
+        idle(300)
+        nowhere()
+    }
+
+    private fun assertPaletteOpens(where: String) {
+        key(KeyEvent.KEYCODE_P, ctrl)
+        assertTrue("Ctrl+P $where", model.paletteOpen.value)
+        model.paletteOpen.value = false
+        idle(300)
+    }
+
+    @Test
+    fun aNoteFromTheFileListTakesShortcutsAndTyping() {
+        put("Eins.md", "Eins\n")
+        put("Zwei.md", "Zwei\n")
+        start("Eins.md")
+        fromTheList("Zwei")
+        assertPaletteOpens("from the list")
+        model.showText.value = true
+        idle(200)
+        fromTheList("Eins")
+        assertPaletteOpens("in text mode")
+        nowhere()
+        type("abc")
+        assertEquals("every letter once, the first too", "Einsabc", model.markdown.value)
+        fromTheList("Zwei")
+        type("d")
+        assertEquals("Zweid", model.markdown.value)
+        settle("both saved") { !model.unsaved.value && file("Eins.md").readText().startsWith("Einsabc") && file("Zwei.md").readText().startsWith("Zweid") }
+    }
+
+    @Test
+    fun onlyKeysForANoteGiveItTheFocus() {
+        put("Eins.md", "Eins\n")
+        start("Eins.md")
+        model.showText.value = true
+        idle(200)
+        nowhere()
+        val none = listOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ESCAPE)
+        for (code in none) activity.pageKeys.beforeKey(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
+        assertFalse("Back", isPageKey(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)))
+        fun a(action: Int, flags: Int = 0, repeat: Int = 0) = KeyEvent(0, 0, action, KeyEvent.KEYCODE_A, repeat, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD)
+        activity.pageKeys.beforeKey(a(KeyEvent.ACTION_DOWN, flags = KeyEvent.FLAG_SOFT_KEYBOARD))
+        activity.pageKeys.beforeKey(a(KeyEvent.ACTION_DOWN, repeat = 1))
+        activity.pageKeys.beforeKey(a(KeyEvent.ACTION_UP))
+        assertNull(focusedView())
+        activity.pageKeys.beforeKey(a(KeyEvent.ACTION_DOWN))
+        assertTrue(focusedView() is EditText)
+    }
+
+    @Test
+    fun thePageTakesNoKeysWhileSomethingLiesOverIt() {
+        put("Eins.md", "Eins\n")
+        start("Eins.md")
+        model.showText.value = true
+        idle(200)
+        val covers = listOf<Pair<String, (Boolean) -> Unit>>(
+            "the palette" to { model.paletteOpen.value = it },
+            "the drawer" to { model.setDrawerOpen(it) },
+            "a menu" to { model.openEditorMenu(if (it) "more" else null) },
+            "the settings" to { model.settingsOpen.value = it },
+            "the trash" to { model.trashOpen.value = it },
+            "the calendar" to { model.showDestination(if (it) "calendar" else "notes") },
+        )
+        for ((what, show) in covers) {
+            show(true)
+            idle(300)
+            nowhere()
+            activity.pageKeys.beforeKey(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_A, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD))
+            assertNull(what, focusedView())
+            show(false)
+            idle(300)
+        }
+        nowhere()
+        type("a")
+        assertEquals("Einsa", model.markdown.value)
+    }
+
+    @Test
+    fun withTwoPanesTheOneUsedLastTakesTheKeys() {
+        put("Eins.md", "Eins\n")
+        put("Zwei.md", "Zwei\n")
+        put("Drei.md", "Drei\n")
+        start("Eins.md")
+        model.showText.value = true
+        model.loadSplit("Zwei.md")
+        settle("the split") { model.splitPath.value == "Zwei.md" && model.splitEditable.value }
+        idle(300)
+        nowhere()
+        type("a")
+        assertEquals("not known: the main view", "Einsa", model.markdown.value)
+        // „Text“ of the split, then a tap into it.
+        tap("Text")
+        settle("the split's text") { under(activity.window.decorView).any { it is SplitEditorView && it.isShown && it.text.toString().trim() == "Zwei" } }
+        val field = under(activity.window.decorView).first { it is SplitEditorView && it.isShown && it.text.toString().trim() == "Zwei" } as SplitEditorView
+        val at = IntArray(2).also(field::getLocationInWindow)
+        tap(at[0] + field.width / 2f, at[1] + field.height - 40f)
+        field.setSelection(0)
+        nowhere()
+        type("b")
+        assertEquals("bZwei", model.splitMarkdown.value.trim())
+        assertEquals("Einsa", model.markdown.value)
+        nowhere()
+        assertPaletteOpens("in the split")
+        // Another note in the main view: that one, not the split.
+        model.openPath("Drei.md")
+        settle("Drei open") { model.open.value?.path == "Drei.md" && model.openJob?.isCompleted != false }
+        idle(300)
+        nowhere()
+        type("c")
+        assertEquals("Dreic", model.markdown.value)
+        assertEquals("bZwei", model.splitMarkdown.value.trim())
+    }
+
+    @Test
+    fun aNoteWithoutItsHandwritingTakesShortcutsButNoText() {
+        note("Kaputt", "Feld")
+        put("Eins.md", "Eins\n")
+        val famd = file("Kaputt.famd").let { f -> f.writeText(f.readText().replace("\"strokes\":[{", "\"strokes\":[xx")); f.readBytes() }
+        start("Eins.md")
+        model.showText.value = true
+        idle(200)
+        model.openPath("Kaputt.md")
+        settle("shown to read") { model.unloaded.value?.path == "Kaputt.md" }
+        idle(300)
+        nowhere()
+        type("abc")
+        key(KeyEvent.KEYCODE_Z, ctrl)
+        assertPaletteOpens("on a read-only page")
+        rest()
+        assertEquals("# Kaputt\n", file("Kaputt.md").readText())
+        assertTrue(famd.contentEquals(file("Kaputt.famd").readBytes()))
+        assertEquals("Eins\n", file("Eins.md").readText())
+    }
 }

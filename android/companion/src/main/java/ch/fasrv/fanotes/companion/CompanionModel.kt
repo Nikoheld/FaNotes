@@ -368,6 +368,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var snapshot by mutableStateOf(graph.snapshot.value)
     /** Sign-in state per connection id, for the connection list. */
     var connectionLinks by mutableStateOf<Map<String, SchulnetzLinkState>>(emptyMap())
+    /** A disconnect the server has not confirmed yet, for the line under the school settings. */
+    var disconnectNotice by mutableStateOf(DisconnectNotice.NONE)
     /** Bumps when the stored change history grew; the Updates page re-reads it. */
     var changeTick by mutableStateOf(0)
     /** False until the cached school snapshot has been read and shown. */
@@ -464,6 +466,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
         viewModelScope.launch { graph.link.collect { link = it } }
         viewModelScope.launch { graph.connectionLinks.collect { connectionLinks = it } }
+        viewModelScope.launch { graph.disconnectNotice.collect { disconnectNotice = it } }
         viewModelScope.launch { graph.syncing.collect { syncing = it } }
         viewModelScope.launch { graph.engine.state.collect { syncOffline.onStatus(it.status) } }
         viewModelScope.launch { graph.lastSyncOk.collect { lastSyncOk = it } }
@@ -1080,7 +1083,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 val removed = reportFailure({ message = t(R.string.could_not_remove_connection) }) { graph.removeConnection(id, history) }
                 connections = graph.connections.value
                 reloadShownConnection()
-                if (removed) message = t(R.string.connection_removed)
+                if (removed) message = t(if (graph.disconnectWaits()) R.string.connection_removed_waiting else R.string.connection_removed)
             } finally { busy = false }
         }
     }
@@ -1323,11 +1326,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         viewModelScope.launch {
             try {
                 graph.gate.exclusive("disconnect") {
-                    val auth = runCatching { graph.schoolAuth() }.getOrNull()
-                    val dropped = auth != null && runCatching { withContext(Dispatchers.IO) { graph.unlinkOnServer(auth, history) } }.getOrDefault(false)
+                    val dropped = graph.disconnectOnServer(history)
                     withContext(Dispatchers.IO) { graph.disconnectSchool(serverDropped = dropped) }
+                    graph.updateDisconnectNotice()
                 }
-                message = t(R.string.schulnetz_disconnected)
+                // A server that did not answer keeps the sign-in until it does: that is said, not "disconnected".
+                message = t(if (graph.disconnectWaits()) R.string.schulnetz_disconnect_waiting else R.string.schulnetz_disconnected)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) { message = error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_disconnect) }
             finally { busy = false }

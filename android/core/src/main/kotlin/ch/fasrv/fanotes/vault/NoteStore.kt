@@ -319,6 +319,8 @@ data class OpenNote(
      * with the disk and never writes over a version it has not seen. Null: not tracked (no check).
      */
     val diskStamp: NoteDiskStamp? = null,
+    /** [document] was found in the note's drawing record, its own file has no page ([InkCopies]). The next save writes it there. */
+    val inkFromCopy: Boolean = false,
 )
 
 /** SHA-256 (hex) of a note's `.famd` sidecar and of its Markdown file; null when that file was missing. */
@@ -331,6 +333,8 @@ data class NoteDiskStamp(val famd: String?, val markdown: String?)
 class NoteChangedOnDiskException(val conflictPath: String) : IllegalStateException(
     "This note was changed elsewhere meanwhile. Your version was saved as “${conflictPath.substringAfterLast('/')}”.",
 )
+
+private const val MAX_TRASHED_ASSET_BYTES = 512L * 1024 * 1024
 
 /** Largest `.fanotes/assets/<id>.json` the desktop reads (`MAX_DRAWING_JSON_BYTES` in electron/main.cjs). */
 const val MAX_INK_ASSET_BYTES = 24 * 1024 * 1024
@@ -423,7 +427,11 @@ class NoteStore(
     private val pendingInserts: PendingInserts? = null,
     /** Told around what this device does with the user's own files (see [NoteChanges]). */
     private val changes: NoteChanges = object : NoteChanges {},
+    /** The vault around the working copy this store edits: its drawing records belong to the note as well ([InkCopies]). */
+    vaultAround: VaultIo? = null,
 ) {
+    private val inkCopies = InkCopies(io, vaultAround)
+
     /** [includeFiles] also lists images, audio and video as [NoteKind.IMAGE], [NoteKind.AUDIO] and [NoteKind.VIDEO]. */
     fun tree(includeFiles: Boolean = false): List<VaultNode> = buildTree("", includeFiles)
 
@@ -519,7 +527,7 @@ class NoteStore(
         return read
     }
 
-    internal fun readNote(path: String, limit: Long, exact: Boolean): OpenNote {
+    internal fun readNote(path: String, limit: Long, exact: Boolean, copies: Boolean = true): OpenNote {
         val normalized = normalize(path)
         if (isFanotePath(normalized)) return readFanoteNote(normalized, limit, exact)
         // A path from before the conversion (a link, a reminder, a tab kept open) opens its archive, so an edit never
@@ -594,14 +602,19 @@ class NoteStore(
         // The payload holds the ink as a shell; the strokes are in the document only (never twice in memory).
         val stored = if (famd?.payload != null) famd else if (embedded?.payload != null) embedded else null
         val payload = if (tooLarge) emptyFamdPayload(isoNow()) else stored?.payload ?: emptyFamdPayload(isoNow())
-        val document = if (tooLarge || stored == null) newInkDocument(title, "dots", isoNow()) else stored.document
-        val inkId = noteInkId(markdown) ?: UUID.randomUUID().toString()
+        val own = if (tooLarge || stored == null) newInkDocument(title, "dots", isoNow()) else stored.document
+        val marker = noteInkId(markdown)
+        val inkId = marker ?: UUID.randomUUID().toString()
+        // An upload ([exact]) gets the note's own file or nothing: a record beside a missing or damaged one may be older.
+        val copy = if (!copies || exact && stored == null || tooLarge || marker == null || documentHasMarks(own) || emptiedOnPurpose(own)) InkCopy.None else inkCopies.pageFor(marker, title, limit)
+        val document = (copy as? InkCopy.Page)?.document ?: own
         // The text names handwriting, and what lies beside it holds none: damaged, or not here yet.
-        if (exact && !tooLarge && extension != ".pdf" && stored == null && noteInkId(markdown) != null) {
+        if (exact && !tooLarge && extension != ".pdf" && stored == null && marker != null && copy !is InkCopy.Page) {
             throw java.io.IOException("The handwriting of $normalized could not be read")
         }
         // A marker is only written together with its sidecar, so a marker without one means it has not arrived.
-        val inkPending = !tooLarge && extension != ".pdf" && extension != FAMD_EXTENSION && !famdFound && embedded == null && noteInkId(markdown) != null
+        val inkPending = copy === InkCopy.Unreadable ||
+            !tooLarge && extension != ".pdf" && extension != FAMD_EXTENSION && !famdFound && embedded == null && marker != null && copy !is InkCopy.Page
         val markdownNote = extension != ".pdf" && extension != FAMD_EXTENSION
         val stamp = if (tooLarge) null else NoteDiskStamp(
             famd = famdSha,
@@ -617,8 +630,9 @@ class NoteStore(
             worksheets = worksheetIdsFromMarkdown(markdown),
             inkId = inkId,
             inkPending = inkPending,
-            inkTooLarge = tooLarge,
+            inkTooLarge = tooLarge || copy === InkCopy.TooLarge,
             diskStamp = stamp,
+            inkFromCopy = copy is InkCopy.Page,
         )
     }
 
@@ -662,9 +676,9 @@ class NoteStore(
 
     /** [before] hears of the files right before the first one is replaced, with the working copy they are in. */
     private fun saveFiles(
-        note: OpenNote,
+        opened: OpenNote,
         document: InkDocument,
-        markdown: String,
+        text: String,
         now: String,
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
         guardDisk: Boolean,
@@ -672,10 +686,14 @@ class NoteStore(
         own: (String, String?) -> Boolean = { _, _ -> false },
         before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
-        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch, own, before)
+        if (isFanotePath(opened.path)) return saveFanoteNote(opened, document, text, now, textFieldBase, guardDisk, payloadPatch, own, before)
+        // The editor's text may still have the line it was opened with: there is one line, and it names this note's record.
+        val inkId = if (opened.inkFromCopy) inkCopies.ownId(opened.path, opened.inkId) else opened.inkId
+        val note = if (inkId == opened.inkId) opened else opened.copy(inkId = inkId)
+        val markdown = noteInkId(text)?.takeIf { it != inkId }?.let { withFreshInkId(text, inkId) } ?: text
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
-        if (note.inkPending && !io.exists(famdPath)) throw IllegalStateException(INK_PENDING_MESSAGE)
+        if (note.inkPending && (!io.exists(famdPath) || note.diskStamp?.famd != null)) throw IllegalStateException(INK_PENDING_MESSAGE)
         val markdownNote = note.kind == NoteKind.MARKDOWN && !note.path.endsWith(FAMD_EXTENSION)
         // A plain Markdown note that never had ink stays a plain file: no marker, no sidecar, no asset.
         val plain = markdownNote &&
@@ -691,7 +709,9 @@ class NoteStore(
         val fileBody = if (markdown.endsWith("\n") && withMarker == markdown && worksheetIdsFromMarkdown(markdown).isNotEmpty() && !markdown.contains("fanotes-famd")) markdown
             else markdownFileBody(withMarker)
         // The ink as written: the document's strokes, the note's title and this save's time.
-        val ink = document.copy(title = note.title, updatedAt = now)
+        val page = document.copy(title = note.title, updatedAt = now)
+        // Emptied by the person, not only empty: the note was read with strokes, or it already said so.
+        val ink = withoutEmptiedSign(if (documentHasMarks(note.document) || emptiedOnPurpose(note.document)) withEmptiedSign(page) else page)
         val historyPath = if (note.kind == NoteKind.PDF || note.path.endsWith(FAMD_EXTENSION)) famdPath else note.path
         // Desktop parity: the temp-file replace would bypass a read-only flag, so refuse instead.
         if (io.isReadOnly(famdPath) || (note.kind == NoteKind.MARKDOWN && io.isReadOnly(note.path))) {
@@ -731,14 +751,23 @@ class NoteStore(
         val famdBytes = written.bytes
         requireIntact(famdPath, famdBytes)
         val mdBytes = if (markdownNote) markdownFileText(mdOnDisk, fileBody).encodeToByteArray() else null
-        val assetBytes = inkAssetBytes(ink)
+        val assetPath = inkCopyPath(note.inkId)
         val previous = if (historyPath == famdPath) famdOnDisk else mdOnDisk
-        val historyCompanion = if (historyPath == famdPath) null else famdOnDisk
+        // A page that was only in the record goes into the history before a save that has less of it.
+        val found = if (note.inkFromCopy && !sameStrokes(note.document, document)) note.document else null
+        val foundBytes = found?.let { writeFamdFile(withMarker, payload, it, "v2").bytes }
+        val historyCompanion = if (historyPath == famdPath) null else foundBytes ?: famdOnDisk
         if (previous != null || (historyCompanion != null && !blankBytes(historyCompanion))) {
-            runCatching { recordNoteHistoryBytes(io, historyPath, previous ?: ByteArray(0), companion = historyCompanion) }
+            runCatching { recordNoteHistoryBytes(io, historyPath, foundBytes.takeIf { historyPath == famdPath } ?: previous ?: ByteArray(0), companion = historyCompanion) }
+        }
+        val assetBytes = inkAssetBytes(ink)?.takeIf {
+            inkCopies.mayReplace(note.inkId, ink, note.document, noteReadLimit()) { old ->
+                val page = writeFamdFile(withMarker, payload, old, "v2").bytes
+                if (historyPath == famdPath) recordNoteHistoryBytes(io, historyPath, page, must = true)
+                else recordNoteHistoryBytes(io, historyPath, mdOnDisk ?: ByteArray(0), companion = page, must = true)
+            }
         }
         if (before != null) {
-            val assetPath = ".fanotes/assets/${note.inkId}.json"
             before(null, listOfNotNull(
                 NoteFileChange(famdPath, famdOnDisk, famdBytes),
                 mdBytes?.let { NoteFileChange(note.path, mdOnDisk, it) },
@@ -752,13 +781,14 @@ class NoteStore(
         if (mdBytes != null) io.write(note.path, mdBytes)
         // The asset only mirrors the sidecar; the desktop reads it only for a sidecar whose page is empty, and an empty
         // page always fits. A missing or failed asset write therefore never fails a save that has already landed.
-        if (assetBytes != null) runCatching { io.write(".fanotes/assets/${note.inkId}.json", assetBytes) }
+        if (assetBytes != null) runCatching { io.write(assetPath, assetBytes) }.onSuccess { inkCopies.wrote(assetPath, assetBytes) }
         onSaved(famdPath)
         return note.copy(
             markdown = withMarker,
-            document = document.copy(updatedAt = now),
+            document = document.copy(updatedAt = now, extras = ink.extras),
             payload = payload,
             worksheets = worksheetIdsFromMarkdown(withMarker),
+            inkFromCopy = false,
             diskStamp = NoteDiskStamp(famdSha, if (markdownNote) sha256OrNull(mdBytes) else null),
         )
     }
@@ -1355,8 +1385,9 @@ class NoteStore(
     }
 
     /**
-     * Moves a note or folder into `.fanotes/trash`. The ink asset moves with it.
-     * Worksheet files stay, because another note can still point at them.
+     * Moves a note or folder into `.fanotes/trash`. Worksheet files stay, because another note can still point at them. So
+     * does the ink asset, as on the desktop: a copied note names the one of its original, which may have its handwriting
+     * nowhere else. The trash gets a copy of it.
      */
     @Synchronized
     fun trashEntry(path: String, id: String, now: String): TrashItem {
@@ -1387,6 +1418,7 @@ class NoteStore(
         // The share links are told only when the whole of it went: put back, it is still where they know it.
         changes.moving(normalized, null) {
             val moved = ArrayList<Pair<String, String>>()
+            val copied = ArrayList<String>()
             try {
                 if (folder) {
                     val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
@@ -1394,12 +1426,19 @@ class NoteStore(
                     // Recorded before the move: a move that took effect and then reported a failure must still be put back.
                     moved += normalized to "$bundle/$normalized"
                     io.move(normalized, "$bundle/$normalized")
-                    moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle, moved)
+                    moveAside(listOfNotNull(pdfSidePath(normalized, true)), bundle, moved)
                 } else {
-                    moveAside(files + assets + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
+                    moveAside(files + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
+                }
+                for (asset in assets) {
+                    val copy = "$bundle/$asset"
+                    io.mkdir(copy.substringBeforeLast('/'))
+                    copied += copy
+                    io.openInput(asset)?.use { io.writeStream(copy, it, MAX_TRASHED_ASSET_BYTES) }
                 }
                 addToTrashIndex(io, item)
             } catch (failure: Throwable) {
+                for (copy in copied) runCatching { if (io.exists(copy)) io.delete(copy) }
                 for ((from, to) in moved.asReversed()) runCatching { if (io.exists(to) && !io.exists(from)) io.move(to, from) }
                 // The bundle goes only when all of it is found at home again: that it looks empty proves nothing (see [listTrashItems]).
                 val home = runCatching { moved.all { (from, _) -> io.exists(from) } }.getOrDefault(false)
