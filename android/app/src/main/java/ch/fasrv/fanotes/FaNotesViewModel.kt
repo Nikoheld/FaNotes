@@ -904,6 +904,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 // PDF panels (outline, pages, search) belong to their PDF: another note starts without them.
                 if (open.value?.path != path && editorMenu.value?.startsWith("pdf-") == true) editorMenu.value = null
                 session.replace(note.document)
+                // Here, not after the loading below: a text box the user opens meanwhile stays open.
+                noteTextFieldFocus.value = null
                 open.value = noteOpened(note)
                 unloaded.value = null
                 keptAway = null
@@ -928,7 +930,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (fromHistory == null) noteTrail.value = visitNote(noteTrail.value, path)
                 rememberLastOpen(path)
                 revealFolders(path)
-                noteTextFieldFocus.value = null
                 if (generation == openGeneration && editRevision == shownRevision) {
                     dirty = false
                     unsaved.value = false
