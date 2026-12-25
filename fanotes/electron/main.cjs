@@ -88,7 +88,7 @@ const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
 const { watchFolders } = require('./folder-watch.cjs')
-const { guardRoot } = require('./folder-guard.cjs')
+const { awayError, forgetRootsInside, guardRoot, makeFolders, rootIsThere } = require('./folder-guard.cjs')
 const { createMountMemory, folderIdentity, isStillFolder, sameFolder, showsEntries } = require('./entry-presence.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
@@ -164,7 +164,7 @@ const { toLf, stripBom } = require('./line-endings.cjs')
 const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError, unchangedFile } = require('./note-save-guard.cjs')
 const { composeInkSave } = require('./ink-arrival.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
-const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecord, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
+const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecords, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { listLmStudioModels, transformWithLmStudio } = require('./lm-studio.cjs')
 const {
@@ -177,6 +177,7 @@ const {
   numberedName,
   stemGroupTaken,
 } = require('./note-companions.cjs')
+const goneFiles = require('./gone-files.cjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -198,7 +199,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
@@ -607,6 +608,7 @@ const IPC = Object.freeze({
   duplicateFolder: 'fanotes:duplicate-folder',
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
+  filesGoneWith: 'fanotes:files-gone-with',
   entryMissing: 'fanotes:entry-missing',
   restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
@@ -1637,7 +1639,8 @@ function setCurrentVaultPath(nextVaultPath, { reopened = false } = {}) {
     setTimeout(() => auditAccess.check(), 1000).unref()
   }
   currentVaultPath = nextVaultPath
-  if (nextVaultPath) guardRoot(nextVaultPath)
+  if (opening && nextVaultPath) forgetRootsInside(nextVaultPath)
+  if (nextVaultPath) guardRoot(nextVaultPath, () => (nextVaultPath === currentVaultPath ? vaultRootIdentity : null))
   // A vault the user opens (also the same folder again) is recorded anew, and only from a folder that holds something:
   // an empty mount point records nothing, so nothing is ever called "certainly missing" there.
   if (opening) {
@@ -1764,9 +1767,8 @@ async function ensureInternalVaultDirectory(root) {
       if (legacyError?.code !== 'ENOENT' && legacyError?.code !== 'EEXIST') throw legacyError
     }
     if (!migrated) {
-      await fsp.mkdir(internalDirectory, { mode: 0o700 }).catch((mkdirError) => {
-        if (mkdirError?.code !== 'EEXIST') throw mkdirError
-      })
+      // Not into the empty folder a drive leaves behind.
+      await makeFolders(internalDirectory, { mode: 0o700 })
     }
   }
   const realInternalDirectory = await fsp.realpath(internalDirectory)
@@ -1924,7 +1926,7 @@ function mutateSchoolSubjects(root, vaultGeneration, mutation) {
     const snapshot = schoolSubjects.serializeSubjects(updated)
     if (Buffer.byteLength(snapshot, 'utf8') > MAX_SCHOOL_SUBJECTS_BYTES) throw new Error('Zu viele Fächer für diesen Vault.')
     const directory = path.join(await ensureInternalVaultDirectory(root), 'schulnetz')
-    await fsp.mkdir(directory, { recursive: true })
+    await makeFolders(directory)
     // A file that does not parse is someone's data: keep it beside the new one instead of overwriting it.
     if (corrupt !== null) await fsp.writeFile(path.join(directory, schoolSubjects.corruptBackupName()), corrupt, { encoding: 'utf8', flag: 'wx' })
     await writeDataFileIfChanged(path.join(directory, schoolSubjects.SUBJECTS_FILE), snapshot)
@@ -2448,12 +2450,14 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
   const vaultPathAtValidation = currentVaultPath
   const vaultGenerationAtValidation = currentVaultGeneration
   const validatedVaultPath = await validateVaultRoot(vaultPathAtValidation)
+  // The empty folder an unplugged drive left behind gets no lease: assertCurrentVaultRoot looks at it again and refuses it.
+  const present = await rootIsThere(validatedVaultPath, vaultRootIdentity)
   if (
     currentVaultPath === vaultPathAtValidation &&
     currentVaultGeneration === vaultGenerationAtValidation
   ) {
     setCurrentVaultPath(validatedVaultPath)
-    markCurrentVaultValidated()
+    if (present) markCurrentVaultValidated()
   }
   assertOnboardingComplete(allowOnboarding)
   await repairInterruptedInserts()
@@ -2589,6 +2593,7 @@ function ensureVaultWatch(root) {
   // refresh after a change event can reuse it once instead of walking the vault again.
   const scanRoot = async () => {
     if (currentVaultPath !== root) throw new Error('vault changed')
+    if (!await rootIsThere(root, vaultRootIdentity)) throw awayError(root)
     const generation = treeScanCache.begin()
     const entries = applyFormerPaths(applyFileColors(await readTreeDirectory(root, root, 0, await readFolderColors(root)), await readFileColorsForTree(root)), await readFormerPaths(root))
     treeScanCache.finish(generation, root, entries)
@@ -2598,6 +2603,7 @@ function ensureVaultWatch(root) {
   // A save names one folder: list just that folder (same entries as the full walk gives for it).
   const scanFolders = async (folders) => {
     if (currentVaultPath !== root) throw new Error('vault changed')
+    if (!await rootIsThere(root, vaultRootIdentity)) throw awayError(root)
     const colors = await readFolderColors(root)
     const fileColors = await readFileColorsForTree(root)
     const formerPaths = await readFormerPaths(root)
@@ -2632,9 +2638,10 @@ function ensureVaultWatch(root) {
       const visible = (list) => list.filter((entry) => !vaultWatch.isIgnoredWatchPath(entry))
       const cap = (list) => list.slice(0, 500)
       const lists = [visible(diff.added), visible(diff.removed), visible(diff.changed)]
-      const truncated = lists.some((list) => list.length > 500)
+      // Back again (a drive plugged in): nobody knows what happened meanwhile, so every open note is looked at.
+      const truncated = diff.returned === true || lists.some((list) => list.length > 500)
       const payload = { added: cap(lists[0]), removed: cap(lists[1]), changed: cap(lists[2]), ...(truncated ? { truncated: true } : {}) }
-      if (!payload.added.length && !payload.removed.length && !payload.changed.length) return
+      if (!truncated && !payload.added.length && !payload.removed.length && !payload.changed.length) return
       treeScanCache.markReusable(root)
       // An archive changed on disk (sync, another program): its working copy reloads (or merges at the next pack)
       // before the renderer re-reads the note.
@@ -2677,7 +2684,9 @@ function ensureVaultWatch(root) {
 }
 
 function folderLocationMap(vault) {
-  return folderLocations.mapFor(folderLocationStoreNow(), vault)
+  const map = folderLocations.mapFor(folderLocationStoreNow(), vault)
+  for (const place of Object.values(map).flat()) guardRoot(place, () => linkedPlaceIdentities.get(place) ?? null)
+  return map
 }
 
 function rememberFolderLocationMap(vault, map) {
@@ -2763,6 +2772,8 @@ async function assertCurrentVaultRoot() {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Der Vault wurde unsicher verändert.')
   const realRoot = await fsp.realpath(currentVaultPath)
   if (realRoot !== currentVaultPath) throw new Error('Der Vault wurde durch einen Link ersetzt.')
+  // The empty folder an unplugged drive leaves at its mount point is not the vault: nothing is read from or saved into it.
+  if (!await rootIsThere(realRoot, vaultRootIdentity)) throw awayError(realRoot)
   markCurrentVaultValidated()
   return realRoot
 }
@@ -2782,6 +2793,9 @@ async function resolveVaultPathPhysical(
     expected,
     asContent,
   })
+  // The place may be known by a link; what is written goes to the folder behind it.
+  if (located) guardRoot(located.anchor, () => linkedPlaceIdentities.get(located.anchor) ?? null)
+  if (located && !await rootIsThere(located.anchor, linkedPlaceIdentities.get(located.anchor))) throw awayError(located.anchor)
   if (located) return { root, target: located.target, relativePath: logical, locationRoot: located.anchor }
   const segments = normalized ? normalized.split(path.sep) : []
   const target = path.resolve(root, ...segments)
@@ -3096,7 +3110,7 @@ async function resolveFanoteMount(logical, { allowMissing = false, expected = nu
   })
   if (!info) {
     if (!allowMissing) throw Object.assign(new Error(`ENOENT: ${logical}`), { code: 'ENOENT' })
-    await fsp.mkdir(path.dirname(mounted.target), { recursive: true, mode: 0o700 })
+    await makeFolders(path.dirname(mounted.target), { mode: 0o700 })
   } else {
     if (expected === 'file' && !info.isFile()) throw new Error('Die gewählte Datei ist keine reguläre Datei.')
     if (expected === 'directory' && !info.isDirectory()) throw new Error('Der gewählte Pfad ist kein Ordner.')
@@ -3746,80 +3760,87 @@ function readCompanionInkDocument(loaded, famdRelative, markerHint) {
   }
 }
 
-/**
- * An existing `.fanotes/assets/<id>.json`, read without creating anything.
- * Null when it is missing, unsafe, or unreadable.
- */
-async function readExistingDrawingRecord(id) {
-  try {
-    const root = await assertCurrentVaultRoot()
-    const directory = path.join(root, INTERNAL_VAULT_DIRECTORY, 'assets')
+/** The board shows a page with this error read-only (src/App.tsx readNoteInk): nothing is written over what nobody could read. */
+const RECORD_UNREADABLE = 'Die gespeicherte Handschrift der Notiz ist beschädigt oder kann nicht sicher gelesen werden.'
+
+/** A drawing record at `file`, read without creating anything. Null when it is not there; rejects when it cannot be read safely. */
+async function readRecordFile(file) {
+  const missing = (error) => { if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null; throw error }
+  if (!await fsp.lstat(file).catch(missing)) return null
+  const info = await statRegularFileNoFollow(file, MAX_DRAWING_JSON_BYTES)
+  return { file, drawingJson: (await readRegularFileNoFollow(file, MAX_DRAWING_JSON_BYTES)).toString('utf8'), modifiedAt: info.mtime.toISOString() }
+}
+
+/** The records of the ink id `id` that belong to a note: the vault's `.fanotes/assets/<id>.json`, and the copy its archive took along. */
+async function readNoteRecords(notePath, id) {
+  const root = await assertCurrentVaultRoot()
+  const directory = path.join(root, INTERNAL_VAULT_DIRECTORY, 'assets')
+  const records = []
+  const inVault = path.join(directory, `${id}.json`)
+  if (await fsp.lstat(directory).then(() => true, (error) => { if (error?.code === 'ENOENT') return false; throw error })) {
     for (const cursor of [path.join(root, INTERNAL_VAULT_DIRECTORY), directory]) {
       const info = await fsp.lstat(cursor)
-      if (!info.isDirectory() || info.isSymbolicLink()) return null
+      if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('unsafe')
     }
-    if (!isInsideRoot(root, await fsp.realpath(directory))) return null
-    const dataPath = path.join(directory, `${id}.json`)
-    const [dataInfo, buffer] = await Promise.all([
-      statRegularFileNoFollow(dataPath, MAX_DRAWING_JSON_BYTES),
-      readRegularFileNoFollow(dataPath, MAX_DRAWING_JSON_BYTES),
-    ])
-    return { drawingJson: buffer.toString('utf8'), modifiedAt: dataInfo.mtime.toISOString() }
-  } catch {
-    return null
+    if (!isInsideRoot(root, await fsp.realpath(directory))) throw new Error('unsafe')
+    records.push(await readRecordFile(inVault))
   }
+  const { target } = await noteInkFile(notePath)
+  if (target && fanoteVaultInstance?.isWorkPath(target)) records.push(await readRecordFile(path.join(path.dirname(target), fanoteLayout.ENTRY.assets, `${id}.json`)))
+  return records.filter(Boolean)
 }
 
 /**
- * A `.famd` whose ink is an empty page with no undo step, while the drawing
- * record under the note's ink id still has strokes. Empty saves from a board
- * that never loaded its page left notes like that: the record was written
- * in full again later, the companion was not. The record is the page then.
- * Nothing is written here; the next real save heals the companion. Null in
- * every other case, so those notes open exactly as before.
+ * The handwriting of a note that is only in a drawing record, as the board opens it. `ink`: what the note's own file holds,
+ * null without a page. That is the state of notes from before the `.famd`, of a file that was passed on without the vault
+ * around it, and of an empty save by a board that never loaded its page. Null when the note's own file decides, or nothing
+ * else is there. A record that cannot be read rejects, so nobody starts an empty page over the strokes in it.
+ * Nothing is written here; the next save puts the strokes into the note's own file.
  */
-async function recordInkForEmptyCompanion(loaded, markerId) {
-  if (!markerId || !companionInkNeedsRecord(loaded)) return null
-  let id
-  try {
-    id = assertDrawingId(markerId)
-  } catch {
-    return null
-  }
-  const record = await readExistingDrawingRecord(id)
-  const document = record ? recordDocumentForEmptyCompanion(loaded, record.drawingJson) : null
-  if (!document) return null
-  console.warn('FaNotes: a note companion held an empty handwriting page; opened its drawing record instead.')
-  return openedRecord(document, id, record)
-}
-
-/**
- * The handwriting of a note whose own file has no page (`companion`: its text, null without a file): the drawing record its
- * ink line names, as the board opens it. Null without such a line or record. One that is there and cannot be read rejects,
- * so whoever adds strokes to the note (an add-on, a shared page) never starts an empty page over the ones it has.
- */
-async function recordInkWithoutPage(notePath, companion) {
-  const markdownPath = noteMarkdownSourcePath(notePath)
-  const markdown = companion ?? await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))
-  const markerId = noteInkMarkerId(markdown)
+async function recordInkOfNote(notePath, ink, markerId) {
   if (!markerId) return null
-  const id = assertDrawingId(markerId)
-  const root = await assertCurrentVaultRoot()
-  const there = await fsp.lstat(path.join(root, INTERNAL_VAULT_DIRECTORY, 'assets', `${id}.json`)).catch((error) => {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
-    throw error
-  })
-  if (!there) return null
-  const record = await readExistingDrawingRecord(id)
-  let document = null
   try {
-    if (!record) throw new Error('unreadable')
-    document = pageOnlyInRecord(null, record.drawingJson)
-    if (!document) return null
-    const opened = openedRecord(document, id, record)
-    if (opened) return opened
-  } catch { /* the message below */ }
-  throw new Error('Die gespeicherte Handschrift der Notiz ist beschädigt oder kann nicht sicher gelesen werden.')
+    const id = assertDrawingId(markerId)
+    const records = await readNoteRecords(notePath, id)
+    const found = pageOnlyInRecords(ink, records.map((record) => record.drawingJson))
+    if (!found) return null
+    const opened = openedRecord(found.document, id, records[found.index])
+    if (!opened) throw new Error('metadata')
+    const left = found.left === null ? null : records[found.left]
+    // The next save writes the vault's record. One with strokes the shown page does not have goes into the history first.
+    if (left && !fanoteVaultInstance.isWorkPath(left.file)) recordsToKeep.set(left.file, left.drawingJson)
+    return opened
+  } catch (error) {
+    console.warn('FaNotes: the drawing record of a note could not be read:', error?.message ?? error)
+    throw new Error(RECORD_UNREADABLE)
+  }
+}
+
+/** Vault records with strokes of their own beside the page a note was opened with: file -> text. */
+const recordsToKeep = new Map()
+
+/** Puts such a record into the note's history before a save replaces it. False: that was not possible, the record has to stay. */
+async function keepOtherRecord(file, notePath) {
+  const text = recordsToKeep.get(file)
+  if (text === undefined) return true
+  if (typeof notePath !== 'string' || !notePath.trim()) return false
+  try {
+    if ((await readRecordFile(file))?.drawingJson === text) {
+      const normalized = normalizeRelativePath(notePath).split(path.sep).join('/')
+      const markdownPath = noteMarkdownSourcePath(normalized)
+      const markdown = stripFamdPayload((await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? '')
+      const page = serializeFamd(markdown, { ...emptyFamdPayload(), ink: JSON.parse(text) })
+      const history = require('./note-history.cjs')
+      if (Buffer.byteLength(page, 'utf8') > history.MAX_SNAPSHOT_BYTES) return false
+      const own = path.extname(markdownPath).toLocaleLowerCase('en-US') === '.famd'
+      await history.recordNoteHistorySnapshot(currentVaultPath, markdownPath, own ? page : markdown, { force: true, ...(own ? {} : { companion: page }) })
+    }
+    recordsToKeep.delete(file)
+    return true
+  } catch (error) {
+    console.warn('FaNotes: the other handwriting of a note could not be put into its history:', error?.message ?? error)
+    return false
+  }
 }
 
 /** A drawing record in the open shape of a companion's ink. Null when it has no valid title or time. */
@@ -4296,13 +4317,14 @@ async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, d
     if (!physicalAllowed(root, companionDest)) continue
     try {
       await relocatePath(companion.target, companionDest)
-      moved.push({ from: companion.target, to: companionDest })
+      moved.push({ from: companion.target, to: companionDest, path: oldCompanion })
     } catch (error) {
       if (error?.code === 'ENOENT') continue
       for (const item of moved.reverse()) await relocatePath(item.to, item.from).catch(() => undefined)
       throw error
     }
   }
+  for (const item of moved) goneFiles.note(item.path)
 }
 
 /** Runs `relocateNoteCompanions`; when a sibling stays behind, the note goes back to where it was and the user is told. */
@@ -4451,6 +4473,7 @@ async function trashNoteCompanions(relativePath) {
       // Only a file on disk: an archive of this name is another note.
       const companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
       await shell.trashItem(companion.target)
+      goneFiles.note(oldCompanion)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         console.warn('FaNotes: Notizbegleiter konnte nicht mit gelöscht werden:', error?.message ?? error)
@@ -4924,6 +4947,7 @@ async function rewritePdfOcrSidecars(root, fromPath, toPath) {
       if (!exact && !nested) continue
       if (toPath === null) {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const nextPath = exact ? toPath : `${toPath}${doc.path.slice(fromPath.length)}`
@@ -4942,11 +4966,15 @@ async function rewritePdfOcrSidecars(root, fromPath, toPath) {
         }
       } catch {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const destination = path.join(directory, pdfOcrStore.sidecarName(nextPath))
       await atomicWrite(destination, `${JSON.stringify(next)}\n`, { encoding: 'utf8', mode: 0o600 })
-      if (destination !== filePath) await fsp.rm(filePath, { force: true })
+      if (destination !== filePath) {
+        await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
+      }
     } catch (error) {
       console.warn('FaNotes: PDF-Texterkennung konnte nicht mitgezogen werden:', error?.message ?? error)
     }
@@ -5034,6 +5062,7 @@ async function relocatePdfSidePages(root, fromPath, toPath, isDirectory) {
       return
     }
     await relocatePath(source, destination)
+    goneFiles.note(toRelativePosix(root, source))
   } catch (error) {
     console.warn('FaNotes: Leere PDF-Seiten konnten nicht mitgezogen werden:', error?.message ?? error)
   }
@@ -5046,6 +5075,7 @@ async function trashPdfSidePages(root, relativePath, isDirectory) {
     const info = await fsp.lstat(target).catch(() => null)
     if (!info || info.isSymbolicLink()) return
     await shell.trashItem(target)
+    goneFiles.note(toRelativePosix(root, target))
   } catch (error) {
     console.warn('FaNotes: Leere PDF-Seiten konnten nicht mit gelöscht werden:', error?.message ?? error)
   }
@@ -5093,12 +5123,16 @@ async function rewritePageTextSidecars(root, fromPath, toPath) {
       if (!exact && !nested) continue
       if (toPath === null) {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const next = { ...record, path: exact ? toPath : `${toPath}${record.path.slice(fromPath.length)}` }
       const destination = path.join(directory, pageTextStore.sidecarName(next.path))
       await atomicWrite(destination, `${JSON.stringify(next)}\n`, { encoding: 'utf8', mode: 0o600 })
-      if (destination !== filePath) await fsp.rm(filePath, { force: true })
+      if (destination !== filePath) {
+        await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
+      }
     } catch (error) {
       console.warn('FaNotes: Seitentext konnte nicht mitgezogen werden:', error?.message ?? error)
     }
@@ -5432,7 +5466,9 @@ function handle(channel, listener) {
     const write = writeCapture.started(channel, args)
     const startedAt = performance.now()
     try {
+      const savedIn = currentVaultPath
       const result = await listener(event, ...args)
+      await assertSavedInVault(channel, args, savedIn)
       audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
       noteLoadedVersion(channel, args, result)
@@ -5500,7 +5536,17 @@ function describeUnsavedWrite(channel, args) {
 
 const writeCapture = unsavedWork.createWriteCapture(describeUnsavedWrite)
 
-const vaultIsReachable = async () => Boolean(currentVaultPath) && await fsp.lstat(currentVaultPath).then((info) => info.isDirectory(), () => false)
+/**
+ * The drive can go away between the look at the vault and the write, which then lands in the empty folder at its mount point.
+ * Such a save did not happen: the window keeps the text as unsaved and saves it again when the vault is back.
+ */
+async function assertSavedInVault(channel, args, vault) {
+  if (!vault || (channel !== SYNC_CHANNELS.write && !describeUnsavedWrite(channel, args))) return
+  if (typeof args[0] === 'string' && args[0].startsWith('external:')) return
+  if (!await rootIsThere(vault, vault === currentVaultPath ? vaultRootIdentity : null)) throw awayError(vault)
+}
+
+const vaultIsReachable = async () => Boolean(currentVaultPath) && await rootIsThere(currentVaultPath, vaultRootIdentity)
 /** The same within a moment: a hanging network drive counts as not reachable instead of holding up the answer. */
 const vaultAnswers = () => Promise.race([vaultIsReachable(), new Promise((resolve) => setTimeout(() => resolve(false), 1_500))])
 
@@ -6775,7 +6821,7 @@ function registerIpcHandlers() {
     if (logical.toLowerCase().endsWith('.json')) JSON.parse(content)
     await resolveVaultPath(storyRoot, { expected: 'directory' })
     const { target } = await resolveVaultPath(logical, { allowMissing: true })
-    await fsp.mkdir(path.dirname(target), { recursive: true })
+    await makeFolders(path.dirname(target))
     // The folders just created are checked again: no link may lead out of the vault.
     await resolveVaultPath(logical, { allowMissing: true })
     await atomicWrite(target, content, { encoding: 'utf8' })
@@ -6889,7 +6935,8 @@ function registerIpcHandlers() {
     if (typeof vaultId === 'string' && vaultId && vaultIdOf(root) !== vaultId) throw new Error('Der Vault wurde gewechselt. Es wurde nichts geändert.')
   }
 
-  handle(IPC.renameEntry, async (_event, relativePath, nextName, vaultId) => {
+  handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
+  handle(IPC.renameEntry, (_event, relativePath, nextName, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7002,7 +7049,7 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
 
   handle(IPC.duplicateFolder, async (_event, relativePath) => {
     await ensureBootstrap()
@@ -7073,7 +7120,7 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.moveEntry, async (_event, relativePath, destFolder, vaultId) => {
+  handle(IPC.moveEntry, (_event, relativePath, destFolder, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7183,9 +7230,9 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
 
-  handle(IPC.trashEntry, async (_event, relativePath, vaultId) => {
+  handle(IPC.trashEntry, (_event, relativePath, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7290,7 +7337,7 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
   handle(IPC.restoreTrashed, async (_event, token) => {
     await ensureBootstrap()
     const generation = currentVaultGeneration
@@ -7497,7 +7544,9 @@ function registerIpcHandlers() {
       return savedResult()
     }
     if (png) await queueFileWrite(imagePath, async () => atomicWrite(imagePath, png, { mode: 0o600 }))
-    await queueFileWrite(dataPath, async () => atomicWrite(dataPath, payload.drawingJson, { encoding: 'utf8', mode: 0o600 }))
+    await queueFileWrite(dataPath, async () => {
+      if (await keepOtherRecord(dataPath, payload.noteRelativePath)) await atomicWrite(dataPath, payload.drawingJson, { encoding: 'utf8', mode: 0o600 })
+    })
     let inkSaved = {}
     if (typeof payload.noteRelativePath === 'string' && payload.noteRelativePath.trim()) {
       // The note opens its ink from the .famd first, so a failed embed is a
@@ -7677,13 +7726,16 @@ function registerIpcHandlers() {
     assertNotePath(notePath)
     const famdRelative = companionNotePath(notePath, '.famd')
     const { loaded, inkVersion } = await loadCompanionVersion(notePath)
-    if (!loaded?.ink) return recordInkWithoutPage(notePath, loaded?.markdown)
+    if (!loaded?.ink) {
+      const markdownPath = noteMarkdownSourcePath(notePath)
+      return recordInkOfNote(notePath, null, noteInkMarkerId(loaded?.markdown ?? await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))))
+    }
     // The embedded ink is the note's own page. Report it under the library id
     // the note's ink marker points at, so the renderer's next save updates
     // that record instead of a `famd-ink` record shared by every note.
     const parsed = { markdown: loaded.markdown, payload: loaded }
     const markerId = noteInkMarkerId(parsed.markdown)
-    const document = await recordInkForEmptyCompanion(loaded, markerId) ?? readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
+    const document = (companionInkNeedsRecord(loaded) ? await recordInkOfNote(notePath, loaded.ink, markerId) : null) ?? readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
     return document && { ...document, inkVersion }
   })
 
@@ -7727,7 +7779,7 @@ function registerIpcHandlers() {
       throw error
     })
     if (info && (!info.isDirectory() || info.isSymbolicLink())) throw new Error('Der Statistik-Ordner ist unsicher.')
-    if (!info) await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    if (!info) await makeFolders(directory, { mode: 0o700 })
     await atomicWrite(path.join(directory, `${device}.json`), text, { encoding: 'utf8', mode: 0o600 })
     return true
   })
@@ -7860,7 +7912,7 @@ function registerIpcHandlers() {
     let ink = null
     if (loaded.ink) {
       try {
-        ink = await recordInkForEmptyCompanion(loaded, noteInkMarkerId(loaded.markdown))
+        ink = (companionInkNeedsRecord(loaded) ? await recordInkOfNote(notePath, loaded.ink, noteInkMarkerId(loaded.markdown)) : null)
           ?? readCompanionInkDocument(loaded, famdRelative)
       } catch (error) {
         if (whole === true) throw error
@@ -8244,7 +8296,7 @@ function registerIpcHandlers() {
           throw new Error('Das PDF hat sich inzwischen geändert (zum Beispiel durch die Synchronisierung). Es wurde nichts verändert; füge die Seiten bitte noch einmal ein.')
         }
         const directory = pdfAppendBackupDirectory(root, logical)
-        await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+        await makeFolders(directory, { mode: 0o700 })
         const backupId = `append-${Date.now()}-${payload.expectedSha256.slice(0, 8)}.pdf`
         await atomicWrite(path.join(directory, backupId), current, { mode: 0o600 })
         await atomicWrite(target, next, { mode: 0o600 })
@@ -8752,7 +8804,7 @@ function registerIpcHandlers() {
     const mounted = await fanoteVault().resolve(normalized, resolveFanoteArchiveFile)
     for (const [name, data] of missing) {
       const target = path.join(path.dirname(mounted.target), ...name.split('/'))
-      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      await makeFolders(path.dirname(target), { mode: 0o700 })
       // Takes the lock of the note itself; one that came back meanwhile stays.
       await atomicWrite(target, Buffer.from(data), { mode: 0o600, exclusive: true }).catch((error) => { if (error?.code !== 'EEXIST') throw error })
     }
@@ -8921,7 +8973,7 @@ function registerIpcHandlers() {
     const rawDestination = typeof request.destination === 'string' ? request.destination : ''
     const logical = rawDestination ? normalizeRelativePath(rawDestination, { allowRoot: true }).split(path.sep).join('/') : ''
     const resolved = await resolveVaultPath(logical, { allowRoot: true, allowMissing: true, expected: 'directory', asContent: true })
-    await fsp.mkdir(resolved.target, { recursive: true, mode: 0o700 })
+    await makeFolders(resolved.target, { mode: 0o700 })
     entry.abort = new AbortController()
     const sender = event.sender
     return require('./onenote-importer.cjs').importOneNotePages({
@@ -9145,7 +9197,7 @@ function registerIpcHandlers() {
     if (!bytes.length || bytes.length > MAX_IMAGE_BYTES) throw new Error('Das Bild ist leer oder zu groß.')
     const { root, assetsDirectory } = await ensureInternalAssetsDirectory()
     const directory = path.join(assetsDirectory, 'html')
-    await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    await makeFolders(directory, { mode: 0o700 })
     const info = await fsp.lstat(directory)
     if (!info.isDirectory() || info.isSymbolicLink() || !isInsideRoot(root, await fsp.realpath(directory))) throw new Error('Der Anhangordner ist unsicher.')
     const name = `${crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 24)}${extension}`
@@ -9609,7 +9661,7 @@ function registerIpcHandlers() {
     // A sync write waits for a save of the same note in progress (and the other way round), and the version a pull
     // replaces or removes is kept in the note's history first.
     serialize: (root, relativePath, operation) => queueLogicalFileWrite(root, currentVaultGeneration, relativePath, operation),
-    beforeReplace: async (root, relativePath) => {
+    beforeReplace: async (root, relativePath, next = null) => {
       if (root !== currentVaultPath) return
       if (/\.fanote$/iu.test(relativePath)) {
         // The archive a pull replaces or removes: kept as a thin snapshot unless it is already the newest one.
@@ -9617,7 +9669,9 @@ function registerIpcHandlers() {
         return
       }
       if (!['.md', '.markdown', '.famd'].includes(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
-      await snapshotNoteHistory(relativePath)
+      const here = next ? await readOptionalNoteFile(relativePath).catch(() => null) : null
+      const force = typeof here === 'string' && require('./note-history.cjs').losesMuch(here, Buffer.from(next).toString('utf8'))
+      await snapshotNoteHistory(relativePath, { force })
     },
   }))
   // .fanote conversion (docs/FANOTE_FORMAT.md 11). The working-copy layer gives the preview renderer and the busy check

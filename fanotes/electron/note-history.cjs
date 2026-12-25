@@ -223,6 +223,19 @@ const recordNoteHistorySnapshot = (vaultRoot, relativePath, content, options = {
   () => recordNoteHistorySnapshotNow(vaultRoot, relativePath, content, options),
 )
 
+/**
+ * Whether a version from the sync takes much of the text or ink away that is here: another note took the name, or the other
+ * device cut it down. That version is kept at once, not only every 12 hours. Counted: written lines, and the size of the ink.
+ */
+const losesMuch = (before, after) => {
+  const written = (text) => text.split(/\r?\n/u).filter((line) => line.trim() && !/^(?:\{|<!--)/u.test(line))
+  const drawn = (text) => text.length - written(text).reduce((sum, line) => sum + line.length, 0)
+  const left = new Set(written(after))
+  const lines = written(before)
+  const gone = lines.filter((line) => !left.has(line)).length
+  return gone * 4 >= Math.max(lines.length, 8) || (drawn(before) > 1000 && drawn(after) * 2 < drawn(before))
+}
+
 const listNoteHistory = (vaultRoot, relativePath, now = Date.now()) => {
   const directory = snapshotDir(vaultRoot, relativePath)
   return exclusive(directory, () => listNoteHistoryNow(directory, now))
@@ -428,6 +441,7 @@ const removeNoteHistory = async (vaultRoot, relativePath, nested = false) => {
 }
 
 module.exports = {
+  MAX_SNAPSHOT_BYTES,
   exclusive,
   historyFolderName,
   historyRoot,
@@ -436,6 +450,7 @@ module.exports = {
   copyNoteHistory,
   removeNoteHistory,
   recordNoteHistorySnapshot,
+  losesMuch,
   listAllNoteHistories,
   listNoteHistory,
   readNoteHistory,

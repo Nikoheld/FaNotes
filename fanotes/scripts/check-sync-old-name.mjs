@@ -1,0 +1,429 @@
+// A note, PDF or folder that is renamed, moved or trashed leaves nothing behind in the sync, and a new note of the old name
+// is a new note: no old text, side pages or history in it, and no edit of another device is lost.
+// Real sync server (fanotes-site/sync-api.mjs, temp data, 127.0.0.1), real vault folders and sync host, made-up notes. The
+// file moves of main.cjs are done here in the same order; check-old-name-electron.mjs does them in the app.
+import assert from 'node:assert/strict'
+import { createServer as createHttpServer } from 'node:http'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+
+const appRoot = fileURLToPath(new URL('..', import.meta.url))
+// Minutes of waiting become milliseconds where a step needs the engine's own timers.
+let timeScale = 1
+globalThis.window = Object.assign(Object.create(null), {
+  setTimeout: (callback, ms = 0, ...args) => setTimeout(callback, Math.ceil(ms * timeScale), ...args),
+  clearTimeout: (...args) => clearTimeout(...args),
+  addEventListener: () => undefined,
+  removeEventListener: () => undefined,
+  fanotes: { platform: 'test' },
+  location: { origin: 'http://127.0.0.1' },
+})
+const base = mkdtempSync(join(tmpdir(), 'fanotes-sync-dropped-'))
+process.env.FANOTES_SYNC_DIR = join(base, 'server')
+process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
+process.env.FANOTES_FANOTE_MIGRATION = '1'
+const PORT = await new Promise((resolve) => { const probe = createHttpServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) }) })
+const ORIGIN = `http://127.0.0.1:${PORT}`
+process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
+const print = console.log
+const quiet = (...args) => { if (!(typeof args[0] === 'string' && args[0].startsWith('{"time"'))) print(...args) }
+console.log = quiet
+console.warn = quiet
+const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
+const httpServer = createHttpServer(async (request, response) => {
+  if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
+  response.writeHead(404)
+  response.end()
+})
+await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
+const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', cacheDir: join(base, 'vite'), optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
+const { SyncEngine, loadPersistedSyncState } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const { syncStatusLabel } = await vite.ssrLoadModule('/src/lib/sync/status.ts')
+const { translateSyncLogText } = await vite.ssrLoadModule('/src/lib/sync/logText.ts')
+const crypto = await vite.ssrLoadModule('/src/lib/sync/crypto.ts')
+const { createSyncHost } = createRequire(import.meta.url)('../electron/sync.cjs')
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+const PASSWORD = 'korrektes pferd batterie'
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const until = async (test, what) => { for (let i = 0; i < 1000; i += 1) { if (test()) return; await sleep(10) } throw new Error(`timeout: ${what}`) }
+// The server allows 1,200 requests a minute. When it asks for a pause, the clock moves on instead of the check waiting.
+const realNow = Date.now.bind(Date)
+let ahead = 0
+Date.now = () => realNow() + ahead
+let passed = 0
+const failed = []
+const only = process.env.ONLY
+const [part, parts] = (process.env.PART ?? '0/1').split('/').map(Number)
+let number = 0
+const check = async (name, run) => {
+  number += 1
+  if (number % parts !== part) return
+  if (only && !name.includes(only)) return
+  try {
+    await run()
+    passed += 1
+    print(`  ok  ${name}`)
+  } catch (error) {
+    failed.push(name)
+    print(`FAILED: ${name}\n        ${String(error?.message ?? error).split('\n').slice(0, 6).join('\n        ')}`)
+  }
+}
+
+/** The app's own secret store over a keyring that can be locked. */
+let stores = 0
+const secretStore = () => {
+  stores += 1
+  const root = join(base, `computer-${stores}`)
+  mkdirSync(join(root, 'vault'), { recursive: true })
+  const keyring = { locked: false }
+  const seal = (buffer) => Buffer.from(buffer.map((byte) => byte ^ 0x5a))
+  const host = createSyncHost({
+    vaultRoot: async () => join(root, 'vault'),
+    userDataDirectory: join(root, 'data'),
+    keyringReady: async () => !keyring.locked,
+    safeStorage: {
+      isEncryptionAvailable: () => !keyring.locked,
+      encryptString: (text) => seal(Buffer.from(text, 'utf8')),
+      decryptString: (bytes) => { if (keyring.locked) throw new Error('locked'); return seal(bytes).toString('utf8') },
+    },
+  })
+  const directory = join(root, 'data', 'sync')
+  return { host, keyring, directory, bytes: (name) => { try { return readFileSync(join(directory, name), 'utf8') } catch { return null } } }
+}
+
+
+const fsp = (await import('node:fs/promises')).default
+const { existsSync } = await import('node:fs')
+const { createHash, randomBytes } = await import('node:crypto')
+const { dirname } = await import('node:path')
+const nodeRequire = createRequire(import.meta.url)
+const history = nodeRequire('../electron/note-history.cjs')
+const goneFiles = nodeRequire('../electron/gone-files.cjs')
+const { companionPaths } = nodeRequire('../electron/note-companions.cjs')
+const { companionNotePath } = nodeRequire('../electron/famd.cjs')
+const fanoteStore = nodeRequire('../electron/fanote-store.cjs')
+
+/** A computer with a real vault folder and the app's sync host. */
+const computer = async (name, account) => {
+  const { host, directory } = secretStore()
+  const root = join(directory, '..', '..', 'vault')
+  if (account) await host.writeSecrets(account)
+  const d = { root, host, name, downloads: 0 }
+  let clock = Date.now() - 1e6
+  const fetchImpl = (input, init) => {
+    if (/\/files\//u.test(String(input)) && (init?.method ?? 'GET') === 'GET') d.downloads += 1
+    return globalThis.fetch(input, init)
+  }
+  d.launch = async () => {
+    d.engine?.dispose()
+    d.engine = new SyncEngine(new SyncApi(ORIGIN, fetchImpl))
+    d.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases: true, vaultSync: () => true, isPathBusy: (path) => path === d.busy, excludedPrefixes: () => [], includeHistory: () => true, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+    await d.engine.start()
+  }
+  d.put = async (path, data) => {
+    const target = join(root, path)
+    await fsp.mkdir(dirname(target), { recursive: true })
+    await fsp.writeFile(target, data)
+    clock += 1000
+    await fsp.utimes(target, clock / 1000, clock / 1000)
+  }
+  d.sync = async () => {
+    for (let turn = 0; turn < 5; turn += 1) {
+      await d.engine.syncNow('manual')
+      if (d.engine.getState().status !== 'paused') break
+      ahead += 61_000
+    }
+    await d.engine.flushMergeBases()
+    assert.equal(d.engine.getState().status, 'idle', d.engine.getState().error)
+  }
+  d.files = async () => (await host.scan()).map((entry) => entry.path).sort()
+  d.text = (path) => fsp.readFile(join(root, path), 'utf8').catch(() => null)
+  return d
+}
+let accounts = 0
+const pair = async (fill, converted = false) => {
+  accounts += 1
+  // A minute goes by: the server limits sign-ups and requests.
+  ahead += 61_000
+  const one = await computer('Laptop')
+  await one.launch()
+  await one.engine.register(`oldname${accounts}@example.com`, PASSWORD)
+  if (converted) for (const step of [['claim'], ['progress', { done: 0, total: 0 }], ['done']]) await one.engine.fanoteFormatStep(...step)
+  await fill(one)
+  await one.sync()
+  const two = await computer('Tower', await one.host.readSecrets())
+  await two.launch()
+  await two.sync()
+  await one.sync()
+  return [one, two]
+}
+const settle = async (one, two) => { for (let round = 0; round < 2; round += 1) { await one.sync(); await two.sync() } await one.sync() }
+
+// The same steps as main.cjs: the entry, its companion, its side pages, its page text, its history. `to` null: the trash.
+const change = async (d, from, to, { folder = false, away = (path) => d.engine.markGone(path, goneFiles.take(path)) } = {}) => {
+  const moved = async (path, next) => {
+    if (!existsSync(join(d.root, path))) return false
+    if (next === null) await fsp.rm(join(d.root, path), { recursive: true })
+    else { await fsp.mkdir(dirname(join(d.root, next)), { recursive: true }); await fsp.rename(join(d.root, path), join(d.root, next)) }
+    return true
+  }
+  await goneFiles.during(from, async () => {
+    await moved(from, to)
+    const owned = folder ? [] : companionPaths(from)
+    for (const own of owned) if (await moved(own, to && companionNotePath(to, own.slice(own.lastIndexOf('.'))))) goneFiles.note(own)
+    const side = (path) => `.fanotes/pdf-side/${path}${folder ? '' : '.famd'}`
+    if ((folder || from.endsWith('.pdf')) && await moved(side(from), to && side(to))) goneFiles.note(side(from))
+    for (const pdf of ['Blatt.pdf', 'Fach/Blatt.pdf']) if ((pdf === from || pdf.startsWith(`${from}/`)) && await moved(pageText(pdf), to && pageText(`neu/${pdf}`))) goneFiles.note(pageText(pdf))
+    if (to) for (const own of [from, ...owned]) await history.relocateNoteHistory(d.root, own, own === from ? to : companionNotePath(to, own.slice(own.lastIndexOf('.'))), folder)
+  })
+  away(from)
+}
+const pageText = (path) => `.fanotes/page-text/${createHash('sha256').update(path).digest('hex').slice(0, 32)}.json`
+const longNote = (title) => `# ${title}\n\n${Array.from({ length: 160 }, (_, line) => `Zeile ${line} über ein Thema, das erklärt wird.`).join('\n\n')}\n`
+const ink = (word) => {
+  const payload = JSON.stringify({ schema: 'fanotes-famd-v1', updatedAt: '2026-01-01T00:00:00.000Z', ink: { version: 1, width: 800, height: 600, strokes: [{ id: word, color: '#000', width: 2, points: Array.from({ length: 40 }, (_, at) => ({ x: at, y: at * 2, t: at })) }] }, worksheets: [] })
+  return `# ${word}\n\n<!-- fanotes-famd:v1 chars=${payload.length} -->\n${payload}\n`
+}
+const pdf = (word) => `%PDF-1.4\n% ${word} ${'x'.repeat(300)}\n%%EOF\n`
+const fillNote = (path) => async (d) => { await d.put(path, longNote('Alt')); await d.put(path.replace(/md$/u, 'famd'), ink('Tinte alt')) }
+const fillPdf = (path) => async (d) => { await d.put(path, pdf('alt')); await d.put(path.replace(/pdf$/u, 'famd'), ink('Tinte alt')); await d.put(`.fanotes/pdf-side/${path}.famd`, ink('Seite alt')); await d.put(pageText(path), JSON.stringify({ path, pages: ['alt'] })) }
+let born = Date.now() - 1e9
+/** An archive made now is a later note than every one before it. */
+const archive = async (body, created = new Date(born += 60_000).toISOString(), file = null) => {
+  const text = new TextEncoder().encode(body)
+  const attached = file === null ? null : new TextEncoder().encode(file)
+  const facts = (bytes) => ({ sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length })
+  const source = await fanoteStore.core.fanoteContentHash({ 'note.md': facts(text), ...(attached ? { 'assets/daten.txt': facts(attached) } : {}) })
+  const now = new Date().toISOString()
+  return Buffer.from((await fanoteStore.core.writeFanote({ kind: 'markdown', title: 'Heft', created, modified: now, generator: fanoteStore.generatorFor('0.0.0'), entries: new Map([['note.md', text], ...(attached ? [['assets/daten.txt', attached]] : []), ['preview.pdf', fanoteStore.placeholderPreviewPdf()]]), preview: { source } })).bytes)
+}
+const archiveText = async (d, path) => Buffer.from(await fanoteStore.core.openFanote(new Uint8Array(await fsp.readFile(join(d.root, path)))).read('note.md')).toString()
+/** An edit of the note at `path`: the archive keeps its moment of creation. */
+const sameNote = async (d, path, body) => archive(body, fanoteStore.core.openFanote(new Uint8Array(await fsp.readFile(join(d.root, path)))).manifest.created)
+
+const OLD_TEXT = `# Heft\n\n${randomBytes(3000).toString('base64')}\n`
+const NEW_NOTE = '# Heft\n\nNeu.\n'
+try {
+  const kinds = [
+    ['a note', 'Heft.md', 'Neu.md', false, ['Heft.md'], fillNote('Heft.md')],
+    ['a PDF', 'Blatt.pdf', 'Neu.pdf', false, ['Blatt.pdf'], fillPdf('Blatt.pdf')],
+    ['a folder', 'Fach', 'Neu', true, ['Fach/Heft.md', 'Fach/Blatt.pdf'], async (d) => { await fillNote('Fach/Heft.md')(d); await fillPdf('Fach/Blatt.pdf')(d) }],
+  ]
+  for (const [kind, from, to, folder, paths, fill] of kinds) for (const next of [to, null]) for (const again of [false, true]) {
+    await check(`${kind}: ${next ? 'renamed' : 'trashed'}${again ? ', then a new one of the old name before the sync' : ''}: nothing old comes back`, async () => {
+      const [one, two] = await pair(fill)
+      await change(one, from, next, { folder })
+      if (again) for (const path of paths) await one.put(path, path.endsWith('.pdf') ? pdf('neu') : NEW_NOTE)
+      const wanted = await one.files()
+      await settle(one, two)
+      for (const d of [one, two]) {
+        assert.deepEqual(await d.files(), wanted, d.name)
+        if (again) for (const path of paths) assert.equal(await d.text(path), path.endsWith('.pdf') ? pdf('neu') : NEW_NOTE)
+      }
+      assert.equal(one.engine.state.gone, undefined, 'the mark ends with the upload')
+      assert.equal(one.engine.state.replaced, undefined)
+    })
+  }
+    await check('a converted account: a new, much smaller note of the old name stays what it is', async () => {
+      const old = longNote('Alt') + randomBytes(30_000).toString('base64')
+      const [one, two] = await pair(async (d) => d.put('Heft.fanote', await archive(old)), true)
+      await change(one, 'Heft.fanote', 'Neu.fanote')
+      await one.put('Heft.fanote', await archive(NEW_NOTE))
+      await settle(one, two)
+      for (const d of [one, two]) {
+        assert.deepEqual(await d.files(), ['Heft.fanote', 'Neu.fanote'], d.name)
+        assert.equal(await archiveText(d, 'Heft.fanote'), NEW_NOTE)
+        assert.equal(await archiveText(d, 'Neu.fanote'), old)
+      }
+    })
+    await check('the app is closed before the sync: the new note of the old name still goes up as it is', async () => {
+      const [one, two] = await pair(fillNote('Heft.md'))
+      await change(one, 'Heft.md', null)
+      await one.put('Heft.md', NEW_NOTE)
+      await sleep(50)
+      await one.launch()
+      await settle(one, two)
+      for (const d of [one, two]) { assert.deepEqual(await d.files(), ['Heft.md'], d.name); assert.equal(await d.text('Heft.md'), NEW_NOTE) }
+    })
+    await check('a mark the user did not set (a conversion, an import) lets no short file through', async () => {
+      const [one, two] = await pair(fillNote('Heft.md'))
+      await change(one, 'Heft.md', null, { away: (path) => { goneFiles.take(path); one.engine.markDeleted(path) } })
+      await one.put('Heft.md', '# He')
+      await settle(one, two)
+      for (const d of [one, two]) assert.equal(await d.text('Heft.md'), longNote('Alt'), d.name)
+    })
+    for (const form of ['md', 'fanote']) {
+      const path = `Heft.${form}`
+      const old = longNote('Alt') + randomBytes(30_000).toString('base64')
+      const bytes = async (text) => (form === 'md' ? text : archive(text))
+      const text = (d, at) => (form === 'md' ? d.text(at) : archiveText(d, at))
+      const start = () => pair(async (d) => d.put(path, await bytes(old)), form === 'fanote')
+      await check(`${path}: empty at the first sync, written in afterwards, also while it is open`, async () => {
+        const [one, two] = await start()
+        await change(one, path, null)
+        await one.put(path, await bytes(''))
+        one.busy = path
+        await settle(one, two)
+        assert.equal(await text(one, path), '', 'the old text is not put into the new note')
+        await one.put(path, form === 'md' ? NEW_NOTE : await sameNote(one, path, NEW_NOTE))
+        await settle(one, two)
+        for (const d of [one, two]) { assert.deepEqual(await d.files(), [path], d.name); assert.equal(await text(d, path), NEW_NOTE) }
+      })
+      for (const first of ['Laptop', 'Tower']) for (const word of ['', NEW_NOTE]) for (const closed of [false, true]) {
+        await check(`${path}: edited on the other device meanwhile, ${first} syncs first, new note ${word ? 'written' : 'empty'}${closed ? ', app restarted' : ''}: never mixed, nothing lost`, async () => {
+          const [one, two] = await start()
+          const edited = `${old}\nNachtrag vom Tower.\n`
+          await two.put(path, form === 'md' ? edited : await sameNote(two, path, edited))
+          await change(one, path, `Neu.${form}`)
+          await one.put(path, await bytes(word))
+          if (closed) { await sleep(30); await one.launch() }
+          if (first === 'Tower') await two.sync()
+          await settle(one, two)
+          await settle(one, two)
+          for (const d of [one, two]) {
+            const files = await d.files()
+            assert.equal(await text(d, path), word, `${d.name}: ${files.join(', ')}`)
+            assert.equal(await text(d, `Neu.${form}`), old)
+            const copies = files.filter((file) => file.includes('(Konflikt'))
+            assert.equal(copies.length, 1, files.join(', '))
+            assert.equal(await text(d, copies[0]), edited)
+          }
+        })
+      }
+    }
+    // Loose .md, Laptop first: the file does not say that it is another note, so the Tower still merges its edit into it.
+    for (const [form, first] of [['fanote', 'Laptop'], ['fanote', 'Tower'], ['md', 'Tower']]) {
+      const path = `Heft.${form}`
+      await check(`${path}: both notes come from the same template, ${first} syncs first: the edit of the old one does not get into the new one`, async () => {
+        const bytes = async (text) => (form === 'md' ? text : archive(text))
+        const text = (d, at) => (form === 'md' ? d.text(at) : archiveText(d, at))
+        const template = (day, body) => `# Heft\n\nDatum: ${day}\n\n## Aufgaben\n\n${body}`
+        const old = template('?', randomBytes(30_000).toString('base64'))
+        const [one, two] = await pair(async (d) => d.put(path, await bytes(old)), form === 'fanote')
+        const edited = old.replace('Datum: ?', 'Datum: 5. Januar')
+        await two.put(path, form === 'md' ? edited : await sameNote(two, path, edited))
+        await change(one, path, null)
+        await one.put(path, await bytes(template('?', 'Neu.\n')))
+        if (first === 'Tower') await two.sync()
+        await settle(one, two)
+        await settle(one, two)
+        for (const d of [one, two]) {
+          assert.equal(await text(d, path), template('?', 'Neu.\n'), d.name)
+          const copies = (await d.files()).filter((file) => file.includes('(Konflikt'))
+          assert.equal(copies.length, 1)
+          assert.equal(await text(d, copies[0]), edited)
+        }
+      })
+    }
+    // No entry was changed on both sides: entry by entry the two would mix without any clash.
+    for (const first of ['Laptop', 'Tower']) {
+      await check(`Heft.fanote: a new note under the old name, ${first} syncs first, only an attachment of the old one was edited elsewhere: never mixed`, async () => {
+        const open = async (d, path) => fanoteStore.core.openFanote(new Uint8Array(await fsp.readFile(join(d.root, path))))
+        const file = async (d, path) => Buffer.from(await (await open(d, path)).read('assets/daten.txt')).toString()
+        const [one, two] = await pair(async (d) => d.put('Heft.fanote', await archive(OLD_TEXT, undefined, 'eins')), true)
+        await two.put('Heft.fanote', await archive(OLD_TEXT, (await open(two, 'Heft.fanote')).manifest.created, 'zwei'))
+        await change(one, 'Heft.fanote', 'Neu.fanote')
+        await one.put('Heft.fanote', await archive(NEW_NOTE, undefined, 'eins'))
+        if (first === 'Tower') await two.sync()
+        await settle(one, two)
+        await settle(one, two)
+        for (const d of [one, two]) {
+          assert.deepEqual([await archiveText(d, 'Heft.fanote'), await file(d, 'Heft.fanote')], [NEW_NOTE, 'eins'], d.name)
+          const copies = (await d.files()).filter((name) => name.includes('(Konflikt'))
+          assert.equal(copies.length, 1)
+          assert.deepEqual([await archiveText(d, copies[0]), await file(d, copies[0])], [OLD_TEXT, 'zwei'])
+        }
+      })
+    }
+    // The new note is still word for word the old one: a template nobody has written in yet.
+    for (const first of ['Laptop', 'Tower']) for (const act of ['edited', 'trashed']) {
+      await check(`Heft.fanote: an untouched template under the old name, ${first} syncs first, the other computer ${act} the old note: both are kept`, async () => {
+        const old = `# Heft\n\n${randomBytes(3000).toString('base64')}\n`
+        const created = async (d, path) => fanoteStore.core.openFanote(new Uint8Array(await fsp.readFile(join(d.root, path)))).manifest.created
+        const [one, two] = await pair(async (d) => d.put('Heft.fanote', await archive(old)), true)
+        const edited = `${old}\nNoch ein Satz.\n`
+        if (act === 'edited') await two.put('Heft.fanote', await sameNote(two, 'Heft.fanote', edited))
+        else await change(two, 'Heft.fanote', null)
+        await change(one, 'Heft.fanote', 'Neu.fanote')
+        const fresh = await archive(old)
+        await one.put('Heft.fanote', fresh)
+        const born = await created(one, 'Heft.fanote')
+        if (first === 'Tower') await two.sync()
+        await settle(one, two)
+        await settle(one, two)
+        for (const d of [one, two]) {
+          assert.equal(await archiveText(d, 'Heft.fanote'), old, d.name)
+          assert.equal(await created(d, 'Heft.fanote'), born, `${d.name}: the new note became the old one`)
+          assert.equal(await archiveText(d, 'Neu.fanote'), old)
+          const copies = (await d.files()).filter((file) => file.includes('(Konflikt'))
+          assert.equal(copies.length, act === 'edited' ? 1 : 0)
+          if (copies.length) assert.equal(await archiveText(d, copies[0]), edited)
+        }
+      })
+    }
+    await check('an unreadable file of the old name waits: not sent, and not replaced by the old note', async () => {
+      const [one, two] = await pair(fillNote('Heft.md'))
+      await change(one, 'Heft.md', null)
+      const half = '<!-- fanotes-famd:v1 chars=20 -->\n{"truncated":'
+      await one.put('Heft.famd', half)
+      await settle(one, two)
+      assert.equal(await one.text('Heft.famd'), half)
+      assert.equal(await two.text('Heft.famd'), ink('Tinte alt'))
+      await one.put('Heft.famd', ink('Tinte neu'))
+      await settle(one, two)
+      for (const d of [one, two]) assert.equal(await d.text('Heft.famd'), ink('Tinte neu'))
+    })
+    await check('a companion that is missing for another reason comes back', async () => {
+      const [one, two] = await pair(fillPdf('Blatt.pdf'))
+      await fsp.rm(join(one.root, 'Blatt.famd'))
+      await fsp.rm(join(one.root, '.fanotes/pdf-side/Blatt.pdf.famd'))
+      await change(one, 'Blatt.pdf', 'Neu.pdf')
+      await settle(one, two)
+      for (const d of [one, two]) {
+        assert.equal(await d.text('Blatt.famd'), ink('Tinte alt'), d.name)
+        assert.equal(await d.text('.fanotes/pdf-side/Blatt.pdf.famd'), ink('Seite alt'))
+        assert.equal(await d.text('Blatt.pdf'), null)
+      }
+    })
+    await check('version history from a tablet is loaded once, and stays with a renamed note', async () => {
+      const folder = `.fanotes/history/${createHash('sha1').update('Heft.md').digest('hex')}`
+      const [one, two] = await pair(fillNote('Heft.md'))
+      // The desktop does not list its history; a tablet does.
+      const scan = one.host.scan
+      one.host.scan = async () => [...await scan(), ...await Promise.all(['index.json', '1.md'].map(async (name) => { const info = await fsp.stat(join(one.root, folder, name)); return { path: `${folder}/${name}`, size: info.size, mtimeMs: info.mtimeMs } }))]
+      await one.put(`${folder}/index.json`, JSON.stringify({ path: 'Heft.md', entries: [] }))
+      await one.put(`${folder}/1.md`, '# Alte Fassung\n')
+      await one.sync()
+      await two.sync()
+      assert.equal(await two.text(`${folder}/1.md`), '# Alte Fassung\n')
+      two.downloads = 0
+      await two.sync()
+      await two.sync()
+      assert.equal(two.downloads, 0, `${two.downloads} files were downloaded again`)
+      await change(two, 'Heft.md', 'Neu.md')
+      await two.sync()
+      await two.sync()
+      assert.equal(existsSync(join(two.root, folder)), false, 'the old history folder is back')
+      assert.ok(existsSync(join(two.root, `.fanotes/history/${createHash('sha1').update('Neu.md').digest('hex')}/1.md`)))
+    })
+    await check('the list of files that went along: only of an action that worked, and only once', async () => {
+      await assert.rejects(goneFiles.during('Eins.pdf', async () => { goneFiles.note('Eins.famd'); throw new Error('locked') }))
+      assert.equal(goneFiles.take('Eins.pdf'), null)
+      await Promise.all(['Zwei.pdf', 'Drei.pdf'].map((path) => goneFiles.during(path, async () => { await sleep(5); goneFiles.note(path.replace('pdf', 'famd')) })))
+      assert.deepEqual([goneFiles.take('Zwei.pdf'), goneFiles.take('Drei.pdf'), goneFiles.take('Zwei.pdf')], [['Zwei.famd'], ['Drei.famd'], null])
+    })
+} finally {
+  await vite.close()
+  httpServer.closeAllConnections?.()
+  httpServer.close()
+  rmSync(base, { recursive: true, force: true })
+}
+print(`${passed} checks passed${failed.length ? `, ${failed.length} failed:\n - ${failed.join('\n - ')}` : ''}`)
+process.exit(failed.length ? 1 : 0)

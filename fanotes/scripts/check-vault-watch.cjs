@@ -538,6 +538,31 @@ async function withoutWatches() {
   console.log('watch limit reached and a silent network folder: the periodic look finds everything')
 }
 
+/** The vault goes away and comes back as another folder: the look fails, then says so, also when nothing changed, and watches again. */
+async function vaultBack() {
+  if (process.platform === 'win32') return // a watched folder cannot be taken away there
+  const base = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-back-'))
+  const root = path.join(base, 'Tresor')
+  const fill = () => { fs.mkdirSync(root); fs.writeFileSync(path.join(root, 'n.md'), 'x') }
+  fill()
+  const events = []
+  const watcher = createVaultWatcher({ getRoots: () => [root], scan: async () => fs.readdirSync(root).map((name) => ({ relativePath: name, kind: 'file', modifiedAt: '1', size: fs.statSync(path.join(root, name)).size })), onChange: (diff) => events.push(diff), watch: watchFolders, debounceMs: 20, intervalMs: 100, healthyIntervalMs: 3600000 })
+  const until = async (done, what) => { for (let i = 0; i < 200; i += 1) { if (done()) return; await new Promise((resolve) => setTimeout(resolve, 25)) } throw new Error(`never: ${what}`) }
+  try {
+    watcher.start(); await watcher.rescan()
+    fs.rmSync(root, { recursive: true })
+    await until(() => watcher.currentIntervalMs() === 100, 'the fast look while the vault is away')
+    assert.deepEqual(events, [], 'a vault that is away is no list of deleted notes')
+    fill()
+    await until(() => events.some((diff) => diff.returned), 'the report that it is back')
+    events.length = 0
+    assert.equal(watcher.currentIntervalMs(), 3600000, 'watched again')
+    fs.writeFileSync(path.join(root, 'n.md'), 'länger')
+    await until(() => events.some((diff) => diff.changed.includes('n.md') && !diff.returned), 'a change in the vault that is back')
+  } finally { watcher.stop(); fs.rmSync(base, { recursive: true, force: true }) }
+  console.log('a vault that was away and came back: passed')
+}
+
 async function largeVault() {
   if (process.platform !== 'linux') return
   const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-watch-large-'))
@@ -762,4 +787,4 @@ async function importArrivalWatcher() {
   console.log('import candidate and arrival watcher checks passed')
 }
 
-main().then(targetedScan).then(importArrivalWatcher).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).then(foldersComeAndGo).then(withoutWatches).then(largeVault).catch((error) => { console.error(error); process.exit(1) })
+main().then(targetedScan).then(importArrivalWatcher).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).then(foldersComeAndGo).then(withoutWatches).then(vaultBack).then(largeVault).catch((error) => { console.error(error); process.exit(1) })

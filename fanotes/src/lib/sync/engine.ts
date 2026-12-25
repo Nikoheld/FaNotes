@@ -17,7 +17,7 @@ import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
 import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
-import { fanoteBaseParts, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
+import { fanoteBaseParts, fanoteKindOf, isAnotherNote, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
@@ -155,7 +155,7 @@ type LocalBase = { id: string; revision: number; sha256: string; size: number; m
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** The `pendingDeletes` that the user's own rename, move or trash set (see `markGone`). */ gone?: string[]; /** Paths where another note took the name of one that is gone, until it was uploaded (see `noteReplaced`). */ replaced?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -359,6 +359,7 @@ const FANOTE_GATE_STATES: ReadonlySet<string> = new Set(['leader-leased', 'conve
 const SIDECAR_PATH = /^\.fanotes\/(?:pdf-ocr|page-text)\/[^/]+\.json$/u
 /** Local only: caches, and the `.fanote` conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1). `fanote-aliases.json` is synced. */
 const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash', 'legacy-backup', 'linked-leftovers', 'fanote-migration.json'])
+const HISTORY_PREFIX = `${INTERNAL_DIRECTORY}/history/`
 const SKIPPED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
 
 export type SyncPathOptions = {
@@ -502,6 +503,8 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })) : [],
       ...(Array.isArray(parsed.skipDropped) ? { skipDropped: parsed.skipDropped.filter((item): item is string => typeof item === 'string') } : {}),
       ...(parsed.skipsCounted === true ? { skipsCounted: true as const } : {}),
+      ...(Array.isArray(parsed.gone) ? { gone: parsed.gone.filter((item): item is string => typeof item === 'string' && Boolean(parsed.pendingDeletes?.includes(item))) } : {}),
+      ...(Array.isArray(parsed.replaced) ? { replaced: parsed.replaced.filter((item): item is string => typeof item === 'string' && Boolean(files[item])) } : {}),
       ...(Array.isArray(parsed.trimmed) ? { trimmed: parsed.trimmed.filter((item): item is string => typeof item === 'string' && Boolean(files[item])) } : {}),
       ...(typeof parsed.withoutAttachments === 'boolean' ? { withoutAttachments: parsed.withoutAttachments } : {}),
       ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
@@ -547,18 +550,19 @@ const formerAccountOf = (raw: string | null): { accountId: string; label: string
 }
 
 /** Marks `normal` (and what Electron deletes with it) as deleted on this device, so the push sends the delete. */
-const markPendingDelete = (state: Pick<PersistedState, 'files' | 'pendingDeletes'>, normal: string) => {
-  if (!state.pendingDeletes.includes(normal)) state.pendingDeletes.push(normal)
+const markPendingDelete = (state: Pick<PersistedState, 'files' | 'pendingDeletes' | 'gone'>, normal: string, user: { goneWith: readonly string[] | null } | null) => {
+  const marks = [normal]
   // Electron moves or trashes a note's `.famd` / prose companion together with it. The companion is tracked
   // under its own path: without its own mark it would count as "vanished" and be downloaded again.
-  for (const companion of noteCompanionPaths(normal)) {
-    if (!state.pendingDeletes.includes(companion)) state.pendingDeletes.push(companion)
-  }
+  // Main tells which files it really took along (`goneWith`); only where that is unknown (the web app) the names decide.
+  marks.push(...(user?.goneWith ?? noteCompanionPaths(normal)))
   // A note stored as `.fanote` is shown and handled under its logical path (`A/X.md`) but tracked under its archive.
   // The app passes the archive path where it knows it; this covers callers that only know the logical one. A mark on
   // a file that is still there changes nothing (only missing files are deleted).
   const archive = archiveOfLogicalPath(normal)
-  if (archive && !state.files[normal] && state.files[archive] && !state.pendingDeletes.includes(archive)) state.pendingDeletes.push(archive)
+  if (archive && !state.files[normal] && state.files[archive]) marks.push(archive)
+  state.pendingDeletes = [...new Set([...state.pendingDeletes, ...marks])]
+  if (user) state.gone = [...new Set([...(state.gone ?? []), ...marks])]
 }
 
 /** Whether `raw` is a sync state of `accountId` that holds something worth resuming (a sign-out keeps it, see `forgetSession`). */
@@ -2496,13 +2500,25 @@ export class SyncEngine {
    * only paths recorded here become tombstones.
    */
   markDeleted(path: string) {
+    this.mark(path, null)
+  }
+
+  /**
+   * The user renamed, moved or trashed this entry. `goneWith`: the other files that really went with it (null: not known).
+   * Until that reached the server, a file at one of these paths is another note, not an edit of the old one.
+   */
+  markGone(path: string, goneWith: readonly string[] | null) {
+    this.mark(path, { goneWith })
+  }
+
+  private mark(path: string, user: { goneWith: readonly string[] | null } | null) {
     const normal = path.replace(/^\/+|\/+$/gu, '')
     if (!normal || normal.split('/').some((segment) => !segment || segment === '.' || segment === '..')) return
     if (!this.state) {
-      this.markDeletedWhileSignedOut(normal)
+      this.markDeletedWhileSignedOut(normal, user)
       return
     }
-    markPendingDelete(this.state, normal)
+    markPendingDelete(this.state, normal, user)
     void this.persistState().catch((error) => this.reportStateFailure(error))
     this.notifyLocalChange()
   }
@@ -2512,7 +2528,7 @@ export class SyncEngine {
    * again to the same account sends the delete instead of downloading the note back. Nothing is kept for a vault
    * without such a state.
    */
-  private markDeletedWhileSignedOut(normal: string) {
+  private markDeletedWhileSignedOut(normal: string, user: { goneWith: readonly string[] | null } | null) {
     const host = this.host
     const vaultId = this.vaultId
     if (!host || !vaultId || this.session) return
@@ -2521,7 +2537,7 @@ export class SyncEngine {
       if (!raw) return
       const parsed = JSON.parse(raw) as Partial<PersistedState>
       if (parsed.version !== 1 || !parsed.signedOutFrom || !parsed.files || typeof parsed.files !== 'object' || !Array.isArray(parsed.pendingDeletes)) return
-      markPendingDelete(parsed as PersistedState, normal)
+      markPendingDelete(parsed as PersistedState, normal, user)
       await host.writeState(vaultId, JSON.stringify(parsed))
     }).catch(() => undefined)
     this.persistChain = write
@@ -3085,7 +3101,9 @@ export class SyncEngine {
         return { result: 'noop', path: knownPath }
       }
       // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.
-      if (local.kind !== 'unreadable' && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
+      // Not to another note that took the name, even one that still is the same template.
+      if (this.state.gone) await this.noteReplacedNow(knownPath)
+      if (local.kind !== 'unreadable' && !this.isReplaced(knownPath) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
         // A save that landed since the snapshot is not removed: the host refuses (SyncStale), the delete waits.
         await this.removeGuarded(knownPath, local.bytes)
         delete this.state.files[knownPath]
@@ -3149,6 +3167,9 @@ export class SyncEngine {
     // would be uploaded over this version once the drive is back. The change waits until the folder is reachable.
     if (this.offlineFolderOf(path)) return { result: 'deferred', path }
     const local = await this.localSnapshot(path)
+    if (local && this.state.gone) await this.noteReplacedNow(path)
+    // Another note of the old name can hold the same text (an untouched template): only the same archive is unchanged.
+    const replacedArchive = isFanoteSyncPath(path) && this.isReplaced(path)
     // A file that is here but cannot be read (permissions, locked, too large) is not
     // "missing": writing the server's version would replace it without a copy.
     if (!local && (await this.presentHere(path))) return this.unreadableHere(path)
@@ -3176,7 +3197,7 @@ export class SyncEngine {
       !base
       || local!.kind === 'unreadable'
       // The canonical bytes of the base itself are never a local change, whatever an older identity hash says.
-      || (local!.sha256 !== base.sha256 && local!.rawSha256 !== base.sha256 && (base.contentSha256
+      || (local!.sha256 !== base.sha256 && local!.rawSha256 !== base.sha256 && (base.contentSha256 && !replacedArchive
         ? local!.identity !== base.contentSha256
         : true))
     )
@@ -3218,6 +3239,20 @@ export class SyncEngine {
     const why: MergeWhy & { base?: ConflictFacts['base'] } = {}
     const report = (outcome: ConflictFacts['outcome'], reason: string, copyPath?: string, copyHolds?: 'local' | 'remote') => this.diagnoseConflict(path, { type: clash, reason, outcome, base: why.base ?? baseWord(base, Boolean(base)) }, { base, bytes: Math.max(local?.bytes.byteLength ?? 0, plain.byteLength), deviceId: entry.deviceId, copyPath, copyHolds })
     const metaPolicy = metaSyncPolicy(path)
+    if (!metaPolicy && managedKindOfPath(path) === null && base && local && local.kind !== 'unreadable' && localChanged && remoteKind === 'present' && this.isReplaced(path)) {
+      // The other device edited the note that had this name; here another note has it now. The edit gets a file of its own.
+      if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
+      const at = new Date(this.options?.now?.() ?? Date.now())
+      const copyPath = await this.writeConflictCopy(path, plain, at, meta.mtimeMs || at.getTime())
+      this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}), ...fanoteFacts(path, plain) }
+      idIndex.set(entry.id, path)
+      const conflict = { path, copyPath, at: at.toISOString() }
+      this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
+      this.log('warn', `Konflikt bei „${path}“: die neuere Fassung dieses Geräts bleibt, die andere liegt unter „${copyPath}“.`)
+      report('copy', 'none', copyPath, 'remote')
+      this.options?.onConflict?.(conflict)
+      return { result: 'conflict', path: copyPath }
+    }
     if (metaPolicy && local && localChanged && local.kind === 'present' && remoteKind === 'present') {
       const settled = await this.settleMetaClash(path, metaPolicy, { entry, meta, download, plain, plainIdentity }, local, base, idIndex, why)
       if (settled) {
@@ -3270,7 +3305,9 @@ export class SyncEngine {
     }
     if (local && localChanged && local.kind === 'present' && remoteKind === 'present' && isFanoteSyncPath(path)) {
       // A `.fanote` changed on both sides (docs/FANOTE_FORMAT.md 8.4).
-      if (base?.contentSha256 && plainIdentity === base.contentSha256) {
+      // Not when it is another note that took the name and still has the same text (an untouched template).
+      const baseBytes = await this.loadBase(path, base)
+      if (base?.contentSha256 && plainIdentity === base.contentSha256 && !isAnotherNote(plain, baseBytes, local.bytes)) {
         // The server's newer revision differs from the one this device synced only in its preview: that never
         // beats a real edit. The local archive stays, on top of the new revision, and is uploaded next.
         // Without a preview of its own it takes that one: the preview is most of a short note's bytes, and an archive
@@ -3285,7 +3322,6 @@ export class SyncEngine {
         idIndex.set(entry.id, path)
         return { result: previewed ? 'written' : 'noop', path, merged: true }
       }
-      const baseBytes = await this.loadBase(path, base)
       const merging = (baseBytes && base) || managed ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base?.sha256 ?? '', managed, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now(), maxBytes: this.maxFileBytes() }) : null
       const outcome = merging?.result ?? null
       why.base = baseWord(base, Boolean(baseBytes))
@@ -3660,6 +3696,8 @@ export class SyncEngine {
     // the first in sort order) is synced; the other stays here, is listed as failed and is never changed.
     this.twinLosers = this.findUnicodeTwins(entries)
     for (const [loser, winner] of this.twinLosers) this.failures.set(loser, `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
+    if (this.state.gone) for (const entry of entries) this.noteReplaced(entry.path, entry)
+    for (const path of this.state.replaced ?? []) if (this.acceptsPath(path) && !present.has(path) && !this.offlineFolderOf(path)) this.forgetReplaced(path)
     for (const entry of entries) {
       if (this.twinLosers.has(entry.path)) continue
       if (entry.size > maxFileBytes) {
@@ -3689,7 +3727,8 @@ export class SyncEngine {
     for (const path of Object.keys(this.state.uploads ?? {})) if (!present.has(path) || !this.acceptsPath(path)) await this.dropPendingUpload(path)
     // A file in a linked folder that is offline is not missing: it is neither restored (that would write a second
     // copy beside the drive) nor deleted.
-    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path))
+    // Nor is the version history: the desktop never lists it, and it was downloaded again in every cycle.
+    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !path.startsWith(HISTORY_PREFIX) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path))
     for (const folder of this.offlineFolders) this.failures.set(folder, 'Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.')
     let deleted = missing.filter((path) => this.isPendingDelete(path))
     // On a case-folding disk the other spelling of a name that is present is not vanished: restoring it would
@@ -4003,11 +4042,15 @@ export class SyncEngine {
     if (kind === 'unreadable') {
       this.log('warn', `„${entry.path}“ konnte nicht gelesen werden und wird nicht hochgeladen.`)
       this.failures.set(entry.path, 'Die Notiz ist beschädigt oder unvollständig und wird nicht hochgeladen.')
+      // Another note of the old name that is not whole yet waits: the old text is not put in its place.
+      if (this.isReplaced(entry.path)) return 'skipped'
       if (baseEarly && !baseEarly.blank) return this.restoreUnreadable(entry, baseEarly, raw)
       return 'skipped'
     }
     if (isUnreadable(judged)) {
       this.failures.set(entry.path, 'Die Notiz ist beschädigt oder unvollständig und wird nicht hochgeladen.')
+      // Another note of the old name that is not whole yet waits: the old text is not put in its place.
+      if (this.isReplaced(entry.path)) return 'skipped'
       if (baseEarly && !baseEarly.blank) return this.restoreUnreadable(entry, baseEarly, raw)
       return 'skipped'
     }
@@ -4018,7 +4061,7 @@ export class SyncEngine {
     // A `.fanote` that only changed in its statistics or timestamps (every open and close writes them) is the same note
     // on every device: nothing to send. Another preview alone still goes up (doc 6.3).
     const previewCrc = isFanoteSyncPath(entry.path) ? fanotePreviewCrc(raw) : null
-    const fanoteSameNote = Boolean(base) && isFanoteSyncPath(entry.path) && base!.contentSha256 === identity && (previewCrc === null || base!.previewCrc === previewCrc)
+    const fanoteSameNote = Boolean(base) && isFanoteSyncPath(entry.path) && !this.isReplaced(entry.path) && base!.contentSha256 === identity && (previewCrc === null || base!.previewCrc === previewCrc)
     if (base && ((!isFanoteSyncPath(entry.path) && base.contentSha256 === identity) || fanoteSameNote || base.sha256 === judgedSha256 || base.sha256 === rawSha256)) {
       // Touched but the same note (a statistics write, a new timestamp, or the
       // editor saved the same text): nothing to send.
@@ -4032,13 +4075,17 @@ export class SyncEngine {
         ...(kind === 'blank' ? { blank: true } : { blank: undefined }),
       }
       this.cleared.delete(entry.path)
+      this.forgetReplaced(entry.path)
       this.forgetEdited(entry.path)
       return 'unchanged'
     }
-    const clearing = this.cleared.has(entry.path)
+    // The note that had this name was renamed, moved or trashed: this is another one, however short it is.
+    // Also while it is still empty: a new note is, for its first seconds.
+    const replaced = this.isReplaced(entry.path)
+    const clearing = replaced || this.cleared.has(entry.path)
     const lostPdf = Boolean(base?.pdf) && isFanoteSyncPath(entry.path) && !fanoteHoldsPdf(raw)
     // Cut down by the user in the open editor (see `markEdited`). A lost original PDF is never an edit of the text.
-    const trimmed = kind === 'present' && Boolean(this.state.trimmed?.includes(entry.path)) && !lostPdf
+    const trimmed = replaced || (kind === 'present' && Boolean(this.state.trimmed?.includes(entry.path)) && !lostPdf)
     let severeShrink = Boolean(base) && !base?.blank && (muchSmaller(raw.byteLength, base!.size) || lostPdf)
     // An archive that lost its preview only (a placeholder in its place, or none) is as much of a note as before.
     const previewGone = severeShrink && !lostPdf && !clearing && !trimmed && kind === 'present' && isFanoteSyncPath(entry.path) ? await this.judgePreviewLoss(base!, raw) : 'guard'
@@ -4100,6 +4147,7 @@ export class SyncEngine {
         if (isInkNote(entry.path)) this.inkBytes += blob.byteLength
         if (isInkRecord(entry.path)) this.inkRecords.set(entry.path, { at: Date.now(), bytes: blob.byteLength })
         this.cleared.delete(entry.path)
+        this.forgetReplaced(entry.path)
         this.forgetEdited(entry.path)
         this.uploadRefusals.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, bytes)
@@ -4628,10 +4676,14 @@ export class SyncEngine {
     const tracked = Object.keys(this.state.files)
     if (!this.state.pendingDeletes.some((entry) => considered.has(entry))) return
     const presentNow = new Set((await this.host.scan()).map((entry) => entry.path))
-    this.state.pendingDeletes = this.state.pendingDeletes.filter((entry) => (
+    const state = this.state
+    state.pendingDeletes = state.pendingDeletes.filter((entry) => (
       !considered.has(entry)
       || tracked.some((candidate) => (candidate === entry || candidate.startsWith(`${entry}/`)) && !presentNow.has(candidate))
     ))
+    const gone = state.gone?.filter((entry) => state.pendingDeletes.includes(entry))
+    if (gone?.length) state.gone = gone
+    else delete state.gone
   }
 
   /**
@@ -4680,6 +4732,35 @@ export class SyncEngine {
   private isPendingDelete(path: string) {
     if (!this.state) return false
     return this.state.pendingDeletes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
+  }
+
+  /**
+   * The user renamed, moved or trashed the note the server still has under this path, and `now` is not the version that
+   * was synced: another note took the name. Remembered beside the mark until that note was uploaded or is gone, because the
+   * mark is used up after one cycle, while the note can still be open or its upload can fail. The two lists keep their own rule.
+   */
+  private noteReplaced(path: string, now: { size: number; mtimeMs: number }) {
+    const base = this.state?.files[path]
+    if (!this.state || !base || managedKindOfPath(path) !== null || this.state.replaced?.includes(path)) return
+    if (base.size === now.size && base.mtimeMs === now.mtimeMs) return
+    if (!this.state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return
+    this.state.replaced = [...(this.state.replaced ?? []), path]
+  }
+
+  private async noteReplacedNow(path: string) {
+    const stat = await this.statOf(path)
+    if (stat) this.noteReplaced(path, stat)
+  }
+
+  private isReplaced(path: string) {
+    return Boolean(this.state?.replaced?.includes(path))
+  }
+
+  private forgetReplaced(path: string) {
+    if (!this.state?.replaced) return
+    const rest = this.state.replaced.filter((item) => item !== path)
+    if (rest.length) this.state.replaced = rest
+    else delete this.state.replaced
   }
 
   /** `held`: a change from another device that waits because the note is open or unreadable here (it counts in `heldRemote`). */

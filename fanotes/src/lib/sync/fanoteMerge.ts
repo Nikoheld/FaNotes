@@ -19,6 +19,7 @@ import {
   type FanoteGenerator,
   type ZipEntryInfo,
 } from '../fanote'
+import { placeholderPage } from '../fanote/placeholderPreview'
 import { FAMD_SCHEMA, famdEncodingForSave, logicalFamdBytes, parseFamd, serializeFamd, type FamdPayload } from '../famd'
 import { linkFirstInk, markerIds } from './firstInk'
 import { pagesDiffer } from './grownPage'
@@ -88,6 +89,19 @@ export type FanoteBaseParts = {
   entries: Array<{ info: ZipEntryInfo; data: Uint8Array }>
   /** About how large the base gets. */
   size: number
+}
+
+/**
+ * Whether `remote` is another note than the one this device synced: its `created` is later than that of the common version
+ * (docs/SYNC.md, "A new note under a freed name"). Without a kept common version the local archive, an edit of it, says so.
+ */
+export const isAnotherNote = (remote: Uint8Array, base: Uint8Array | null, local: Uint8Array): boolean => {
+  try {
+    const known = base ? (JSON.parse(decoder.decode(base)) as { created?: string }).created : openFanote(local).manifest.created
+    return Date.parse(openFanote(remote).manifest.created) > Date.parse(known ?? '')
+  } catch {
+    return false
+  }
 }
 
 /** Cheap: reads the directory and the manifest. Null when the archive does not open or its text is too large to keep. */
@@ -248,27 +262,6 @@ const grownInkRecord = (before: string | undefined, mine: Uint8Array | null, the
  */
 export const PLACEHOLDER_PREVIEWS: ReadonlySet<string> = new Set(['2188686895:820', '2004421409:615'])
 
-/** The tablet's placeholder page, byte for byte: a fixed file that readers know by its hash, so it is never translated. */
-const placeholderPage = (): Uint8Array => {
-  const text = 'BT /F1 18 Tf 72 720 Td (Vorschau wird auf dem Computer erstellt.) Tj ET'
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ]
-  let out = '%PDF-1.4\n'
-  const offsets = objects.map((body, index) => {
-    const at = out.length
-    out += `${index + 1} 0 obj\n${body}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  const table = offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')
-  return encoder.encode(`${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`)
-}
-
 const hasPreview = (archive: FanoteArchive) => archive.has(ENTRY_PREVIEW_PDF) && Boolean(archive.manifest.preview)
 const hasRenderedPreview = (archive: FanoteArchive) => {
   const page = hasPreview(archive) ? archive.directory.byName.get(ENTRY_PREVIEW_PDF) : undefined
@@ -405,6 +398,8 @@ export type FanoteMergeInput = {
   now: Date
   /** What the sync takes per file: a merge above it gets a placeholder in place of its rendered preview. */
   maxBytes?: number
+  /** The task list or the calendar: merged entry by entry, whenever each side was made. */
+  managed?: boolean
 }
 
 /**
@@ -422,6 +417,9 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
     const base = input.base ?? unknownBase(left, right)
     if (!base) return null
     if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.kind !== base.kind) return null
+    // Later than in the common version: another note took the name of the old one there (docs/SYNC.md, "A new note under
+    // a freed name"). Two notes are never mixed. A date that cannot be read says nothing.
+    if (input.base && !input.managed && [left, right].some((side) => Date.parse(side.manifest.created) > Date.parse(base.created))) return null
     why.reason = 'archive-entry'
     const leftPrints = fingerprintsOf(left)
     const rightPrints = fingerprintsOf(right)

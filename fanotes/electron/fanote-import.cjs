@@ -22,6 +22,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
 const { ALIASES_PATH, UNREADABLE, assertReadable, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
@@ -155,7 +156,7 @@ const underPrefix = (relative, prefixes) => prefixes.some((prefix) => {
 // ── Atomic JSON (journal, aliases) ───────────────────────────────────────────────────────────────────────────────
 
 const writeJsonAtomic = async (target, value, { makeFolder = true } = {}) => {
-  if (makeFolder) await fsp.mkdir(path.dirname(target), { recursive: true })
+  if (makeFolder) await makeFolders(path.dirname(target))
   const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
   const handle = await fsp.open(temporary, 'wx', 0o600)
   try {
@@ -541,7 +542,7 @@ const temporaryBeside = (target) => path.join(path.dirname(target), `.fanotes-${
  */
 const moveExclusive = async (source, destination, { forceCopy = false, copy = (from, to) => fsp.copyFile(from, to, fs.constants.COPYFILE_EXCL) } = {}) => {
   // Within one folder there is none to make: if it is not there, a share went away, and it would be made on the disk below.
-  if (path.dirname(source) !== path.dirname(destination)) await fsp.mkdir(path.dirname(destination), { recursive: true })
+  if (path.dirname(source) !== path.dirname(destination)) await makeFolders(path.dirname(destination))
   if (await exists(destination)) return 'exists'
   const unlinkSourceOrUndo = async () => {
     try {
@@ -1480,7 +1481,7 @@ const createImporter = (config = {}) => {
         keep()
         return { target, made: false }
       }
-      await fsp.mkdir(path.dirname(target), { recursive: true })
+      await makeFolders(path.dirname(target))
       try {
         await fsp.link(source, target)
       } catch (error) {
@@ -1560,7 +1561,7 @@ const createImporter = (config = {}) => {
     const setAside = async () => {
       for (const entry of todo) {
         try {
-          await fsp.mkdir(path.dirname(entry.aside), { recursive: true })
+          await makeFolders(path.dirname(entry.aside))
           await renameWithRetry(entry.source, entry.aside)
           moved.push(entry)
         } catch (error) {
