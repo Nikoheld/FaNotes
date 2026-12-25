@@ -18,13 +18,9 @@ export const startSyncServer = async (): Promise<TestServer> => {
   process.env.FANOTES_SYNC_DIR = join(dir, 'sync')
   const modulePath = new URL('../../../sync-api.mjs', import.meta.url).href
   const { handleSyncRequest } = await import(/* @vite-ignore */ modulePath) as { handleSyncRequest: (request: unknown, response: unknown, url: URL) => Promise<boolean> }
-  // TEMPORARY: see fanoteStateShim.mjs.
-  const shim = new URL('./fanoteStateShim.mjs', import.meta.url).href
-  const { withFanoteState } = await import(/* @vite-ignore */ shim) as { withFanoteState: (handle: typeof handleSyncRequest) => typeof handleSyncRequest }
-  const handle = withFanoteState(handleSyncRequest)
   const server: Server = createServer((request, response) => {
     const url = new URL(request.url || '/', 'http://localhost')
-    handle(request, response, url).then((handled) => { if (!handled) response.writeHead(404).end() }).catch(() => response.writeHead(500).end())
+    handleSyncRequest(request, response, url).then((handled) => { if (!handled) response.writeHead(404).end() }).catch(() => response.writeHead(500).end())
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()

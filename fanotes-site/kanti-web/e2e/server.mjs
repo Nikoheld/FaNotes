@@ -7,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createECDH, randomBytes } from 'node:crypto'
-import { withFanoteState } from '../test/helpers/fanoteStateShim.mjs'
 import { forwardedSyncPaths } from './nginx.mjs'
 
 const port = Number(process.env.E2E_PORT || 4783)
@@ -19,9 +18,7 @@ process.env.FANOTES_SYNC_DIR = join(root, 'sync')
 // Lets a test account start its conversion to the new note format; nothing changes for the others.
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 
-const sync = await import(`${site}sync-api.mjs`)
-// TEMPORARY: see the shim.
-const handleSyncRequest = withFanoteState(sync.handleSyncRequest)
+const { handleSyncRequest } = await import(`${site}sync-api.mjs`)
 const forwarded = forwardedSyncPaths()
 const { createSchulnetzRuntime } = await import(`${site}schulnetz-api.mjs`)
 const { createKantiWebApi, createKantiWebAppRoutes, createKantiWebStore } = await import(`${site}kanti-web-api.mjs`)
