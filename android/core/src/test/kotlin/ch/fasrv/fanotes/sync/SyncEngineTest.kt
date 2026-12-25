@@ -3256,6 +3256,278 @@ class SyncEngineTest {
         }
     }
 
+    /** FN-17: more than 500 deletions made offline. The oldest marks were dropped and those notes came back everywhere. */
+    @Test
+    fun everyNoteDeletedOfflineStaysDeletedAfterARestart() = chunkedPair(limits = null) {
+        val paths = (0 until 620).map { "N/n%03d.md".format(it) }
+        for ((i, path) in paths.withIndex()) hostA.put(path, "# Notiz $i\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        b.syncNow()
+        server.failTransport = true
+        for (path in paths) {
+            hostA.remove(path)
+            a.markDeleted(path)
+        }
+        a.close()
+        // Edited on the other device meanwhile: that edit wins over the delete.
+        server.failTransport = false
+        hostB.put(paths[0], "# Notiz 0\n\nneuer Satz\n".encodeToByteArray(), 5_000)
+        b.syncNow()
+        val again = engine(SyncApi(server), hostA, "Tablet")
+        try {
+            again.start()
+            again.syncNow()
+            b.syncNow()
+        } finally {
+            again.close()
+        }
+        assertEquals(setOf(paths[0]), hostA.files.keys.toSet())
+        assertEquals(setOf(paths[0]), hostB.files.keys.toSet())
+        assertEquals("# Notiz 0\n\nneuer Satz\n", hostA.read(paths[0]).decodeToString())
+    }
+
+    /** FN-08: more than 200 files that could not be read once. The oldest were forgotten and never arrived. */
+    @Test
+    fun everyFileThatFailedOnceArrivesLater() = chunkedPair(limits = null) {
+        for (i in 0 until 260) hostA.put("N/n%03d.md".format(i), "# Notiz $i\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        server.damagedIds = server.callsSince(0).filter { it.method == "PUT" }.mapNotNull { it.fileId }.toSet()
+        b.syncNow()
+        assertEquals(0, hostB.files.size)
+        server.damagedIds = emptySet()
+        repeat(3) { b.syncNow() }
+        assertEquals(260, hostB.files.size)
+    }
+
+    /** More failures than the list holds: the cursor waits, so the server lists the rest again. */
+    @Test
+    fun aFullSkipListHoldsTheCursor() = chunkedPair(limits = null) {
+        for (i in 0 until 1_030) hostA.put("N/n%04d.md".format(i), "# $i\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        server.damagedIds = server.callsSince(0).filter { it.method == "PUT" }.mapNotNull { it.fileId }.toSet()
+        b.syncNow()
+        server.damagedIds = emptySet()
+        repeat(3) { b.syncNow() }
+        assertEquals(1_030, hostB.files.size)
+    }
+
+    /** FN-18: a long note cut down in the editor. The old text came back over it. */
+    @Test
+    fun aNoteTheUserCutDownInTheEditorIsUploaded() = chunkedPair(limits = null) {
+        val long = "# Lang\n\n" + (1..400).joinToString("\n") { "Zeile $it mit etwas Text" } + "\n"
+        val short = "# Lang\n\nNur noch das hier\n"
+        hostA.put("Lang.md", long.encodeToByteArray(), 1_000)
+        a.syncNow()
+        b.syncNow()
+        hostA.put("Lang.md", short.encodeToByteArray(), 2_000)
+        a.markEdited("Lang.md")
+        a.syncNow()
+        b.syncNow()
+        assertEquals(setOf("Lang.md"), hostA.files.keys.toSet())
+        assertEquals(short, hostA.read("Lang.md").decodeToString())
+        assertEquals(short, hostB.read("Lang.md").decodeToString())
+    }
+
+    /** The guard stays for a file no editor of this device wrote: the server's version comes back, the short one is kept. */
+    @Test
+    fun aNoteCutOffOutsideTheEditorIsStillNotUploaded() = chunkedPair(limits = null) {
+        val long = "# Lang\n\n" + (1..400).joinToString("\n") { "Zeile $it mit etwas Text" } + "\n"
+        hostA.put("Lang.md", long.encodeToByteArray(), 1_000)
+        // An edit that was uploaded leaves no mark behind for a later loss.
+        a.syncNow()
+        hostA.put("Lang.md", (long + "Ende\n").encodeToByteArray(), 1_500)
+        a.markEdited("Lang.md")
+        a.syncNow()
+        b.syncNow()
+        hostA.put("Lang.md", "# Lang\n".encodeToByteArray(), 2_000)
+        a.syncNow()
+        b.syncNow()
+        assertEquals(long + "Ende\n", hostB.read("Lang.md").decodeToString())
+        assertEquals(long + "Ende\n", hostA.read("Lang.md").decodeToString())
+    }
+
+    /** FN-19: the key store does not answer once after a restart of the tablet. The sync stayed off until the next start. */
+    @Test
+    fun aSignInThatCannotBeReadOnceIsReadAgain() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val first = engine(SyncApi(server), host, "Tablet")
+        first.registerAndSettle("ada@example.com", "correct horse")
+        first.close()
+        for (byTheTimer in listOf(true, false)) {
+            val reads = java.util.concurrent.atomic.AtomicInteger()
+            val locked = object : SyncHost by host {
+                override suspend fun readSecrets(): String? {
+                    if (reads.incrementAndGet() == 1) throw java.io.IOException("key store")
+                    return host.readSecrets()
+                }
+            }
+            val tablet = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, secretsRetryScale = if (byTheTimer) 0.02 else 1.0))
+            tablet.attach(locked)
+            try {
+                tablet.start()
+                assertEquals(SyncStatus.SIGNED_OUT, tablet.state.value.status)
+                assertEquals(1, tablet.state.value.log.count { it.text.contains("could not be read") })
+                // The user comes back to the app before the timer.
+                if (!byTheTimer) tablet.resumeAutomaticSync()
+                withTimeout(4_000) { while (tablet.completedCycles() == 0L) delay(20) }
+                assertNotNull(host.readSecrets(), "the stored sign-in stays")
+            } finally {
+                tablet.close()
+            }
+        }
+    }
+
+    /** FN-75: the automatic key upgrade signed every other device out. A password change still does. */
+    @Test
+    fun theKeyUpgradeKeepsTheOtherDevicesSignedInAndAPasswordChangeDoesNot() = runBlocking {
+        val server = MemorySyncServer()
+        val tablet = engine(SyncApi(server), MemoryHost("a"), "Tablet")
+        val laptop = engine(SyncApi(server), MemoryHost("b"), "Laptop")
+        try {
+            registerLegacy300k(server, "old@example.com")
+            server.failPassword = true
+            tablet.loginAndSettle("old@example.com", "correct horse")
+            server.failPassword = false
+            laptop.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(600_000, SyncApi(server).prelogin("old@example.com").iterations)
+            tablet.syncNow()
+            assertEquals(SyncStatus.IDLE, tablet.state.value.status)
+            laptop.changePassword("correct horse", "brand new secret")
+            assertEquals(listOf(true, false), server.keptSessions)
+            runCatching { tablet.syncNow() }
+            assertNotEquals(SyncStatus.IDLE, tablet.state.value.status)
+        } finally {
+            tablet.close()
+            laptop.close()
+        }
+    }
+
+    private fun inkJson(y: Double, extra: String = "") =
+        """{"schemaVersion":1,"title":"Notiz","paperStyle":"dots","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-12-25T10:00:0${(y * 10).toInt()}.000Z","updatedAt":"2026-12-25T10:00:00.000Z","strokes":[{"points":[{"x":0.1,"y":$y,"t":0,"pressure":0.5},{"x":0.3,"y":$y,"t":9,"pressure":0.5}],"color":"#000000","baseWidth":2,"pressureEnabled":true}$extra]}"""
+
+    /** Drawn on both sides alike: it counts once. */
+    private val sameStroke = """,{"points":[{"x":0.5,"y":0.9,"t":0,"pressure":0.5},{"x":0.6,"y":0.9,"t":9,"pressure":0.5}],"color":"#000000","baseWidth":2,"pressureEnabled":true}"""
+
+    private fun drawnNote(id: String, y: Double, text: String, box: String? = null) =
+        ch.fasrv.fanotes.famd.serializeFamd("$text<!-- fanotes-ink:$id -->\n", emptyFamdPayload("2026-12-25T10:00:00.000Z").also { payload ->
+            payload.fields["ink"] = parseJson(inkJson(y, sameStroke))
+            if (box != null) payload.fields["textFields"] = parseJson("""[{"id":"$box","page":1,"x":0.1,"y":0.1,"w":0.3,"h":0.1,"text":"Feld $box","updatedAt":1000}]""")
+        })
+
+    private fun strokeRows(json: JsonValue.Obj?) = json?.array("strokes")?.items.orEmpty()
+        .map { ((it as JsonValue.Obj).array("points")!!.items.first() as JsonValue.Obj).double("y")!! }.map { Math.round(it * 10) / 10.0 }.sorted()
+
+    private fun packed(entries: Map<String, String>) = ch.fasrv.fanotes.fanote.writeFanote(
+        ch.fasrv.fanotes.fanote.FanoteWriteInput(
+            kind = "markdown", title = "Notiz", created = "2026-12-01T08:00:00.000Z", modified = "2026-12-01T08:00:00.000Z",
+            generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "1", "android"),
+            entries = LinkedHashMap(entries.mapValues { it.value.encodeToByteArray() }),
+        ),
+    ).bytes
+
+    /** FN-26: the first handwriting of a note on two devices became a conflict copy. From both directions. */
+    @Test
+    fun theFirstInkOfTwoDevicesIsUnitedInAnArchive() {
+        for (tabletFirst in listOf(true, false)) chunkedPair(limits = null) {
+            server.fanoteFormat = "converted"
+            val common = "# Notiz\n\nText\n\nEnde\n"
+            hostA.put("Notiz.fanote", packed(mapOf("note.md" to common)), 1_000)
+            a.syncNow()
+            b.syncNow()
+            fun put(host: MemoryHost, id: String, y: Double, text: String) = host.put(
+                "Notiz.fanote",
+                packed(mapOf("note.md" to "$text<!-- fanotes-ink:$id -->\n", "note.famd" to drawnNote(id, y, text, "box$id"), "assets/$id.json" to inkJson(y, sameStroke))),
+                2_000,
+            )
+            // Typed on both sides as well, in different places.
+            put(hostA, "aaaa", 0.2, "# Notiz\n\nText vom Tablet\n\nEnde\n")
+            put(hostB, "bbbb", 0.5, "# Notiz\n\nText\n\nEnde\n\nund mehr\n")
+            val (first, second) = if (tabletFirst) a to b else b to a
+            first.syncNow()
+            second.syncNow()
+            first.syncNow()
+            val writes = server.puts()
+            second.syncNow()
+            first.syncNow()
+            assertEquals(writes, server.puts(), "both devices are settled")
+            val id = if (tabletFirst) "aaaa" else "bbbb"
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(setOf("Notiz.fanote"), host.files.keys.toSet())
+                val archive = ch.fasrv.fanotes.fanote.openFanote(host.read("Notiz.fanote"))
+                assertEquals("# Notiz\n\nText vom Tablet\n\nEnde\n\nund mehr\n<!-- fanotes-ink:$id -->\n", archive.read("note.md").decodeToString())
+                val note = ch.fasrv.fanotes.famd.parseFamd(archive.read("note.famd").decodeToString())
+                assertEquals(id, ch.fasrv.fanotes.famd.noteInkId(note.markdown))
+                assertEquals(listOf(0.2, 0.5, 0.9), strokeRows(note.payload?.obj("ink")))
+                assertEquals(setOf("boxaaaa", "boxbbbb"), note.payload!!.array("textFields")!!.items.map { (it as JsonValue.Obj).string("id") }.toSet())
+                // The web app reads only the record.
+                assertEquals(listOf(0.2, 0.5, 0.9), strokeRows(parseJson(archive.read("assets/$id.json").decodeToString()) as JsonValue.Obj))
+            }
+        }
+    }
+
+    /** The same for a note as `.md`, `.famd` and record. */
+    @Test
+    fun theFirstInkOfTwoDevicesIsUnitedInSeparateFiles() {
+        for (tabletFirst in listOf(true, false)) chunkedPair(limits = null) {
+            hostA.put("Notiz.md", "# Notiz\n\nText\n\nEnde\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            b.syncNow()
+            fun put(host: MemoryHost, id: String, y: Double, text: String) {
+                host.put("Notiz.md", "$text<!-- fanotes-ink:$id -->\n".encodeToByteArray(), 2_000)
+                host.put("Notiz.famd", drawnNote(id, y, text).encodeToByteArray(), 2_000)
+                host.put(".fanotes/assets/$id.json", inkJson(y, sameStroke).encodeToByteArray(), 2_000)
+            }
+            put(hostA, "aaaa", 0.2, "# Notiz\n\nText vom Tablet\n\nEnde\n")
+            put(hostB, "bbbb", 0.5, "# Notiz\n\nText\n\nEnde\n\nund mehr\n")
+            val (first, second) = if (tabletFirst) a to b else b to a
+            first.syncNow()
+            second.syncNow()
+            first.syncNow()
+            val writes = server.puts()
+            second.syncNow()
+            first.syncNow()
+            assertEquals(writes, server.puts(), "both devices are settled")
+            val id = if (tabletFirst) "aaaa" else "bbbb"
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(setOf("Notiz.md", "Notiz.famd", ".fanotes/assets/aaaa.json", ".fanotes/assets/bbbb.json"), host.files.keys.toSet())
+                val text = "# Notiz\n\nText vom Tablet\n\nEnde\n\nund mehr\n<!-- fanotes-ink:$id -->"
+                assertEquals(text + "\n", host.read("Notiz.md").decodeToString())
+                val note = ch.fasrv.fanotes.famd.parseFamd(host.read("Notiz.famd").decodeToString())
+                assertEquals(text, note.markdown.trimEnd())
+                assertEquals(listOf(0.2, 0.5, 0.9), strokeRows(note.payload?.obj("ink")))
+                assertEquals(listOf(0.2, 0.5, 0.9), strokeRows(parseJson(host.read(".fanotes/assets/$id.json").decodeToString()) as JsonValue.Obj))
+            }
+        }
+    }
+
+    /** The usual case: the computer's page has grown. One page, every stroke where it was on the paper. */
+    @Test
+    fun theFirstInkOnPagesOfDifferentSizesIsUnited() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        hostA.put("Notiz.fanote", packed(mapOf("note.md" to "# Notiz\n")), 1_000)
+        a.syncNow()
+        b.syncNow()
+        fun entries(id: String, famd: String) = packed(mapOf("note.md" to "# Notiz\n<!-- fanotes-ink:$id -->\n", "note.famd" to famd))
+        hostA.put("Notiz.fanote", entries("aaaa", drawnNote("aaaa", 0.2, "# Notiz\n")), 2_000)
+        hostB.put("Notiz.fanote", entries("bbbb", drawnNote("bbbb", 0.5, "# Notiz\n").replace("\"sourceHeight\":1273", "\"sourceHeight\":2546")), 2_000)
+        a.syncNow()
+        b.syncNow()
+        a.syncNow()
+        val writes = server.puts()
+        b.syncNow()
+        a.syncNow()
+        assertEquals(writes, server.puts())
+        for (host in listOf(hostA, hostB)) {
+            assertEquals(setOf("Notiz.fanote"), host.files.keys.toSet())
+            val ink = ch.fasrv.fanotes.famd.parseFamd(ch.fasrv.fanotes.fanote.openFanote(host.read("Notiz.fanote")).read("note.famd").decodeToString()).payload!!.obj("ink")!!
+            assertEquals(2546.0, ink.double("sourceHeight"))
+            val rows = ink.array("strokes")!!.items.map { ((it as JsonValue.Obj).array("points")!!.items.first() as JsonValue.Obj).double("y")!! }.sorted()
+            for ((want, got) in listOf(0.1, 0.45, 0.5, 0.9).zip(rows)) assertEquals(want, got, 1.0 / 65_535)
+            assertEquals(4, rows.size)
+        }
+    }
+
     @Test
     fun theStreamedGcmIsByteForByteTheCipherOfEncryptBytes() {
         val keys = deriveSyncKeys(ByteArray(32) { it.toByte() })
@@ -4910,6 +5182,8 @@ private class MemorySyncServer : SyncTransport {
     /** Makes the password-change endpoint answer 503 (the key-derivation upgrade must then change nothing). */
     @Volatile var failPassword = false
     @Volatile var passwordRequests = 0
+    /** Per password change: did it ask to keep the other sessions? Without that they end, as on the real server. */
+    val keptSessions = mutableListOf<Boolean>()
 
     private val accounts = linkedMapOf<String, Account>()
     private val sessions = linkedMapOf<String, String>()
@@ -5193,6 +5467,12 @@ private class MemorySyncServer : SyncTransport {
         account.authKey = body.string("newAuthKey") ?: return json(400, """{"error":"auth"}""")
         account.kdf = SyncKdf(kdf.string("algorithm") ?: "", kdf.double("iterations")?.toInt() ?: 0, kdf.string("salt") ?: "")
         account.wrap = SyncKeyWrap(wrap.string("iv") ?: "", wrap.string("data") ?: "")
+        val keep = body.bool("keepSessions") == true
+        synchronized(keptSessions) { keptSessions += keep }
+        if (!keep) {
+            val own = header(request, "Authorization")?.removePrefix("Bearer ")?.trim()
+            sessions.entries.removeAll { it.value == account.id && it.key != own }
+        }
         return json(200, "{}")
     }
 

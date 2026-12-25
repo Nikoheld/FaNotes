@@ -15,6 +15,7 @@ import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteStreamInput
 import ch.fasrv.fanotes.fanote.fanoteContentHash
 import ch.fasrv.fanotes.fanote.isStoredByName
+import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.openFanoteFile
 import ch.fasrv.fanotes.fanote.writeFanoteTo
 import ch.fasrv.fanotes.ink.pdfFrameMarker
@@ -23,6 +24,8 @@ import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
+import ch.fasrv.fanotes.sync.managedKindOfPath
+import ch.fasrv.fanotes.sync.mergeManagedNote
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -218,6 +221,11 @@ class FanoteMigration(
     private val quietMs: Long = 0,
     /** Shared with everything that opens, moves or changes notes: [inUse] is asked and the note taken in one step. */
     private val gate: NoteGate = NoteGate(),
+    /**
+     * Runs a read and rewrite of an existing archive (its path) so that no save of an app comes between. The apps close
+     * its working copy first.
+     */
+    private val exclusive: (String, () -> Unit) -> Unit = { _, action -> action() },
     /** Test seam: called after each item state change; throwing simulates a kill at that point. */
     internal var checkpoint: (MigrationItem) -> Unit = {},
 ) {
@@ -417,6 +425,9 @@ class FanoteMigration(
     /** Loose text or handwriting the plan found byte for byte in the archive of its name: it goes, it is no second note. */
     private val alreadyHeld = ArrayList<MigrationItem>()
 
+    /** `Hausaufgaben.md` or `Kalender.md` beside the archive of its name, where one list can take in the other. */
+    private val besideArchive = ArrayList<MigrationItem>()
+
     /** Groups the vault's legacy files into families and picks a free `.fanote` name for each (11.3 step 2). */
     fun plan(): List<MigrationItem> = plan(emptyList())
 
@@ -424,6 +435,7 @@ class FanoteMigration(
     private fun plan(begun: List<MigrationItem>): List<MigrationItem> {
         unplanned.clear()
         alreadyHeld.clear()
+        besideArchive.clear()
         val excluded = excludedRoots().map { it.trim('/') }.filter { it.isNotEmpty() }
         var listed = io.walkFiles().mapTo(HashSet()) { it.path }
         var again = io.walkFiles().mapTo(HashSet()) { it.path }
@@ -484,6 +496,17 @@ class FanoteMigration(
                     for (file in family.files()) legacy[file] = hashOf(file) ?: throw NoAnswer(file)
                     val held = heldAlready(family, legacy, taken)
                     if (held != null) { alreadyHeld.add(held); continue }
+                    // The apps read only the archive of the name. A numbered copy of the list would never be seen again.
+                    val twin = fanoteTwinOf(main)
+                    if (managedKindOfPath(main) != null && exists(twin)) {
+                        val item = MigrationItem(
+                            legacy = legacy, main = main, kind = family.kind.id, target = twin,
+                            state = MigrationItemState.PLANNED, moved = listOf(main),
+                        )
+                        // Not certain (also with handwriting or pictures beside it): both files stay as they are.
+                        if (legacy.keys == setOf(main) && united(item) != null) besideArchive.add(item)
+                        continue
+                    }
                     items.add(
                         MigrationItem(
                             legacy = legacy,
@@ -529,6 +552,67 @@ class FanoteMigration(
             if (heldFiles(item).containsAll(item.moved + family.worksheets)) return item
         }
         return null
+    }
+
+    /**
+     * The archive of [item] and its bytes with the list of the old file merged in, entry by entry and without a common
+     * version, so nothing counts as deleted; the same bytes when it holds everything. Time and generator stay those of the
+     * archive: two devices that do this at the same time write the same file. Null when the merge is not certain.
+     */
+    private fun united(item: MigrationItem): Pair<ByteArray, ByteArray>? {
+        val kind = managedKindOfPath(item.main) ?: return null
+        val old = look(item.main) { io.read(item.main) } ?: throw NoAnswer(item.main)
+        val bytes = look(item.target) { io.read(item.target) } ?: throw NoAnswer(item.target)
+        return runCatching {
+            val archive = openFanote(bytes)
+            if (archive.readOnly || archive.kind != FanoteKind.MARKDOWN) return null
+            archive.verifyAll()
+            val merged = mergeManagedNote(kind, null, old, archive.read(ENTRY_NOTE_MD)) ?: return null
+            bytes to (replaceFanoteEntries(bytes, mapOf(ENTRY_NOTE_MD to merged), archive.manifest.generator, archive.manifest.modified) ?: bytes)
+        }.getOrNull()
+    }
+
+    /**
+     * Unites what [besideArchive] lists: the archive takes the entries of the old file in and is read back, and only
+     * then does the old file go to the backups. Whatever goes wrong in between, the file stays for the next run.
+     */
+    private fun uniteWithArchives(migrationId: String) {
+        for (item in besideArchive) {
+            try {
+                claim(item)
+                waitUnlessSettled(item.legacy)
+                exclusive(item.target) {
+                    if (hashOf(item.main) != item.legacy[item.main]) throw NoteInUse()
+                    val (before, after) = united(item) ?: throw NoteInUse()
+                    if (before !== after) {
+                        if (!before.contentEquals(io.read(item.target))) throw NoteInUse()
+                        io.write(item.target, after)
+                    }
+                }
+                // An earlier file of the name lies in the backups of this run: the next run has a place of its own.
+                val kept = backupPath(migrationId, item.main)
+                if (exists(kept) && hashOf(kept) != item.legacy[item.main]) throw NoteInUse()
+                backup(migrationId, item)
+                writeAliases(mapOf(item.main to item.target))
+                hooks.legacyRemoved(item.main, item.target)
+                // Read from the storage once more, right before the delete: the archive needs nothing of the old file.
+                val problem = try {
+                    val holdsAll = united(item)?.let { (before, after) -> before === after } == true
+                    if (holdsAll && hashOf(item.main) == item.legacy[item.main]) deleteProblem(item.main) else NoAnswer(item.main)
+                } catch (error: NoAnswer) {
+                    error
+                }
+                if (problem != null) {
+                    hooks.legacyRestored(item.main)
+                    throw problem
+                }
+                shownBy.remove(item.main)
+            } catch (error: Exception) {
+                if (error is MigrationKilled) throw error
+            } finally {
+                gate.converted()
+            }
+        }
     }
 
     /**
@@ -680,6 +764,7 @@ class FanoteMigration(
         }
         var journal = prepare()
         removeAlreadyHeld(journal.id)
+        uniteWithArchives(journal.id)
         if (journal.items.isEmpty()) return MigrationReport(0, 0, unplanned.toList(), finished = true, aliases = emptyMap())
         val items = journal.items.toMutableList()
         // Notes a killed run wrote without saving that in the journal, all of them before the first one goes on: whose

@@ -372,6 +372,16 @@ class FanoteWorkspace(
     /** Runs [block] under the lock of [path] (with the session open now, if any). */
     internal fun <T> locked(path: String, block: () -> T): T = synchronized(lockOf(normalize(path))) { block() }
 
+    /**
+     * Packs and closes the working copy of [path], then runs [action] with nobody saving into it or packing it. Not run
+     * (this throws) while something of the copy is not in the archive.
+     */
+    fun alone(path: String, action: () -> Unit): Unit = locked(path) {
+        close(path)
+        check(normalize(path) !in sessions) { "$path has unsaved changes" }
+        action()
+    }
+
     /** The working copy was saved: mark it dirty (the pack happens at the next safe point). */
     private fun edited(session: FanoteSession) {
         if (session.readOnly || !writable) return

@@ -151,4 +151,45 @@ class NoteHistoryTest {
         assertTrue(restored.content.contains("Lecture"))
         assertTrue(restored.companion?.contains("fanotes-famd") == true)
     }
+
+    /** The older versions of a renamed or moved note, or of the notes in a renamed folder, go with it (FN-29). */
+    @Test
+    fun theHistoryFollowsARenameAndAMove() {
+        val root = Files.createTempDirectory("fanotes-history-moves")
+        val vault = DirectoryVault(root)
+        val store = NoteStore(vault, deviceName = { "Test" })
+        fun versions(path: String) = listNoteHistory(vault, path).map { readNoteHistory(vault, path, it.id).content }
+        val stamp = Instant.now().toString()
+        for (path in listOf("Bio/Zelle.md", "Bio/Tief/Kern.md")) {
+            vault.write(path, "neu\n".encodeToByteArray())
+            recordNoteHistory(vault, path, "alt $path\n", stamp, "aa0001")
+        }
+        val renamed = store.rename("Bio/Zelle.md", "Zellen")
+        assertEquals(listOf("alt Bio/Zelle.md\n"), versions(renamed))
+        val folder = store.rename("Bio", "Biologie")
+        assertEquals("Biologie", folder)
+        assertEquals(listOf("alt Bio/Zelle.md\n"), versions("Biologie/Zellen.md"))
+        assertEquals(listOf("alt Bio/Tief/Kern.md\n"), versions("Biologie/Tief/Kern.md"))
+        assertEquals(emptyList(), versions("Bio/Tief/Kern.md"))
+        // A history that is there already is never replaced.
+        recordNoteHistory(vault, "Biologie/Tief/Rand.md", "eigene\n", stamp, "aa0002")
+        relocateNoteHistory(vault, "Biologie/Zellen.md", "Biologie/Tief/Rand.md")
+        assertEquals(listOf("eigene\n"), versions("Biologie/Tief/Rand.md"))
+        assertEquals(listOf("alt Bio/Zelle.md\n"), versions("Biologie/Zellen.md"))
+        root.toFile().deleteRecursively()
+    }
+
+    /** Going back to an old version: the state it replaces must be in the history, however new the last snapshot is (FN-04). */
+    @Test
+    fun theStateAnOldVersionReplacesIsKept() {
+        val root = Files.createTempDirectory("fanotes-history-keep")
+        val vault = DirectoryVault(root)
+        val store = NoteStore(vault, deviceName = { "Test" })
+        vault.write("Zelle.md", "heute\n".encodeToByteArray())
+        recordNoteHistory(vault, "Zelle.md", "alt\n", Instant.now().minusSeconds(60).toString(), "aa0001")
+        val note = store.readNote("Zelle.md")
+        store.keepInHistory(note)
+        assertEquals(listOf("heute\n", "alt\n"), listNoteHistory(vault, store.historyPath(note)).map { readNoteHistory(vault, "Zelle.md", it.id).content })
+        root.toFile().deleteRecursively()
+    }
 }

@@ -180,11 +180,21 @@ private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteA
     val names = sortedSetOf<String>().apply { addAll(base.fingerprints.keys); addAll(leftPrints.keys); addAll(rightPrints.keys) }
     val merged = LinkedHashMap<String, ByteArray>()
     val fromLocal = HashSet<String>()
+    // Both sides wrote the first ink of this note: FirstInkMerge.kt.
+    fun textOf(bytes: ByteArray?) = bytes?.let { strictText(it) }
+    val baseMd = textOf(base.texts[ENTRY_NOTE_MD])
+    val remoteMd = if (ENTRY_NOTE_MD in rightPrints) textOf(right.read(ENTRY_NOTE_MD)) else null
+    val localMd = if (ENTRY_NOTE_MD in leftPrints) textOf(left.read(ENTRY_NOTE_MD)) else null
+    val firstInk = baseMd != null && localMd != null && remoteMd != null && beganInkTwice(baseMd, localMd, remoteMd)
     for (name in names) {
         val before = base.fingerprints[name]
         val mine = leftPrints[name]
         val theirs = rightPrints[name]
-        if (mine == theirs) {
+        if (name == ENTRY_NOTE_FAMD && before == null && mine != null && theirs != null && mine != theirs) {
+            val text = if (firstInk) mergeFirstInkText(baseMd!!, localMd!!, remoteMd!!) ?: return null else null
+            merged[name] = mergeFirstFamd(baseMd, text, left.read(name), right.read(name)) ?: return null
+            fromLocal.add(name)
+        } else if (mine == theirs) {
             if (mine != null) merged[name] = left.read(name)
         } else if (mine == before) {
             if (theirs != null) merged[name] = right.read(name)
@@ -214,6 +224,12 @@ private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteA
         } else {
             return null
         }
+    }
+    if (firstInk) {
+        // The drawing's record mirrors the page: the web app reads only the record.
+        val record = inkRecordOf(merged[ENTRY_NOTE_FAMD] ?: return null) ?: return null
+        val name = "${ch.fasrv.fanotes.fanote.DIR_ASSETS}${record.first}.json"
+        if (name in merged) merged[name] = record.second
     }
     if (fromLocal.isEmpty() && merged.size == rightPrints.size) return FanoteMergeOutcome.Remote
     // The preview is rendering, not content: either side's, kept with its old source so it stays stale.

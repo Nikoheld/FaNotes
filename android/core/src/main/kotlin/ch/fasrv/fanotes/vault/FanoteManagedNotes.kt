@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.vault
 
+import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
 import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
 import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
@@ -120,15 +121,22 @@ fun verifyArchiveBytes(bytes: ByteArray, contentHash: String) {
 }
 
 /** A new small markdown archive (a managed note created in a vault that already uses `.fanote`). */
-fun newMarkdownFanote(title: String, text: ByteArray, generator: FanoteGenerator, now: String): ByteArray {
+fun newMarkdownFanote(title: String, text: ByteArray, generator: FanoteGenerator, now: String): ByteArray =
+    newFanote(FanoteKind.MARKDOWN, ENTRY_NOTE_MD, title, text, generator, now)
+
+/** A new PDF note as the desktop creates it (`createFanotePdfNote`): the handwriting entry comes with the first save. */
+fun newPdfFanote(title: String, pdf: ByteArray, generator: FanoteGenerator, now: String): ByteArray =
+    newFanote(FanoteKind.PDF, ENTRY_DOCUMENT_PDF, title, pdf, generator, now)
+
+private fun newFanote(kind: FanoteKind, entry: String, title: String, content: ByteArray, generator: FanoteGenerator, now: String): ByteArray {
     val written = writeFanote(
         FanoteWriteInput(
-            kind = FanoteKind.MARKDOWN.id,
+            kind = kind.id,
             title = title,
             created = now,
             modified = now,
             generator = generator,
-            entries = mapOf(ENTRY_NOTE_MD to text, ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+            entries = mapOf(entry to content, ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
             preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
         ),
     )

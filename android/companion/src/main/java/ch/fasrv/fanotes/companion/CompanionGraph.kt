@@ -331,6 +331,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         busyWaitMs = fanoteBusyWaitMs,
                         quietMs = fanoteQuietMs,
                         gate = noteGate,
+                        exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
                     )
                 },
                 syncCycle = {

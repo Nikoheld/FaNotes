@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.sync
 
+import ch.fasrv.fanotes.famd.FamdDocument
 import ch.fasrv.fanotes.famd.famdEncodingForSave
 import ch.fasrv.fanotes.famd.parseFamd
 import ch.fasrv.fanotes.famd.serializeFamd
@@ -296,7 +297,7 @@ fun mergeStrokesStrict(base: JsonValue?, local: JsonValue?, remote: JsonValue?):
  * stamp). The transcript is rewritten in a save of its own after every ink edit, so these can differ between two devices
  * although nobody changed the drawing. They never decide whether strokes can be united (the desktop's `INK_DERIVED`).
  */
-private val INK_DERIVED = setOf(
+internal val INK_DERIVED = setOf(
     "searchTranscript",
     "transcriptUpdatedAt",
     "transcriptMode",
@@ -518,21 +519,39 @@ private fun mergeNoteStrictOrThrow(base: ByteArray, local: ByteArray, remote: By
     val pl = parseFamd(localText)
     val pr = parseFamd(remoteText)
     val withPayload = listOf(pb, pl, pr).count { it.payload != null }
+    val firstInk = beganInkTwice(pb.markdown, pl.markdown, pr.markdown)
+    if (firstInk && withPayload != 0) {
+        if (pl.payload == null || pr.payload == null) return null
+        val text = mergeFirstInkText(pb.markdown, pl.markdown, pr.markdown) ?: return null
+        return mergeParsedNotes(pb, pl, pr, text, listOf(baseText, localText, remoteText), firstInk = true)
+    }
     if (withPayload == 0) {
         if (listOf(baseText, localText, remoteText).any { it.contains("fanotes-famd:") }) return null
+        if (firstInk) return mergeFirstInkText(baseText, localText, remoteText)?.toByteArray(Charsets.UTF_8)
         return mergeTextStrict(baseText, localText, remoteText)?.toByteArray(Charsets.UTF_8)
     }
     if (withPayload != 3) return null
     val markdown = mergeTextStrict(pb.markdown, pl.markdown, pr.markdown) ?: return null
+    return mergeParsedNotes(pb, pl, pr, markdown, listOf(baseText, localText, remoteText), firstInk = false)
+}
+
+/** The payloads of three parsed notes merged, written with the merged [markdown]. [sources]: the texts they came from. */
+internal fun mergeParsedNotes(base: FamdDocument?, local: FamdDocument, remote: FamdDocument, markdown: String, sources: List<String>, firstInk: Boolean): ByteArray? {
     // v2 stores points packed; copies stored differently are all read as v2 and the merge is saved as v2.
-    val encodings = setOf(baseText, localText, remoteText).map { famdEncodingForSave(it) }.toSet()
-    val encoding = if (encodings.size > 1) "v2" else famdEncodingForSave(localText)
-    val payloads: List<JsonValue.Obj> = if (encodings.size > 1) {
-        listOf(pb, pl, pr).map { parseFamd(serializeFamd(it.markdown, it.payload!!, "v2")).payload ?: return null }
+    val withPayload = sources.filter { it.contains("fanotes-famd:") }
+    val encodings = withPayload.map { famdEncodingForSave(it) }.toSet()
+    val encoding = if (encodings.size > 1) "v2" else encodings.first()
+    fun payloadOf(note: FamdDocument): JsonValue.Obj? =
+        if (encodings.size > 1) parseFamd(serializeFamd(note.markdown, note.payload!!, "v2")).payload else note.payload
+    val before = if (base?.payload == null) null else payloadOf(base) ?: return null
+    val mine = payloadOf(local) ?: return null
+    val theirs = payloadOf(remote) ?: return null
+    val payload = if (firstInk) {
+        val first = firstInkPayloads(before, theirs, mine) ?: return null
+        mergePayload(first.base, first.local, first.remote)
     } else {
-        listOf(pb.payload!!, pl.payload!!, pr.payload!!)
-    }
-    val payload = mergePayload(payloads[0], payloads[1], payloads[2]) ?: return null
+        mergePayload(before ?: return null, mine, theirs)
+    } ?: return null
     val text = serializeFamd(markdown, payload, encoding)
     // The written file must read back as exactly this merge.
     val check = parseFamd(text)
@@ -542,6 +561,7 @@ private fun mergeNoteStrictOrThrow(base: ByteArray, local: ByteArray, remote: By
     val expected = strokesOf(parseFamd(serializeFamd("", shell, encoding)).payload)
     val wanted = payload.obj("ink")?.array("strokes")?.items?.size ?: 0
     if (got.size != wanted) return null
+    if (firstInk && !strokesInPlace(payload.obj("ink")?.array("strokes")?.items.orEmpty(), check.payload.obj("ink")?.array("strokes")?.items.orEmpty())) return null
     if (got.size != expected.size || got.indices.any { got[it] != expected[it] }) return null
     return text.toByteArray(Charsets.UTF_8)
 }

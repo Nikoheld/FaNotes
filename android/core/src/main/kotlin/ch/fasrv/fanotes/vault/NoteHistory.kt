@@ -37,6 +37,7 @@ const val HISTORY_MAX_BYTES = 16 * 1024 * 1024
 const val HISTORY_LARGE_MAX_BYTES = 128L * 1024 * 1024
 const val HISTORY_LARGE_KEEP = 2
 const val HISTORY_LARGE_FREE_MARGIN = 512L * 1024 * 1024
+private const val HISTORY_ROOT = ".fanotes/history"
 private const val HISTORY_FORMAT = "fanotes-history-v1"
 private val SNAPSHOT_ID = Regex("^[A-Za-z0-9._-]+$")
 private val HISTORY_CLOCK: DateTimeFormatter =
@@ -53,7 +54,7 @@ data class HistorySnapshot(
 
 fun historyDirectory(notePath: String): String {
     val normalized = notePath.replace('\\', '/')
-    return ".fanotes/history/${sha1Hex(normalized)}"
+    return "$HISTORY_ROOT/${sha1Hex(normalized)}"
 }
 
 fun recordNoteHistory(
@@ -148,6 +149,36 @@ fun recordNoteHistoryBytes(
         io.delete(primary)
         if (storeCompanion) io.delete("$directory/$id.famd")
         throw error
+    }
+}
+
+/**
+ * The snapshots of a renamed or moved note go with it, as the desktop's `relocateNoteHistory`: they lie in a folder named
+ * after the note's path. [nested]: [from] is a folder, and those of every note in it follow. A history already at the new
+ * path is left alone; one that cannot be moved stays, the move of the note itself stands.
+ */
+fun relocateNoteHistory(io: VaultIo, from: String, to: String, nested: Boolean = false) {
+    val source = from.replace('\\', '/').trim('/')
+    val target = to.replace('\\', '/').trim('/')
+    if (source == target) return
+    val moves = LinkedHashMap<String, String>()
+    if (io.exists("${historyDirectory(source)}/index.json")) moves[source] = target
+    if (nested) {
+        for (entry in runCatching { io.list(HISTORY_ROOT) }.getOrDefault(emptyList())) {
+            if (!entry.directory) continue
+            val directory = "$HISTORY_ROOT/${entry.path.trim('/').substringAfterLast('/')}"
+            val note = runCatching { readHistoryIndex(io, directory).path }.getOrNull() ?: continue
+            // Only a folder whose name is the hash of its recorded path is ours to move.
+            if (note.startsWith("$source/") && historyDirectory(note) == directory) moves[note] = target + note.removePrefix(source)
+        }
+    }
+    for ((old, new) in moves) runCatching {
+        val directory = historyDirectory(new)
+        if (io.exists(directory)) return@runCatching
+        io.move(historyDirectory(old), directory)
+        val index = readHistoryIndex(io, directory)
+        index.path = new
+        writeHistoryIndex(io, directory, index)
     }
 }
 

@@ -345,7 +345,7 @@ class AppGraph(context: Context) {
             }
         }
         // Every build that reads and writes `.fanote` says so, whatever its flag (FANOTE-SERVER-API.md 1).
-        syncApi = SyncApi(OkHttpSyncTransport(), clientHeader = {
+        syncApi = SyncApi(OkHttpSyncTransport(defaultHeaders = ::languageHeader), clientHeader = {
             ch.fasrv.fanotes.sync.syncClientHeader("tablet", installedAppVersion(appContext), "android", listOf(ch.fasrv.fanotes.sync.FANOTE_CAPABILITY))
         })
         engine = SyncEngine(
@@ -469,6 +469,7 @@ class AppGraph(context: Context) {
                         busyWaitMs = fanoteBusyWaitMs,
                         quietMs = fanoteQuietMs,
                         gate = noteGate,
+                        exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
                     )
                 },
                 syncCycle = {
@@ -697,6 +698,10 @@ class AppGraph(context: Context) {
     @Volatile private var deskCache: Pair<String, Map<String, String>>? = null
 
     /** The desk settings; the AI keys and the homework secret are opened from their keystore-sealed form (B-26). */
+    /** The app's language for the server, which words its errors in it (else they come in English). */
+    fun languageHeader(): Map<String, String> =
+        ch.fasrv.fanotes.desk.acceptLanguageHeader(readDesk()["ui-language"], listOf(java.util.Locale.getDefault().toLanguageTag()))
+
     fun readDesk(): Map<String, String> {
         val raw = prefs.getString("desk-settings", null).orEmpty()
         deskCache?.takeIf { it.first == raw }?.let { return it.second }

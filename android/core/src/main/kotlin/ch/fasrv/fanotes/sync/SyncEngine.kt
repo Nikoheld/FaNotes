@@ -87,7 +87,16 @@ private const val PUSH_SAVE_EVERY_MS = 5_000L
 const val LARGE_WAITING_LIMIT = 10_000
 
 /** The skip list's cap. Builds before the large-file list kept large files on it, and a full one may have lost some. */
-private const val SKIP_LIST_LIMIT = 200
+private const val SKIP_LIST_LIMIT = 1_000
+
+/** A note of at least this size that shrinks below a quarter (or to 1 KiB) without an edit here counts as damaged. */
+private const val SHRINK_GUARD_BYTES = 4096L
+
+/** The cap of builds that dropped the oldest entry of a full skip list. */
+private const val OLD_SKIP_LIST_LIMIT = 200
+
+/** Waits before a stored sign-in that could not be read is read again. */
+private val SECRETS_RETRY_MS = listOf(5_000L, 15_000L, 60_000L)
 
 /** How long a background job (WorkManager, at most 10 minutes) waits for large downloads after its cycle. */
 const val BACKGROUND_DOWNLOAD_WAIT_MS = 8L * 60_000L
@@ -283,6 +292,7 @@ interface SyncHost {
      */
     suspend fun readMergeBase(slot: String): String? = null
     suspend fun writeMergeBase(slot: String, json: String?) {}
+    /** The stored sign-in, or null when there is none. Throws when there is one that cannot be read now. */
     suspend fun readSecrets(): String?
     suspend fun writeSecrets(json: String?)
 
@@ -388,6 +398,8 @@ class SyncEngineOptions(
     val automatic: () -> Boolean = { true },
     /** Delay between automatic cycles; tests shorten it. */
     val autoIntervalMs: Long = AUTO_INTERVAL_MS,
+    /** Tests shorten the waits before a stored sign-in is read again. */
+    val secretsRetryScale: Double = 1.0,
     /** True while the note is dirty, so a remote change waits for the next cycle. */
     val isPathBusy: (String) -> Boolean = { false },
     val excludedPrefixes: () -> List<String> = { emptyList() },
@@ -466,6 +478,12 @@ private data class EngineState(
     var largeMigrated: Boolean = true,
     /** An older build's skip list was full, so large files may be lost behind the cursor: see [SyncEngine.rescanLostLarge]. */
     var largeRescan: Boolean = false,
+    /** Written by a build that never drops an entry of [skipped]. */
+    var skipsHeld: Boolean = false,
+    /** Notes an editor of this device saved and that are not uploaded yet: a much shorter version of them is meant. */
+    val edited: MutableSet<String> = linkedSetOf(),
+    /** `.famd` files whose merged drawing still has to go into its record: see [SyncEngine.writeInkRecords]. */
+    val inkRecords: MutableSet<String> = linkedSetOf(),
 )
 
 /** A metadata file's text at [revision] ([sha256] of its bytes): the version both devices had, for [mergeMetaJson]. */
@@ -572,7 +590,20 @@ class SyncEngine(
         disposed = false
         autoPaused = !syncNow
         vaultId = current.vaultId()
-        val secrets = parseSecrets(current.readSecrets())
+        val stored = try {
+            current.readSecrets()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // The key store does not answer (right after a restart of the device): signed in all the same.
+            publish(state.value.copy(status = SyncStatus.SIGNED_OUT, vaultId = vaultId))
+            retrySecrets()
+            return
+        }
+        secretsRetry?.cancel()
+        secretsRetry = null
+        secretsFailures = 0
+        val secrets = parseSecrets(stored)
         if (secrets == null) {
             publish(state.value.copy(status = SyncStatus.SIGNED_OUT, vaultId = vaultId))
             return
@@ -582,6 +613,28 @@ class SyncEngine(
         // Not paused any more: the app came to the front while the session was loading, when [resumeAutomaticSync] had no
         // session to sync with yet.
         if (syncNow || !autoPaused) schedule(0)
+    }
+
+    /** Set while a stored sign-in could not be read: it is read again after 5, 15 and 60 s, and whenever the app comes to the front. */
+    private var secretsRetry: Job? = null
+    private var secretsFailures = 0
+
+    private fun retrySecrets() {
+        if (secretsFailures == 0) log("warn", "The sign-in stored on this device could not be read. It is tried again.", "sign-in-unreadable")
+        val wait = SECRETS_RETRY_MS.getOrNull(secretsFailures)?.times(options.secretsRetryScale)?.toLong()
+        secretsFailures += 1
+        secretsRetry?.cancel()
+        secretsRetry = if (wait == null) null else scope.launch {
+            delay(wait)
+            readSecretsAgain()
+        }
+    }
+
+    private suspend fun readSecretsAgain() {
+        // Signed in by hand meanwhile: that session stands.
+        if (disposed || session != null || secretsFailures == 0) return
+        secretsRetry = null
+        startOnEngine(syncNow = !autoPaused)
     }
 
     /**
@@ -611,6 +664,10 @@ class SyncEngine(
     fun resumeAutomaticSync() {
         autoPaused = false
         scope.launch {
+            if (secretsFailures > 0) {
+                secretsRetry?.cancel()
+                readSecretsAgain()
+            }
             val retry = memoryPaused || memoryCooling
             if (retry) clearMemoryHold()
             val due = options.automatic() && session != null && !cycleLock.isLocked && options.now() - lastCycleAt >= RESUME_SYNC_AFTER_MS
@@ -809,6 +866,30 @@ class SyncEngine(
     /** The editor cleared this note on purpose. A blank file is not uploaded without it. */
     fun markCleared(path: String) {
         synchronized(cleared) { cleared += path }
+    }
+
+    /**
+     * An editor of this device saved the note at [path]. A note cut to a fraction is then uploaded like any edit; without
+     * the mark (a file some other program cut off) the server's version is put back and the short one kept beside it.
+     * Kept in the state, so an edit made offline still counts after a restart.
+     */
+    fun markEdited(path: String) {
+        val normal = normalMark(path) ?: return
+        editCounts.merge(normal, 1, Int::plus)
+        // A save never waits for the engine; a push that follows it comes after this mark.
+        scope.launch {
+            val table = engineState ?: return@launch
+            if (normal in table.edited || (table.files[normal]?.size ?: 0L) < SHRINK_GUARD_BYTES) return@launch
+            table.edited += normal
+            persistState()
+        }
+    }
+
+    /** Saves per path since the start, so that a save made while the note is uploaded keeps its mark. */
+    private val editCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun editUploaded(table: EngineState, path: String, seen: Int?) {
+        if (editCounts[path] == seen) table.edited.remove(path)
     }
 
     /** Whether [markCleared] was called for [path] and its blank file is not uploaded yet. */
@@ -1024,7 +1105,7 @@ class SyncEngine(
         val secret = fromBase64(secretText)
         try {
             val wrap = wrapVaultSecret(secret, next.wrappingKey)
-            api.changePassword(active, current.authKey, next.authKey, kdf, wrap)
+            api.changePassword(active, current.authKey, next.authKey, kdf, wrap, keepSessions = onlyIfOlder)
         } finally {
             secret.fill(0)
         }
@@ -1321,9 +1402,13 @@ class SyncEngine(
      * touches nothing else.
      */
     private fun adoptLargeWaiting(table: EngineState) {
+        // A skip list at the old cap may have dropped entries the cursor had passed: one pull from the start finds them.
+        // Notes tracked here are at their revision already and stay as they are.
+        if (!table.skipsHeld && table.skipped.size >= OLD_SKIP_LIST_LIMIT) table.cursor = 0
+        table.skipsHeld = true
         if (table.largeMigrated) return
         table.largeMigrated = true
-        if (table.skipped.size >= SKIP_LIST_LIMIT) table.largeRescan = true
+        if (table.skipped.size >= OLD_SKIP_LIST_LIMIT) table.largeRescan = true
         for (entry in table.skipped) {
             if (!entry.deleted && entry.size > options.largeDownloadBytes && entry.id.isNotEmpty()) table.largeWaiting[entry.id] = entry
         }
@@ -1621,7 +1706,7 @@ class SyncEngine(
             if (result.result == "removed" && result.path != null) removed += result.path
             if (result.result == "deferred") holdCursor = minOf(holdCursor, entry.revision - 1)
             else if (result.result == "skipped") {
-                rememberSkip(table, entry)
+                if (!rememberSkip(table, entry)) holdCursor = minOf(holdCursor, entry.revision - 1)
                 retryLater(entry.id)
             }
             // Kept on the large-file list (so the cursor may pass it) until the background download has put it in place.
@@ -1632,6 +1717,7 @@ class SyncEngine(
             else forgetSkip(table, entry.id)
             publish(state.value.copy(progress = SyncProgress("pull", index + 1, pending.size)))
         }
+        if (table.inkRecords.isNotEmpty()) written += writeInkRecords(table, currentHost)
         table.cursor = maxOf(table.cursor, minOf(since, holdCursor))
         persistState()
         if (written.isNotEmpty() || removed.isNotEmpty()) options.onApplied(written, removed)
@@ -1687,7 +1773,7 @@ class SyncEngine(
                 "large" -> if (rememberLarge(table, entry)) taken += 1 else complete = false
                 "deferred" -> complete = false
                 "skipped" -> {
-                    rememberSkip(table, entry)
+                    if (!rememberSkip(table, entry)) complete = false
                     retryLater(entry.id)
                 }
                 else -> Unit
@@ -2012,7 +2098,11 @@ class SyncEngine(
                             // differently), also without a common version: the server's version is taken, no copy.
                             remoteHoldsLocal = true
                         } else {
-                            val result = loadNoteBase(path, base, syncKeys, currentHost)?.let { mergeNoteStrict(it, localCanonical, plain) }
+                            var result = loadNoteBase(path, base, syncKeys, currentHost)?.let { mergeNoteStrict(it, localCanonical, plain) }
+                            if (result == null && base == null && path.endsWith(".famd", ignoreCase = true)) {
+                                result = mergeFirstDrawing(path, localCanonical, plain, table, syncKeys, currentHost)
+                                if (result != null && inkRecordOf(result) != null) table.inkRecords += path
+                            }
                             if (result != null && result.contentEquals(plain)) remoteHoldsLocal = true
                             else if (result != null) merged = withLocalPageStats(result, local.bytes, path)
                         }
@@ -2346,6 +2436,54 @@ class SyncEngine(
         }
     }
 
+    /** Two first `.famd` files of one text note (FirstInkMerge.kt), with the text of the note beside it. */
+    private suspend fun mergeFirstDrawing(path: String, local: ByteArray, remote: ByteArray, table: EngineState, syncKeys: SyncKeys, currentHost: SyncHost): ByteArray? {
+        val stem = path.dropLast(".famd".length)
+        val notePath = listOf("$stem.md", "$stem.markdown", "$stem.pdf").firstOrNull { it in table.files } ?: return null
+        if (notePath.endsWith(".pdf")) return mergeFirstFamd(null, null, local, remote)
+        val common = loadNoteBase(notePath, table.files[notePath], syncKeys, currentHost)?.let { strictText(it) }
+        val now = try {
+            currentHost.read(notePath)?.let { strictText(it) }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+        return mergeFirstFamd(common, now, local, remote)
+    }
+
+    /**
+     * The drawing record of each note two first drawings were united in: the web app reads only that. It is written once
+     * the other device's record is here, so it goes up as its next version. Returns the records written.
+     */
+    private suspend fun writeInkRecords(table: EngineState, currentHost: SyncHost): List<String> {
+        val written = mutableListOf<String>()
+        for (path in table.inkRecords.toList()) {
+            try {
+                val famd = currentHost.read(path)
+                val record = famd?.let { inkRecordOf(it) }
+                if (record == null) {
+                    table.inkRecords -= path
+                    continue
+                }
+                val target = ".fanotes/assets/${record.first}.json"
+                if (target !in table.files || pathBusy(target) || pathBusy(path)) continue
+                val current = currentHost.read(target) ?: continue
+                table.inkRecords -= path
+                fun strokes(bytes: ByteArray) = (parseJson(bytes.decodeToString()) as? JsonValue.Obj)?.array("strokes")?.items?.size ?: 0
+                // A record with more in it is newer than this page: it is left alone.
+                if (current.contentEquals(record.second) || strokes(current) > strokes(record.second)) continue
+                currentHost.writeIfUnchanged(target, record.second, options.now(), sha256Hex(current)) ?: table.inkRecords.add(path)
+                if (path !in table.inkRecords) written += target
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                diagnostic("sync ink record not written error=${error.javaClass.simpleName}")
+            }
+        }
+        return written
+    }
+
     private suspend fun dropNoteBase(id: String, currentHost: SyncHost) {
         keptNoteBases.remove(id)
         try {
@@ -2572,6 +2710,7 @@ class SyncEngine(
             if (kind == NoteSyncKind.UNREADABLE || kind == NoteSyncKind.BLANK) return null
             identity = currentHost.openSource(path)?.use { ch.fasrv.fanotes.famd.fanoteIdentityBytes(it) }?.let { sha256Hex(it) } ?: return null
         }
+        val edits = editCounts[path]
         // One pass over the file for its hash (the plain bytes are the sync bytes here).
         val (hash, size) = try {
             plain.open().use { ch.fasrv.fanotes.vault.streamSha256(it) }
@@ -2585,9 +2724,10 @@ class SyncEngine(
         if (base != null && (base.contentSha256 == contentIdentity || base.sha256 == hash)) {
             table.files[path] = base.copy(size = entry.size, mtimeMs = entry.mtimeMs, contentSha256 = contentIdentity, blank = false)
             cleared.remove(path)
+            editUploaded(table, path, edits)
             return "unchanged"
         }
-        val severeShrink = base != null && !base.blank && base.size >= 4096 && (size <= 1024 || size * 4 < base.size)
+        val severeShrink = base != null && !base.blank && base.size >= SHRINK_GUARD_BYTES && (size <= 1024 || size * 4 < base.size)
         if (severeShrink) return null
         val id = base?.id ?: fileIdFor(syncKeys, path)
         val meta = encryptMeta(syncKeys, id, SyncFileMeta(path, entry.mtimeMs, size, hash))
@@ -2606,6 +2746,7 @@ class SyncEngine(
                     return "skipped"
                 }
                 cleared.remove(path)
+                editUploaded(table, path, edits)
                 table.files[path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, contentIdentity, false)
                 if (recreating) log("info", "“$path” had been deleted on the server. The copy on this device was uploaded again.", "uploaded-again", path)
                 return "uploaded"
@@ -2893,6 +3034,7 @@ class SyncEngine(
     private suspend fun uploadPath(entry: SyncScanEntry, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost, depth: Int = 0, decide: Boolean = true): String {
         if (decide && streamsUpload(entry, currentHost)) uploadStreamed(entry, table, syncKeys, active, currentHost)?.let { return it }
         requireSyncDocumentBudget(entry.path, entry.size)
+        val edits = editCounts[entry.path]
         val raw = try {
             currentHost.read(entry.path)
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -2924,10 +3066,13 @@ class SyncEngine(
         if (base != null && (base.contentSha256 == identity || base.sha256 == hash || base.sha256 == sha256Hex(raw))) {
             table.files[entry.path] = base.copy(size = entry.size, mtimeMs = entry.mtimeMs, contentSha256 = identity, blank = kind == NoteSyncKind.BLANK)
             cleared.remove(entry.path)
+            editUploaded(table, entry.path, edits)
             return "unchanged"
         }
         val clearing = entry.path in cleared
-        val severeShrink = base != null && !base.blank && base.size >= 4096 && (raw.size <= 1024 || raw.size * 4 < base.size)
+        // The user cut the note down in the editor: meant, not a file that lost its content.
+        val cut = entry.path in table.edited && kind == NoteSyncKind.PRESENT
+        val severeShrink = base != null && !base.blank && base.size >= SHRINK_GUARD_BYTES && (raw.size <= 1024 || raw.size * 4 < base.size)
         val baseHoldsContent = base != null && !base.blank && (base.size > raw.size + 64 || kind == NoteSyncKind.BLANK || severeShrink)
         val storyRole = storyRoleOf(entry.path)
         val storyShrinkable = kind == NoteSyncKind.PRESENT && (storyRole == StoryRole.SCENE || storyRole == StoryRole.MANIFEST)
@@ -2945,7 +3090,7 @@ class SyncEngine(
                 is StoryCheck.Cut -> storyClear = true
                 is StoryCheck.Stale -> Unit
             }
-        } else if ((kind == NoteSyncKind.BLANK || severeShrink) && baseHoldsContent && !clearing) {
+        } else if ((kind == NoteSyncKind.BLANK || (severeShrink && !cut)) && baseHoldsContent && !clearing) {
             log("warn", "“${entry.path}” is empty and was not uploaded over the copy already on the server.", "empty-not-uploaded", entry.path)
             return restoreInstead(entry, base!!, raw, table, syncKeys, active, currentHost)
         }
@@ -2959,10 +3104,11 @@ class SyncEngine(
             try {
                 phase = "upload"
                 val revision = sendBody(
-                    entry.path, id, sentBase, meta, BytesUploadPlain(bytes), hash, { blob }, blank, (clearing && blank) || storyClear,
+                    entry.path, id, sentBase, meta, BytesUploadPlain(bytes), hash, { blob }, blank, (clearing && blank) || storyClear || (cut && base != null && raw.size < base.size),
                     syncKeys, active, table,
                 )
                 cleared.remove(entry.path)
+                editUploaded(table, entry.path, edits)
                 rememberStoryBase(entry.path, revision, bytes)
                 keepMetaBase(table, entry.path, revision, hash, bytes)
                 keepNoteBase(entry.path, id, revision, hash, bytes, syncKeys, currentHost)
@@ -3158,12 +3304,15 @@ class SyncEngine(
     private fun isPendingDelete(table: EngineState, path: String) =
         table.pendingDeletes.any { prefix -> path == prefix || path.startsWith("$prefix/") }
 
-    private fun rememberSkip(table: EngineState, entry: SyncRemoteEntry) {
-        if (entry.id.isEmpty()) return
+    /** False when the list is full: the caller keeps the cursor before [entry], so the server lists it again. Nothing is dropped. */
+    private fun rememberSkip(table: EngineState, entry: SyncRemoteEntry): Boolean {
+        if (entry.id.isEmpty()) return true
+        val known = table.skipped.any { it.id == entry.id }
+        if (!known && table.skipped.size >= SKIP_LIST_LIMIT) return false
         table.largeWaiting.remove(entry.id)
         table.skipped.removeAll { it.id == entry.id }
         table.skipped += entry
-        while (table.skipped.size > SKIP_LIST_LIMIT) table.skipped.removeAt(0)
+        return true
     }
 
     /**
@@ -3965,6 +4114,9 @@ private fun encodeState(state: EngineState): String {
         "skipped" to JsonValue.Arr(state.skipped.map(::remoteEntryJson).toMutableList()),
         // Left out until an older state was migrated (adoptLargeWaiting), so the migration is not skipped.
         *(if (state.largeMigrated) arrayOf("largeWaiting" to JsonValue.Arr(state.largeWaiting.values.map(::remoteEntryJson).toMutableList())) else emptyArray()),
+        *(if (state.skipsHeld) arrayOf("skipsHeld" to ch.fasrv.fanotes.json.jsonBool(true)) else emptyArray()),
+        *(if (state.edited.isNotEmpty()) arrayOf("edited" to JsonValue.Arr(state.edited.map { jsonString(it) }.toMutableList())) else emptyArray()),
+        *(if (state.inkRecords.isNotEmpty()) arrayOf("inkRecords" to JsonValue.Arr(state.inkRecords.map { jsonString(it) }.toMutableList())) else emptyArray()),
         *(if (state.largeRescan) arrayOf("largeRescan" to ch.fasrv.fanotes.json.jsonBool(true)) else emptyArray()),
     ).stringify()
 }
@@ -4202,14 +4354,14 @@ private fun parseState(raw: String?, accountId: String): EngineState {
         }.takeLast(50).toMutableList()
         val pendingDeletes = parsed.array("pendingDeletes")?.items.orEmpty().mapNotNull { item ->
             (item as? JsonValue.Str)?.value?.takeIf { it.isNotEmpty() && it.length <= 1024 }
-        }.takeLast(500).toMutableList()
-        val skipped = parsed.array("skipped")?.items.orEmpty().mapNotNull(::parseRemoteEntry).takeLast(SKIP_LIST_LIMIT).toMutableList()
+        }.toMutableList()
+        val skipped = parsed.array("skipped")?.items.orEmpty().mapNotNull(::parseRemoteEntry).toMutableList()
         val largeList = parsed.array("largeWaiting")
         val largeWaiting = linkedMapOf<String, SyncRemoteEntry>()
         for (entry in largeList?.items.orEmpty().mapNotNull(::parseRemoteEntry)) if (entry.id.isNotEmpty()) largeWaiting[entry.id] = entry
         val excluded = parsed.array("excluded")?.items?.mapNotNull { item ->
             (item as? JsonValue.Str)?.value?.takeIf { it.isNotEmpty() && it.length <= 1024 }
-        }?.take(500)
+        }
         EngineState(
             accountId,
             parsed.double("cursor")?.toLong()?.coerceAtLeast(0) ?: 0L,
@@ -4228,6 +4380,9 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             largeWaiting,
             largeMigrated = largeList != null,
             largeRescan = parsed.bool("largeRescan") == true,
+            skipsHeld = parsed.bool("skipsHeld") == true,
+            edited = parsed.array("edited")?.items.orEmpty().mapNotNullTo(linkedSetOf()) { (it as? JsonValue.Str)?.value },
+            inkRecords = parsed.array("inkRecords")?.items.orEmpty().mapNotNullTo(linkedSetOf()) { (it as? JsonValue.Str)?.value },
         )
     } catch (_: Exception) {
         EngineState(accountId, 0, null, linkedMapOf(), mutableListOf())
