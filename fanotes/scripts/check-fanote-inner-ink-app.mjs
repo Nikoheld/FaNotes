@@ -8,7 +8,8 @@
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, launch, openFile, quit, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { build } from 'esbuild'
+import { connect, createProfile, createReporter, dismissNotices, launch, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 import { writeArchive } from './lib/note-insert-host.mjs'
 
 const require = createRequire(import.meta.url)
@@ -49,6 +50,7 @@ const cases = [
   { name: 'SchonGezeichnet', page: sheet([line(6, '#111827')]), inner: OLD, act: 'draw', shows: 0 },
   { name: 'InnenKaputt', page: EMPTY, inner: DAMAGED, act: 'draw', shows: 0, locked: true },
   { name: 'VaultKaputt', inner: OLD, vault: DAMAGED, act: 'draw', shows: 0, locked: true },
+  { name: 'TeilenKaputt', inner: DAMAGED, vault: JSON.stringify(EMPTY), act: 'draw', shows: 0, locked: true },
   { name: 'LoseKaputt', loose: true, vault: DAMAGED, act: 'draw', shows: 0, locked: true },
 ]
 const bodyOf = (name) => `# ${name}\n\nText\n\n<!-- fanotes-ink:${name}-ink -->\n`
@@ -82,6 +84,10 @@ const inHistory = (name) => {
   return most
 }
 
+const sharing = (await build({
+  stdin: { contents: "import * as share from './src/lib/sync/share'\nwindow.__share = share\n", resolveDir: root, loader: 'ts' },
+  bundle: true, write: false, format: 'iife', platform: 'browser', logLevel: 'error', define: { 'import.meta.env': '{}' },
+})).outputFiles[0].text
 const app = launch(profile)
 let browser = null
 try {
@@ -135,8 +141,14 @@ try {
     }
     await sleep(1_800)
   }
+  // What a share of these notes would send (share.ts): the strokes, or an error; never a note without its handwriting.
+  await page.evaluate(sharing)
+  const shared = await page.evaluate((notes) => Promise.all(notes.map(([path, text]) => window.__share.readWholeCompanion(path, text).then((whole) => {
+    const ink = whole?.ink
+    return ink ? JSON.parse(ink.drawingJson).strokes.length : 'none'
+  }, () => 'stopped'))), cases.map(({ name }) => [`${name}.md`, bodyOf(name)]))
   await quit(app, page)
-  for (const item of cases) {
+  for (const [index, item] of cases.entries()) {
     const { name, page: ownPage, inner, vault, act, shows, locked, history, loose } = item
     const have = await inside(item)
     const record = fs.existsSync(library(name)) ? fs.readFileSync(library(name), 'utf8') : null
@@ -150,6 +162,8 @@ try {
       ok(`${name}: the page has them and the new one`, have.page === shows && have.all === shows + (ownPage?.strokes.length ?? 0) + 1, detail)
       ok(`${name}: so has the record in the vault`, own(JSON.parse(record ?? '{}').strokes) === shows, detail)
     } else ok(`${name}: the page is as it was`, have.all === 0, detail)
+    if (locked) ok(`${name}: a share stops`, shared[index] === 'stopped', shared[index])
+    else if (shows) ok(`${name}: a share has the strokes`, shared[index] >= shows, shared[index])
     if (history) ok(`${name}: the strokes of the other record are in the history`, inHistory(name) === history, inHistory(name))
   }
 } catch (error) {
