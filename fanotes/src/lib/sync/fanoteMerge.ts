@@ -90,6 +90,19 @@ export type FanoteBaseParts = {
   size: number
 }
 
+/**
+ * Whether `remote` is another note than the one this device synced: its `created` is later than that of the common version
+ * (docs/SYNC.md, "A new note under a freed name"). Without a kept common version the local archive, an edit of it, says so.
+ */
+export const isAnotherNote = (remote: Uint8Array, base: Uint8Array | null, local: Uint8Array): boolean => {
+  try {
+    const known = base ? (JSON.parse(decoder.decode(base)) as { created?: string }).created : openFanote(local).manifest.created
+    return Date.parse(openFanote(remote).manifest.created) > Date.parse(known ?? '')
+  } catch {
+    return false
+  }
+}
+
 /** Cheap: reads the directory and the manifest. Null when the archive does not open or its text is too large to keep. */
 export const fanoteBaseParts = (archiveBytes: Uint8Array, archiveSha256: string): FanoteBaseParts | null => {
   try {
@@ -374,6 +387,8 @@ export type FanoteMergeInput = {
   now: Date
   /** What the sync takes per file: a merge above it gets a placeholder in place of its rendered preview. */
   maxBytes?: number
+  /** The task list or the calendar: merged entry by entry, whenever each side was made. */
+  managed?: boolean
 }
 
 /**
@@ -391,6 +406,9 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
     const base = input.base ?? unknownBase(left, right)
     if (!base) return null
     if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.kind !== base.kind) return null
+    // Later than in the common version: another note took the name of the old one there (docs/SYNC.md, "A new note under
+    // a freed name"). Two notes are never mixed. A date that cannot be read says nothing.
+    if (input.base && !input.managed && [left, right].some((side) => Date.parse(side.manifest.created) > Date.parse(base.created))) return null
     why.reason = 'archive-entry'
     const leftPrints = fingerprintsOf(left)
     const rightPrints = fingerprintsOf(right)

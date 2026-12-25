@@ -12,6 +12,11 @@ on:
       - 'fanotes/scripts/check-managed-notes.mjs'
       - 'fanotes/scripts/check-first-ink.mjs'
       - 'fanotes/scripts/fixtures/first-ink-cases.json'
+      - 'fanotes/scripts/check-another-note-cases.mjs'
+      - 'fanotes/scripts/fixtures/fanote-another-note-cases.json'
+      - 'fanotes/electron/gone-files.cjs'
+      - 'fanotes/electron/note-history.cjs'
+      - 'fanotes/src/lib/goneEntry.ts'
       - 'fanotes/scripts/fixtures/same-page-cases.json'
       - 'fanotes/src/lib/inkDocument.ts'
       - 'fanotes/src/lib/inkGrowRemap.ts'
@@ -169,6 +174,9 @@ jobs:
       - run: node scripts/check-managed-notes.mjs
       # The first ink of a note, drawn on two devices: one note with both (cases shared with the Kotlin tests).
       - run: node scripts/check-first-ink.mjs
+      # A note renamed, moved or trashed, and another one of the old name: never mixed, never put back (cases shared with the Kotlin tests).
+      - run: node scripts/check-another-note-cases.mjs
+      - run: node scripts/check-sync-old-name.mjs
       - run: node scripts/check-sync-write-cas.mjs
       # The editable share's merge: the desktop copy equals the server's twin and stays linear in strokes.
       - run: node scripts/check-sync-share-merge.mjs
