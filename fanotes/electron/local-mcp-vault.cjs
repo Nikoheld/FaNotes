@@ -591,6 +591,9 @@ const badSegment = (segment) => (
   || segment.includes(':') || /[. ]$/u.test(segment) || RESERVED_DEVICE.test(segment) || /~\d/u.test(segment)
 )
 
+/** Real path of an archive -> contentHash of what this access wrote there last. Outlives a vault object made anew for changed settings. */
+const lastWritten = new Map()
+
 /** `newNotes` (`{ archives, excluded }`): where the app makes new notes `.fanote` files now; without it they are loose files, which the app converts. */
 const createVault = ({ root, excluded = [], newNotes = null, version, now = () => new Date() }) => {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new McpError('The vault path is not set.', 'unavailable')
@@ -1273,13 +1276,17 @@ const createVault = ({ root, excluded = [], newNotes = null, version, now = () =
       ...(manifest.legacyExtension ? { legacyExtension: manifest.legacyExtension } : {}),
       unknownKeys: archive.unknownKeys,
     })
-    await require('./fanote-history.cjs').recordSnapshot({ root: await realRoot(), relative: found.archive, bytes, manifest }).catch(() => {})
+    // What was read goes to the history however new the last version there is, as for a loose note. Only what this access
+    // wrote itself waits for the usual pace: ten changes in a row must not push ten older versions out.
+    const force = lastWritten.get(found.real) !== manifest.contentHash
+    await require('./fanote-history.cjs').recordSnapshot({ root: await realRoot(), relative: found.archive, bytes, manifest, force }).catch(() => {})
     try {
       await store.writeFanoteFile(found.real, next.bytes, { expectedEntries: entries, replaces: read, mode: expected.mode & 0o777 })
     } catch (error) {
       if (error?.code === 'fanote-archive-changed') throw new McpError(CHANGED, 'conflict')
       throw error
     }
+    lastWritten.set(found.real, next.manifest.contentHash)
     cacheDrop(rel)
   }
 

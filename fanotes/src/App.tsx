@@ -832,6 +832,10 @@ const attachNoteInk = (content: string, id: string) => {
   return `${content}${separator}<!-- fanotes-ink:${id} -->\n`
 }
 
+const OFFICE_NOTES_ACCEPTED = 'fanotes.office-notes-accepted.v1'
+const officeNotesAccepted = () => { try { return localStorage.getItem(OFFICE_NOTES_ACCEPTED) === '1' } catch { return false } }
+const acceptOfficeNotes = () => { try { localStorage.setItem(OFFICE_NOTES_ACCEPTED, '1') } catch { /* asked again next time */ } }
+
 /**
  * The note's saved handwriting: the `.famd` companion first (it is rewritten
  * on every ink save), then the drawing-library record the note's ink marker
@@ -839,10 +843,6 @@ const attachNoteInk = (content: string, id: string) => {
  * pen never resumes from an older copy of the page.
  */
 /** `fresh`: the file was just written, so a read that began before does not count. */
-const OFFICE_NOTES_ACCEPTED = 'fanotes.office-notes-accepted.v1'
-const officeNotesAccepted = () => { try { return localStorage.getItem(OFFICE_NOTES_ACCEPTED) === '1' } catch { return false } }
-const acceptOfficeNotes = () => { try { localStorage.setItem(OFFICE_NOTES_ACCEPTED, '1') } catch { /* asked again next time */ } }
-
 const readNoteInk = async (path: string, content: string, fresh = false): Promise<DrawingLibraryDocument | null> => {
   // A file outside the vault has no ink, whatever its text says.
   if (isExternalNotePath(path)) return null
