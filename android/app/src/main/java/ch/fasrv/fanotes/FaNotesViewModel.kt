@@ -2887,7 +2887,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun askDeleteRecoveryCopy(copy: ch.fasrv.fanotes.vault.RecoveryCopy) {
         val ui = ch.fasrv.fanotes.desk.ChromeText::ui
-        val name = copy.path?.let(ch.fasrv.fanotes.vault::titleOf) ?: ui("Unbekannte Notiz")
+        val name = copy.path?.let { ch.fasrv.fanotes.vault.titleOf(it) } ?: ui("Unbekannte Notiz")
         val question = ch.fasrv.fanotes.vault.recoveryDeleteMessage(name, copy.size) { ui(it) }
         askConfirm(ch.fasrv.fanotes.desk.PendingConfirm("Sicherungskopie löschen", question, "Löschen")) {
             viewModelScope.launch {

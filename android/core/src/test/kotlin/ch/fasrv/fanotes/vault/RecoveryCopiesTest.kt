@@ -4,6 +4,7 @@ import ch.fasrv.fanotes.famd.FamdTooLargeException
 import ch.fasrv.fanotes.famd.noteInkId
 import ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown
 import ch.fasrv.fanotes.ink.InkSession
+import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.StrokeStyle
 import ch.fasrv.fanotes.ink.newInkDocument
@@ -112,7 +113,7 @@ class RecoveryCopiesTest {
         assertEquals("Notiz $suffix 2", titleOf(restored.path))
         assertTrue(restored.path.startsWith("Schule/"))
         val note = store.readNote(restored.path)
-        assertEquals(ink(5).strokes.map { it.toJson().stringify() }, note.document.strokes.map { it.toJson().stringify() })
+        assertSameStrokes(ink(5).strokes, note.document.strokes)
         assertTrue("Text" in note.markdown)
         assertNotEquals("0f9a1c2e-1111-4222-8333-944455556666", noteInkId(note.markdown))
         assertEquals("Feld", (note.payload.array("textFields")!!.items.single() as JsonValue.Obj).string("text"))
@@ -223,6 +224,21 @@ class RecoveryCopiesTest {
         val outside = Files.createTempFile("fanotes", ".json").toFile()
         assertFalse(recovery.delete(RecoveryCopy(outside, null, null, 0, outside.lastModified(), true)))
         assertTrue(outside.exists())
+    }
+
+    private fun style(stroke: InkStroke) = JsonValue.Obj(LinkedHashMap(stroke.toJson().fields).also { it.remove("points") }).stringify()
+
+    /** Every stroke with every point; the .fanote format rounds places to about a hundred-thousandth of the page. */
+    private fun assertSameStrokes(expected: List<InkStroke>, actual: List<InkStroke>) {
+        assertEquals(expected.map { it.points.size }, actual.map { it.points.size })
+        for ((want, got) in expected.zip(actual)) {
+            assertEquals(style(want), style(got))
+            for ((a, b) in want.points.zip(got.points)) {
+                assertEquals(a.x, b.x, 2e-5)
+                assertEquals(a.y, b.y, 2e-5)
+                assertEquals(a.copy(x = 0.0, y = 0.0), b.copy(x = 0.0, y = 0.0))
+            }
+        }
     }
 
     private fun inBothFormats(block: (Path, NoteStore) -> Unit) {
