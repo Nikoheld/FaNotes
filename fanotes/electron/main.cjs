@@ -3,6 +3,10 @@
 // `FaNotes --mcp` is the stdio MCP server for AI clients. It must run before
 // any app startup (windows, single-instance lock, profile migration).
 if (process.argv.slice(1).includes('--mcp')) {
+  // Without the launcher (tar.gz) this is a whole Electron with five or six processes per AI program: go on as plain Node.
+  if (process.platform === 'linux' && typeof process.execve === 'function') {
+    try { process.execve(process.execPath, [process.execPath, require('node:path').join(__dirname, 'fanotes-mcp.cjs'), ...process.argv.slice(1)], { ...process.env, ELECTRON_RUN_AS_NODE: '1' }) } catch { /* it answers from here */ }
+  }
   const mcp = require('./fanotes-mcp.cjs')
   mcp.runCli(process.argv.slice(1)).then(() => mcp.exitAfterDrain(0), () => mcp.exitAfterDrain(1))
   return
@@ -707,6 +711,7 @@ const IPC = Object.freeze({
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
+  secretsEncrypted: 'fanotes:secrets-encrypted',
   saveSettings: 'fanotes:save-settings',
   resetAppData: 'fanotes:reset-app-data',
   updateGetState: 'fanotes:update-get-state',
@@ -1500,7 +1505,7 @@ let localMcpHostInstance = null
 function localMcpHost() {
   localMcpHostInstance ??= require('./local-mcp-host.cjs').createLocalMcpHost({
     userData: app.getPath('userData'),
-    getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath }),
+    getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath, folders: !currentVaultPath ? {} : folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(currentVaultPath) }),
     // The AI access never reads or writes half of an inserted note.
     ready: async () => { await repairInterruptedInserts(); await pendingInserts.idle(3000) },
     packaged: app.isPackaged,
@@ -6042,7 +6047,7 @@ function noteStartAfterUpdate() {
 async function reportAnonymousDesktopAppOpen() {
   if (testRun || !app.isPackaged || !['linux', 'win32'].includes(process.platform)) return
   // The anonymous launch counter is a usage statistic: it follows the "Daten senden" switches.
-  if (!diagnostics.policyFromSettings(currentSettings).usage) return
+  if (!diagnostics.policyFromSettings(currentSettings).usage || !diagnostics.mayReport(currentSettings)) return
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 8000)
   timeout.unref?.()
@@ -9419,6 +9424,9 @@ function registerIpcHandlers() {
 
   handle(IPC.loadSecureSettings, async () => loadSecureSettings())
 
+  // Whether the system keyring encrypts the API keys here; without one the AI settings say that they are only encoded.
+  handle(IPC.secretsEncrypted, async () => { await keyringReady(); return secretSettings().encrypted() })
+
   handle(IPC.saveSettings, async (event, settings, options) => {
     await ensureBootstrap()
     return queueConfigMutation(async () => {
@@ -10822,6 +10830,7 @@ if (!becomeTheInstance()) {
       void queueFanoteFilesFromArgv(process.argv, process.cwd())
       void queueHtmlFilesFromArgv(process.argv, process.cwd())
       void queueMarkdownFilesFromArgv(process.argv, process.cwd())
+      if (currentSettings.mcpEnabled === true && process.env.APPIMAGE) localMcpHost().refreshRuntime()
       if (currentSettings.mcpEnabled === true && currentSettings.mcpHttpEnabled === true) return localMcpHost().apply(currentSettings)
     }).catch(() => {})
 

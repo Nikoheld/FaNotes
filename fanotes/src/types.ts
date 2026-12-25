@@ -1308,6 +1308,8 @@ export type FaNotesApi = {
   }
   /** `protectedShares`: the share list in it is only a part, the rest cannot be read yet (a locked keyring). */
   loadSecureSettings?: () => Promise<Partial<AppSettings> & { protectedShares?: boolean }>
+  /** Desktop: false when there is no system keyring, so that API keys are stored readable (only for this user). */
+  secretsEncrypted?: () => Promise<boolean>
   saveSettings: (settings: AppSettings, options?: { clearProtectedSecrets?: boolean }) => Promise<AppSettings>
   getServerBackupState?: () => Promise<ServerBackupState>
   enableServerBackup?: (enrollmentCode: string) => Promise<ServerBackupState>
