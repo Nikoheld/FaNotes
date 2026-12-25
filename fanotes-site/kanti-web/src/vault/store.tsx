@@ -15,10 +15,24 @@ import { createOwnActions, type OwnActions } from './actions'
 
 /**
  * off: demo or signed out; pair: signed in by a pairing code (no password, so no vault);
- * starting: looking for stored access; locked: the account is signed in but the vault needs the password;
- * ready: open; unavailable: the sync service did not answer.
+ * starting: looking for stored access or reading the own data for the first time; locked: the account is signed in
+ * but the vault needs the password; ready: open; unavailable: the own data could not be loaded (yet);
+ * refused: the server does not let this page sync the account's files (the new note format).
  */
-export type VaultMode = 'off' | 'pair' | 'starting' | 'locked' | 'ready' | 'unavailable'
+export type VaultMode = 'off' | 'pair' | 'starting' | 'locked' | 'ready' | 'unavailable' | 'refused'
+
+/** Why the own data is not there or not current. */
+export type VaultProblem = '' | 'failed' | 'refused'
+
+/**
+ * The mode of a signed-in account whose vault access exists. A refusal that arrives while a form is open
+ * (`held`) waits until the form is closed, so nothing typed is lost.
+ */
+export const openMode = ({ problem, loaded, held }: { problem: VaultProblem; loaded: boolean; held: boolean }): VaultMode => {
+  if (problem === 'refused' && !(held && loaded)) return 'refused'
+  if (loaded) return 'ready'
+  return problem ? 'unavailable' : 'starting'
+}
 
 export interface Vault {
   mode: VaultMode
@@ -41,6 +55,8 @@ export interface Vault {
   /** The "Entsperren" form: derives the keys from the password again. Throws on a wrong password. */
   unlock: (email: string, password: string) => Promise<void>
   reload: () => Promise<void>
+  /** Keeps what is on screen while something is typed (see openMode); returns the release. */
+  hold: () => () => void
   /** Error text of a failed change (it was not saved). */
   lastWriteError: string
   clearWriteError: () => void
@@ -50,11 +66,18 @@ const noActions = createOwnActions(() => null, () => {}, () => emptyOwn())
 
 const OFF: Vault = {
   mode: 'off', own: emptyOwn(), loaded: false, error: '', persistent: false, backendDemo: false, slot: null, slots: [], setSlot: () => {}, backend: null, actions: noActions,
-  open: async () => {}, unlock: async () => {}, reload: async () => {}, lastWriteError: '', clearWriteError: () => {},
+  open: async () => {}, unlock: async () => {}, reload: async () => {}, hold: () => () => {}, lastWriteError: '', clearWriteError: () => {},
 }
 
-const VaultContext = createContext<Vault>(OFF)
+/** Exported so tests can render the views in any state. */
+export const VaultContext = createContext<Vault>(OFF)
 export const useVault = () => useContext(VaultContext)
+
+/** While `active`, a form is open: see openMode. */
+export const useVaultHold = (active: boolean) => {
+  const { hold } = useVault()
+  useEffect(() => (active ? hold() : undefined), [active, hold])
+}
 
 const SLOT_KEY = 'kanti-web:vault-slots'
 const readSlots = (): Record<string, string> => {
@@ -80,7 +103,8 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const { phase, session, demo, connections, active } = kanti
   const [client, setClient] = useState<VaultClient | null>(null)
   const [starting, setStarting] = useState(true)
-  const [unavailable, setUnavailable] = useState(false)
+  const [problem, setProblem] = useState<VaultProblem>('')
+  const [holds, setHolds] = useState(0)
   const [own, setOwn] = useState<OwnData>(() => emptyOwn())
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
@@ -140,21 +164,25 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     setClient(null)
     setOwn(emptyOwn())
     setLoaded(false)
+    setProblem('')
     try { window.sessionStorage.removeItem(EMAIL_KEY) } catch { /* nothing kept */ }
     if (held) void held.logout()
     else void keyStore().then((store) => store.wipe())
   }, [phase, demo, injected, keyStore])
 
-  const fail = useCallback((problem: unknown) => {
-    if (problem instanceof VaultError && problem.code === 'unauthorized') {
+  const fail = useCallback((failure: unknown) => {
+    if (failure instanceof VaultError && failure.code === 'unauthorized') {
       // The sync session is gone (changed password, removed device): ask for the password again.
       setClient((held) => { void held?.forget(); return null })
       setOwn(emptyOwn())
       setLoaded(false)
+      setProblem('')
       return
     }
-    if (problem instanceof VaultError && (problem.code === 'unavailable' || problem.code === 'offline')) setUnavailable(true)
-    setError(problem instanceof Error ? problem.message : String(problem))
+    if (failure instanceof VaultError && failure.code === 'refused') setProblem('refused')
+    // A later network error does not replace what is known about a refusal.
+    else setProblem((held) => (held === 'refused' ? held : 'failed'))
+    setError(failure instanceof Error ? failure.message : String(failure))
   }, [])
 
   const reload = useCallback(async () => {
@@ -164,11 +192,11 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
       setOwn(next)
       setLoaded(true)
       setError('')
-      setUnavailable(false)
+      setProblem('')
       loadedAt.current = Date.now()
       const paths = (await backend.list().catch(() => [])).map((entry) => entry.path)
       setSlots(slotsInVault(paths))
-    } catch (problem) { fail(problem) }
+    } catch (failure) { fail(failure) }
   }, [backend, slot, fail])
 
   const ready = Boolean(backend) && (demo || phase === 'ready')
@@ -186,11 +214,11 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     try {
       const options = await clientOptions()
       const signedIn = await VaultClient.login({ email, authKey, wrappingKey, deviceName: deviceName() }, options)
-      setUnavailable(false)
+      setProblem('')
       setError('')
       setClient(signedIn)
       try { window.sessionStorage.setItem(EMAIL_KEY, email) } catch { /* the unlock form asks again */ }
-    } catch (problem) { fail(problem) }
+    } catch (failure) { fail(failure) }
   }, [clientOptions, fail])
 
   const unlock = useCallback<Vault['unlock']>(async (email, password) => {
@@ -199,7 +227,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     const { kdf } = await api.prelogin(email.trim())
     const { authKey, wrappingKey } = await deriveFromPassword(password, kdf as SyncKdf)
     const signedIn = await VaultClient.login({ email: email.trim(), authKey, wrappingKey, deviceName: deviceName() }, options)
-    setUnavailable(false)
+    setProblem('')
     setError('')
     setClient(signedIn)
     try { window.sessionStorage.setItem(EMAIL_KEY, email.trim()) } catch { /* ignore */ }
@@ -207,6 +235,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
 
   const onWriteFailure = useCallback((problem: unknown) => {
     if (problem instanceof VaultError && problem.code === 'unauthorized') { fail(problem); return }
+    if (problem instanceof VaultError && problem.code === 'refused') { fail(problem); setWriteError(kanti.t.vaultRefusedSave); return }
     if (problem instanceof ArchivedNoteError) { setWriteError(problem.path === HOMEWORK_NOTE_PATH ? kanti.t.taskUnreadable : kanti.t.calendarUnreadable); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
   }, [fail, kanti.t])
@@ -215,13 +244,22 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const mode: VaultMode = demo || injected ? 'ready'
     : phase !== 'ready' ? 'off'
       : !fanotesAccount ? 'pair'
-        : client ? (unavailable && !loaded ? 'unavailable' : 'ready')
+        : client ? openMode({ problem, loaded, held: holds > 0 })
           : starting ? 'starting' : 'locked'
 
+  const hold = useCallback(() => {
+    setHolds((count) => count + 1)
+    return () => setHolds((count) => count - 1)
+  }, [])
+
+  // A refused account shows no own data, also not what an earlier load read.
+  const nothing = useMemo(() => emptyOwn(), [])
   const value = useMemo<Vault>(() => ({
-    mode, own, loaded, error, persistent: demo ? false : (client?.persistent ?? false), backendDemo: demo, slot, slots, setSlot, backend: mode === 'ready' ? backend : null, actions,
-    open, unlock, reload, lastWriteError, clearWriteError: () => setWriteError(''),
-  }), [mode, own, loaded, error, demo, client, slot, slots, setSlot, backend, actions, open, unlock, reload, lastWriteError])
+    mode, own: mode === 'refused' ? nothing : own, loaded, error, persistent: demo ? false : (client?.persistent ?? false), backendDemo: demo, slot, slots, setSlot, backend: mode === 'ready' ? backend : null,
+    // Nothing offers a change while the own data is not there.
+    actions: mode === 'ready' ? actions : { ...actions, writable: false, schoolWritable: false },
+    open, unlock, reload, hold, lastWriteError, clearWriteError: () => setWriteError(''),
+  }), [mode, nothing, own, loaded, error, demo, client, slot, slots, setSlot, backend, actions, open, unlock, reload, hold, lastWriteError])
   return <VaultContext.Provider value={value}>{children}</VaultContext.Provider>
 }
 
