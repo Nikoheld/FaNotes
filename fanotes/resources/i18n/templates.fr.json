@@ -364,5 +364,10 @@
   "{n1} Szenen": "{n1} scènes",
   "Buchnotiz · {p1}": "Note du livre · {p1}",
   "(alt {n1})": "(avant {n1})",
-  "Karteikarten dieser Notiz wiederholen · {n1} fällig": "Réviser les cartes d’étude de cette note · {n1} à réviser"
+  "Karteikarten dieser Notiz wiederholen · {n1} fällig": "Réviser les cartes d’étude de cette note · {n1} à réviser",
+  "{n1} Änderungen von anderen Geräten warten": "{n1} modifications d’autres appareils en attente",
+  "{n1} Notizen im neuen Format warten": "{n1} notes au nouveau format en attente",
+  "{n1} Änderungen von anderen Geräten warten · {c1}": "{n1} modifications d’autres appareils en attente · {c1}",
+  "1 Änderung von einem anderen Gerät wartet · {c1}": "1 modification d’un autre appareil en attente · {c1}",
+  "Eine andere Notiz heißt „{p1}“. Benenne sie um, dann lässt sich der Eintrag speichern.": "Une autre note s’appelle « {p1} ». Renommez-la pour pouvoir enregistrer l’entrée."
 }

@@ -9,6 +9,7 @@
 // Every batch runs while no sync cycle does, and the legacy files it removed are marked deleted before the next cycle
 // (otherwise sync takes them for vanished and downloads them again). Shared notes stay legacy (excluded).
 // Everything is idempotent: a stopped or crashed run is continued by the next start (main resumes from its journal).
+import { freeLooseListNames, uniteVaultLists } from './looseLists'
 import type { FanoteBackupInfo, FanoteBatchResult, FanoteConvertError, FanoteConvertHostApi, FanoteConvertStatus, FanoteNewNotePolicy, FanoteRevertResult, FanoteRunOptions } from '../../types'
 import { SyncApiError, type FanoteBlockingDevice, type FanoteFormatView, type FanoteStep } from '../sync/api'
 import type { SyncEngine } from '../sync/engine'
@@ -713,8 +714,12 @@ export class FanoteMigrationController {
         activeHandoff = activeStart
       } else if (imported) return { converted, retry: importOutcomeRetry(imported) }
       const options = await this.runOptions(this.isSynced(), activeStart)
+      await freeLooseListNames()
       const run = async () => {
-        const result = unwrap(await host.stragglers(options))
+        // The importer does this itself, before each of its batches. Here right before the pass, in the same standstill of the sync.
+        const lists = await uniteVaultLists()
+        this.markRemoved(lists.removed)
+        const result = unwrap(await host.stragglers({ ...options, listCopies: lists.copies }))
         activeSkipped = result.skipped
         if (activeSkipped) retry = true
         this.markRemoved(result.removedPaths)

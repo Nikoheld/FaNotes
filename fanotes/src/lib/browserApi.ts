@@ -1214,7 +1214,7 @@ export function createBrowserApi(): FaNotesApi {
       }
       return { filePath: 'print' }
     },
-    createNote: async (rawParent, rawPreferredName) => {
+    createNote: async (rawParent, rawPreferredName, options) => {
       await ready
       const parent = typeof rawParent === 'string' && rawParent.trim() ? normalizePath(rawParent) : ''
       if (parent && !folders.has(parent) && !folders.has(resolveStored(parent, false))) throw new Error('Der Zielordner wurde nicht gefunden.')
@@ -1228,6 +1228,7 @@ export function createBrowserApi(): FaNotesApi {
       const taken = (candidateName: string) => roots.some((root) => nameTaken([root, candidateName].filter(Boolean).join('/')))
       let chosen = `${name}.md`
       if (taken(chosen)) {
+        if (options?.exact) throw new Error(`EEXIST: ${chosen}`)
         let index = 2
         while (taken(`${name} ${index}.md`)) index += 1
         chosen = `${name} ${index}.md`

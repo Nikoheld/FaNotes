@@ -30,6 +30,7 @@
 .sync-problem + .sync-problem { border-top: 1px solid var(--border); }
 .sync-problem > svg { flex: none; width: 16px; color: var(--warning); }
 .sync-problem > span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.sync-problem > span > small { display: block; color: var(--text-muted); font-size: 12px; }
 .sync-problem > .secondary-button { flex: none; white-space: nowrap; }
 
 /* Rows that open a sub-page */

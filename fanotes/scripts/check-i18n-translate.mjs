@@ -289,6 +289,8 @@ const runOnce = async () => {
   assert.equal(localizeText('Prüft 2/2', 'en'), 'Checking 2/2')
   // Sync status label: the pause the server asked for, and changes that wait for an open or unreadable note.
   assert.equal(i18n.translateUiText('Sync pausiert – geht um 14:32 weiter'), 'Sync paused – resumes at 14:32')
+  assert.equal(i18n.translateUiText('62 Notizen im neuen Format warten'), '62 notes in the new format are waiting')
+  assert.equal(i18n.translateUiText('2 Änderungen von anderen Geräten warten · 1 Notiz im neuen Format wartet'), '2 changes from other devices are waiting · 1 note in the new format is waiting')
   assert.equal(i18n.translateUiText('Synchron · 1 Änderung von einem anderen Gerät wartet'), 'In sync · 1 change from another device is waiting')
   assert.equal(i18n.translateUiText('Synchron · 3 Änderungen von anderen Geräten warten'), 'In sync · 3 changes from other devices are waiting')
   assert.equal(i18n.translateUiText('Sync pausiert – geht um 09:05 weiter · 2 Änderungen von anderen Geräten warten'), 'Sync paused – resumes at 09:05 · 2 changes from other devices are waiting')
