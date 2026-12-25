@@ -1332,12 +1332,12 @@ export type FaNotesApi = {
   showFanoteContents?: (relativePath: string) => Promise<void>
   /** Desktop only: packs the open working copy of a `.fanote` (its vault path), so the archive holds every saved edit. */
   flushFanoteArchive?: (archivePath: string) => Promise<{ written: boolean }>
-  /** Desktop only: the notes in tabs and those on the screen (note paths), so that another note never takes their place unseen. */
-  reportWindowNotes?: (notes: { open: string[]; shown: string[] }) => Promise<void>
+  /** Desktop only: the notes in tabs (note paths), so that another note never takes their place unseen. */
+  reportWindowNotes?: (notes: { open: string[] }) => Promise<void>
   /** Desktop only: another note took the place of an open one. Its working copy waits for `takeReplacedNote` (lib/replacedNote.ts). */
   onNoteReplaced?: (callback: (note: { archivePath: string; notePath: string }) => void) => () => void
-  /** Keeps what the working copy of the old note has as `copyPath` (when it was edited), then the path is the new note. `taken` false: nothing changed. */
-  takeReplacedNote?: (archivePath: string) => Promise<{ taken: boolean; notePath?: string | null; copyPath?: string }>
+  /** Keeps what the working copy of the old note has as `copyPath` (when it was edited), then the path is the new note. `taken` false: nothing changed. `current`: nothing waits any more. */
+  takeReplacedNote?: (archivePath: string) => Promise<{ taken: boolean; current?: boolean; notePath?: string | null; copyPath?: string }>
   /** The window has nothing of the old note any more: from here on its saves mean the new one. */
   showsReplacedNote?: (archivePath: string) => Promise<void>
   openExternal: (url: string) => Promise<void>

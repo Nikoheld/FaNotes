@@ -4454,7 +4454,7 @@ try {
     const byItself = async () => {
       if (app) { app.live.noteSaved(LIVE_PATH, window_.text); app.live.filesChanged([LIVE_PATH, 'Bio/X.famd']) } else { people_.anna.tree = await vault.tree(); await shares.syncShare(id) }
     }
-    vault.mount.setWindowNotes(vault.root, { open: [file], shown: [file] })
+    vault.mount.setWindowNotes(vault.root, [file])
     const states = []
     let ben = null
     let benApp = null
@@ -4508,7 +4508,7 @@ try {
           inCopy.path = conflictPath
           return { taken, notePath: LIVE_PATH, ...(conflictPath ? { copyPath: conflictPath } : {}) }
         },
-        load: async (_notePath, copyPath) => {
+        load: async () => {
           // From here on the new note can be read under the path: what runs by itself may do so before anybody looked.
           await byItself()
           await letGo()
@@ -4519,11 +4519,10 @@ try {
           await letGo()
           await recheck().catch(() => undefined)
           stood &&= !shares.liveInfoFor(LIVE_PATH) && (!app || app.live.isPaused(LIVE_PATH))
-          return copyPath
         },
         loaded: async () => { vault.mount.showsReplacement(vault.root, file) },
       })
-      ok(`${name}: the window has the new note, the old one is in its copy`, result.taken && window_.text === SECRET && Boolean(inCopy.path) && (await (await store.readFanoteFile(inCopy.path)).archive.readText('note.md')).includes('Golgi'), JSON.stringify({ result, text: window_.text }))
+      ok(`${name}: the window has the new note, the old one is in its copy`, result.result === 'shown' && window_.text === SECRET && Boolean(inCopy.path) && (await (await store.readFanoteFile(inCopy.path)).archive.readText('note.md')).includes('Golgi'), JSON.stringify({ result, text: window_.text }))
       ok(`${name}: no live session for the path while it is loaded, whatever the lookup says`, stood === true && !joinedNew, `${stood} ${Boolean(joinedNew)}`)
       // The new note is worked on, before and after the shares can be looked up again.
       for (const when of ['at first', 'later']) {

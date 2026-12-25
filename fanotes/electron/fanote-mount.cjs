@@ -140,8 +140,7 @@ class FanoteVault {
       onReloaded: (info) => this.options.onReloaded?.({ root: rootPath, ...info }),
       onConflict: (info) => this.options.onConflict?.({ root: rootPath, ...info }),
       onReplaced: (info) => this.options.onReplaced?.({ root: rootPath, ...info }),
-      isOpenInWindow: (archivePath) => this.windowHas(key, 'open', archivePath),
-      isShown: (archivePath) => this.windowHas(key, 'shown', archivePath),
+      isOpenInWindow: (archivePath) => this.windowHas(key, archivePath),
       windowCall: this.options.windowCall,
       renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(rootPath, session, contentHash) : null,
       snapshotPrevious: (archivePath, bytes, manifest, options) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest, options),
@@ -538,15 +537,22 @@ class FanoteVault {
     return this.replaceArchive(root, archivePath, () => (serializeArchiveWrite ? serializeArchiveWrite(path.resolve(root), archivePath, write) : write()))
   }
 
-  /** The archives (absolute paths) whose notes the window has in tabs, and those on its screen. */
-  setWindowNotes(root, { open, shown }) {
+  /** The archives (absolute paths) whose notes the window has in tabs. */
+  setWindowNotes(root, open) {
     const key = this.rootKey(root)
-    const keyed = (list) => new Set(list.map((archivePath) => canonicalPath(archivePath, this.caseInsensitiveFor(root))))
-    this.window = { key, open: keyed(open), shown: keyed(shown) }
+    const opened = open.filter((archivePath) => !this.windowHas(key, archivePath))
+    this.window = { key, open: new Set(open.map((archivePath) => canonicalPath(archivePath, this.caseInsensitiveFor(root)))) }
+    for (const archivePath of opened) this.byRoot.get(key)?.openedInWindow(archivePath)
   }
 
-  windowHas(key, which, archivePath) {
-    return this.window?.key === key && this.window[which].has(canonicalPath(archivePath, this.caseInsensitiveFor(key)))
+  windowHas(key, archivePath) {
+    return this.window?.key === key && this.window.open.has(canonicalPath(archivePath, this.caseInsensitiveFor(key)))
+  }
+
+  /** The window reloads or crashed: it has no note any more. See FanoteSessions.windowStartsAnew. */
+  async windowStartsAnew(call) {
+    this.window = null
+    await Promise.all([...this.byRoot.values()].map((sessions) => sessions.windowStartsAnew(call)))
   }
 
   /** See FanoteSessions.takeReplacement, showsReplacement and startAnew. */

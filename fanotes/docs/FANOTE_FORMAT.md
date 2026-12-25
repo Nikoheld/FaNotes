@@ -631,7 +631,8 @@ appears only in archives from a platform that has never been able to render one.
   through the usual saves, takes the path out of its live shares (they go on once they find their own note there again), and
   then asks for the new note. Only that packs the old one as a conflict copy (when it was edited)
   and unpacks the new one. If a step fails nothing is replaced. Saves that set out before the window shows the new note are
-  refused (`NOTE_STALE`). Without the window (quit, start after a crash) the pack makes the same conflict copy.
+  refused (`NOTE_STALE`). Until it says so its tab stays locked and it is told again every few seconds; a tab opened anew, or a
+  window that reloaded, has read the new note and may write at once. A note in a tab keeps its working copy. Without the window (quit, start after a crash) the pack makes the same conflict copy.
 - **Packing** writes the archive with the core library and replaces the file atomically (7.4). Then the renderer is
   told (`fanotes:fanote-archive-written`) and calls `syncEngine.notifyLocalChange()`, as a save does today. A watcher
   event for an archive first reloads (clean) or marks for merge (dirty) its open session, then reaches the renderer

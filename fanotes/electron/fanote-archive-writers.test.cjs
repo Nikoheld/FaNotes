@@ -142,7 +142,7 @@ const openInWindow = async (t, edits = {}) => {
   const { root, file, sessions, vault } = at
   Object.assign(vault.options, { onReplaced: (event) => told.push(event) })
   sessions.windowCall = () => call
-  vault.setWindowNotes(root, { open: [file], shown: [file] })
+  vault.setWindowNotes(root, [file])
   const inWork = () => fs.readFileSync(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8')
   const save = (number, name, text) => {
     call = number
@@ -240,21 +240,118 @@ test('a note that the app makes anew at the path of a deleted one is that note a
   assert.equal(told.length, 0)
 })
 
-test('the working copy was closed while the tab stood there: saves of the old note are refused', async (t) => {
-  const { root, file, vault, told, sessions, save, shows, inWork } = await openInWindow(t)
+test('a tab nobody has touched for long keeps its working copy: another note is still seen as another one', async (t) => {
+  const { root, file, vault, told, sessions, save } = await openInWindow(t)
   const theirs = fs.readFileSync(file)
-  fs.rmSync(file)
   fs.writeFileSync(file, await noteOf({ 'note.md': 'alter Text' }))
   await vault.archiveChanged(root, file)
-  await sessions.close(file)
+  sessions.now = () => Date.now() + 60 * 60_000
+  await sessions.tick()
+  assert.ok(sessions.get(file))
   fs.writeFileSync(file, theirs)
-  await sessions.open(file)
+  await save(1, 'note.md', 'nach langer Zeit getippt')
+  await sessions.pack(file)
   assert.equal(told.length, 1)
-  await assert.rejects(save(1, 'note.md', 'alter Text, bearbeitet'), /NOTE_STALE/u)
+  const { conflictPath } = await vault.takeReplacement(root, file)
+  assert.deepEqual(await entriesOf(conflictPath), { 'note.md': 'nach langer Zeit getippt' })
+  vault.setWindowNotes(root, [])
+  sessions.now = () => Date.now() + 200 * 60_000
+  await sessions.tick()
+  sessions.now = () => Date.now() + 201 * 60_000
+  await sessions.tick()
+  assert.equal(sessions.get(file), null, 'without a tab it is closed')
+})
+
+// The window takes the new note and never says that it shows it.
+const takenNotShown = async (t) => {
+  const at = await openInWindow(t)
+  await at.vault.archiveChanged(at.root, at.file)
+  await at.save(1, 'note.md', 'alter Text, bearbeitet')
+  const { conflictPath } = await at.vault.takeReplacement(at.root, at.file)
+  assert.deepEqual(await entriesOf(conflictPath), { 'note.md': 'alter Text, bearbeitet' })
+  await assert.rejects(at.save(2, 'note.md', 'alt'), /NOTE_STALE/u)
+  return at
+}
+
+test('the window reloads or crashes after the new note was taken: the new window can write into it', async (t) => {
+  const { vault, save, inWork, root, file } = await takenNotShown(t)
+  await vault.windowStartsAnew(10)
+  await assert.rejects(save(9, 'note.md', 'noch vom alten Fenster'), /NOTE_STALE/u)
+  await save(11, 'note.md', 'neu bearbeitet')
+  vault.setWindowNotes(root, [file])
+  await save(12, 'note.md', 'neu bearbeitet, weiter')
+  assert.equal(inWork(), 'neu bearbeitet, weiter')
+  assert.equal(copiesIn(root).length, 1)
+})
+
+test('the window reloads or crashes before it took the new note: what it had saved is in a copy, the new window reads the new note', async (t) => {
+  const { root, file, sessions, vault, told, save, inWork } = await openInWindow(t)
+  await vault.archiveChanged(root, file)
+  await save(1, 'note.md', 'vor dem Absturz')
+  const anew = vault.windowStartsAnew(10)
+  const late = save(2, 'note.md', 'noch vom alten Fenster')
+  await anew
+  await assert.rejects(late, /NOTE_STALE/u)
+  assert.deepEqual(await Promise.all(copiesIn(root).map(entriesOf)), [{ 'note.md': 'vor dem Absturz' }])
+  assert.equal(inWork(), 'ganz andere Notiz')
+  vault.setWindowNotes(root, [file])
+  await save(11, 'note.md', 'neu bearbeitet')
+  await sessions.pack(file)
+  assert.deepEqual(await entriesOf(file), { 'note.md': 'neu bearbeitet' })
+  assert.equal(told.length, 1)
+})
+
+test('a window that was not listening yet, or failed while it loaded the new note, is told again until it shows it', async (t) => {
+  const { root, file, sessions, vault, told, shows, save } = await openInWindow(t)
+  const at = Date.now()
+  let after = 0
+  sessions.now = () => at + after
+  await vault.archiveChanged(root, file)
+  for (after of [1_000, 6_000]) await sessions.tick()
+  assert.equal(told.length, 2, 'not taken yet')
+  await vault.takeReplacement(root, file)
+  for (after of [7_000, 12_000, 13_000, 18_000]) await sessions.tick()
+  assert.equal(told.length, 4, 'taken, not shown')
   assert.deepEqual(await vault.takeReplacement(root, file), { taken: true })
-  shows(2)
-  await save(3, 'note.md', 'neu bearbeitet')
+  shows(5)
+  for (after of [24_000, 30_000]) await sessions.tick()
+  assert.equal(told.length, 4, 'shown')
+  assert.deepEqual(await vault.takeReplacement(root, file), { taken: true, current: true })
+  await save(6, 'note.md', 'neu bearbeitet')
+})
+
+test('it is told by the path the old note had, also when the new one is of another kind', async (t) => {
+  const { root, file, sessions, vault, told } = await openInWindow(t)
+  const { bytes } = await store.core.writeFanote({ kind: 'famd', title: 'Notiz', created: LATER, modified: LATER, generator: store.generatorFor('1'), entries: { 'note.famd': new TextEncoder().encode('Seite'), 'preview.pdf': store.placeholderPreviewPdf() }, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+  fs.writeFileSync(file, bytes)
+  await vault.archiveChanged(root, file)
+  await vault.takeReplacement(root, file)
+  sessions.now = () => Date.now() + 60_000
+  await sessions.tick()
+  assert.deepEqual(told.map(({ kind }) => kind), ['markdown', 'markdown'])
+  assert.equal(sessions.get(file).manifest.kind, 'famd')
+})
+
+test('the tab is closed and the note opened again: the new tab can write, a late save of the old one cannot', async (t) => {
+  const { root, file, vault, save, inWork } = await takenNotShown(t)
+  vault.setWindowNotes(root, [])
+  await assert.rejects(save(3, 'note.md', 'beim Schliessen'), /NOTE_STALE/u)
+  const sessions = vault.sessions(root)
+  sessions.windowCall = () => 4
+  vault.setWindowNotes(root, [file])
+  await save(5, 'note.md', 'neu bearbeitet')
   assert.equal(inWork(), 'neu bearbeitet')
+})
+
+test('the tab is closed and stays closed: after a moment the app can write into the note again', async (t) => {
+  const { root, file, sessions, vault, save, inWork } = await takenNotShown(t)
+  vault.setWindowNotes(root, [])
+  await sessions.tick()
+  await assert.rejects(save(3, 'note.md', 'beim Schliessen'), /NOTE_STALE/u)
+  sessions.now = () => Date.now() + 6_000
+  await sessions.tick()
+  await save(4, 'note.md', 'von der App ergänzt')
+  assert.equal(inWork(), 'von der App ergänzt')
 })
 
 test('the same note changed elsewhere never waits for the window', async (t) => {

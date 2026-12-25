@@ -140,6 +140,18 @@ try {
   ok('an untouched note: the new one is shown', await shows(page, 'Eine neue Notiz.'))
   await sleep(1500)
   ok('without a copy', copiesOf('Ruhig').length === 0)
+
+  // ── The window reloads just when another note takes the name ──
+  await replace('Ruhig', await noteOf('Ruhig', '# Ruhig\n\nDie dritte Notiz.\n', '2026-12-06T08:00:00.000Z'))
+  await sleep(300)
+  await page.reload()
+  await dismissNotices(page)
+  await openFile(page, 'Ruhig')
+  ok('after a reload the new note is shown', await shows(page, 'Die dritte Notiz.'))
+  await page.locator('.cm-line', { hasText: 'Die dritte Notiz.' }).first().click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type(' Nach dem Neuladen.')
+  ok('and what is typed is saved in it', await until(async () => (await read(inVault('Ruhig'))).text.includes('Nach dem Neuladen.'), 'saved', 15_000).then(() => true, () => false))
 } catch (error) {
   broken = true
   console.error(`replaced note: ${error?.stack ?? error}`)

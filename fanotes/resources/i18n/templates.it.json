@@ -281,6 +281,7 @@
   "Gelernte Zeichen: {n1}": "Caratteri appresi: {n1}",
   "{n1} durchgestrichene Wörter ausgelassen": "{n1} parole cancellate tralasciate",
   "{n1} durchgestrichene Wörter mitgelesen": "{n1} parole cancellate lette anch’esse",
+  "Eine andere Notiz heisst jetzt „{p1}“, liess sich aber noch nicht laden. Solange ist sie gesperrt. FaNotes versucht es weiter.": "Un’altra nota ora si chiama «{p1}», ma non si è ancora potuta caricare. Fino ad allora resta bloccata. FaNotes continua a provare.",
   "Eine andere Notiz heisst jetzt „{p1}“. Deine Änderungen an der bisherigen liessen sich noch nicht als Kopie sichern. Sie bleiben hier offen.": "Un’altra nota ora si chiama «{p1}». Le tue modifiche a quella precedente non si sono ancora potute salvare in una copia. Restano aperte qui.",
   "Eine andere Notiz heisst jetzt „{p1}“. Deine bisherige mit deinen Änderungen heisst „{p2}“.": "Un’altra nota ora si chiama «{p1}». La tua nota precedente con le tue modifiche si chiama «{p2}»."
 }

@@ -3054,6 +3054,11 @@ function fanoteNoteReplaced(event) {
   if (notePath) mainWindow.webContents.send(IPC.noteReplaced, { archivePath, notePath })
 }
 
+/** The window lost all notes it had (reload, crash). Its calls from now on mean what is on the disk now. */
+function fanoteWindowStartsAnew() {
+  void fanoteVaultInstance?.windowStartsAnew(windowCallCount + 1)
+}
+
 /** A working copy was replaced from disk (sync pulled a newer version): the renderer reloads the logical note. */
 async function fanoteArchiveReloaded(event) {
   if (!currentVaultPath || event?.root !== currentVaultPath || !mainWindow || mainWindow.isDestroyed()) return
@@ -9683,25 +9688,28 @@ function registerIpcHandlers() {
 
   // Another note at the path of an open one (FanoteSessions.waitsForWindow): which notes the window has, and its two steps.
   const openArchive = async (archivePath) => fanoteArchiveAbsolute(currentVaultPath, normalizeRelativePath(archivePath).split(path.sep).join('/'), { allowMissing: true })
-  handle(IPC.windowNotes, async (_event, notes) => {
+  let windowNotesTold = Promise.resolve()
+  const inTurn = (listener) => (...args) => (windowNotesTold = windowNotesTold.catch(() => undefined).then(() => listener(...args)))
+  handle(IPC.windowNotes, inTurn(async (_event, notes) => {
     await ensureBootstrap()
     if (!currentVaultPath || !isPlainObject(notes)) return
     const root = currentVaultPath
-    const archivesOf = async (list) => (await Promise.all((Array.isArray(list) ? list.slice(0, 500) : []).map(async (notePath) => {
+    const open = (await Promise.all((Array.isArray(notes.open) ? notes.open.slice(0, 500) : []).map(async (notePath) => {
       const archivePath = fanoteOpen().archivePathForLogical(typeof notePath === 'string' ? notePath.replace(/\.markdown$/iu, '.md') : null)
       return archivePath ? fanoteArchiveAbsolute(root, archivePath, { allowMissing: true }) : null
     }))).filter(Boolean)
-    const [open, shown] = [await archivesOf(notes.open), await archivesOf(notes.shown)]
-    if (root === currentVaultPath) fanoteVault().setWindowNotes(root, { open, shown })
-  })
+    // In the order they were sent: a tab that was closed and opened again shows as both.
+    if (root === currentVaultPath) fanoteVault().setWindowNotes(root, open)
+  }))
   handle(IPC.takeReplacedNote, async (_event, archivePath) => {
     await ensureBootstrap()
     if (!fanoteVaultInstance || !currentVaultPath || typeof archivePath !== 'string' || !fanoteLayout.isFanotePath(archivePath)) return { taken: false }
     const root = currentVaultPath
-    const { taken, conflictPath } = await fanoteVaultInstance.takeReplacement(root, await openArchive(archivePath))
+    const { taken, conflictPath, current } = await fanoteVaultInstance.takeReplacement(root, await openArchive(archivePath))
     const copy = conflictPath ? fanoteArchiveIdentity(root, conflictPath) : null
     return {
       taken,
+      ...(current ? { current } : {}),
       notePath: taken ? await fanoteLogicalPathOf(root, normalizeRelativePath(archivePath).split(path.sep).join('/')).catch(() => null) : null,
       ...(copy ? { copyPath: await fanoteLogicalPathOf(root, copy).catch(() => null) ?? copy } : {}),
     }
@@ -10268,6 +10276,8 @@ async function createWindow() {
   mainWindow.webContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) giveUpFanotePreviews()
   })
+  // The new page is there, the last saves of the old one have arrived: it reads every note again.
+  mainWindow.webContents.on('did-navigate', fanoteWindowStartsAnew)
   mainWindow.webContents.on('did-finish-load', () => {
     const factor = shellState.sanitizeZoomFactor(shellStateCache.uiZoom)
     if (factor !== 1 && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(factor)
@@ -10313,6 +10323,7 @@ async function createWindow() {
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     testDiag('render-process-gone', JSON.stringify(details ?? {}))
     giveUpFanotePreviews()
+    fanoteWindowStartsAnew()
     if (!details || details.reason === 'clean-exit') return
     diagnosticsService()?.recordProcessGone('render-process-gone', details)
     audit.processGone('window', details)
