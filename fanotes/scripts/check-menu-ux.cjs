@@ -10,7 +10,11 @@ const tree = fs.readFileSync(path.join(root, 'src', 'components', 'FileTree.tsx'
 const settings = fs.readFileSync(path.join(root, 'src', 'components', 'SettingsModal.tsx'), 'utf8')
 const styles = fs.readFileSync(path.join(root, 'src', 'styles.css'), 'utf8')
 
+// What the sidebar tree is given: the object of handlers that is spread into <FileTree>.
+const treeHandlers = /const treeHandlers = useStableHandlers\(\{([\s\S]*?)\n  \} satisfies Partial<FileTreeProps>\)/u.exec(app)?.[1] ?? ''
+
 const requirements = [
+  [app, '<FileTree\n                {...treeHandlers}', 'Seitenleiste bekommt ihre Aktionen'],
   [drawing, "type ArtStudioTab = 'brushes' | 'colors' | 'symbols'", 'drei eindeutige Zeichenstudio-Bereiche'],
   [drawing, 'role="tablist" aria-label="Bereiche des Zeichenstudios"', 'zugängliche Zeichenstudio-Navigation'],
   [drawing, "artStudioTab === 'brushes' && <section", 'nur der gewählte Pinselbereich wird dargestellt'],
@@ -28,7 +32,7 @@ const requirements = [
   [tree, 'file-tree__menu-label">Erstellen', 'Erstellen-Gruppe im Ordner-Menü'],
   [tree, 'file-tree__menu-label">Verwalten', 'Verwalten-Gruppe im Datei-Menü'],
   [tree, "renderDisclosure('share'", 'Teilen im Datei- und Ordner-Menü'],
-  [app, 'onShare={shareVaultEntry}', 'Seitenleiste teilt die gewählte Notiz oder den Ordner'],
+  [treeHandlers, '\n    onShare: shareVaultEntry,', 'Seitenleiste teilt die gewählte Notiz oder den Ordner'],
   [settings, 'placeholder="Einstellungen suchen"', 'durchsuchbares Einstellungsmenü'],
   [settings, 'className="settings-search-results" aria-live="polite"', 'zugängliche Einstellungssuche'],
   [settings, 'id="settings-onenote"', 'direkt anspringbarer OneNote-Import'],
