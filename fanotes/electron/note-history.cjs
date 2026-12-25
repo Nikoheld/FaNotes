@@ -274,6 +274,18 @@ const listAllNoteHistories = async (vaultRoot) => {
   return result
 }
 
+/** Deletes these text versions of a folder; the newest one always stays. Answers the ids that are gone. */
+const removeVersions = (vaultRoot, folder, ids) => {
+  if (!/^[0-9a-f]{40}$/u.test(folder)) throw new Error('Ungültiger Verlaufseintrag.')
+  const directory = path.join(historyRoot(vaultRoot), folder)
+  return exclusive(directory, async () => {
+    const index = await readIndex(directory)
+    const removed = index.snapshots.slice(0, -1).filter((snapshot) => ids.includes(snapshot.id))
+    await commitIndex(directory, index, index.snapshots.filter((snapshot) => !removed.includes(snapshot)), removed)
+    return removed.map((snapshot) => snapshot.id)
+  })
+}
+
 const pruneHistoryDirectory = (directory, nowMs = Date.now()) => exclusive(directory, async () => {
   const index = await readIndex(directory)
   const { kept, removed } = await applyRetention(directory, index, nowMs)
@@ -433,6 +445,7 @@ module.exports = {
   historyFoldersFor,
   relocateNoteHistory,
   copyNoteHistory,
+  removeVersions,
   removeNoteHistory,
   recordNoteHistorySnapshot,
   listAllNoteHistories,

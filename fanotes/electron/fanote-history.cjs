@@ -228,8 +228,13 @@ const dropOldest = async (directory, index, created, log) => {
     const about = item.created === undefined ? await lookInto(snapshotPath(directory, item.id)).catch(() => null) : item
     if (about && about.created === created) own.push(item)
   }
+  return takeOut(directory, index, own.slice(0, Math.max(0, own.length - HISTORY_KEEP)), log)
+}
+
+/** Takes these versions out of the index; answers those whose files may go. */
+const takeOut = async (directory, index, items, log) => {
   const dropped = []
-  for (const item of own.slice(0, Math.max(0, own.length - HISTORY_KEEP))) {
+  for (const item of items) {
     // A dropped snapshot that carries the PDF hands it on to the oldest later one that needs it, so the PDF is stored once.
     const others = index.snapshots.filter((other) => other !== item)
     const dependent = item.documentIncluded ? others.find((other) => other.documentSha256 === item.documentSha256 && !other.documentIncluded) : null
@@ -247,6 +252,20 @@ const dropOldest = async (directory, index, created, log) => {
     dropped.push(item)
   }
   return dropped
+}
+
+/** Deletes these versions of a folder. The newest one always stays, and so does one whose PDF others need and cannot get. Answers the ids that are gone. */
+const removeVersions = (root, folder, ids, log) => {
+  if (!FOLDER.test(folder)) throw new Error('Ungültiger Verlaufseintrag.')
+  const directory = path.join(historyRoot(root), folder)
+  return exclusive(directory, async () => {
+    const { index, damaged } = await loadHistory(directory)
+    const dropped = await takeOut(directory, index, index.snapshots.slice(0, -1).filter((item) => ids.includes(item.id)), log)
+    if (!dropped.length) return []
+    await writeIndex(directory, index, damaged)
+    for (const item of dropped) await fsp.rm(snapshotPath(directory, item.id), { force: true })
+    return dropped.map((item) => item.id)
+  })
 }
 
 /** Every history folder with versions of an archive: `{ folder, path, entries: [{ id, at, created, kind, bytes }] }`, oldest entry first. */
@@ -361,4 +380,4 @@ const readVersion = async (root, folder, id, { only = null, documentIn = null } 
   })
 }
 
-module.exports = { HISTORY_KEEP, SNAPSHOT_ID, FOLDER, attribute, catalog, readVersion, recordSnapshot }
+module.exports = { HISTORY_KEEP, SNAPSHOT_ID, FOLDER, attribute, catalog, readVersion, recordSnapshot, removeVersions }

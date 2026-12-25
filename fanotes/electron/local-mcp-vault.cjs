@@ -38,7 +38,9 @@ const fanote = () => {
   return fanoteLibs
 }
 const FANOTE_KIND_TO_MCP = { markdown: 'markdown', famd: 'handwriting', pdf: 'pdf', story: 'story' }
-const ARCHIVE_READ_ONLY = 'This note is stored in a .fanote file. AI tools can read it but not change it yet; open it in FaNotes to edit it.'
+const ARCHIVE_READ_ONLY = 'This note cannot be changed by AI tools: its .fanote file is damaged or was written by a newer FaNotes. Open it in FaNotes.'
+// What other devices share with this account lies here (SHARED_INBOX in fanote-import.cjs).
+const SHARED_INBOX = 'Mit mir geteilt'
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024
 const MAX_WALK_ENTRIES = 30_000
@@ -589,12 +591,13 @@ const badSegment = (segment) => (
   || segment.includes(':') || /[. ]$/u.test(segment) || RESERVED_DEVICE.test(segment) || /~\d/u.test(segment)
 )
 
-const createVault = ({ root, excluded = [], now = () => new Date() }) => {
+/** `newNotes` (`{ archives, excluded }`): where the app makes new notes `.fanote` files now; without it they are loose files, which the app converts. */
+const createVault = ({ root, excluded = [], newNotes = null, version, now = () => new Date() }) => {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new McpError('The vault path is not set.', 'unavailable')
   const excludedList = normalizeExcluded(excluded, root)
   const cache = new Map()
   let cacheBytes = 0
-  const cacheDrop = (key) => { const hit = cache.get(key); if (hit) { cacheBytes -= hit.size; cache.delete(key) } }
+  const cacheDrop = (key) => { for (const name of [key, `fanote:${key}`]) { const hit = cache.get(name); if (hit) { cacheBytes -= hit.size; cache.delete(name) } } }
   const cachePut = (key, entry) => {
     cacheDrop(key)
     if (entry.size > MAX_CACHED_FILE_BYTES) return
@@ -1246,15 +1249,70 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
     }
   }
 
+  const CHANGED = 'The note changed while it was being updated. Nothing was written; try again.'
+
+  /**
+   * The same for the text of a note in a `.fanote`: a new archive with everything else as it was. It replaces the one that
+   * was read and no other; for a note open in the app it is a change like one from another device.
+   */
+  const replaceInArchive = async (rel, expected, data) => {
+    const { store } = fanote()
+    const found = await archiveFor(rel)
+    if (!found || found.archive !== expected.fanoteArchive || !found.summary.entries.includes(found.entry)) throw new McpError(CHANGED, 'conflict')
+    const read = await store.readFanoteFile(found.real).catch(() => { throw new McpError(ARCHIVE_READ_ONLY, 'unavailable') })
+    if (read.info.mtimeMs !== expected.mtimeMs || read.info.size !== expected.size || read.info.ino !== expected.ino) throw new McpError(CHANGED, 'conflict')
+    const { archive, bytes } = read
+    if (archive.readOnly || !archive.kind || archive.warnings.length) throw new McpError(ARCHIVE_READ_ONLY, 'unavailable')
+    const { manifest } = archive
+    const entries = await archive.readAll()
+    entries.set(found.entry, new TextEncoder().encode(data))
+    const next = await store.core.writeFanote({
+      kind: archive.kind, title: manifest.title, created: manifest.created, modified: now().toISOString(), generator: store.generatorFor(version), entries,
+      // The preview still names the text it was made from, so the app sees that it is old.
+      ...(manifest.preview ? { preview: { source: manifest.preview.source } } : {}),
+      ...(manifest.legacyExtension ? { legacyExtension: manifest.legacyExtension } : {}),
+      unknownKeys: archive.unknownKeys,
+    })
+    await require('./fanote-history.cjs').recordSnapshot({ root: await realRoot(), relative: found.archive, bytes, manifest }).catch(() => {})
+    try {
+      await store.writeFanoteFile(found.real, next.bytes, { expectedEntries: entries, replaces: read, mode: expected.mode & 0o777 })
+    } catch (error) {
+      if (error?.code === 'fanote-archive-changed') throw new McpError(CHANGED, 'conflict')
+      throw error
+    }
+    cacheDrop(rel)
+  }
+
+  const newNoteIsArchive = (folder) => Boolean(fanote()) && fanote().layout.newNotesAreArchives(newNotes, folder, SHARED_INBOX)
+
+  /** A new note as `.fanote`; fails if one of that name appeared meanwhile. */
+  const publishNewArchive = async (target, text) => {
+    const { store, layout } = fanote()
+    const extension = path.extname(target)
+    const stem = path.basename(target, extension)
+    const at = now().toISOString()
+    const entries = new Map([[layout.ENTRY.noteMd, new TextEncoder().encode(text)], [layout.ENTRY.preview, store.placeholderPreviewPdf()]])
+    const { bytes } = await store.core.writeFanote({
+      kind: 'markdown', title: stem, created: at, modified: at, generator: store.generatorFor(version), entries,
+      preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE }, ...(extension.toLowerCase() === '.md' ? {} : { legacyExtension: extension }),
+    })
+    try {
+      await store.writeFanoteFile(path.join(path.dirname(target), `${stem}${layout.FANOTE_EXTENSION}`), bytes, { exclusive: true, expectedEntries: entries, mode: 0o644 })
+    } catch (error) {
+      if (error?.code === 'EEXIST') throw new McpError('A note with that path already exists.', 'exists')
+      throw error
+    }
+  }
+
   /** Replaces a file only if it still has the size and mtime that were read. */
   const replaceIfUnchanged = async (rel, expected, data) => {
-    if (expected?.fanoteArchive) throw new McpError(ARCHIVE_READ_ONLY, 'unavailable')
+    if (expected?.fanoteArchive) return replaceInArchive(rel, expected, data)
     const real = await resolveReal(rel)
     const temp = await writeTemp(real, data, expected.mode & 0o777)
     try {
       const current = await fsp.stat(real)
       if (current.mtimeMs !== expected.mtimeMs || current.size !== expected.size || current.ino !== expected.ino) {
-        throw new McpError('The note changed while it was being updated. Nothing was written; try again.', 'conflict')
+        throw new McpError(CHANGED, 'conflict')
       }
       await renameWithRetry(temp, real)
     } catch (error) {
@@ -1294,7 +1352,7 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
     if (stemGroupTaken(wantedName, lowerNames)) {
       throw new McpError('A handwriting note, PDF or note with the same name already exists in that folder.', 'conflict')
     }
-    await publishNew(path.join(rootReal, ...segments), content.endsWith('\n') ? content : `${content}\n`)
+    await (newNoteIsArchive(folderOf(rel)) ? publishNewArchive : publishNew)(path.join(rootReal, ...segments), content.endsWith('\n') ? content : `${content}\n`)
     cacheDrop(rel)
     return { path: rel, created: true }
   }
@@ -1313,7 +1371,7 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
       if (Buffer.byteLength(next, 'utf8') > MAX_FILE_BYTES) throw new McpError('The note would become too large.', 'too_large')
       try {
         // The version before the AI change goes into the note's version history, as an app save does.
-        await require('./note-history.cjs').recordNoteHistorySnapshot(await realRoot(), rel, current).catch(() => {})
+        if (!info.fanoteArchive) await require('./note-history.cjs').recordNoteHistorySnapshot(await realRoot(), rel, current).catch(() => {})
         await replaceIfUnchanged(rel, info, next)
         return { path: rel, appended: true }
       } catch (error) {
@@ -1334,7 +1392,7 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
       try {
         if (file) await replaceIfUnchanged(HOMEWORK_PATH, file.info, data)
         else if (await archiveFor(HOMEWORK_PATH)) throw new McpError(ARCHIVE_READ_ONLY, 'unavailable')
-        else await publishNew(path.join(await realRoot(), HOMEWORK_PATH), data)
+        else await (newNoteIsArchive('') ? publishNewArchive : publishNew)(path.join(await realRoot(), HOMEWORK_PATH), data)
         cacheDrop(HOMEWORK_PATH)
         return result
       } catch (error) {

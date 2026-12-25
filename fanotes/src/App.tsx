@@ -839,6 +839,10 @@ const attachNoteInk = (content: string, id: string) => {
  * pen never resumes from an older copy of the page.
  */
 /** `fresh`: the file was just written, so a read that began before does not count. */
+const OFFICE_NOTES_ACCEPTED = 'fanotes.office-notes-accepted.v1'
+const officeNotesAccepted = () => { try { return localStorage.getItem(OFFICE_NOTES_ACCEPTED) === '1' } catch { return false } }
+const acceptOfficeNotes = () => { try { localStorage.setItem(OFFICE_NOTES_ACCEPTED, '1') } catch { /* asked again next time */ } }
+
 const readNoteInk = async (path: string, content: string, fresh = false): Promise<DrawingLibraryDocument | null> => {
   // A file outside the vault has no ink, whatever its text says.
   if (isExternalNotePath(path)) return null
@@ -1272,6 +1276,8 @@ export default function App({ startupBootstrap }: AppProps) {
     message: string
     title?: string
     confirmLabel?: string
+    /** false: it creates something, nothing is lost. */
+    danger?: boolean
     resolve: (value: boolean) => void
   } | null>(null)
   const [remoteSupportSession, setRemoteSupportSession] = useState<RemoteSupportSession | null>(null)
@@ -1466,6 +1472,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const worksheetEffectPathRef = useRef('')
   const previousActivePathRef = useRef<string | null>(null)
   const settingsRef = useRef(settings)
+  const openSettingsRef = useRef<((section?: SettingsSection, target?: string) => void) | null>(null)
   const applySettingsRef = useRef<(next: AppSettings) => void>(() => undefined)
   const settingsRevisionRef = useRef(0)
   const settingsPersistedRevisionRef = useRef(0)
@@ -2336,7 +2343,7 @@ export default function App({ startupBootstrap }: AppProps) {
     setToasts((current) => current.filter((item) => item.id !== id))
   }, [])
 
-  const requestConfirm = useCallback((message: string, options?: { title?: string; confirmLabel?: string }) => {
+  const requestConfirm = useCallback((message: string, options?: { title?: string; confirmLabel?: string; danger?: boolean }) => {
     const host = deleteConfirmHost({
       sendDataEnabled: settingsRef.current.experimentalSendData,
       linux: bootstrap?.linuxRuntime ?? linuxHyprlandRuntimeContext({ platform: window.fanotes?.platform }),
@@ -2347,6 +2354,7 @@ export default function App({ startupBootstrap }: AppProps) {
         message,
         title: options?.title,
         confirmLabel: options?.confirmLabel,
+        danger: options?.danger,
         resolve,
       })
     })
@@ -2917,8 +2925,16 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       const officeSession = vaultSessionGenerationRef.current
       officeBusyRef.current = path
-      setOfficeBusy({ path, reconvert: false })
       try {
+        // Opening makes a note beside the file. That is asked the first time; whoever agreed knows it, and gets the notice below.
+        if (!officeNotesAccepted() && !await convert(path, { lookupOnly: true })) {
+          if (!await requestConfirm(uiFormat('FaNotes öffnet „{p1}“ als PDF-Notiz und legt sie im selben Ordner an. Darauf kannst du schreiben. Das Original bleibt unverändert.', 'FaNotes opens “{p1}” as a PDF note and creates it in the same folder. You can write on it. The original stays unchanged.', { p1: fileName(path) }), {
+            title: uiText('Als PDF-Notiz öffnen?', 'Open as a PDF note?'), confirmLabel: uiText('PDF-Notiz anlegen', 'Create PDF note'), danger: false,
+          })) return false
+          acceptOfficeNotes()
+          if (officeSession !== vaultSessionGenerationRef.current) return false
+        }
+        setOfficeBusy({ path, reconvert: false })
         const result = picture
           ? await (await import('./lib/imagePdf')).importImageDocument(window.fanotes, path, () => officeSession === vaultSessionGenerationRef.current)
           : await convert(path)
@@ -3034,7 +3050,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       openingNotesRef.current.delete(requestKey)
     }
-  }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
+  }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, requestConfirm, revealOpenedNote, toast])
   const openNote = useCallback((path: string) => {
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
     return insertStepDone().then((done) => {
@@ -4593,10 +4609,24 @@ export default function App({ startupBootstrap }: AppProps) {
     setWritingPath(path)
   }, [refreshTree, storyImportParent])
 
+  /** Where a new note without a folder of its own goes: the default folder when it is there, else the main folder. */
+  const defaultFolderIn = (entries: VaultEntry[]) => {
+    const folder = normalizePath(settingsRef.current.defaultFolder ?? '')
+    return folder && folderPaths(entries).has(folder) ? { folder, missing: '' } : { folder: undefined, missing: folder }
+  }
+  /** Says once per session that the default folder is gone: a note that lies elsewhere than set is not found again. */
+  const missingFolderToldRef = useRef('')
+  const tellMissingFolder = useCallback((folder: string) => {
+    if (!folder || missingFolderToldRef.current === folder) return
+    missingFolderToldRef.current = folder
+    toast(uiFormat('Den Standardordner „{p1}“ gibt es nicht. Die Notiz liegt im Hauptordner.', 'The default folder “{p1}” does not exist. The note is in the main folder.', { p1: folder }), 'info', { label: uiText('Einstellung öffnen', 'Open setting'), run: () => openSettingsRef.current?.('files', 'settings-files') })
+  }, [toast])
+
   const createNote = useCallback(async (parent?: string, startRename = false) => {
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
-    const requestedParent = normalizePath(parent ?? settings.defaultFolder ?? '')
+    const home = parent === undefined ? defaultFolderIn(tree) : null
+    const requestedParent = home?.folder ?? normalizePath(parent ?? '')
     const targetParent = requestedParent && folderPaths(tree).has(requestedParent)
       ? requestedParent
       : undefined
@@ -4638,13 +4668,14 @@ export default function App({ startupBootstrap }: AppProps) {
       await openNote(result.relativePath)
       if (startRename) setRenameRequest({ path: result.relativePath, token: Date.now() })
       toast('Neue Markdown-Notiz erstellt.', 'success')
+      tellMissingFolder(home?.missing ?? '')
     } catch (error) {
       toast(
         `Die Notiz wurde erstellt, konnte aber nicht geöffnet werden: ${error instanceof Error ? error.message : 'Unbekannter Fehler'}`,
         'error',
       )
     }
-  }, [openNote, refreshTree, settings.defaultFolder, toast, tree])
+  }, [openNote, refreshTree, tellMissingFolder, toast, tree])
 
   const copyPlainText = useCallback(async (value: string, success: string) => {
     try {
@@ -5895,12 +5926,13 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session !== vaultSessionGenerationRef.current) return
       await openNote(result.relativePath)
       toast(`PDF „${stripExtension(fileName(result.relativePath))}“ ist jetzt eine Notiz.`, 'success')
+      if (parent === undefined && requestedParent && !targetParent) tellMissingFolder(requestedParent)
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Das PDF konnte nicht als Notiz importiert werden.', 'error')
       }
     }
-  }, [openNote, refreshTree, settings.defaultFolder, toast, tree])
+  }, [openNote, refreshTree, settings.defaultFolder, tellMissingFolder, toast, tree])
 
   /** The "Importieren" button: several files of many types in one go (desktop); the web build keeps the PDF import. */
   const importFiles = useCallback(async (parent?: string) => {
@@ -5956,10 +5988,11 @@ export default function App({ startupBootstrap }: AppProps) {
         parts.push(uiFormat('Nicht importiert oder umgewandelt: {p1}. Originale bleiben unverändert.', 'Not imported or converted: {p1}. Originals stay unchanged.', { p1: failedNames.join(', ') }) + (reason ? ` ${reason}` : ''))
       }
       if (parts.length) toast(parts.join(' '), failedNames.length || (outcome.skipped.length && !importedCount && !outcome.fanote) ? 'error' : 'success')
+      if (parent === undefined && requestedParent && !targetParent && outcome.imported.length) tellMissingFolder(requestedParent)
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(clean(error) || 'Die Dateien konnten nicht importiert werden.', 'error')
     }
-  }, [importPdfNote, openNote, refreshTree, settings.defaultFolder, toast, tree])
+  }, [importPdfNote, openNote, refreshTree, settings.defaultFolder, tellMissingFolder, toast, tree])
 
   const createFolder = useCallback(async (parent?: string, startRename = false) => {
     const session = vaultSessionGenerationRef.current
@@ -7630,7 +7663,7 @@ export default function App({ startupBootstrap }: AppProps) {
     void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.notifyChanged())
   }, [tree])
 
-  const openSettings = useCallback((section?: SettingsSection, target?: string) => {
+  const openSettings = openSettingsRef.current = useCallback((section?: SettingsSection, target?: string) => {
     setSettingsSection(section)
     setSettingsTarget(target)
     void loadSecureSettings()
@@ -8678,7 +8711,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!document) return
       if (target === 'new') {
         vaultStructureRevisionRef.current += 1
-        const created = await window.fanotes.createNote(settings.defaultFolder || undefined, document.title)
+        const home = defaultFolderIn(treeRef.current)
+        const created = await window.fanotes.createNote(home.folder, document.title)
+        tellMissingFolder(home.missing)
         const initialContent = await window.fanotes.readFile(created.relativePath)
         const nextContent = attachWorksheet(initialContent, document.id)
         await window.fanotes.writeFile(created.relativePath, nextContent)
@@ -9726,8 +9761,9 @@ export default function App({ startupBootstrap }: AppProps) {
       keywords: `vorlage template ${template.profile} ${template.title}`,
       icon: <FilePlus2 size={15} />,
       run: () => {
-        const folder = activePathRef.current ? activePathRef.current.split('/').slice(0, -1).join('/') : settingsRef.current.defaultFolder
-        void window.fanotes.createNote(folder || undefined, template.fileName).then(async (created) => {
+        const home = activePathRef.current ? { folder: parentPath(activePathRef.current), missing: '' } : defaultFolderIn(treeRef.current)
+        void window.fanotes.createNote(home.folder || undefined, template.fileName).then(async (created) => {
+          tellMissingFolder(home.missing)
           await window.fanotes.writeFile(created.relativePath, template.markdown)
           await openNoteRef.current(created.relativePath)
         }).catch((error) => toast(error instanceof Error ? error.message : 'Vorlage konnte nicht angelegt werden.', 'error'))
@@ -11698,6 +11734,7 @@ export default function App({ startupBootstrap }: AppProps) {
         title={confirmRequest?.title}
         message={confirmRequest?.message ?? ''}
         confirmLabel={confirmRequest?.confirmLabel}
+        danger={confirmRequest?.danger}
         onCancel={() => {
           confirmRequest?.resolve(false)
           setConfirmRequest(null)

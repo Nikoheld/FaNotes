@@ -27,7 +27,7 @@ type Props = {
   onPage?: (page: SyncPage) => void
   /** Opens Settings → Konflikte. */
   onOpenConflicts?: () => void
-  /** Opens Settings → Experimentell, where the account is converted to the new note format. */
+  /** Starts the conversion where the format is on, and shows how it goes; where it is off, the page with its switch. */
   onOpenFormat?: () => void
   /** Replaces all settings at once (the public overview writes several fields together). */
   onChange?: (settings: AppSettings) => void
@@ -327,7 +327,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
             {foreignVault !== null && <Problem page="foreign" action="Details" onAction={() => onPage?.('foreign')}><span data-i18n-ignore>{foreignVault ? uiFormat('Die Notizen hier gehören zum Konto „{p1}“', 'The notes here belong to the account “{p1}”', { p1: foreignVault }) : uiText('Die Notizen hier gehören zu einem anderen Konto', 'The notes here belong to another account')}</span></Problem>}
             {(failedCount > 0 || storageFull) && <Problem page={failedCount > 0 ? 'failed' : 'options'} action="Ansehen" onAction={() => onPage?.(failedCount > 0 ? 'failed' : 'options')}>{storageFull && <>Speicher voll</>}{storageFull && failedCount > 0 && ' · '}{failedCount > 0 && <span data-i18n-ignore>{translateUiText(failedLabel(failedCount))}</span>}</Problem>}
             {syncState.openConflicts > 0 && <Problem id="settings-sync-conflicts" action="Vergleichen" onAction={onOpenConflicts}>{syncState.openConflicts === 1 ? 'Eine Datei hat zwei Fassungen' : `${syncState.openConflicts} Dateien haben zwei Fassungen`}</Problem>}
-            {formatHeld > 0 && <Problem action="Umwandeln" onAction={onOpenFormat}><span data-i18n-ignore title={uiText('Notizen im neuen Format (.fanote) und das Löschen der alten Dateien, die sie ersetzen, warten, bis das Konto umgewandelt ist (Einstellungen → Experimentell) und die umgewandelte Notiz auf dem Server ist. Bis dahin bleiben sie auf diesem Gerät.', 'Notes in the new format (.fanote), and deleting the old files they replace, wait until the account is converted (Settings → Experimental) and the converted note is on the server. Until then they stay on this device.')}>{translateUiText(formatHeldLabel(formatHeld))}</span></Problem>}
+            {formatHeld > 0 && <Problem action={settings.experimentalFanoteFormat || window.fanotes?.fanoteFormatForced ? 'Umwandeln' : 'Ansehen'} onAction={onOpenFormat}><span data-i18n-ignore title={uiText('Notizen im neuen Format (.fanote) und das Löschen der alten Dateien, die sie ersetzen, warten, bis das Konto umgewandelt ist (Einstellungen → Experimentell) und die umgewandelte Notiz auf dem Server ist. Bis dahin bleiben sie auf diesem Gerät.', 'Notes in the new format (.fanote), and deleting the old files they replace, wait until the account is converted (Settings → Experimental) and the converted note is on the server. Until then they stay on this device.')}>{translateUiText(formatHeldLabel(formatHeld))}</span></Problem>}
             {!account.username && <Problem page="security" action="Festlegen" onAction={() => onPage?.('security')}>Ohne Benutzernamen kann niemand direkt mit dir teilen</Problem>}
             {deviceKeyAccount && <Problem page="security" action="Passwort hinzufügen" onAction={() => onPage?.('security')}>Ohne Passwort verlierst du das Konto mit diesem Gerät</Problem>}
           </div>

@@ -75,6 +75,38 @@ const createNoteVersions = (host) => {
     return own.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).map(archiveEntry)
   }
 
+  /** Asks whether the note of text versions is there: `notes` are all archives; throws when a drive does not answer. */
+  const presence = (notes) => {
+    const byStem = new Map(notes.map((note) => [stemOf(note.relative), note.kind]))
+    return async (notePath) => {
+      const kind = byStem.get(stemOf(notePath))
+      const extension = extensionOf(notePath)
+      if (extension === '.famd' ? kind === 'pdf' || kind === 'famd' : kind === 'markdown') return true
+      // A PDF note keeps its versions under its `.famd`, which it has only once something is written on it.
+      if (await host.isLoose(notePath)) return true
+      return extension === '.famd' && await host.isLoose(`${stemOf(notePath)}.pdf`)
+    }
+  }
+
+  /**
+   * Versions from before `before` of notes that are certainly there, but never the newest of a folder: what may be deleted to
+   * free space. `[{ type, folder, entries: [{ id, bytes }] }]`. Those of a note that is gone may be all that is left of it.
+   */
+  const oldOnes = async (before) => {
+    const root = await host.root()
+    const notes = await readNotes(root)
+    if (!notes) throw new Error('Der Verlauf konnte nicht vollständig gelesen werden. Bitte versuche es noch einmal.')
+    const folders = await fanoteHistory.catalog(root)
+    const owned = new Set([...fanoteHistory.attribute(folders, notes).byNote.values()].flat().map((entry) => `${entry.folder}/${entry.id}`))
+    const old = (type, folder, versions) => ({ type, folder, entries: versions.slice(0, -1).filter((entry) => Date.parse(entry.at ?? entry.createdAt) < before).map(({ id, bytes }) => ({ id, bytes })) })
+    const result = folders.map((item) => { const found = old('fanote', item.folder, item.entries); return { ...found, entries: found.entries.filter((entry) => owned.has(`${item.folder}/${entry.id}`)) } })
+    const isThere = presence(notes)
+    for (const item of await noteHistory.listAllNoteHistories(root)) {
+      if (item.path && await isThere(item.path).catch(() => false)) result.push(old('text', item.folder, item.snapshots))
+    }
+    return result.filter((item) => item.entries.length)
+  }
+
   /** Versions no note in the list of the window leads to: of deleted notes, of notes that cannot be told for certain, of damaged ones, of writing projects. */
   const others = async () => {
     const root = await host.root()
@@ -93,15 +125,7 @@ const createNoteVersions = (host) => {
       const kept = note.kind === 'story' ? byNote.get(note.relative) ?? [] : []
       if (kept.length) add(kept[0].folder, note.relative, kept.map(archiveEntry))
     }
-    const byStem = new Map(notes.map((note) => [stemOf(note.relative), note.kind]))
-    const isThere = async (notePath) => {
-      const kind = byStem.get(stemOf(notePath))
-      const extension = extensionOf(notePath)
-      if (extension === '.famd' ? kind === 'pdf' || kind === 'famd' : kind === 'markdown') return true
-      // A PDF note keeps its versions under its `.famd`, which it has only once something is written on it.
-      if (await host.isLoose(notePath)) return true
-      return extension === '.famd' && await host.isLoose(`${stemOf(notePath)}.pdf`)
-    }
+    const isThere = presence(notes)
     for (const item of await noteHistory.listAllNoteHistories(root)) {
       // An unanswered question about the note leaves its versions out: it may well be there.
       if (item.path && await isThere(item.path).catch(() => true)) continue
@@ -193,7 +217,7 @@ const createNoteVersions = (host) => {
     return missing.sort(([a], [b]) => Number(a.endsWith('.json')) - Number(b.endsWith('.json')))
   }
 
-  return { list, others, read, contentsOf, missingAttachments }
+  return { list, others, oldOnes, read, contentsOf, missingAttachments }
 }
 
 module.exports = { createNoteVersions }

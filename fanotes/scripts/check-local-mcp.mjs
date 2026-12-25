@@ -730,6 +730,24 @@ try {
     child.stdin.end(`${JSON.stringify(rpc('tools/list', {}, 1))}\n`)
     await new Promise((resolve) => child.once('exit', resolve))
     assert.ok(JSON.parse(out.trim()).result.tools.length > 5)
+    // Every file the copy asks for is in it, also the ones only a write loads.
+    for (const name of readdirSync(join(copyRoot, 'mcp'))) {
+      for (const [, wanted] of readFileSync(join(copyRoot, 'mcp', name), 'utf8').matchAll(/require\('\.\/([^']+)'\)/gu)) assert.ok(existsSync(join(copyRoot, 'mcp', wanted)), `${name} needs ${wanted}`)
+    }
+  })
+  await check('the stand-alone server makes a new note a .fanote where the app last said so', async () => {
+    const appData = join(base, 'policy-data')
+    mkdirSync(appData, { recursive: true })
+    const config = (settings) => writeFileSync(join(appData, 'config.json'), JSON.stringify({ vaultPath: vault, settings }))
+    config({ ...SETTINGS, experimentalFanoteFormat: true })
+    assert.equal(contextFromConfigFile(appData).newNotes, null, 'the app has said nothing yet')
+    writeFileSync(join(appData, 'new-notes.json'), JSON.stringify({ vault, archives: true, excluded: ['Geteilt'] }))
+    assert.deepEqual(contextFromConfigFile(appData).newNotes, { archives: true, excluded: ['Geteilt'] })
+    config(SETTINGS)
+    assert.equal(contextFromConfigFile(appData).newNotes, null, 'the format is off')
+    config({ ...SETTINGS, experimentalFanoteFormat: true })
+    writeFileSync(join(appData, 'new-notes.json'), JSON.stringify({ vault: join(base, 'anderer-vault'), archives: true, excluded: [] }))
+    assert.equal(contextFromConfigFile(appData).newNotes, null, 'it was said of another vault')
   })
   await check('an inserted note that is half written is neither read nor written: the app repairs first, the stdio server waits', async () => {
     put('Halb.md', 'halb')

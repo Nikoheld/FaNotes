@@ -956,6 +956,8 @@ export type AuditAccessStatus = AuditAccessState & { choices: number[]; blocked:
 /** How a program starts one of the tools of the app over stdin and stdout. */
 export type McpLaunchInfo = { packaged: boolean; appImage: string; execPath: string; entryPath: string; platform: string }
 
+export type StorageRow = { id: 'history' | 'kept' | 'onenote' | 'backups' | 'worksheets'; bytes: number; free: number; count: number; before?: number }
+
 export type FaNotesApi = {
   bootstrap: () => Promise<BootstrapData>
   reportRendererReady: () => void
@@ -1098,7 +1100,8 @@ export type FaNotesApi = {
   /** Files inside a `.story` folder, relative to it. */
   storyList?: (storyPath: string) => Promise<string[]>
   /** Creates an empty `Name.story` folder (a free name) and returns its path. */
-  storyCreate?: (parentFolder: string, name: string) => Promise<string>
+  /** `files`: everything the new story holds, by its path in the story. Hosts that do not take them leave them out; they are written again. */
+  storyCreate?: (parentFolder: string, name: string, files?: Record<string, string>) => Promise<string>
   /** Colours a note or PDF in the tree. Stored in `.fanotes/file-colors.json`. Hosts without it omit the option. */
   setFileColor?: (relativePath: string, color: string | null) => Promise<{ color: string | null }>
   getFolderLocations: (relativePath: string) => Promise<{ paths: string[] }>
@@ -1240,6 +1243,10 @@ export type FaNotesApi = {
   listOtherNoteHistories?: () => Promise<OtherNoteHistory[]>
   /** Desktop only: a kept version as a new note, with its handwriting, pictures and PDF. */
   copyNoteHistory?: (relativePath: string, snapshotId: string, createdAt: string) => Promise<{ relativePath: string }>
+  /** Desktop only: what the stores beside the notes take on the disk, and what of it may go by a click. */
+  storageUse?: () => Promise<StorageRow[]>
+  /** Desktop only: deletes what `storageUse` offered for this store (`before` from its row). */
+  freeStorage?: (id: StorageRow['id'], before?: number) => Promise<{ bytes: number }>
   /** Desktop only: puts back pictures the version shows and the note has lost. */
   restoreNoteHistoryFiles?: (relativePath: string, snapshotId: string) => Promise<number>
   exportNotePdf?: () => Promise<{ filePath: string } | null>

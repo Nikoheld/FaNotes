@@ -74,6 +74,8 @@ import { activeProfileId, assignControlAction, resolveControlAction } from '../l
 import { getDetectedTablet, subscribeDetectedTablet } from '../lib/penBindingsRuntime'
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
+import { fanoteMigration } from '../lib/fanote/migrationClient'
+import { StorageSettings } from './StorageSettings'
 import { SyncSettingsSection } from './SyncSettingsSection'
 import { SYNC_PAGE_TITLES, resolveSyncPage, syncPageForTarget, type SyncPage } from '../lib/syncSettingsPages'
 import { schoolStore } from '../lib/schulnetz/schoolStore'
@@ -267,6 +269,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Remote Support', detail: 'Experimentell', section: 'experimental', target: 'settings-remote-support', keywords: 'remote support sitzung debug test code token fernwartung' },
   { label: 'Notiz-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-note-backup', keywords: 'backup sichern wiederherstellen snapshot notiz experimentell' },
   { label: 'Laufende Logs senden', detail: 'Experimentell', section: 'experimental', target: 'settings-send-data', keywords: 'send data laufend logs nutzerdaten hyprland telemetry diagnostik server' },
+  { label: 'Speicherplatz', detail: 'Dateien & Vault', section: 'files', target: 'settings-storage', keywords: 'speicher platz grösse größe löschen aufräumen verlauf versionen onenote sicherung backup' },
   { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen markdown nas browser' },
   { label: 'FaNotes als Standard für Markdown-Dateien', detail: 'Dateien & Vault', section: 'files', target: 'settings-markdown-default', keywords: 'markdown md standard programm öffnen mit default app xdg-mime datei' },
   { label: 'Systemsuche (Windows-Suche, GNOME, KRunner, rofi)', detail: 'Dateien & Vault', section: 'files', target: 'settings-os-search', keywords: 'os search windows suche spotlight krunner gnome rofi walker ml4w hyprland tracker baloo recoll ocr' },
@@ -1526,6 +1529,7 @@ export function SettingsModal({
                   <div className="vault-path"><code>{vaultPath}</code><button type="button" className="secondary-button" onClick={onSelectVault}>{isWeb ? 'Vault neu laden' : 'Ordner wechseln'}</button></div>
                   <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Alle Notizen sind normale Markdown-Dateien. Du kannst den Ordner jederzeit mit Git, Syncthing oder deinem NAS synchronisieren.'}</p>
                 </div>
+                {!isWeb && window.fanotes.storageUse && <StorageSettings onOpenBackups={() => openSection('experimental')} />}
                 {!isWeb && <OsSearchSettingsSection settings={settings} update={update} />}
                 {!isWeb && <MarkdownDefaultSettings />}
                 {isWeb ? (
@@ -1621,7 +1625,7 @@ export function SettingsModal({
 
             {active === 'sync' && (
               syncEngine && syncState
-                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} page={syncPage} onPage={setWantedSyncPage} onOpenConflicts={() => openSection('conflicts')} onOpenFormat={() => openSection('experimental')} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
+                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} page={syncPage} onPage={setWantedSyncPage} onOpenConflicts={() => openSection('conflicts')} onOpenFormat={() => { void fanoteMigration.retry(); openSection('experimental') }} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
                 : (
                   <>
                     <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Konto & Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>

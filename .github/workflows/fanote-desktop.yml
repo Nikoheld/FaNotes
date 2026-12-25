@@ -15,6 +15,14 @@ on:
       - 'fanotes/electron/note-versions*.cjs'
       - 'fanotes/src/components/BackupBrowser.tsx'
       - 'fanotes/scripts/check-note-versions-app.mjs'
+      - 'fanotes/scripts/check-new-notes-app.mjs'
+      - 'fanotes/scripts/check-onenote-*.cjs'
+      - 'fanotes/scripts/check-local-mcp.mjs'
+      - 'fanotes/electron/onenote-*.cjs'
+      - 'fanotes/electron/local-mcp.cjs'
+      - 'fanotes/electron/storage-use*.cjs'
+      - 'fanotes/src/components/StorageSettings.tsx'
+      - 'fanotes/src/writing/storage.ts'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/electron/sync.cjs'
       - 'fanotes/src/lib/sync/**'
@@ -108,7 +116,11 @@ jobs:
       - name: Readers (ranged entry reads, AI/MCP vault)
         run: node scripts/check-fanote-readers.mjs
       - name: Version history (kept at the same moment, former names, whole versions, over 16 MB of handwriting)
-        run: node --test electron/note-history.test.cjs electron/fanote-history.test.cjs electron/note-versions.test.cjs electron/preload.test.cjs
+        run: node --test electron/note-history.test.cjs electron/fanote-history.test.cjs electron/note-versions.test.cjs electron/storage-use.test.cjs electron/preload.test.cjs
+      - name: OneNote import (pages as loose notes, selection, ink, pictures)
+        run: npm run check:onenote
+      - name: The AI access (new notes in the format of the app, only the text of an archive changes)
+        run: npm run check:local-mcp
       - run: npm run build:spelling
       - run: node scripts/stage-main-i18n.cjs
       - name: Root packages the renderer imports (hershey)
@@ -127,6 +139,8 @@ jobs:
         run: node scripts/check-fanote-typed-ink-app.mjs || { echo "::warning::typed note ink app check failed once; retrying"; node scripts/check-fanote-typed-ink-app.mjs; }
       - name: The version history in the app (restore, former name, deleted note, rename, undo)
         run: node scripts/check-note-versions-app.mjs || { echo "::warning::note versions app check failed once; retrying"; node scripts/check-note-versions-app.mjs; }
+      - name: Every way to a new note makes a .fanote, the question before a picture becomes a note, a missing default folder, storage
+        run: node scripts/check-new-notes-app.mjs || { echo "::warning::new notes app check failed once; retrying"; node scripts/check-new-notes-app.mjs; }
       - name: Strokes drawn while the app saves keep their points (real X11 pointer events, 2,500 strokes on the page)
         run: npm run check:ink-during-save || { echo "::warning::ink during save check failed once; retrying"; npm run check:ink-during-save; }
       - name: Opening and closing a note never rewrites it (statistics are no edit)

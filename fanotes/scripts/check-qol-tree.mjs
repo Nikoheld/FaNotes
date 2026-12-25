@@ -231,6 +231,7 @@ try {
 
   // Open it twice: the toast shows once.
   await row('Bericht.docx').click()
+  await page.locator('.confirm-dialog button', { hasText: 'PDF-Notiz anlegen' }).click()
   await page.waitForFunction(() => document.body.innerText.includes('Als PDF-Notiz geöffnet'), null, { timeout: 60_000 })
   await pause(1000)
   await row('Bericht.docx').click()

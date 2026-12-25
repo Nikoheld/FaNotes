@@ -17,8 +17,8 @@ const { normalizeExcluded } = require('./local-mcp-vault.cjs')
 const MCP_RUNTIME_FILES = [
   'fanotes-mcp.cjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'local-mcp-host.cjs',
   'german-search.cjs', 'fs-retry.cjs', 'exclusion-list.cjs', 'note-companions.cjs', 'famd.cjs', 'famdV2.mjs', 'famdPack.mjs', 'noteAnnotation.mjs', 'officeSource.mjs',
-  // .fanote archives are read (never written) by the MCP vault.
-  'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs',
+  // .fanote archives: read, and written with their version history.
+  'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs', 'fanote-history.cjs', 'fanote-zip-pool.cjs', 'fanote-zip-worker.cjs', 'bitmap-png.cjs', 'note-history.cjs', 'noteHistoryPolicy.mjs',
 ]
 
 /** Copies the stdio server files to `<userData>/mcp`; returns the entry path, or '' when that failed. */
@@ -52,6 +52,7 @@ const createLocalMcpHost = ({ userData, getState, ready = async () => {}, packag
         writeAccess: state.settings.mcpWriteAccess === true,
         vaultPath: state.vaultPath ?? '',
         excludedFolders: normalizeExcluded(state.settings.mcpExcludedFolders, state.vaultPath),
+        newNotes: state.newNotes ? await state.newNotes() : null,
       }
     },
   })

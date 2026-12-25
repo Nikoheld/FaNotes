@@ -262,9 +262,9 @@ const createLocalMcpServer = ({
   const current = async () => {
     const ctx = await context()
     if (!ctx?.enabled || ctx.unfinished) return { ctx, vault: null }
-    const key = `${ctx.vaultPath}\0${(ctx.excludedFolders ?? []).join('\n')}`
+    const key = `${ctx.vaultPath}\0${(ctx.excludedFolders ?? []).join('\n')}\0${JSON.stringify(ctx.newNotes ?? null)}`
     if (!state.vault || state.key !== key) {
-      state.vault = createVault({ root: ctx.vaultPath, excluded: ctx.excludedFolders ?? [] })
+      state.vault = createVault({ root: ctx.vaultPath, excluded: ctx.excludedFolders ?? [], newNotes: ctx.newNotes ?? null, version })
       state.key = key
     }
     return { ctx, vault: state.vault }
