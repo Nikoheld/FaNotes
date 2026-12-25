@@ -278,6 +278,12 @@ class TabletPanelsTest {
 
     /** Opens the box of [note] as a user does: a tap of the pen on it. */
     private fun openBox() {
+        // The note is on the screen before its loading has ended, and the page gets the box with the next frame.
+        settle("the page with the box, ready for the pen") {
+            val page = page()!!
+            model.openJob?.isCompleted != false && page.isAttachedToWindow && page.ink.width > 0 && page.ink.height > 0 &&
+                page.ink.session === model.session && page.ink.noteTextFields.any { it.id == "feld" }
+        }
         tap(700f, 427f, tool = MotionEvent.TOOL_TYPE_STYLUS)
         settle("the box open: ${model.noteTextFieldFocus.value} ${focusedView()}") { model.noteTextFieldFocus.value == "feld" && focusedView() is SplitEditorView }
     }
