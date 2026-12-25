@@ -21,6 +21,7 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
 import ch.fasrv.fanotes.vault.newMarkdownFanote
+import ch.fasrv.fanotes.vault.replaceFanoteEntries
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -47,14 +48,14 @@ class ManagedMergeTest {
     fun theSharedCasesGiveTheSameResultAsOnTheDesktop() {
         val root = parseJson(File("../../fanotes/scripts/fixtures/calendar-merge-cases.json").readText()) as JsonValue.Obj
         val wrong = ArrayList<String>()
-        for ((name, kind, least) in listOf(Triple("cases", ManagedKind.CALENDAR, 38), Triple("homeworkCases", ManagedKind.HOMEWORK, 14))) {
+        for ((name, kind, least) in listOf(Triple("cases", ManagedKind.CALENDAR, 40), Triple("homeworkCases", ManagedKind.HOMEWORK, 16))) {
             fun read(text: String): Any =
                 if (kind == ManagedKind.CALENDAR) parseCalendarMarkdown(text).copy(around = null) else parseHomeworkMarkdown(text).copy(around = null)
             val cases = root.array(name)!!.items.map { it as JsonValue.Obj }
             assertTrue(cases.size >= least, "${cases.size} $name")
             for (case in cases) for (archived in listOf(false, true)) {
                 val (base, local, remote) = listOf("base", "local", "remote").map { case.string(it) }
-                val merged = if (archived) mergeAsArchives(kind, base, local!!, remote!!) else mergeManagedText(kind, base, local!!, remote!!)
+                val merged = if (archived) mergeAsArchives(kind, base, local!!, remote!!, case.string("entryAt")) else mergeManagedText(kind, base, local!!, remote!!)
                 val expected = (case["expected"] as? JsonValue.Obj)?.let { read("${kind.marker}\n${it.stringify()}\n-->\n") }
                 val around = merged?.let { text -> locateEmbeddedJsonComment(text, kind.marker)!!.let { text.substring(0, it.start) to text.substring(it.end) } }
                 val wanted = case.obj("around")?.let { it.string("before") to it.string("after") }
@@ -66,13 +67,22 @@ class ManagedMergeTest {
         assertEquals(emptyList(), wrong)
     }
 
-    /** The same merge with the texts as `note.md` of archives. */
-    private fun mergeAsArchives(kind: ManagedKind, base: String?, local: String, remote: String): String? {
+    /** The same merge with the texts as `note.md` of archives. [entryAt]: the side whose archive has one more entry. */
+    private fun mergeAsArchives(kind: ManagedKind, base: String?, local: String, remote: String, entryAt: String?): String? {
         val now = "2026-10-01T10:00:00.000Z"
-        fun archive(text: String) = newMarkdownFanote(kind.title, text.toByteArray(), FanoteGenerator("FaNotes", "1", "test"), now)
+        val generator = FanoteGenerator("FaNotes", "1", "test")
+        val entry = "assets/bild.png"
+        fun archive(text: String, side: String? = null): ByteArray {
+            val plain = newMarkdownFanote(kind.title, text.toByteArray(), generator, now)
+            return if (side == null || side != entryAt) plain else assertNotNull(replaceFanoteEntries(plain, mapOf(entry to byteArrayOf(1, 2, 3)), generator, now))
+        }
         val sha = "a".repeat(64)
         val record = base?.let { assertNotNull(parseFanoteBase(assertNotNull(buildFanoteBase(archive(it), sha)), sha)) }
-        return mergeManagedFanote(kind, record, archive(local), archive(remote), 0L)?.let { openFanote(it).read(ENTRY_NOTE_MD).decodeToString() }
+        return mergeManagedFanote(kind, record, archive(local, "local"), archive(remote, "remote"), 0L)?.let { bytes ->
+            val merged = openFanote(bytes)
+            assertEquals(entryAt != null, merged.has(entry), "the other entry stays")
+            merged.read(ENTRY_NOTE_MD).decodeToString()
+        }
     }
 
     @Test
