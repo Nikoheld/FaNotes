@@ -89,13 +89,15 @@ const writeNote = async (next, report = true) => {
 /**
  * The other program puts its file in place while the app is saving the note: after the app read the archive, before it puts
  * its own there. The save is held at that moment (electron-test-stub.cjs), so it is met every time. `moment` 'known': after the
- * save is through or found nothing to write, before the app notes which file it knows.
+ * save is through or found nothing to write, before the app notes which file it knows. `start` gives the app something to save:
+ * the hold is set before it, a save follows within seconds and would be through before the file is made on a slow machine.
  */
-const writeNoteDuringSave = async (next, moment = 'pack') => {
+const writeNoteDuringSave = async (next, start, moment = 'pack') => {
   const target = onDisk(NOTE)
   fs.writeFileSync(`${target}.part`, await noteWith(next))
   fs.writeFileSync(`${profile.dialogs}.hold-${moment}.new`, path.dirname(target))
   fs.renameSync(`${profile.dialogs}.hold-${moment}.new`, `${profile.dialogs}.hold-${moment}`)
+  await start()
   await until(() => fs.existsSync(`${profile.dialogs}.held-${moment}`), 'the app saves the note', 60_000, 50)
   fs.renameSync(`${target}.part`, target)
   fs.rmSync(`${profile.dialogs}.held-${moment}`)
@@ -271,8 +273,11 @@ try {
   const victim = openingIds[10]
   // Written at the end of a save that finds nothing to write (undo and redo, or page statistics, leave one behind): the app must
   // not take the new file for the one it knows. It did, and showed the removed stroke until the next edit.
-  await page.evaluate(async (file) => { await window.fanotes.writeFile(file, await window.fanotes.readFile(file), { statisticsOnly: true }) }, 'Handschrift/Heft gross.famd')
-  await writeNoteDuringSave((await diskRaw()).filter((stroke) => stroke.id !== victim), 'known')
+  // Not waited for while the save is held: when that is an earlier one, this one waits for it.
+  let saving = null
+  const saveStatistics = () => page.evaluate(async (file) => { await window.fanotes.writeFile(file, await window.fanotes.readFile(file), { statisticsOnly: true }) }, 'Handschrift/Heft gross.famd')
+  await writeNoteDuringSave((await diskRaw()).filter((stroke) => stroke.id !== victim), async () => { saving = saveStatistics() }, 'known')
+  await saving
   await sleep(2500)
   await reportToApp()
   await arrive((ids) => !ids.includes(victim), 'the removed stroke is gone')
@@ -295,10 +300,12 @@ try {
   const T2 = makeStroke('tablet')
   const known = await boardIds()
   if (await page.locator('.lw-drawing-board.is-input-active').count() === 0) { await page.locator('button[aria-label="Stift"]').first().click(); await sleep(800) }
-  await draw()
-  await waitIds('my last stroke', (ids) => ids.length === known.length + 1)
-  const last = (await boardIds()).find((id) => !known.includes(id))
-  await writeNoteDuringSave([...(await diskRaw()).filter((stroke) => stroke.id !== gone), T2])
+  let last = ''
+  await writeNoteDuringSave([...(await diskRaw()).filter((stroke) => stroke.id !== gone), T2], async () => {
+    await draw()
+    await waitIds('my last stroke', (ids) => ids.length === known.length + 1)
+    last = (await boardIds()).find((id) => !known.includes(id))
+  })
   await arrive((ids) => ids.includes(T2.id) && !ids.includes(gone), 'what the other program wrote')
   // The save that was held can be one from before my stroke. The stroke is then only in the app's working copy until the next
   // save, 4 s after the last edit: waited for, with a limit, instead of looking at a fixed moment. A lost stroke never comes.
