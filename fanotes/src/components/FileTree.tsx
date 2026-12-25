@@ -65,6 +65,7 @@ import { bestContrastText } from '../lib/colorContrast'
 import { folderPathsIn, nextExpandedFolders } from '../lib/noteQoL'
 import { compareTreeEntries, entryRecency } from '../lib/treeRecency.mjs'
 import { keepRowsInPlace, markNoteOpenOrigin, revealRowInList, takeNoteOpenOrigin } from '../lib/sidebarCalm'
+import { useRowInView, useRowsInView, type RowsInView } from '../lib/rowsInView'
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 import { canPopOut } from '../lib/notePopout'
@@ -347,6 +348,7 @@ type TreeRowProps = {
   multiSelect: boolean
   moveBusy: boolean
   api: TreeRowApi
+  view: RowsInView
 }
 
 /** The fields a row draws; children, sizes and times do not matter to it. */
@@ -359,8 +361,11 @@ const sameRowEntry = (left: VaultEntry, right: VaultEntry) => left === right || 
  * One row of the tree (button and inline actions). Memoised so that opening a folder, selecting or a sync
  * update re-renders only the rows whose own inputs changed instead of every visible row of a big vault.
  * Handlers come in through `api`, which is stable and always calls the latest closure of the tree.
+ * Out of view a row is only its button with the name (same element, same height); icons and actions come when it is near.
  */
-const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isSelected, ariaSelected, multiSelect, moveBusy, api }: TreeRowProps) {
+const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isSelected, ariaSelected, multiSelect, moveBusy, api, view }: TreeRowProps) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  const drawn = useRowInView(view, rowRef)
   const isFolder = entry.kind === 'folder'
   const depthStyle = {
     '--tree-depth': depth,
@@ -369,7 +374,8 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
   } as CSSProperties
   return (
     <div
-      className={`file-tree__row ${isFolder && isDropTarget ? 'is-drop-target' : ''} ${isSelected ? 'is-selected' : ''}`.trim()}
+      ref={rowRef}
+      className={`file-tree__row ${drawn ? '' : 'is-far'} ${isFolder && isDropTarget ? 'is-drop-target' : ''} ${isSelected ? 'is-selected' : ''}`.trim()}
       aria-selected={ariaSelected}
       data-kind={entry.kind}
       data-new={isNew ? '' : undefined}
@@ -395,10 +401,10 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
               : `${entry.relativePath} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
             type="button"
           >
-            <span className="file-tree__chevron" aria-hidden="true">
+            {drawn && <span className="file-tree__chevron" aria-hidden="true">
               {isFolder && <ChevronRight size={14} strokeWidth={2.2} />}
-            </span>
-            <span className="file-tree__icon" aria-hidden="true">
+            </span>}
+            {drawn && <span className="file-tree__icon" aria-hidden="true">
               {isFolder ? (
                 isExpanded ? (
                   <FolderOpen size={16} />
@@ -422,15 +428,15 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
               ) : (
                 <FileText size={16} />
               )}
-            </span>
+            </span>}
             <span className="file-tree__name">{displayName(entry)}</span>
             {isNew && <span className="sr-only">{isFolder ? ', enthält neue Dateien' : ', neu'}</span>}
-            {isFolder && entry.locations && entry.locations.length > 0 && (
+            {drawn && isFolder && entry.locations && entry.locations.length > 0 && (
               <FolderInput className="file-tree__location-mark" aria-hidden="true" size={12} />
             )}
           </button>
 
-          <span className="file-tree__inline-actions">
+          {drawn && <span className="file-tree__inline-actions">
             {isFolder && (
               <>
                 <button
@@ -463,7 +469,7 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
             >
               <MoreHorizontal aria-hidden="true" size={15} />
             </button>
-          </span>
+          </span>}
       </>
     </div>
   )
@@ -542,6 +548,7 @@ export const FileTree = memo(function FileTree({
   const [moveBusy, setMoveBusy] = useState(false)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const treeRef = useRef<HTMLElement>(null)
+  const rowsInView = useRowsInView(() => treeRef.current?.closest('.file-tree-wrap') ?? null)
   const treeScrollTop = useRef<number | null>(null)
   const dragSourceRef = useRef<{ path: string; kind: VaultEntry['kind']; items?: Array<{ path: string; kind: VaultEntry['kind'] }> } | null>(null)
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
@@ -1378,6 +1385,7 @@ export const FileTree = memo(function FileTree({
               multiSelect={multiSelect}
               moveBusy={moveBusy}
               api={rowApi}
+              view={rowsInView}
             />
         )}
 

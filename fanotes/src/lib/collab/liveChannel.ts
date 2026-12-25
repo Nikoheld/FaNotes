@@ -132,6 +132,8 @@ export class LiveChannel {
   private presenceDirty = false
   private lastPresenceAt = 0
   private catchingUp: Promise<boolean> | null = null
+  /** The number before the oldest message that was announced without its content and not fetched yet. */
+  private missingAfter: number | null = null
   private lastFullFetch = 0
   private hadCache = false
   /** The text of the state this device had cached: where it left the note the last time. */
@@ -418,7 +420,11 @@ export class LiveChannel {
     // number past the cursor does not mean everything before it was seen. Only a fetch (or a received update) does.
     if (own) return
     if (!event.d || event.big) {
-      void this.catchUp()
+      // A fetch that runs already may have asked before this message was there, and a later small message moves the
+      // cursor past it: the place is remembered until a fetch that began afterwards has answered.
+      const before = typeof event.q === 'number' ? event.q - 1 : this.lastSeq
+      this.missingAfter = Math.min(this.missingAfter ?? before, before)
+      await this.fetchMissing()
       return
     }
     await this.applySealed(event.d)
@@ -436,19 +442,30 @@ export class LiveChannel {
     this.scheduleSave()
   }
 
+  private async fetchMissing() {
+    while (this.catchingUp) await this.catchingUp
+    if (this.missingAfter === null || this.closed) return
+    if (await this.catchUp() || this.closed) return
+    this.setStatus('offline')
+    this.armRetry()
+  }
+
   /** Fetches and applies what was missed. `full` starts from the beginning. Returns whether the server answered. */
   catchUp(full = false): Promise<boolean> {
     if (this.closed) return Promise.resolve(false)
     if (this.catchingUp) return this.catchingUp
     if (full && Date.now() - this.lastFullFetch < 5_000) full = false
     if (full) this.lastFullFetch = Date.now()
+    const missing = this.missingAfter
+    this.missingAfter = null
     this.catchingUp = (async () => {
       try {
         const before = this.lastSeq
-        await this.fetchState(full ? 0 : this.lastSeq)
-        if (this.lastSeq !== before || full) this.afterRemote()
+        await this.fetchState(full ? 0 : Math.min(this.lastSeq, missing ?? this.lastSeq))
+        if (this.lastSeq !== before || full || missing !== null) this.afterRemote()
         return true
       } catch (error) {
+        if (missing !== null) this.missingAfter = Math.min(this.missingAfter ?? missing, missing)
         if (statusOf(error) === 403 || statusOf(error) === 404) this.close()
         return false
       } finally {

@@ -31,7 +31,8 @@ export interface OwnActions {
   restoreAdjustment: (targetId: string) => Promise<boolean>
   archiveCourse: (courseId: string) => Promise<boolean>
   restoreCourse: (courseId: string) => Promise<boolean>
-  addHypothetical: (courseId: string, title: string, mark: number, weight: number) => Promise<boolean>
+  /** `id`: the form's own, so that saving it twice adds it once. */
+  addHypothetical: (courseId: string, title: string, mark: number, weight: number, id?: string) => Promise<boolean>
   removeHypothetical: (id: string) => Promise<boolean>
   hideLesson: (event: AgendaEvent, mode: 'once' | 'series') => Promise<boolean>
   showLesson: (ruleId: string) => Promise<boolean>
@@ -42,7 +43,8 @@ export interface OwnActions {
   setTaskDone: (id: string, done: boolean) => Promise<boolean>
   /** Copies a school assignment into the own tasks. Resolves to 'added', 'exists' or 'failed'. */
   addSchoolHomework: (homework: { title: string; courseName: string; dueDate: string; description: string }) => Promise<'added' | 'exists' | 'failed'>
-  saveEvent: (event: CalendarEvent, occurrenceKey: string | null) => Promise<boolean>
+  /** `detachedId`: the id a day gets that is detached from its series. */
+  saveEvent: (event: CalendarEvent, occurrenceKey: string | null, detachedId?: string) => Promise<boolean>
   deleteEvent: (id: string) => Promise<boolean>
   skipOccurrence: (id: string, day: string) => Promise<boolean>
   /** Copies a school exam into the "Schule" calendar. Resolves to 'added', 'exists' or 'failed'. */
@@ -122,8 +124,8 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     restoreAdjustment: (targetId) => run(() => editBook((book) => ({ ...book, adjustments: book.adjustments.filter((item) => item.targetId !== targetId) }))),
     archiveCourse: (courseId) => run(() => editBook((book) => ({ ...book, archivedCourseIds: [...new Set([...book.archivedCourseIds, courseId])] }))),
     restoreCourse: (courseId) => run(() => editBook((book) => ({ ...book, archivedCourseIds: book.archivedCourseIds.filter((id) => id !== courseId) }))),
-    addHypothetical: (courseId, title, mark, weight) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), strict(parseHypothetical), serializeHypothetical,
-      (grades) => [...grades, { id: newId(), courseId, title: title.trim(), mark, weight }], (own, hypothetical) => ({ ...own, hypothetical }))),
+    addHypothetical: (courseId, title, mark, weight, id = newId()) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), strict(parseHypothetical), serializeHypothetical,
+      (grades) => [...grades.filter((grade) => grade.id !== id), { id, courseId, title: title.trim(), mark, weight }], (own, hypothetical) => ({ ...own, hypothetical }))),
     removeHypothetical: (id) => run(() => edit(schoolPath(HYPOTHETICAL_PATH), strict(parseHypothetical), serializeHypothetical,
       (grades) => grades.filter((grade) => grade.id !== id), (own, hypothetical) => ({ ...own, hypothetical }))),
     hideLesson: (event, mode) => run(() => edit(schoolPath(HIDDEN_PATH), strict(parseHiddenLessons), serializeHiddenLessons,
@@ -151,7 +153,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       })
       return ok ? result : 'failed'
     },
-    saveEvent: (event, occurrenceKey) => run(() => editCalendar((document) => saveOccurrence(document, occurrenceKey, event))),
+    saveEvent: (event, occurrenceKey, detachedId) => run(() => editCalendar((document) => saveOccurrence(document, occurrenceKey, event, detachedId))),
     deleteEvent: (id) => run(() => editCalendar((document) => deleteEvent(document, id))),
     skipOccurrence: (id, day) => run(() => editCalendar((document) => skipOccurrence(document, id, day))),
     addExam: async (exam) => {

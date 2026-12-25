@@ -65,6 +65,7 @@ export class VaultClient {
   private index = new Map<string, SyncRemoteEntry>()
   private cursor = 0
   private indexed = false
+  private syncing: Promise<unknown> = Promise.resolve()
 
   private constructor(
     private readonly api: SyncApi,
@@ -136,17 +137,32 @@ export class VaultClient {
 
   async pathId(path: string): Promise<string> { return fileIdFor(this.keys, path) }
 
-  /** Brings the list of what exists up to date (cheap: only entries changed since the last call). */
-  async sync(): Promise<void> {
+  /**
+   * Brings the list of what exists up to date (cheap: only entries changed since the last call). One round at a time:
+   * rounds that overlap would share the cursor, so that one stops early and takes a part of the list for the whole.
+   */
+  sync(): Promise<void> {
+    const round = this.syncing.then(() => this.readChanges(), () => this.readChanges())
+    this.syncing = round
+    return round
+  }
+
+  private async readChanges(): Promise<void> {
     for (let page = 0; page < 500; page += 1) {
       let answer
       try { answer = await this.api.changes(this.session, this.cursor) } catch (error) { throw fromApiError(error) }
-      for (const entry of answer.entries) this.index.set(entry.id, entry)
+      for (const entry of answer.entries) this.remember(entry)
       const advanced = answer.nextSince > this.cursor
       if (advanced) this.cursor = answer.nextSince
       if (!answer.more || !advanced) break
     }
     this.indexed = true
+  }
+
+  /** An answer that was long on its way never puts an older entry back over a newer one (this page's own write). */
+  private remember(entry: SyncRemoteEntry) {
+    const known = this.index.get(entry.id)
+    if (!known || entry.revision >= known.revision) this.index.set(entry.id, entry)
   }
 
   async read(path: string): Promise<VaultRead> {

@@ -45,6 +45,7 @@ import {
   pdfThumbnailRenderScale,
   applyPdfTextOverlayScale,
   enqueuePdfRender,
+  renderLivePdfPage,
   pdfThumbnailRailScrollTop,
   loadVaultPdfBytes,
   openPdfDocument,
@@ -731,6 +732,7 @@ const Thumbnail = memo(function Thumbnail({
     if (paintedRef.current === key) return
     let alive = true
     let page: PDFPageProxy | null = null
+    const closing = new AbortController()
     void enqueuePdfRender(async () => {
       if (!alive || !canvasRef.current) return
       page = await pdf.getPage(number)
@@ -753,11 +755,12 @@ const Thumbnail = memo(function Thumbnail({
       if (!context) return
       context.fillStyle = '#fff'
       context.fillRect(0, 0, canvas.width, canvas.height)
-      await page.render({ canvas, canvasContext: context, viewport, intent: 'display' }).promise
+      await renderLivePdfPage(page, { canvas, canvasContext: context, viewport, intent: 'display' }, closing.signal).promise
       if (alive) paintedRef.current = key
-    }, 'thumbnail').catch(() => undefined)
+    }, 'thumbnail', { signal: closing.signal }).catch(() => undefined)
     return () => {
       alive = false
+      closing.abort()
       try { page?.cleanup() } catch { /* ignore */ }
     }
   }, [legacyFrame, near, number, pdf, rotation])
