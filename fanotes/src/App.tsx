@@ -2906,8 +2906,16 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [])
 
+  const openRequestRef = useRef(0)
   const openNoteUntracked = useCallback(async (path: string): Promise<boolean> => {
+    const request = ++openRequestRef.current
     if (activePathRef.current && activePathRef.current !== path) {
+      // Saving ends the stroke under the pen, so a stroke under way is finished first.
+      if (drawingBoardRef.current?.atWork()) {
+        await penLifted()
+        // Another note was chosen meanwhile: that one opens.
+        if (request !== openRequestRef.current) return false
+      }
       // Book the last keystrokes under the note that is leaving before its editor unmounts.
       editorRef.current?.settleHeldTyping()
       // Activating the split note swaps the panes. Its buffer has to land first,
@@ -3081,7 +3089,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       openingNotesRef.current.delete(requestKey)
     }
-  }, [closeMainViews, flushLayersNow, keepStrokesFor, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, settleLeavingInk, toast])
+  }, [closeMainViews, flushLayersNow, keepStrokesFor, penLifted, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, settleLeavingInk, toast])
   const openNote = useCallback((path: string) => {
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
     return insertStepDone().then((done) => {

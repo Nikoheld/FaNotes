@@ -156,7 +156,8 @@ const runOnce = () => {
   assert.ok(guardAt >= 0 && pushAt > guardAt, 'append must drop samples before it pushes a point')
   assert.equal(appendBody.includes('shapeSnappedRef.current = false'), false)
 
-  const finishAt = board.indexOf('const heldLongEnough = performance.now() - shapeLastMoveAtRef.current')
+  const finishAt = board.indexOf('const heldLongEnough = inkSampleTime(native, performance.now()) - shapeLastMoveAtRef.current')
+  assert.ok(finishAt > 0, 'the hold at the lift is measured by the time of the lift itself')
   const finishSlice = board.slice(finishAt, finishAt + 1200)
   const snapAt = finishSlice.indexOf('trySnapActiveShape()')
   const captureAt = finishSlice.indexOf('const activeStroke = activeStrokeRef.current')
