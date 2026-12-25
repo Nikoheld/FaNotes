@@ -147,8 +147,30 @@ internal fun sameGradeContent(matched: SchoolGrade, grade: SchoolGrade): Boolean
         partKey(gradeLooseParts(matched)) == partKey(gradeLooseParts(grade)) ||
         gradeKey(matched) == gradeKey(grade)
 
+/**
+ * A website row has its mark in its id, so a changed mark arrives as one row gone and another one new. Of the rows
+ * the matcher paired with nothing, an old and a new one are that grade when course, day and name agree and no other
+ * such row fits either of them. Returns the positions in [next] of those rows. Only the wording of the notice
+ * depends on it: ids and notification keys stay as they are.
+ */
+private fun remarkedRows(previous: List<SchoolGrade>, next: List<SchoolGrade>, matches: List<Int?>): Set<Int> {
+    fun nameOf(grade: SchoolGrade): List<String>? {
+        val day = normalizeGradeDate(grade.date)
+        val name = normalizeGradeText(grade.title)
+        return if (day.isEmpty() || name.isEmpty()) null else listOf(normalizeGradeText(grade.courseKey), day, name)
+    }
+    val matched = matches.toSet()
+    val old = previous.indices.filter { it !in matched }.groupBy { nameOf(previous[it]) }
+    val new = next.indices.filter { matches[it] == null }.groupBy { nameOf(next[it]) }
+    return new.mapNotNullTo(mutableSetOf()) { (name, positions) ->
+        val before = name?.let { old[it] }
+        positions.singleOrNull()?.takeIf { before?.size == 1 && previous[before[0]].mark != null }
+    }
+}
+
 internal fun matchGradeChanges(previous: List<SchoolGrade>, next: List<SchoolGrade>): List<SchulnetzChange> {
     val found = matchGradeLists(previous, next)
+    val remarked = remarkedRows(previous, next, found.matches)
     val nextLoose = found.nextLoose
     val changes = mutableListOf<SchulnetzChange>()
     next.forEachIndexed { position, grade ->
@@ -163,7 +185,7 @@ internal fun matchGradeChanges(previous: List<SchoolGrade>, next: List<SchoolGra
         changes += linkedChange(
             id = "grade:${grade.id}:$key",
             category = "grade",
-            title = if (matched == null || matched.mark == null) "Neue Note" else "Notenänderung",
+            title = if (matched?.mark != null || position in remarked) "Notenänderung" else "Neue Note",
             body = "$course · $name · ${formatMark(grade.mark)} · Gewicht ${formatMark(grade.weight)}",
             targetId = gradeTargetId(grade),
             courseId = grade.courseKey,

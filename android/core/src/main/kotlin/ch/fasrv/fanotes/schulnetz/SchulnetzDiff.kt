@@ -26,7 +26,7 @@ private val alertParent = mapOf(
 fun notifyAlertKind(change: SchulnetzChange): String {
     val title = change.title
     return when (change.category) {
-        "grade" -> if (Regex("änderung|aenderung", RegexOption.IGNORE_CASE).containsMatchIn(title)) "grade-changed" else "grade-new"
+        "grade" -> if (isChangedGradeTitle(title)) "grade-changed" else "grade-new"
         "exam" -> when (title) {
             "Neue Prüfung" -> "exam-new"
             "Prüfung verschoben" -> "exam-moved"
