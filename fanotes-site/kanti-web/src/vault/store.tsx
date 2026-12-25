@@ -2,6 +2,7 @@
 // data read from it, and the changes the forms make. Mounted inside KantiProvider.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { deriveFromPassword, type SyncKdf } from '@sync/crypto'
+import { useReloadHold } from '../lib/update'
 import { useKanti } from '../state'
 import { MemoryBackend, type VaultBackend } from './backend'
 import { VaultClient, VaultError, createSyncApi } from './client'
@@ -82,6 +83,7 @@ export const useVault = () => useContext(VaultContext)
 export const useVaultHold = (active: boolean) => {
   const { hold } = useVault()
   useEffect(() => (active ? hold() : undefined), [active, hold])
+  useReloadHold(active)
 }
 
 const SLOT_KEY = 'kanti-web:vault-slots'

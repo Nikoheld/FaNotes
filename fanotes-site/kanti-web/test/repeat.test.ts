@@ -158,6 +158,12 @@ describe('a repeat rule changed on a later day of a series (this and following)'
     expect(result.events[1]).toMatchObject({ exceptionDates: ['2027-02-04'], extra: { recurrenceInterval: 2, recurrenceDays: [1, 4] } })
   })
 
+  it('does not make a series longer that was ended sooner elsewhere', () => {
+    const ended = doc({ ...weekly, recurrenceUntil: '2027-01-05' })
+    const result = save(ended, '2027-01-26', { recurrence: 'daily' }, weekly)
+    expect(result.events[0].recurrenceUntil).toBe('2027-01-05')
+  })
+
   it('ends the series when "never" is chosen: that day stays as a single event', () => {
     const result = save(doc(weekly), '2027-01-19', { recurrence: 'none' })
     expect(shown(result, '2027-01-01', '2027-03-01').map((line) => line.slice(0, 10))).toEqual(['2027-01-05', '2027-01-19'])

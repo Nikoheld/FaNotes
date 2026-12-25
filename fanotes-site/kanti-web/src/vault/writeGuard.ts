@@ -1,4 +1,5 @@
 // The vault as the pages may write it: every write asks first, at the moment of the write, whether it may happen.
+import { whileHeld } from '../lib/update'
 import type { VaultBackend } from './backend'
 import { VaultError } from './client'
 import { isConverting } from './format'
@@ -17,15 +18,15 @@ export const guardWrites = (backend: VaultBackend): VaultBackend => {
   return {
     read: (path) => backend.read(path),
     // Inside the change, so that it is asked again when the upload was stale and the change is applied anew.
-    update: (path, mutate, options) => backend.update(path, async (current) => { await refuse(path); return mutate(current) }, options),
-    create: async (path, bytes) => {
+    update: (path, mutate, options) => whileHeld(() => backend.update(path, async (current) => { await refuse(path); return mutate(current) }, options)),
+    create: (path, bytes) => whileHeld(async () => {
       await refuse(path)
       // A note file beside `<name>.fanote` would be a second file of that note.
       const family = /\.(?:md|markdown|famd|pdf)$/iu.exec(path)
       if (family && (await backend.read(`${path.slice(0, -family[0].length)}.fanote`)).bytes !== null) throw new VaultError('conflict', 'A file with this name already exists.')
       await backend.create(path, bytes)
-    },
-    remove: async (path) => { await refuse(path); await backend.remove(path) },
+    }),
+    remove: (path) => whileHeld(async () => { await refuse(path); await backend.remove(path) }),
     list: () => backend.list(),
     sync: async () => { await backend.sync?.() },
     formatState: backend.formatState && (() => backend.formatState!()),

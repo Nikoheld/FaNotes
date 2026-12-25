@@ -428,7 +428,8 @@ export function saveOccurrence(document: CalendarDocument, key: string | null, n
     }
     if (following.recurrence === master.recurrence) following = movedLists(following, shown.start, following.start)
     const exceptionDates = master.exceptionDates.filter((skipped) => skipped > day)
-    const earlier: CalendarEvent = { ...master, recurrenceUntil: endBefore }
+    // A series that ends sooner already (changed elsewhere) is not made longer.
+    const earlier: CalendarEvent = { ...master, recurrenceUntil: master.recurrenceUntil && master.recurrenceUntil < endBefore ? master.recurrenceUntil : endBefore }
     // No day of the series comes before: it is replaced, not split.
     const firstOfSeries = dayMs(master.start.slice(0, 10)) ?? dayStart
     if (!occurrenceSpans({ calendars: document.calendars, events: [earlier] }, firstOfSeries, dayStart, false).length) return write(document, { ...following, id: master.id, exceptionDates }, master)
