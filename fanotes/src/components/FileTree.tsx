@@ -68,6 +68,7 @@ import { keepRowsInPlace, markNoteOpenOrigin, revealRowInList, takeNoteOpenOrigi
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 import { canPopOut } from '../lib/notePopout'
+import { whenPointerLeavesSidebar } from '../lib/sidebarDrag'
 import { windowTop } from '../lib/windowTop'
 
 type MaybePromise<T = void> = T | Promise<T>
@@ -568,8 +569,7 @@ export const FileTree = memo(function FileTree({
     if (sortMode !== 'modified') return undefined
     const sidebar = treeRef.current?.closest('.sidebar')
     if (!sidebar) return undefined
-    sidebar.addEventListener('pointerleave', settleOrder)
-    return () => sidebar.removeEventListener('pointerleave', settleOrder)
+    return whenPointerLeavesSidebar(sidebar, settleOrder)
   }, [settleOrder, sortMode])
   const orderedEntries = useMemo(() => sortedEntries(entries, sortMode, treeOrder), [entries, sortMode, treeOrder])
   const toggleSortMode = () => {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { uiText, uiFormat } from '../i18n'
 import { reconcileHeldList } from '../lib/quickAccessList'
+import { sidebarDragIsOn, whenPointerLeavesSidebar } from '../lib/sidebarDrag'
 import { ChevronDown, ChevronRight, Clock, File, FileText, Pin, PinOff } from 'lucide-react'
 
 export type QuickAccessNote = { path: string; title: string }
@@ -53,12 +54,12 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
     const apply = () => setShown(latest.current)
     const applyOnFocusLeave = (event: Event) => {
       // Focus moving to the note while the pointer still rests on the sidebar must not reorder the list under it.
-      if (!sidebar.contains((event as FocusEvent).relatedTarget as Node | null) && !sidebar.matches(':hover')) apply()
+      if (!sidebarDragIsOn() && !sidebar.contains((event as FocusEvent).relatedTarget as Node | null) && !sidebar.matches(':hover')) apply()
     }
-    sidebar.addEventListener('pointerleave', apply, { once: true })
+    const stop = whenPointerLeavesSidebar(sidebar, apply)
     sidebar.addEventListener('focusout', applyOnFocusLeave)
     return () => {
-      sidebar.removeEventListener('pointerleave', apply)
+      stop()
       sidebar.removeEventListener('focusout', applyOnFocusLeave)
     }
   }, [pinnedKey, recentKey, shown])
