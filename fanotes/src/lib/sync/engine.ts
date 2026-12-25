@@ -1578,7 +1578,7 @@ export class SyncEngine {
   }
 
   /** What the state file holds now (see `persistState`). */
-  private persisted: { state: PersistedState; vaultId: string; body: string; at: number } | null = null
+  private persisted: { state: PersistedState; vaultId: string; body: string; edited: string[]; at: number } | null = null
   private persistChain: Promise<void> = Promise.resolve()
 
   /**
@@ -1588,24 +1588,27 @@ export class SyncEngine {
    *    list was read; a pull from an older cursor finds the same changes again and applies none of them twice) alone
    *    do not count as a change: they are written when something else changed and at most every LAST_SYNC_WRITE_MS
    *    otherwise (a crash loses at most that, and the next pull repeats a few already-applied changes).;
+   *  - the marks of edited notes (see `markEdited`) come and go with every save while someone types. A new one goes
+   *    along with the next write and causes one only with `saveEdited`; one that ended never stays on the disk.
    *  - writes go through one chain, so an older state can never land after a newer one.
    */
-  private async persistState() {
+  private async persistState(saveEdited = false) {
     if (!this.host || !this.state || !this.vaultId) return
     const host = this.host
     const state = this.state
     const vaultId = this.vaultId
-    const { cursor: _cursor, lastSyncAt: _lastSyncAt, ...rest } = state
+    const { cursor: _cursor, lastSyncAt: _lastSyncAt, trimmed: edited = [], ...rest } = state
     const body = JSON.stringify(rest)
     const last = this.persisted
-    const unchanged = last !== null && last.state === state && last.vaultId === vaultId && last.body === body && Date.now() - last.at < LAST_SYNC_WRITE_MS
+    const editedDue = last !== null && (last.edited.some((path) => !edited.includes(path)) || (saveEdited && edited.some((path) => !last.edited.includes(path))))
+    const unchanged = last !== null && !editedDue && last.state === state && last.vaultId === vaultId && last.body === body && Date.now() - last.at < LAST_SYNC_WRITE_MS
     if (!unchanged) {
       const json = JSON.stringify(state)
       const write = this.persistChain.catch(() => undefined).then(() => host.writeState(vaultId, json))
       this.persistChain = write
       await write
       // Only a state that reached the disk counts as written.
-      this.persisted = { state, vaultId, body, at: Date.now() }
+      this.persisted = { state, vaultId, body, edited, at: Date.now() }
       this.stateFailureLogged = false
     }
     this.publishCounts()
@@ -2455,11 +2458,16 @@ export class SyncEngine {
   markEdited(path: string) {
     if (!this.state?.files[path] || this.state.trimmed?.includes(path)) return
     this.state.trimmed = [...(this.state.trimmed ?? []), path]
-    // Online the cycle this edit starts saves the state; otherwise it may take long.
-    if (this.snapshot.status !== 'idle' && this.snapshot.status !== 'syncing') void this.persistState().catch((error) => this.reportStateFailure(error))
+    // The cycle this edit starts uploads the note. Without one (offline, paused, sync by hand) that may take long.
+    const uploadsSoon = (this.snapshot.status === 'idle' || this.snapshot.status === 'syncing') && this.options?.automatic() && this.vaultSyncOn()
+    if (!uploadsSoon) void this.persistState(true).catch((error) => this.reportStateFailure(error))
   }
 
+  /** Notes marked before the running cycle that it has not uploaded (yet). */
+  private editedWaiting = new Set<string>()
+
   private forgetEdited(path: string) {
+    this.editedWaiting.delete(path)
     if (!this.state?.trimmed) return
     const rest = this.state.trimmed.filter((item) => item !== path)
     if (rest.length) this.state.trimmed = rest
@@ -2737,6 +2745,7 @@ export class SyncEngine {
       return
     }
     this.setState({ status: 'syncing', error: null, progress: null, pausedUntil: null, vaultSync: true })
+    this.editedWaiting = new Set(this.state.trimmed)
     // A sign-in that expires elsewhere (the account page, a share) drops the session and the state while this cycle
     // runs. What is left of the cycle ends like a stop instead of working on a state that is gone.
     const session = this.session
@@ -2760,14 +2769,14 @@ export class SyncEngine {
       if (pushed.conflicts > 0 || pushed.refused > 0) conflicts += await this.pull()
       gate()
       state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
-      await this.persistState()
+      await this.persistState(this.editedWaiting.size > 0)
       this.setState({ status: 'idle', progress: null, pendingLocal: 0 })
       this.diagnose({ event: 'cycle', ...(this.failures.size ? { error: 'files-left' } : {}) })
       if ((reason !== 'timer' && reason !== 'remote') || pushed.uploads || pushed.deletes || conflicts) this.log('info', conflicts ? `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht, ${conflicts} Konflikt(e)).` : `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht).`)
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
       const replaced = this.session !== session || this.state !== state
-      if (!replaced) await this.persistState().catch((error) => this.reportStateFailure(error))
+      if (!replaced) await this.persistState(true).catch((error) => this.reportStateFailure(error))
       if (replaced) {
         // Signed out while the cycle ran (an expired sign-in noticed elsewhere): that set the status and the reason.
         this.setState({ progress: null, pendingLocal: 0 })
@@ -3668,7 +3677,12 @@ export class SyncEngine {
       const touched = Boolean(base && entry.ctimeMs && ctimes[entry.path] && ctimes[entry.path] !== entry.ctimeMs)
       if (!base || base.size !== entry.size || base.mtimeMs !== entry.mtimeMs || !entry.mtimeMs || !base.sha256 || touched) {
         if (!base || !this.inkRecordWaits(entry.path)) changed.push(entry)
-      } else if (entry.ctimeMs) ctimes[entry.path] ??= entry.ctimeMs
+      } else {
+        if (entry.ctimeMs) ctimes[entry.path] ??= entry.ctimeMs
+        // Marked before this cycle and not different from the server: that edit went up already. (An archive may still
+        // get its edits from the working copy.)
+        if (this.editedWaiting.has(entry.path) && !isFanoteSyncPath(entry.path)) this.forgetEdited(entry.path)
+      }
     }
     for (const path of Object.keys(ctimes)) if (!present.has(path)) delete ctimes[path]
     // A chunked upload of a file that is gone here (deleted, renamed, no longer synced) is dropped on the server.

@@ -105,7 +105,7 @@ const makeDevice = (name, { secrets, account } = {}) => {
   const files = new Map()
   let clock = 1_700_000_000_000 + id
   const store = { state: new Map(), secrets: new Map(account ? [['account', account]] : []) }
-  const device = { name, files, store, requests: [], messages: [], notices: [], offline: [], intercept: null }
+  const device = { name, files, store, requests: [], messages: [], notices: [], saved: [], offline: [], intercept: null }
   const host = {
     ...(secrets ? { secretsProtected: true } : {}),
     async vaultId() { return `vault-${id}` },
@@ -116,7 +116,7 @@ const makeDevice = (name, { secrets, account } = {}) => {
     async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
     async remove(path) { files.delete(path) },
     async readState(vault) { return store.state.get(vault) ?? null },
-    async writeState(vault, json) { if (json === null) store.state.delete(vault); else store.state.set(vault, json) },
+    async writeState(vault, json) { if (json === null) store.state.delete(vault); else { store.state.set(vault, json); if (!json.includes('"kind":"merge-base"')) device.saved.push(json) } },
     async readSecrets(slot = 'account') { return secrets ? secrets.host.readSecrets(slot === 'account' ? undefined : slot) : store.secrets.get(slot) ?? null },
     async writeSecrets(json, slot = 'account') { if (secrets) return secrets.host.writeSecrets(json, slot === 'account' ? undefined : slot); if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json); return undefined },
   }
@@ -129,7 +129,7 @@ const makeDevice = (name, { secrets, account } = {}) => {
   device.launch = () => {
     device.engine?.dispose()
     device.engine = new SyncEngine(new SyncApi(ORIGIN, fetchImpl))
-    device.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases: true, vaultSync: () => true, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined, onNewConflicts: (groups) => device.messages.push(groups.map((group) => group.title)), onNotice: (text) => device.notices.push(text) })
+    device.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => device.automatic === true, mergeBases: true, vaultSync: () => true, isPathBusy: () => false, excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined, onNewConflicts: (groups) => device.messages.push(groups.map((group) => group.title)), onNotice: (text) => device.notices.push(text) })
     return device.engine.start()
   }
   device.put = (path, text) => { clock += 1000; files.set(path, { bytes: encoder.encode(text), mtimeMs: clock }) }
@@ -385,6 +385,72 @@ try {
     assert.ok(log.length >= 2 && log.every((text) => !/leer/iu.test(text)), log.join('\n'))
     assert.ok(log.some((text) => /viel kürzer/u.test(text)) && log.some((text) => /Stark gekürzte/u.test(text)))
     for (const text of log) assert.ok(translateSyncLogText(text))
+  })
+  await check('cut: the mark of an edited note costs no extra write of the sync state while someone types', async () => {
+    const [one] = await pair()
+    one.put('Lang.md', longNote('Lang'))
+    one.automatic = true
+    await one.sync()
+    await one.sync()
+    for (let save = 1; save <= 4; save += 1) {
+      one.saved.length = 0
+      one.put('Lang.md', `${longNote('Lang')}Satz ${save}\n`)
+      one.engine.markEdited('Lang.md')
+      // This cycle also lists the upload of the one before.
+      await one.sync()
+      assert.equal(one.saved.length, 1, `save ${save}: ${one.saved.length} writes`)
+      assert.equal(JSON.parse(one.saved[0]).trimmed, undefined, 'the mark ended with the upload')
+    }
+    // The upload can be faster than the mark: the next cycle finds the note as the server has it, and the mark ends.
+    one.engine.markEdited('Lang.md')
+    one.saved.length = 0
+    await one.sync()
+    assert.equal(one.saved.length, 0, `${one.saved.length} writes`)
+    one.put('Lang.md', '# La')
+    await one.sync()
+    assert.equal(one.copies().length, 1, 'a short file nobody typed is stopped again')
+  })
+  await check('cut: offline the mark is written once, not with every save, and it leaves the disk with the upload', async () => {
+    const [one] = await pair()
+    one.automatic = true
+    one.put('Lang.md', longNote('Lang'))
+    one.put('Zwei.md', longNote('Zwei'))
+    await one.sync()
+    const marks = () => JSON.parse(one.saved.at(-1)).trimmed
+    // Marked while everything seemed fine; the cycle then finds no network.
+    one.saved.length = 0
+    one.down = true
+    for (let save = 1; save <= 5; save += 1) {
+      one.put('Lang.md', `# Lang\n\nFazit ${save}\n`)
+      one.engine.markEdited('Lang.md')
+      await one.run()
+    }
+    assert.equal(one.saved.length, 1, `${one.saved.length} writes`)
+    assert.deepEqual(marks(), ['Lang.md'])
+    one.put('Zwei.md', '# Zwei\n\nFazit\n')
+    one.engine.markEdited('Zwei.md')
+    await until(() => one.saved.length === 2, 'the second note is written')
+    assert.deepEqual(marks(), ['Lang.md', 'Zwei.md'])
+    one.engine.markEdited('Zwei.md')
+    await one.run()
+    assert.equal(one.saved.length, 2)
+    one.down = false
+    await one.sync()
+    assert.equal(marks(), undefined, 'no mark is left on the disk')
+  })
+  await check('cut: with sync by hand the mark is on the disk before the next sync', async () => {
+    const [one, two] = await pair()
+    one.put('Lang.md', longNote('Lang'))
+    await one.sync()
+    await two.sync()
+    one.put('Lang.md', '# Lang\n\nNur noch das Fazit.\n')
+    one.engine.markEdited('Lang.md')
+    await until(() => JSON.parse(one.saved.at(-1)).trimmed?.includes('Lang.md'), 'the mark')
+    await one.launch()
+    await one.sync()
+    await two.sync()
+    assert.equal(two.text('Lang.md'), '# Lang\n\nNur noch das Fazit.\n')
+    assert.deepEqual([...one.copies(), ...two.copies()], [])
   })
   await check('cut: an emptied file with the mark of an edit still needs the clear', async () => {
     const [one] = await pair()
