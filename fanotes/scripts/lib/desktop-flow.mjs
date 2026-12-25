@@ -78,9 +78,11 @@ export const createProfile = (prefix, extraSettings = {}) => {
  * Electron picks a free debugging port itself (--remote-debugging-port=0) and prints it ("DevTools listening on
  * ws://127.0.0.1:<port>/..."); `app.port` is that port once printed, else null. A port guessed from a fixed range could
  * be held by an app still shutting down from the previous check (CI 2026-12-11: "Electron did not open a debugging port").
+ * `command`: another program than Electron itself; `keepDisplay`: the X server stays until stop(), for an app that starts itself again.
  */
-export const launch = (profile, extraArgs = []) => {
-  const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, '--remote-debugging-port=0', '--no-sandbox', ...extraArgs], {
+export const launch = (profile, extraArgs = [], { command, keepDisplay = false } = {}) => {
+  const program = command ?? [electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, '--remote-debugging-port=0', '--no-sandbox']
+  const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', ...(keepDisplay ? ['sh', '-c', '"$@"; exec sleep 600', 'sh'] : []), ...program, ...extraArgs], {
     env: { ...process.env, HOME: profile.home, XDG_CONFIG_HOME: profile.configHome, XDG_RUNTIME_DIR: profile.runtime, FANOTES_TEST_DIALOGS: profile.dialogs, FANOTES_TEST_EXTERNAL: profile.external, FANOTES_TEST_DIAG: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
