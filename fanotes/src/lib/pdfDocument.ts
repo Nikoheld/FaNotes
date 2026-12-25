@@ -1,4 +1,4 @@
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFWorker } from 'pdfjs-dist'
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, PDFWorker, RenderTask } from 'pdfjs-dist'
 
 export const MAX_PDF_NOTE_PAGES = 2_000
 
@@ -199,21 +199,93 @@ const drainPdfRenders = async () => {
   }
 }
 
-/** One render at a time; a queued page runs before any queued thumbnail. */
-export const enqueuePdfRender = <T,>(job: () => Promise<T>, lane: PdfRenderLane = 'page'): Promise<T> => (
+/** A running job keeps the queue for itself this long; then the next one starts beside it. */
+export const PDF_RENDER_SLOT_MS = 20_000
+/** A job without an answer after this long is reported as failed to its caller. */
+export const PDF_RENDER_GIVE_UP_MS = 120_000
+
+/** Same name as pdf.js uses: callers already treat it as "no longer wanted", not as an error to report. */
+const pdfRenderCancelled = (why: string) => Object.assign(new Error(why), { name: 'RenderingCancelledException' })
+
+/** Runs `then` after `ms` in which the window was visible at the end: pdf.js paints in animation frames, which a hidden window does not get. */
+const afterVisible = (ms: number, then: () => void): (() => void) => {
+  let timer: ReturnType<typeof setTimeout>
+  const arm = () => {
+    timer = setTimeout(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') arm()
+      else then()
+    }, ms)
+  }
+  arm()
+  return () => clearTimeout(timer)
+}
+
+export type PdfRenderQueueOptions = {
+  /** Aborted when the PDF of this job closes: a waiting job never runs, a running one gives the queue back at once. */
+  signal?: AbortSignal
+  slotMs?: number
+  giveUpMs?: number
+}
+
+/**
+ * One render at a time; a queued page runs before any queued thumbnail.
+ *
+ * The queue is shared by every PDF of the window, so one job that never settles left all of them white until a
+ * restart. It is therefore never held for good: closing the PDF (`signal`) or the time limit lets the next job
+ * start. A job that is merely slow goes on beside it and its result still counts.
+ */
+export const enqueuePdfRender = <T,>(job: () => Promise<T>, lane: PdfRenderLane = 'page', options: PdfRenderQueueOptions = {}): Promise<T> => (
   new Promise<T>((resolve, reject) => {
-    pdfRenderLanes[lane].push(async () => {
-      try {
-        resolve(await job())
-      } catch (error: unknown) {
-        reject(error)
+    const { signal, slotMs = PDF_RENDER_SLOT_MS, giveUpMs = PDF_RENDER_GIVE_UP_MS } = options
+    const cancelled = () => reject(pdfRenderCancelled('PDF closed'))
+    pdfRenderLanes[lane].push(() => new Promise<void>((release) => {
+      if (signal?.aborted) {
+        cancelled()
+        release()
+        return
       }
-    })
+      const stopSlot = afterVisible(slotMs, release)
+      const stopWaiting = afterVisible(giveUpMs, () => finish(() => reject(new Error('PDF render timed out'))))
+      const finish = (settle: () => void) => {
+        stopSlot()
+        stopWaiting()
+        signal?.removeEventListener('abort', onAbort)
+        settle()
+        release()
+      }
+      const onAbort = () => finish(cancelled)
+      signal?.addEventListener('abort', onAbort)
+      // `async` turns a job that throws before its first await into a rejection.
+      void (async () => job())().then(
+        (value) => finish(() => resolve(value)),
+        (error: unknown) => finish(() => reject(error)),
+      )
+    }))
     // Start after this call returns, like the promise chain it replaces, so a
     // job never runs inside the statement that queued it.
     void Promise.resolve().then(drainPdfRenders)
   })
 )
+
+/**
+ * `page.render` for the shared queue. pdf.js accepts a render on a page whose document is already destroyed and then
+ * never settles it (seen with 6.1), so that is refused here; an abort cancels a render in progress.
+ */
+export const renderLivePdfPage = (
+  page: PDFPageProxy,
+  parameters: Parameters<PDFPageProxy['render']>[0],
+  signal?: AbortSignal,
+): RenderTask => {
+  if (page.destroyed || signal?.aborted) throw pdfRenderCancelled('PDF closed')
+  const task = page.render(parameters)
+  if (signal) {
+    const cancel = () => task.cancel()
+    signal.addEventListener('abort', cancel, { once: true })
+    const done = () => signal.removeEventListener('abort', cancel)
+    task.promise.then(done, done)
+  }
+  return task
+}
 
 /** CSS width of a sidebar thumbnail canvas. */
 export const PDF_THUMBNAIL_CSS_WIDTH = 112

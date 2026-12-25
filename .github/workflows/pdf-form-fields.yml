@@ -13,6 +13,10 @@ on:
       - 'fanotes/src/lib/pdfForm/**'
       - 'fanotes/src/components/PdfFormFields.tsx'
       - 'fanotes/src/components/PdfNoteView.tsx'
+      - 'fanotes/src/components/PdfPageOrganizer.tsx'
+      - 'fanotes/src/lib/pdfDocument.ts'
+      - 'fanotes/src/lib/pdfPagePainter.ts'
+      - 'fanotes/src/lib/pdfOcrRun.ts'
       - 'fanotes/src/components/NoteTextFieldLayer.tsx'
       - 'fanotes/src/lib/noteTextField.ts'
       - 'fanotes/src/lib/noteExport/pdfNote.ts'
@@ -22,6 +26,9 @@ on:
       - 'fanotes/electron/famd.cjs'
       - 'fanotes/scripts/check-pdf-form-fields.mjs'
       - 'fanotes/scripts/check-pdf-form-fields-electron.mjs'
+      - 'fanotes/scripts/check-pdf-render-queue.mjs'
+      - 'fanotes/scripts/check-pdf-quick-switch-electron.mjs'
+      - 'fanotes/scripts/lib/scan-pdf-fixture.mjs'
       - 'fanotes/scripts/make-pdf-form-fixtures.mjs'
       - 'fanotes/scripts/lib/pdf-form-fixtures.mjs'
       - 'fanotes/scripts/lib/check-pdf-form-fit.mjs'
@@ -56,6 +63,8 @@ jobs:
       - run: npx tsc -p tsconfig.app.json --noEmit
       - name: Detection, fit, stored format and export (fixtures)
         run: npm run check:pdf-form-fields
+      - name: Shared paint queue (a closed or stuck PDF never holds it up)
+        run: npm run check:pdf-render-queue
       - name: Root packages the renderer imports (hershey)
         working-directory: .
         run: npm ci --no-audit --no-fund
@@ -68,3 +77,7 @@ jobs:
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Desktop app (hover, click, type, Tab, restart, export, 30 pages)
         run: npm run check:pdf-form-fields-electron
+      - name: Quick switching between 30 scans leaves no PDF white
+        run: |
+          npm run check:pdf-quick-switch-electron | tee quick-switch.log
+          ! grep -q 'quick-switch-electron: skipped' quick-switch.log

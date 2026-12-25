@@ -4,7 +4,7 @@
  */
 
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import { enqueuePdfRender } from './pdfDocument'
+import { enqueuePdfRender, renderLivePdfPage } from './pdfDocument'
 import { ocrDocKey, recalledOcrPage, recognizeBitmapShared, rememberOcrPage, runOcrPageSlot, waitForOcrTurn } from './docSearch/ocrShared'
 import {
   PDF_OCR_MAX_PAGES,
@@ -45,7 +45,7 @@ export const renderPdfPageForOcr = async (page: PDFPageProxy) => {
   if (!context) return null
   context.fillStyle = '#ffffff'
   context.fillRect(0, 0, width, height)
-  await page.render({ canvas, canvasContext: context, viewport, intent: 'print' }).promise
+  await renderLivePdfPage(page, { canvas, canvasContext: context, viewport, intent: 'print' }).promise
   const image = context.getImageData(0, 0, width, height)
   // The page lives on as the pixel copy only: the canvas backing store goes at once, not at the next garbage collection.
   canvas.width = 0
