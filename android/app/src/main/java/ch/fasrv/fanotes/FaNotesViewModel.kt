@@ -2844,7 +2844,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreTrash(id: String, known: ch.fasrv.fanotes.vault.TrashItem? = trashItems.value.find { it.id == id }) {
         viewModelScope.launch {
             val restored = try {
-                withContext(Dispatchers.IO) { graph.store.restoreTrash(id) }
+                // No note is converted until all files of this one are back.
+                withContext(Dispatchers.IO) { graph.noteGate.holdingAll { graph.store.restoreTrash(id) } }
             } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Wiederherstellen ist fehlgeschlagen.")
                 return@launch

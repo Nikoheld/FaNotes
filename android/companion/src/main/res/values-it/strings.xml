@@ -392,6 +392,8 @@
     <string name="new_grades_arrive_instantly_no_background_check">I nuovi voti arrivano subito. Nessun controllo in background finché il push funziona.</string>
     <string name="new_mark">Nuovo voto</string>
     <string name="new_mark_in">Nuovo voto in %1$s</string>
+    <string name="new_mark_in_tap">Nuovo voto in %1$s – tocca per scoprirlo</string>
+    <string name="changed_mark_in_tap">Modifica del voto in %1$s – tocca per scoprirlo</string>
     <string name="new_note">Nuova nota</string>
     <string name="new_or_changed_marks">Voti nuovi o modificati</string>
     <string name="new_task">Nuovo compito</string>
@@ -990,6 +992,26 @@
         <item quantity="one">%d nuovo voto – tocca per scoprirlo</item>
         <item quantity="many">%d nuovi voti – tocca per scoprirli</item>
         <item quantity="other">%d nuovi voti – tocca per scoprirli</item>
+    </plurals>
+    <plurals name="changed_grades">
+        <item quantity="one">%d voto modificato</item>
+        <item quantity="many">%d voti modificati</item>
+        <item quantity="other">%d voti modificati</item>
+    </plurals>
+    <plurals name="changed_grades_tap">
+        <item quantity="one">%d voto modificato – tocca per scoprirlo</item>
+        <item quantity="many">%d voti modificati – tocca per scoprirli</item>
+        <item quantity="other">%d voti modificati – tocca per scoprirli</item>
+    </plurals>
+    <plurals name="new_or_changed_grades">
+        <item quantity="one">%d voto nuovo o modificato</item>
+        <item quantity="many">%d voti nuovi o modificati</item>
+        <item quantity="other">%d voti nuovi o modificati</item>
+    </plurals>
+    <plurals name="new_or_changed_grades_tap">
+        <item quantity="one">%d voto nuovo o modificato – tocca per scoprirlo</item>
+        <item quantity="many">%d voti nuovi o modificati – tocca per scoprirli</item>
+        <item quantity="other">%d voti nuovi o modificati – tocca per scoprirli</item>
     </plurals>
     <plurals name="upload_started">
         <item quantity="one">Caricamento di %d file in corso</item>

@@ -390,6 +390,8 @@
     <string name="new_grades_arrive_instantly_no_background_check">New grades arrive instantly. No background check while push is healthy.</string>
     <string name="new_mark">New mark</string>
     <string name="new_mark_in">New mark in %1$s</string>
+    <string name="new_mark_in_tap">New grade in %1$s – tap to reveal</string>
+    <string name="changed_mark_in_tap">Grade change in %1$s – tap to reveal</string>
     <string name="new_note">New note</string>
     <string name="new_or_changed_marks">New or changed marks</string>
     <string name="new_task">New task</string>
@@ -980,6 +982,22 @@
     <plurals name="new_grades_tap">
         <item quantity="one">%d new grade – tap to reveal</item>
         <item quantity="other">%d new grades – tap to reveal</item>
+    </plurals>
+    <plurals name="changed_grades">
+        <item quantity="one">%d grade change</item>
+        <item quantity="other">%d grade changes</item>
+    </plurals>
+    <plurals name="changed_grades_tap">
+        <item quantity="one">%d grade change – tap to reveal</item>
+        <item quantity="other">%d grade changes – tap to reveal</item>
+    </plurals>
+    <plurals name="new_or_changed_grades">
+        <item quantity="one">%d new or changed grade</item>
+        <item quantity="other">%d new or changed grades</item>
+    </plurals>
+    <plurals name="new_or_changed_grades_tap">
+        <item quantity="one">%d new or changed grade – tap to reveal</item>
+        <item quantity="other">%d new or changed grades – tap to reveal</item>
     </plurals>
     <plurals name="upload_started">
         <item quantity="one">%d file is uploading</item>

@@ -390,6 +390,8 @@
     <string name="new_grades_arrive_instantly_no_background_check">Neue Noten kommen sofort. Keine Hintergrundprüfung, solange Push funktioniert.</string>
     <string name="new_mark">Neue Note</string>
     <string name="new_mark_in">Neue Note in %1$s</string>
+    <string name="new_mark_in_tap">Neue Note in %1$s – tippen zum Aufdecken</string>
+    <string name="changed_mark_in_tap">Notenänderung in %1$s – tippen zum Aufdecken</string>
     <string name="new_note">Neue Notiz</string>
     <string name="new_or_changed_marks">Neue oder geänderte Noten</string>
     <string name="new_task">Neue Aufgabe</string>
@@ -980,6 +982,22 @@
     <plurals name="new_grades_tap">
         <item quantity="one">%d neue Note – tippen zum Aufdecken</item>
         <item quantity="other">%d neue Noten – tippen zum Aufdecken</item>
+    </plurals>
+    <plurals name="changed_grades">
+        <item quantity="one">%d Notenänderung</item>
+        <item quantity="other">%d Notenänderungen</item>
+    </plurals>
+    <plurals name="changed_grades_tap">
+        <item quantity="one">%d Notenänderung – tippen zum Aufdecken</item>
+        <item quantity="other">%d Notenänderungen – tippen zum Aufdecken</item>
+    </plurals>
+    <plurals name="new_or_changed_grades">
+        <item quantity="one">%d neue oder geänderte Note</item>
+        <item quantity="other">%d neue oder geänderte Noten</item>
+    </plurals>
+    <plurals name="new_or_changed_grades_tap">
+        <item quantity="one">%d neue oder geänderte Note – tippen zum Aufdecken</item>
+        <item quantity="other">%d neue oder geänderte Noten – tippen zum Aufdecken</item>
     </plurals>
     <plurals name="upload_started">
         <item quantity="one">%d Datei wird hochgeladen</item>

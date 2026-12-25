@@ -17,20 +17,23 @@ fun shownText(raw: String?, fragments: Boolean = true): String {
 }
 
 private fun counted(raw: String): String? {
-    COUNTED_DE.matchEntire(raw)?.let { match ->
-        val count = match.groupValues[1].toIntOrNull() ?: return null
-        val id = if (raw.contains("Aufdecken")) R.plurals.new_grades_tap else R.plurals.new_grades
-        return tp(id, count, count)
+    val match = COUNTED_DE.matchEntire(raw) ?: COUNTED_EN.matchEntire(raw) ?: return null
+    val count = match.groupValues[1].toIntOrNull() ?: return null
+    val tap = raw.contains("Aufdecken") || raw.contains("reveal")
+    val kind = match.groupValues[2]
+    val id = when {
+        kind.contains("oder") || kind.contains(" or ") -> if (tap) R.plurals.new_or_changed_grades_tap else R.plurals.new_or_changed_grades
+        kind.contains("änderung") || kind.contains("change") -> if (tap) R.plurals.changed_grades_tap else R.plurals.changed_grades
+        else -> if (tap) R.plurals.new_grades_tap else R.plurals.new_grades
     }
-    COUNTED_EN.matchEntire(raw)?.let { match ->
-        val count = match.groupValues[1].toIntOrNull() ?: return null
-        val id = if (raw.contains("reveal")) R.plurals.new_grades_tap else R.plurals.new_grades
-        return tp(id, count, count)
-    }
-    return null
+    return tp(id, count, count)
 }
 
 private fun templated(raw: String): String? {
+    HIDDEN_GRADE.matchEntire(raw)?.let { match ->
+        val id = if (match.groupValues[1].contains("änderung") || match.groupValues[1].contains("change")) R.string.changed_mark_in_tap else R.string.new_mark_in_tap
+        return t(id, shownText(match.groupValues[2], fragments = false))
+    }
     DAMAGED.matchEntire(raw)?.let { return t(R.string.arrived_damaged, it.groupValues[1]) }
     CHECKSUM.matchEntire(raw)?.let { return t(R.string.checksum_mismatch, it.groupValues[1]) }
     REQUEST_DE.matchEntire(raw)?.let { return t(R.string.phrase_request_failed_status, it.groupValues[1]) }
@@ -62,6 +65,7 @@ private fun fragmentText(token: String): String = when (token) {
     "entschuldigt", "excused" -> t(R.string.frag_excused)
     "Neue Noten", "new grades" -> t(R.string.frag_new_grades)
     "Neue Note", "New grade" -> t(R.string.phrase_new_grade)
+    "Notenänderung", "Grade change" -> t(R.string.phrase_grade_change)
     "noch nicht freigegeben", "not released yet" -> t(R.string.frag_not_released)
     "fällt aus" -> t(R.string.frag_cancelled)
     "Vertretung", "Substitution" -> t(R.string.phrase_substitution)
@@ -83,8 +87,9 @@ private val ESTIMATED_POINTS = Regex("""geschätzt (\d+) Punkte""")
 private val BOOKED_POINTS = Regex("""(-?\d+(?:,\d+)?) Punkte gebucht""")
 private val QUOTA_LEFT = Regex("""Kontingent noch (-?\d+(?:,\d+)?) von (-?\d+(?:,\d+)?)""")
 
-private val COUNTED_DE = Regex("""^(\d+) neue Noten(?: – tippen zum Aufdecken)?$""")
-private val COUNTED_EN = Regex("""^(\d+) new grades?(?: – tap to reveal)?$""")
+private val COUNTED_DE = Regex("""^(\d+) (neue Noten|Notenänderungen|neue oder geänderte Noten)(?: – tippen zum Aufdecken)?$""")
+private val COUNTED_EN = Regex("""^(\d+) (new grades?|grade changes?|new or changed grades?)(?: – tap to reveal)?$""")
+private val HIDDEN_GRADE = Regex("""^(Neue Note|New grade|Notenänderung|Grade change) in (.+) – (?:tippen zum Aufdecken|tap to reveal)$""")
 private val DAMAGED = Regex("""^[“"](.+)[”"] arrived damaged\.$""")
 private val CHECKSUM = Regex("""^The checksum of [“"](.+)[”"] does not match\.$""")
 private val REQUEST_DE = Regex("""^Anfrage fehlgeschlagen \((.+)\)\.$""")
@@ -96,7 +101,7 @@ private val REJECTED_EN = Regex("""^Schulnetz rejected the sign-in \((.+)\)\.$""
 private val SYNC_STATUS = Regex("""^The sync server responded with (\d+)\.$""")
 private val SYNC_STATUS_DE = Regex("""^Der Sync-Server hat mit (\d+) geantwortet\.$""")
 private val FRAGMENTS = Regex(
-    """Absenzmeldung offen|Frist heute|Frist morgen|Frist in \d+ Tagen|geschätzt \d+ Punkte|-?\d+(?:,\d+)? Punkte gebucht|Kontingent noch -?\d+(?:,\d+)? von -?\d+(?:,\d+)?|nicht entschuldigt|Tippen zum Aufdecken|Tap to reveal|unexcused|Neue Noten|new grades|Neue Note|New grade|noch nicht freigegeben|not released yet|fällt aus|(?<![\p{L}])Vertretung(?![\p{L}])|(?<![\p{L}])Substitution(?![\p{L}])|(?<![\p{L}])Gewicht(?![\p{L}])|(?<![\p{L}])Weight(?![\p{L}])|Raum |Room |(?<!un)entschuldigt|(?<!un)excused"""
+    """Absenzmeldung offen|Frist heute|Frist morgen|Frist in \d+ Tagen|geschätzt \d+ Punkte|-?\d+(?:,\d+)? Punkte gebucht|Kontingent noch -?\d+(?:,\d+)? von -?\d+(?:,\d+)?|nicht entschuldigt|Tippen zum Aufdecken|Tap to reveal|unexcused|Neue Noten|new grades|Neue Note|New grade|Notenänderung(?![\p{L}])|Grade change(?![\p{L}])|noch nicht freigegeben|not released yet|fällt aus|(?<![\p{L}])Vertretung(?![\p{L}])|(?<![\p{L}])Substitution(?![\p{L}])|(?<![\p{L}])Gewicht(?![\p{L}])|(?<![\p{L}])Weight(?![\p{L}])|Raum |Room |(?<!un)entschuldigt|(?<!un)excused"""
 )
 
 private val EXACT = mapOf(

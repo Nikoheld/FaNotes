@@ -392,6 +392,8 @@
     <string name="new_grades_arrive_instantly_no_background_check">Les nouvelles notes arrivent instantanément. Aucune vérification en arrière-plan tant que le push fonctionne.</string>
     <string name="new_mark">Nouvelle note</string>
     <string name="new_mark_in">Nouvelle note en %1$s</string>
+    <string name="new_mark_in_tap">Nouvelle note en %1$s – touche pour l’afficher</string>
+    <string name="changed_mark_in_tap">Modification de note en %1$s – touche pour l’afficher</string>
     <string name="new_note">Nouvelle note</string>
     <string name="new_or_changed_marks">Notes nouvelles ou modifiées</string>
     <string name="new_task">Nouvelle tâche</string>
@@ -990,6 +992,26 @@
         <item quantity="one">%d nouvelle note – touche pour l’afficher</item>
         <item quantity="many">%d nouvelles notes – touche pour les afficher</item>
         <item quantity="other">%d nouvelles notes – touche pour les afficher</item>
+    </plurals>
+    <plurals name="changed_grades">
+        <item quantity="one">%d modification de note</item>
+        <item quantity="many">%d modifications de notes</item>
+        <item quantity="other">%d modifications de notes</item>
+    </plurals>
+    <plurals name="changed_grades_tap">
+        <item quantity="one">%d modification de note – touche pour l’afficher</item>
+        <item quantity="many">%d modifications de notes – touche pour les afficher</item>
+        <item quantity="other">%d modifications de notes – touche pour les afficher</item>
+    </plurals>
+    <plurals name="new_or_changed_grades">
+        <item quantity="one">%d note nouvelle ou modifiée</item>
+        <item quantity="many">%d notes nouvelles ou modifiées</item>
+        <item quantity="other">%d notes nouvelles ou modifiées</item>
+    </plurals>
+    <plurals name="new_or_changed_grades_tap">
+        <item quantity="one">%d note nouvelle ou modifiée – touche pour l’afficher</item>
+        <item quantity="many">%d notes nouvelles ou modifiées – touche pour les afficher</item>
+        <item quantity="other">%d notes nouvelles ou modifiées – touche pour les afficher</item>
     </plurals>
     <plurals name="upload_started">
         <item quantity="one">Envoi de %d fichier en cours</item>

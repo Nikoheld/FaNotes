@@ -56,6 +56,7 @@ import ch.fasrv.fanotes.schulnetz.settleGradeNotifications
 import ch.fasrv.fanotes.schulnetz.changeIsHidden
 import ch.fasrv.fanotes.schulnetz.hiddenGradeBody
 import ch.fasrv.fanotes.schulnetz.hiddenGradeTitle
+import ch.fasrv.fanotes.schulnetz.hiddenGroupedGradeTitle
 import ch.fasrv.fanotes.schulnetz.isNotificationProbe
 import ch.fasrv.fanotes.schulnetz.newGradeTargetIds
 import ch.fasrv.fanotes.schulnetz.probeLogLine
@@ -304,7 +305,7 @@ object CompanionAlerts {
                 body = hiddenGradeBody(change.body.substringAfter(" · ").substringBefore(" · ").ifBlank { "Tippen zum Aufdecken" }),
             )
             if (shown.linkIds().size > 1) {
-                shown = shown.copy(title = "${shown.linkIds().size} neue Noten – tippen zum Aufdecken", body = "Tippen zum Aufdecken")
+                shown = shown.copy(title = hiddenGroupedGradeTitle(change.title, shown.linkIds().size), body = "Tippen zum Aufdecken")
             }
         } else if (guess && isMark) {
             shown = cached.value?.let { redactGradeChange(change, it) } ?: change.copy(
