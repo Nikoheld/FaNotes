@@ -1485,7 +1485,7 @@ export function SettingsModal({
                     <div className="settings-resource-note">
                       <ShieldCheck size={14} />
                       <span>
-                        Empfohlen für Text · Qwen3-VL 2B · OpenVINO INT4 · nur Intel-NPU · Apache-2.0 · OpenVINO-Pakete auto · Modell ~1,8&nbsp;GB · SHA-256-geprüft.
+                        Empfohlen für Text · Qwen3-VL 2B · OpenVINO INT4 · nur Intel-NPU · Apache-2.0 · OpenVINO-Pakete auto · Modell ~1,8 GB · SHA-256-geprüft.
                         {' '}
                         <button type="button" className="settings-link-button" onClick={() => void window.fanotes.openExternal(qwenVisionState?.homepage ?? 'https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct')}>Modellkarte</button>
                         {qwenVisionState?.supported && qwenVisionState?.npu && (

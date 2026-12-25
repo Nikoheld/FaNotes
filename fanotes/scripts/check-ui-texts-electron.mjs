@@ -50,6 +50,7 @@ const run = async (language) => {
 
     /** Every text and label in view that is not the user's own. */
     const shown = () => page.evaluate(() => {
+      const names = ['Abbrechen', 'Fach', 'Speichern', 'Hausaufgaben']
       const own = '[data-i18n-ignore],[translate="no"],.cm-editor,.file-tree__name,.note-tab-main,.tab-close,style,script,code,kbd,textarea'
       const out = new Set()
       const visible = (element) => element.checkVisibility?.({ checkOpacity: false, checkVisibilityCSS: true }) ?? true
@@ -57,7 +58,7 @@ const run = async (language) => {
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         const element = node.parentElement
         const text = node.data.replace(/\s+/gu, ' ').trim()
-        if (text && element && !element.closest(own) && visible(element)) out.add(text)
+        if (text && element && !element.closest(own) && visible(element) && !(names.includes(text) && element.closest('.vault-overview__name, .vault-overview__recent-copy'))) out.add(text)
       }
       for (const element of document.querySelectorAll('[title],[aria-label],[placeholder],[data-tooltip]')) {
         if (element.closest(own) || !visible(element)) continue

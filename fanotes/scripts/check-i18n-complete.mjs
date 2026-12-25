@@ -42,7 +42,7 @@ const COPY_CALLS = new Set(['uiText', 'uiSentence', 'L'])
 const SHOWN = /^(?:jsx-text|jsx-expression|attr:(?:label|title|description|detail|hint|placeholder|alt|aria-label|aria-description|aria-valuetext|data-tooltip|caption|summary|heading|subtitle|message|note|badge|legend|helper|help|emptyLabel|buttonLabel|confirmLabel|cancelLabel|ariaLabel)|prop:(?:label|title|description|detail|hint|placeholder|caption|heading|subtitle|badge|legend|helper|help|tooltip|buttonLabel|confirmLabel|cancelLabel|ariaLabel|aria-label)|call:(?:toast|alert|confirm|setNotice|setError|setHint))$/u
 const texts = new Map()
 const add = (text, where, kind, variants = [text]) => {
-  const clean = text.replace(/\s+/gu, ' ').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&').trim()
+  const clean = text.replaceAll('&nbsp;', ' ').replace(/\s+/gu, ' ').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&').trim()
   if (!clean || isSame(clean)) return
   const known = texts.get(clean)
   if (known) known.where.push(where)
@@ -104,6 +104,16 @@ for (const path of listSourceFiles(appRoot, (file) => skipped.has(file) || file.
   }
 }
 
+// Long messages of the main process are written in pieces ('…' + '…'); the window translates them as one text.
+for (const name of readdirSync(join(appRoot, 'electron'))) {
+  if (!name.endsWith('.cjs') || name.includes('.test.')) continue
+  const source = readFileSync(join(appRoot, 'electron', name), 'utf8')
+  for (const match of source.matchAll(/'(?:[^'\\\n]|\\.)*'(?:\s*\n\s*\+\s*'(?:[^'\\\n]|\\.)*')+/gu)) {
+    const text = [...match[0].matchAll(/'((?:[^'\\\n]|\\.)*)'/gu)].map(([, piece]) => piece).join('')
+    if (/[äöüß]/iu.test(text)) add(text, `electron/${name}`, 'copy')
+  }
+}
+
 // The tablet app shows its German texts through the same catalogs (android/core UiLanguage.kt), so an entry that no
 // screen of the desktop uses may still be one of its texts.
 const androidRoot = join(appRoot, '..', 'android')
@@ -133,7 +143,7 @@ try {
     await i18n.setUiLanguage(language)
     i18n.warmUiTranslator()
     for (const [text, entry] of texts) {
-      if (language === 'en' && entry.kind === 'copy') continue
+      if (language === 'en' && entry.kind === 'copy' && !entry.where[0].startsWith('electron/')) continue
       if (catalogs[language][text] !== undefined) continue
       // A template is sampled several ways; one that translates is enough.
       if (entry.variants.some((variant) => catalogs[language][variant] !== undefined || i18n.translateUiText(variant) !== variant)) continue

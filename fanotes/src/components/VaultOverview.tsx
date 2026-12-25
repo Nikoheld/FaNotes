@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react'
 import type { NoteTab, VaultEntry } from '../types'
-import { getUiDateLocale } from '../i18n'
+import { getUiDateLocale, uiText } from '../i18n'
 
 type MaybePromise = void | Promise<void>
 
@@ -79,7 +79,7 @@ function formatModified(entry?: VaultEntry) {
 
 function pathParent(path: string) {
   const parts = path.split('/').filter(Boolean)
-  return parts.length > 1 ? parts.slice(0, -1).join(' / ') : 'Vault'
+  return parts.length > 1 ? parts.slice(0, -1).join(' / ') : uiText('Vault', 'Vault')
 }
 
 function subjectHue(index: number) {
@@ -116,7 +116,7 @@ function summarizeFolders(entries: VaultEntry[]): FolderRow[] {
   if (looseNotes.length) {
     rows.push({
       id: '__root-notes__',
-      name: 'Allgemein',
+      name: uiText('Allgemein', 'General'),
       depth: 0,
       notes: looseNotes,
       latest: looseNotes[0],
