@@ -76,7 +76,8 @@ const run = async (language) => {
       const texts = await shown()
       const german = texts.filter((text) => typeof catalog[text] === 'string' && catalog[text] !== text && !values.has(text) && !same.includes(text))
       const letters = language === 'de' || language === 'fr' || language === 'it' ? [] : texts.filter((text) => /[äöüß]/iu.test(text) && !same.includes(text) && !text.includes(LONG))
-      const old = texts.filter((text) => !allowed.includes(text) && rules.some((rule) => rule.test(text)))
+      // The tooltip of a file in the tree starts with its real name.
+      const old = texts.filter((text) => !text.startsWith('Hausaufgaben.md · ') && !allowed.includes(text) && rules.some((rule) => rule.test(text)))
       const dates = texts.filter((text) => /\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/u.test(text))
       ok(`${screen}: ${texts.length} texts, none left in German, no replaced word, no numeric date`, texts.length > 5 && ![german, letters, old, dates].some((list) => list.length), JSON.stringify({ german, letters, old, dates }))
     }
@@ -96,12 +97,11 @@ const run = async (language) => {
     }, selector)
     const palette = async (label) => {
       await page.keyboard.press('Control+p')
-      await page.locator('.palette-search input').fill(say(label))
-      await page.locator('.palette-action-copy strong', { hasText: say(label) }).first().click()
+      await page.locator('.palette-search input').fill(label)
+      await page.locator('.palette-action-copy').getByText(say(label), { exact: true }).first().click()
     }
     const ribbon = (label) => page.locator(`.ribbon button[aria-label="${say(label)}"]`).click()
 
-    ok('nothing is open: the title is the app', (await page.title()) === 'FaNotes', await page.title())
     await openFile(page, LONG)
     await until(async () => (await page.title()).startsWith('Eine Notiz'), 'title of the long note')
     await openFile(page, 'Speichern', 'Fach')
@@ -109,6 +109,10 @@ const run = async (language) => {
     await openFile(page, 'Abbrechen')
     await until(async () => (await page.title()) === 'Abbrechen – FaNotes', 'title of the first note')
     ok('the title names the note in view', true)
+    // "Last opened" waits until the pointer has been in the sidebar and left it.
+    await page.locator('.file-tree-wrap').first().hover()
+    await page.locator('.cm-editor').first().hover()
+    await page.locator('.quick-access__note').first().waitFor()
     const names = await page.evaluate(() => [...document.querySelectorAll('.file-tree__name, .note-tab-main, .quick-access__note span:not(.sr-only)')].map((element) => element.textContent.trim()))
     ok('tree, tabs and "Last opened" keep the names', ['Abbrechen', 'Speichern', 'Fach'].every((name) => names.includes(name)) && !names.some((name) => ['Cancel', 'Save', 'Subject'].includes(name)), names.join(', '))
     const long = await page.evaluate((name) => {

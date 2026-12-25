@@ -56,7 +56,7 @@ const HOMEWORK_COPY = {
     aria: 'Hausaufgaben und Termine',
     eyebrow: 'Schule & Organisation',
     title: 'Hausaufgaben & Termine',
-    intro: 'Trage Hausaufgaben und Termine mit Fälligkeit ein. Alles bleibt lokal in deinem Vault unter',
+    intro: 'Trage Hausaufgaben und Termine mit Fälligkeit ein. Alles bleibt lokal in deinem Vault.',
     openNote: 'Als Notiz öffnen',
     close: 'Schließen',
     openStat: 'offen',
@@ -123,7 +123,7 @@ const HOMEWORK_COPY = {
     aria: 'Homework and appointments',
     eyebrow: 'School & organisation',
     title: 'Homework & appointments',
-    intro: 'Add homework and appointments with due dates. Everything stays local in your vault under',
+    intro: 'Add homework and appointments with due dates. Everything stays local in your vault.',
     openNote: 'Open as note',
     close: 'Close',
     openStat: 'open',
@@ -583,7 +583,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           <div className="homework-heading">
             <span className="homework-eyebrow"><ClipboardList size={14} /> {copy.eyebrow}</span>
             <h1>{copy.title}</h1>
-            <p>{copy.intro} <code>{HOMEWORK_NOTE_PATH}</code>.</p>
+            <p>{copy.intro}</p>
           </div>
           <div className="homework-header-actions">
             {onOpenNote && (

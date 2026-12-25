@@ -5,7 +5,7 @@
 //   2. every German text that code hands to uiText, uiSentence, L or localizedCopy has a French and an Italian entry
 //   3. no list of German weekday or month names in the code (Intl knows them in every language)
 // Run: node scripts/check-i18n-complete.mjs (--list prints every finding as JSON)
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -104,6 +104,26 @@ for (const path of listSourceFiles(appRoot, (file) => skipped.has(file) || file.
   }
 }
 
+// The tablet app shows its German texts through the same catalogs (android/core UiLanguage.kt), so an entry that no
+// screen of the desktop uses may still be one of its texts.
+const androidRoot = join(appRoot, '..', 'android')
+const ANDROID_SAME = new Set(['‹', '›', '+', '●', '✓', 'Local first'])
+const androidTexts = new Map()
+for (const part of ['app/src/main', 'core/src/main']) {
+  if (!existsSync(join(androidRoot, part))) continue
+  for (const name of readdirSync(join(androidRoot, part), { recursive: true })) {
+    if (!name.endsWith('.kt')) continue
+    const source = readFileSync(join(androidRoot, part, name), 'utf8')
+    const literal = String.raw`"((?:[^"\\$]|\\.)*)"`
+    for (const pattern of [String.raw`\bui\(\s*${literal}\s*[,)]`, String.raw`\bPaletteCommand\(\s*"[^"]*",\s*${literal}`, String.raw`\bPaletteCommand\(\s*"[^"]*",\s*"[^"]*",\s*"[^"]*",\s*${literal}`]) {
+      for (const [, raw] of source.matchAll(new RegExp(pattern, 'gu'))) {
+        const text = raw.replaceAll('\\n', '\n').replaceAll('\\"', '"')
+        if (text && !ANDROID_SAME.has(text) && !isSame(text)) androidTexts.set(text, `android ${name.split('/').pop()}`)
+      }
+    }
+  }
+}
+
 const server = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false } })
 try {
   const i18n = await server.ssrLoadModule('/src/i18n.ts')
@@ -120,6 +140,10 @@ try {
       missing.set(text, [...(missing.get(text) ?? []), language])
     }
   }
+  for (const [text, where] of androidTexts) {
+    const languages = ['en', 'fr', 'it'].filter((language) => catalogs[language][text] === undefined)
+    if (languages.length) problems.push(`${where} «${text}» is a text of the tablet app and has no translation (${languages.join(', ')})`)
+  }
   if (process.argv.includes('--list')) console.log(JSON.stringify([...missing].map(([text, languages]) => ({ text, languages, where: texts.get(text).where[0] })), null, 1))
   for (const [text, languages] of missing) problems.push(`${texts.get(text).where[0]} «${text}» has no translation (${languages.join(', ')})`)
 } finally { await server.close() }
@@ -128,5 +152,5 @@ if (problems.length) {
   if (!process.argv.includes('--list')) console.error(`${problems.join('\n')}\n\n${problems.length} untranslated text(s). Add them to resources/i18n/*.json, or to scripts/i18n-same-in-every-language.json when they read the same everywhere (names, units, code).`)
   process.exit(1)
 }
-console.log(`i18n complete: ok (${texts.size} texts in English, French and Italian)`)
+console.log(`i18n complete: ok (${texts.size} texts in English, French and Italian, ${androidTexts.size} of the tablet app)`)
 process.exit(0)

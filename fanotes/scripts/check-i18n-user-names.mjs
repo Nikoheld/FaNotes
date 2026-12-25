@@ -128,6 +128,9 @@ for (const file of files) {
   }
   visit(source)
 }
+// The window title holds the name of the note in view (src/lib/windowTitle.ts), and the translator watches the whole document.
+if (!/<title [^>]*data-i18n-ignore/u.test(fs.readFileSync(path.join(root, 'index.html'), 'utf8'))) problems.push('index.html <title> needs data-i18n-ignore: it names the note in view')
+
 for (const key of ALLOWED.keys()) if (!used.has(key)) problems.push(`ALLOWED entry is not needed any more: ${key}`)
 
 if (problems.length) {
