@@ -113,7 +113,8 @@ describe.each([['with .md files', false], ['in a converted account', true]])('%s
       expect(await page.save(page.actions, { title: 'Nur heute' })).toBe(true)
       expect(await page.events()).toMatchObject([
         { id: 'e1', title: 'Training', ...PHONE, exceptionDates: ['2027-01-12', '2027-01-19'] },
-        { id: 'copy', title: 'Nur heute', ...PHONE, start: '2027-01-19T17:30', end: '2027-01-19T18:30', recurrence: 'none', exceptionDates: [] },
+        // The day keeps the times the form showed (as on the desktop and the tablet), not the series' newer ones.
+        { id: 'copy', title: 'Nur heute', ...PHONE, start: '2027-01-19T18:00', end: '2027-01-19T19:00', recurrence: 'none', exceptionDates: [] },
       ])
     })
 
