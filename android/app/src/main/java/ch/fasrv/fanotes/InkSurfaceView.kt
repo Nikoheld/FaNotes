@@ -148,6 +148,9 @@ class InkSurfaceView @JvmOverloads constructor(
     var fingerDraws: Boolean = false
     /** The page is shown to read: a pen moves it like a finger, and no tool changes anything on it. */
     var readOnly: Boolean = false
+
+    /** The page is the second note beside the main view. */
+    var splitPane: Boolean = false
     /** What the host handed over, including pictures folded away in a collapsed section. */
     var backdropSource: List<BackdropSlice> = emptyList()
         private set
@@ -1403,7 +1406,7 @@ class InkSurfaceView @JvmOverloads constructor(
             else -> return false
         }
         val command = ch.fasrv.fanotes.desk.editorHistoryCommand(event.isCtrlPressed, event.isShiftPressed, event.isAltPressed, event.isMetaPressed, key) ?: return false
-        if (inkPointer == MotionEvent.INVALID_POINTER_ID) step(command == "redo")
+        if (inkPointer == MotionEvent.INVALID_POINTER_ID && !readOnly) step(command == "redo")
         return true
     }
 
