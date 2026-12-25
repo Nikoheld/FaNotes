@@ -10,6 +10,11 @@ on:
       - 'fanotes/src/lib/fanote/**'
       - 'fanotes/electron/fanote-*.cjs'
       - 'fanotes/electron/folder-locations.cjs'
+      - 'fanotes/electron/note-history*.cjs'
+      - 'fanotes/electron/noteHistoryPolicy.mjs'
+      - 'fanotes/electron/note-versions*.cjs'
+      - 'fanotes/src/components/BackupBrowser.tsx'
+      - 'fanotes/scripts/check-note-versions-app.mjs'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/electron/sync.cjs'
       - 'fanotes/electron/sync-scan*'
@@ -111,6 +116,8 @@ jobs:
         run: node scripts/check-fanote-open.mjs
       - name: Readers (ranged entry reads, AI/MCP vault)
         run: node scripts/check-fanote-readers.mjs
+      - name: Version history (kept at the same moment, former names, whole versions, over 16 MB of handwriting)
+        run: node --test electron/note-history.test.cjs electron/fanote-history.test.cjs electron/note-versions.test.cjs electron/preload.test.cjs
       - run: npm run build:spelling
       - run: node scripts/stage-main-i18n.cjs
       - name: Root packages the renderer imports (hershey)
@@ -127,6 +134,8 @@ jobs:
         run: node scripts/check-fanote-desktop-app.mjs || { echo "::warning::fanote app check failed once; retrying"; node scripts/check-fanote-desktop-app.mjs; }
       - name: Text and handwriting in one typed note (converted, new, restart, another device, repair, rename, move, delete)
         run: node scripts/check-fanote-typed-ink-app.mjs || { echo "::warning::typed note ink app check failed once; retrying"; node scripts/check-fanote-typed-ink-app.mjs; }
+      - name: The version history in the app (restore, former name, deleted note, rename, undo)
+        run: node scripts/check-note-versions-app.mjs || { echo "::warning::note versions app check failed once; retrying"; node scripts/check-note-versions-app.mjs; }
       - name: Strokes drawn while the app saves keep their points (real X11 pointer events, 2,500 strokes on the page)
         run: npm run check:ink-during-save || { echo "::warning::ink during save check failed once; retrying"; npm run check:ink-during-save; }
       - name: Opening and closing a note never rewrites it (statistics are no edit)
