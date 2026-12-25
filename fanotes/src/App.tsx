@@ -4218,6 +4218,10 @@ export default function App({ startupBootstrap }: AppProps) {
     if (writingPathRef.current) notifyStoryWritten(writingPathRef.current, written)
     const writtenAt = Date.now()
     for (const entryPath of written) syncWrittenRef.current.set(entryPath, writtenAt)
+    // The tree fetched next is the watcher's new baseline, so nobody else reports these files: the open Tasks page or calendar reads its list again.
+    const touchedList = (notePath: string) => [...written, ...removed].some((path) => path === notePath || path === notePath.replace(/\.md$/u, '.fanote'))
+    if (touchedList(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
+    if (touchedList(HOMEWORK_NOTE_PATH)) setHomeworkReloadToken((value) => value + 1)
     await refreshTree()
     const stories = new Set([...written, ...removed].flatMap((path) => /^(.+?\.story)\//iu.exec(path)?.[1] ?? []))
     if (stories.size) void import('./lib/docSearch/service').then(({ docSearch }) => { for (const story of stories) docSearch.notifyStoryChanged(story) })
