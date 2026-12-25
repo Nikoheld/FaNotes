@@ -411,6 +411,61 @@ for (const list of Object.values(LISTS)) for (const [kind, label] of [['pdf', 'P
   })
 }
 
+// ── An old file beside its archive ──────────────────────────────────────────
+const looseLists = await load('/src/lib/fanote/looseLists.ts')
+for (const list of Object.values(LISTS)) {
+  const [loose, path] = [`${list.name}.md`, `${list.name}.fanote`]
+  const doc = (...ids) => list.text(ids.map((id) => list.entry(id)))
+  /** As the desktop's hosts: guarded writes, and the note API refuses a `.fanote` path. */
+  const unite = async (looseText, archiveBytes, beforeWrite = null) => {
+    const files = new Map([[loose, encoder.encode(looseText)], [path, archiveBytes]])
+    const aside = []
+    const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+    window.fanotes = { platform: 'linux', flushFanoteArchive: async () => ({ written: false }), readFile: async (name) => { throw new Error(`Nur Markdown-Dateien: ${name}`) } }
+    const result = await looseLists.uniteLooseLists({ setAsideList: async (name, expected) => {
+      if (sha(files.get(name)) !== expected) return { moved: false }
+      aside.push(decoder.decode(files.get(name)))
+      files.delete(name)
+      return { moved: true }
+    } }, {
+      vaultId: async () => 'v',
+      read: async (name) => { if (!files.has(name)) throw new Error('ENOENT'); return files.get(name) },
+      write: async (name, bytes, _mtime, vaultId, expect) => {
+        assert.equal(vaultId, 'v')
+        const other = beforeWrite
+        beforeWrite = null
+        if (other) files.set(name, await other())
+        if (expect.sha256 !== sha(files.get(name))) throw new Error('SYNC_STALE: changed')
+        files.set(name, bytes)
+      },
+    })
+    return { files, aside, result, ids: () => list.ids(textIn(path, files.get(path))).sort() }
+  }
+  await check(`old file: its new entries go into the list, and only then it leaves (${loose})`, async () => {
+    const { files, aside, result, ids } = await unite(doc('x', 'neu'), await archive(list.name, doc('x', 'y')))
+    assert.deepEqual([ids(), result.removed, result.copies, files.has(loose)], [['neu', 'x', 'y'], [loose], {}, false])
+    assert.deepEqual(aside, [doc('x', 'neu')], 'unchanged')
+  })
+  await check(`old file: a save of the list in between is kept (${loose})`, async () => {
+    const { ids, result } = await unite(doc('x', 'neu'), await archive(list.name, doc('x')), () => archive(list.name, doc('x', 'spaet')))
+    assert.deepEqual([ids(), result.removed], [['neu', 'spaet', 'x'], [loose]])
+  })
+  await check(`old file: with nothing new it leaves and the archive is not written (${loose})`, async () => {
+    const bytes = await archive(list.name, doc('x', 'y'))
+    const { files, result } = await unite(doc('x'), bytes)
+    assert.deepEqual([files.get(path) === bytes, result.removed], [true, [loose]])
+  })
+  await check(`old file: a damaged one changes nothing and may become a copy; beside a PDF it only waits (${loose})`, async () => {
+    const [bytes, damaged] = [await archive(list.name, doc('x')), doc('x', 'y').replace('"id"', '"id')]
+    const refused = await unite(damaged, bytes)
+    assert.ok(refused.files.get(path) === bytes && refused.files.has(loose))
+    assert.deepEqual(refused.result.copies, { [loose]: createHash('sha256').update(damaged).digest('hex') })
+    const pdf = await otherNote('pdf', list.name)
+    const waits = await unite(doc('x'), pdf)
+    assert.deepEqual([waits.files.get(path) === pdf, waits.files.has(loose), waits.result.copies], [true, true, {}])
+  })
+}
+
 // ── The open page ───────────────────────────────────────────────────────────
 /** A vault that refuses a save made from another version, as the desktop does. */
 const vault = (files) => {

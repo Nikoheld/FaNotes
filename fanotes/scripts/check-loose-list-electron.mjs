@@ -100,7 +100,9 @@ try {
   await page.locator('.homework-composer textarea').focus()
   await page.keyboard.press('Control+Enter')
   await holds('the task is in the list, the PDF stands beside it', async () => (JSON.stringify((await shown(page)).tasks) === '["Biologie"]' && kindOf('Hausaufgaben.fanote') === 'markdown' && kindOf('Hausaufgaben (PDF).fanote') === 'pdf') || names())
-  ok('the PDF is the same, byte for byte', fs.existsSync(inVault('Hausaufgaben (PDF).fanote')) && Buffer.from(inTheWay.bytes).equals(fs.readFileSync(inVault('Hausaufgaben (PDF).fanote'))))
+  // The app may have rendered its preview since: the document is what counts.
+  const kept = fs.existsSync(inVault('Hausaufgaben (PDF).fanote')) ? await store.core.openFanote(new Uint8Array(fs.readFileSync(inVault('Hausaufgaben (PDF).fanote')))).readAll() : new Map()
+  ok('the document of the PDF is the same, byte for byte', Buffer.from(kept.get('document.pdf') ?? []).equals(pdf('made up')))
   ok('no second list was made', names().filter((name) => name.startsWith('Hausaufgaben')).length === 2, names().join(', '))
   // The names stay free for every way a PDF gets there.
   const made = await page.evaluate(async (bytes) => {
