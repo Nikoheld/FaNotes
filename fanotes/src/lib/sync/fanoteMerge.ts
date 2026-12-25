@@ -229,34 +229,92 @@ const mergeFirstInk = (base: FanoteBase, mineOf: (name: string) => Uint8Array | 
   }
 }
 
-/** Written while there is no rendered preview yet (electron/fanote-store.cjs, FanoteStore.kt). */
-const PLACEHOLDER_PREVIEW = /^0*$/u
+/**
+ * The pages the apps put in while a note has no rendered preview, as "crc32:size" of `preview.pdf`: the desktop's
+ * (placeholderPreviewPdf in electron/fanote-store.cjs) and the tablet's (FanoteWorkspace.kt). Only the bytes tell: a
+ * placeholder can carry the source of an earlier real preview, and a rendered one the tablet's "never rendered" source.
+ */
+export const PLACEHOLDER_PREVIEWS: ReadonlySet<string> = new Set(['2188686895:820', '2004421409:615'])
+
+/** The tablet's placeholder page, byte for byte. */
+const placeholderPage = (): Uint8Array => {
+  const text = 'BT /F1 18 Tf 72 720 Td (Vorschau wird auf dem Computer erstellt.) Tj ET'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let out = '%PDF-1.4\n'
+  const offsets = objects.map((body, index) => {
+    const at = out.length
+    out += `${index + 1} 0 obj\n${body}\nendobj\n`
+    return at
+  })
+  const xref = out.length
+  const table = offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')
+  return encoder.encode(`${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`)
+}
+
 const hasPreview = (archive: FanoteArchive) => archive.has(ENTRY_PREVIEW_PDF) && Boolean(archive.manifest.preview)
-const hasRenderedPreview = (archive: FanoteArchive) => hasPreview(archive) && !PLACEHOLDER_PREVIEW.test(archive.manifest.preview!.source)
+const hasRenderedPreview = (archive: FanoteArchive) => {
+  const page = hasPreview(archive) ? archive.directory.byName.get(ENTRY_PREVIEW_PDF) : undefined
+  return Boolean(page) && !PLACEHOLDER_PREVIEWS.has(`${page!.crc32}:${page!.size}`)
+}
+
+/** The measure of the size guards, here and on the server: so little is left that it can be a wiped note. */
+export const muchSmaller = (now: number, before: number) => before >= 4096 && (now <= 1024 || now * 4 < before)
+
+const contentSizes = (archive: FanoteArchive): ReadonlyMap<string, number> => new Map(archive.directory.entries.filter((entry) => !entry.directory && isContentEntry(entry.name)).map((entry) => [entry.name, entry.size]))
+/** Every entry of `before` is still there, and no text, ink or drawing record shrank to less than a quarter. Else a note can be a wiped one. */
+const holdsContent = (now: ReadonlyMap<string, number>, before: ReadonlyMap<string, number>) => (
+  [...before].every(([name, size]) => now.has(name) && (!/\.(?:md|famd|json)$/iu.test(name) || now.get(name)! * 4 >= size))
+)
 
 /**
- * The side whose preview is kept: a rendered one before a placeholder. The preview is most of a short note's bytes, so
- * a merge without it would look like a note that was wiped (the size guards here and on the server).
+ * Whether a much smaller archive lost nothing but its preview (a placeholder in its place, or none) against the server's
+ * version. False in doubt: the size guard holds then.
  */
-const previewSide = (left: FanoteArchive, local: Uint8Array, right: FanoteArchive, remote: Uint8Array) => {
+export const lostOnlyItsPreview = (now: Uint8Array, before: Uint8Array): boolean => {
+  try {
+    const [left, right] = [openFanote(now), openFanote(before)]
+    if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind) return false
+    const withoutPreview = (bytes: Uint8Array, archive: FanoteArchive) => bytes.byteLength - (archive.directory.byName.get(ENTRY_PREVIEW_PDF)?.compressedSize ?? 0)
+    return !muchSmaller(withoutPreview(now, left), withoutPreview(before, right)) && holdsContent(contentSizes(left), contentSizes(right))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The side whose preview is kept: a rendered one before a placeholder. A note that can be a wiped one (`whole` false)
+ * keeps its own: with the other side's it would be large enough to pass the size guards.
+ */
+const previewSide = (left: FanoteArchive, local: Uint8Array, right: FanoteArchive, remote: Uint8Array, whole: boolean) => {
   const sides = [{ archive: left, bytes: local }, { archive: right, bytes: remote }]
+  if (!whole) return hasPreview(left) ? sides[0] : null
   return sides.find(({ archive }) => hasRenderedPreview(archive)) ?? sides.find(({ archive }) => hasPreview(archive)) ?? null
 }
 
-/** `local` with the rendered preview of `remote`, stale as it is; null when it has one itself or there is none. */
-export const withPreviewOf = async (local: Uint8Array, remote: Uint8Array, generator: FanoteGenerator): Promise<Uint8Array | null> => {
+/**
+ * `local` with the rendered preview of `remote`, stale as it is. Null: it has one itself, there is none, or the archive
+ * would pass `maxBytes`.
+ */
+export const withPreviewOf = async (local: Uint8Array, remote: Uint8Array, generator: FanoteGenerator, maxBytes = Infinity): Promise<Uint8Array | null> => {
   try {
     const [left, right] = [openFanote(local), openFanote(remote)]
-    if (left.readOnly || !left.kind || hasRenderedPreview(left) || !hasRenderedPreview(right)) return null
+    if (left.readOnly || !left.kind || hasRenderedPreview(left) || !hasRenderedPreview(right) || !holdsContent(contentSizes(left), contentSizes(right))) return null
     const entries = new Map([...fingerprintsOf(left).keys()].map((name) => [name, extract(local, left, name)] as const))
     entries.set(ENTRY_PREVIEW_PDF, extract(remote, right, ENTRY_PREVIEW_PDF))
     const { title, created, modified, legacyExtension } = left.manifest
-    return (await writeFanote({
+    const { bytes } = await writeFanote({
       kind: left.kind, title, created, modified, generator, entries,
       preview: { source: right.manifest.preview!.source },
       ...(typeof legacyExtension === 'string' ? { legacyExtension } : {}),
       unknownKeys: left.unknownKeys,
-    })).bytes
+    })
+    return bytes.byteLength > maxBytes ? null : bytes
   } catch {
     return null
   }
@@ -269,6 +327,8 @@ export type FanoteMergeInput = {
   remote: Uint8Array
   generator: FanoteGenerator
   now: Date
+  /** What the sync takes per file: a merge above it gets a placeholder in place of its rendered preview. */
+  maxBytes?: number
 }
 
 /**
@@ -351,37 +411,32 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
     why.reason = 'check-failed'
     if (fromLocal.size === 0 && [...merged.keys()].length === rightPrints.size) return { kind: 'remote' }
     // The preview is rendering, not content: either side's, kept with its old source so it stays stale.
-    const previewFrom = previewSide(left, local, right, remote)
+    const previewFrom = previewSide(left, local, right, remote, holdsContent(new Map([...merged].map(([name, bytes]) => [name, bytes.byteLength])), contentSizes(right)))
     if (previewFrom) merged.set(ENTRY_PREVIEW_PDF, extract(previewFrom.bytes, previewFrom.archive, ENTRY_PREVIEW_PDF))
     const title = left.manifest.title !== base.title ? left.manifest.title : right.manifest.title
     const unknownKeys = { ...right.unknownKeys, ...left.unknownKeys }
     const legacyExtension = typeof left.manifest.legacyExtension === 'string' ? left.manifest.legacyExtension : typeof right.manifest.legacyExtension === 'string' ? right.manifest.legacyExtension : undefined
-    const written = await writeFanote({
-      kind: left.kind,
+    const write = (modified: string) => writeFanote({
+      kind: left.kind!,
       title,
       created: base.created,
-      modified: input.now.toISOString(),
+      modified,
       generator: input.generator,
       entries: merged,
       preview: previewFrom ? { source: previewFrom.archive.manifest.preview!.source } : null,
       ...(legacyExtension ? { legacyExtension } : {}),
       unknownKeys,
     })
+    let written = await write(input.now.toISOString())
+    if (previewFrom && written.bytes.byteLength > (input.maxBytes ?? Infinity) && hasRenderedPreview(previewFrom.archive)) {
+      merged.set(ENTRY_PREVIEW_PDF, placeholderPage())
+      written = await write(input.now.toISOString())
+    }
     const record = firstInk?.record ? { inkRecord: firstInk.record } : {}
     // Keep the timestamp of a side whose content the merge did not change: `modified` moves only with the content.
     for (const side of [left, right]) {
       if (side.manifest.contentHash === written.manifest.contentHash && side.manifest.modified !== written.manifest.modified) {
-        const again = await writeFanote({
-          kind: left.kind,
-          title,
-          created: base.created,
-          modified: side.manifest.modified,
-          generator: input.generator,
-          entries: merged,
-          preview: previewFrom ? { source: previewFrom.archive.manifest.preview!.source } : null,
-          ...(legacyExtension ? { legacyExtension } : {}),
-          unknownKeys,
-        })
+        const again = await write(side.manifest.modified)
         return { kind: 'merged', bytes: again.bytes, ...record }
       }
     }

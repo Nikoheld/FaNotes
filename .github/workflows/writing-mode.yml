@@ -12,6 +12,8 @@ on:
       - 'fanotes/scripts/check-managed-notes.mjs'
       - 'fanotes/scripts/check-first-ink.mjs'
       - 'fanotes/scripts/fixtures/first-ink-cases.json'
+      - 'fanotes/scripts/fixtures/same-page-cases.json'
+      - 'fanotes/src/lib/inkDocument.ts'
       - 'fanotes/src/lib/inkGrowRemap.ts'
       - 'fanotes/scripts/fixtures/calendar-merge-cases.json'
       - 'fanotes/src/lib/managedNoteStore.ts'

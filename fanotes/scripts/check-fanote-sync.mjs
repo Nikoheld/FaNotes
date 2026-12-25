@@ -13,6 +13,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { crc32 } from 'node:zlib'
 import { createServer } from 'vite'
 
 const require = createRequire(import.meta.url)
@@ -616,28 +617,156 @@ try {
     assert.match(await readEntry(A.host.bytes('Vorschau.fanote'), 'note.md'), /B tippt weiter/u)
   }
 
+  /** The tablet's placeholder page, byte for byte (placeholderPreviewPdf in FanoteWorkspace.kt), and the source it writes for every preview. */
+  const TABLET_SOURCE = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+  const tabletPlaceholder = () => {
+    const text = 'BT /F1 18 Tf 72 720 Td (Vorschau wird auf dem Computer erstellt.) Tj ET'
+    const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>', `<< /Length ${text.length} >>\nstream\n${text}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    let out = '%PDF-1.4\n'
+    const offsets = objects.map((body, index) => { const at = out.length; out += `${index + 1} 0 obj\n${body}\nendobj\n`; return at })
+    const xref = out.length
+    out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+    return encoder.encode(out)
+  }
+
   // ── A short note: the rendered preview is most of its bytes. An archive without one is no wiped note ──
-  for (const alsoText of [false, true]) {
-    const name = alsoText ? 'Kurz zwei.fanote' : 'Kurz.fanote'
-    const body = '# Kurz\n\nEins\n\nZwei\n\nDrei\n'
-    const placeholder = { bytes: pdfBytes('Platzhalter'), source: '0'.repeat(64) }
-    const rendered = { bytes: Buffer.concat([pdfBytes('gerendert'), randomBytes(20_000)]) }
-    const original = await makeNote({ md: body, title: 'Kurz', preview: placeholder })
-    const { created } = manifestOf(original.bytes)
-    A.host.put(name, original.bytes)
-    await syncOk(A, 'A uploads a short note')
-    await syncOk(B, 'B pulls the short note')
-    const fromB = await makeNote({ md: alsoText ? body.replace('Drei', 'Drei von B') : body, title: 'Kurz', created, modified: alsoText ? '2026-12-01T16:20:00.000Z' : manifestOf(original.bytes).modified, preview: rendered })
-    B.host.put(name, fromB.bytes)
-    await syncOk(B, 'B uploads it with a rendered preview')
-    A.host.put(name, (await makeNote({ md: body.replace('Eins', 'Eins von A'), title: 'Kurz', created, modified: '2026-12-01T16:10:00.000Z', preview: placeholder })).bytes)
-    for (let round = 0; round < 2; round += 1) { await syncOk(A, "A's edit goes on top"); await syncOk(B, 'B pulls it') }
-    for (const device of [A, B]) {
-      assert.deepEqual(conflictCopies(device).filter((copy) => copy.startsWith('Kurz')), [], 'no conflict copy')
-      const text = await readEntry(device.host.bytes(name), 'note.md')
-      assert.match(text, /Eins von A/u, 'the edit is in the note')
-      if (alsoText) assert.match(text, /Drei von B/u, 'and the other one, too')
-      assert.ok(core.openFanote(device.host.bytes(name)).manifest.preview.stale, 'the rendered preview is kept, stale')
+  {
+    // Two devices of an account of their own: many notes, and the server allows each account 1200 requests a minute.
+    const [A, B] = [createDevice('Laptop'), createDevice('Zweitgerät')]
+    await A.engine.start()
+    await A.engine.register('fanote-preview@example.com', PASSWORD)
+    await B.engine.start()
+    await B.engine.login('fanote-preview@example.com', PASSWORD)
+    await A.engine.fanoteFormatStep('claim')
+    await A.engine.fanoteFormatStep('progress', { done: 0, total: 0 })
+    await A.engine.fanoteFormatStep('done')
+    await B.engine.fanoteFormatState()
+
+    const { placeholderPreviewPdf } = require('../electron/fanote-store.cjs')
+    const desktopPage = Buffer.from(placeholderPreviewPdf())
+    const fanoteMerge = await vite.ssrLoadModule('/src/lib/sync/fanoteMerge.ts')
+    assert.deepEqual([...fanoteMerge.PLACEHOLDER_PREVIEWS], [desktopPage, tabletPlaceholder()].map((page) => `${crc32(page) >>> 0}:${page.byteLength}`), 'the placeholder pages of both apps, as they write them')
+    const ZEROS = '0'.repeat(64)
+    const bigPage = () => Buffer.concat([pdfBytes('gerendert'), randomBytes(20_000)])
+    for (const [title, own, sourceOfB] of [
+      ['Kurz Computer', { bytes: desktopPage, source: ZEROS }],
+      ['Kurz Tablet', { bytes: tabletPlaceholder(), source: TABLET_SOURCE }],
+      // The bytes tell, not the source: a placeholder put in for size keeps the source of the preview it replaced...
+      ['Kurz alte Quelle', { bytes: tabletPlaceholder(), source: 'a'.repeat(64) }],
+      // ...and the tablet writes its "never rendered" source for a preview it did render.
+      ['Kurz vom Tablet gerendert', { bytes: desktopPage, source: ZEROS }, TABLET_SOURCE],
+      ['Kurz ohne Vorschau', null],
+    ]) for (const alsoText of [false, true]) {
+      const name = `${title}${alsoText ? ' zwei' : ''}.fanote`
+      const body = '# Kurz\n\nEins\n\nZwei\n\nDrei\n'
+      const original = await makeNote({ md: body, title: 'Kurz', preview: own })
+      const { created, modified } = manifestOf(original.bytes)
+      A.host.put(name, original.bytes)
+      await syncOk(A, 'A uploads a short note')
+      await syncOk(B, 'B pulls the short note')
+      const fromB = await makeNote({ md: alsoText ? body.replace('Drei', 'Drei von B') : body, title: 'Kurz', created, modified: alsoText ? '2026-12-01T16:20:00.000Z' : modified, preview: { bytes: bigPage(), ...(sourceOfB ? { source: sourceOfB } : {}) } })
+      B.host.put(name, fromB.bytes)
+      await syncOk(B, 'B uploads it with a rendered preview')
+      A.host.put(name, (await makeNote({ md: body.replace('Eins', 'Eins von A'), title: 'Kurz', created, modified: '2026-12-01T16:10:00.000Z', preview: own })).bytes)
+      for (let round = 0; round < 2; round += 1) { await syncOk(A, "A's edit goes on top"); await syncOk(B, 'B pulls it') }
+      for (const device of [A, B]) {
+        assert.deepEqual(conflictCopies(device).filter((copy) => copy.startsWith('Kurz')), [], `${name}: no conflict copy`)
+        const text = await readEntry(device.host.bytes(name), 'note.md')
+        assert.match(text, /Eins von A/u, 'the edit is in the note')
+        if (alsoText) assert.match(text, /Drei von B/u, 'and the other one, too')
+        const { preview } = core.openFanote(device.host.bytes(name)).manifest
+        assert.deepEqual([preview.stale, preview.source], [true, manifestOf(fromB.bytes).preview.source], `${name}: the rendered preview is kept with its old source, so it is rendered again`)
+        assert.ok(device.host.bytes(name).byteLength > 20_000, `${name}: with the rendered page`)
+      }
+    }
+
+    // ── Too large for the sync with the rendered preview: a placeholder, and that is no wiped note either ──
+    for (const alsoText of [false, true]) {
+      const name = alsoText ? 'Zu gross zwei.fanote' : 'Zu gross.fanote'
+      const picture = randomBytes(5_000)
+      const note = (md, modified, preview) => makeNote({ md, title: 'Gross', modified, extra: { 'pictures/a.png': picture }, preview })
+      const [body, own] = ['# Gross\n\nEins\n\nZwei\n\nDrei\n', { bytes: desktopPage, source: ZEROS }]
+      A.host.put(name, (await note(body, '2026-12-01T09:00:00.000Z', own)).bytes)
+      await syncOk(A, 'A uploads')
+      await syncOk(B, 'B pulls')
+      B.host.put(name, (await note(alsoText ? body.replace('Drei', 'Drei von B') : body, alsoText ? '2026-12-01T16:20:00.000Z' : '2026-12-01T09:00:00.000Z', { bytes: Buffer.concat([pdfBytes('gross'), randomBytes(60_000)]) })).bytes)
+      await syncOk(B, 'B uploads it with a large rendered preview')
+      A.host.put(name, (await note(body.replace('Eins', 'Eins von A'), '2026-12-01T16:10:00.000Z', own)).bytes)
+      A.engine.maxFileBytes = () => 30_000
+      for (let round = 0; round < 2; round += 1) { await syncOk(A, "A's edit goes up without the large preview"); await syncOk(B, 'B pulls it') }
+      delete A.engine.maxFileBytes
+      for (const device of [A, B]) {
+        assert.deepEqual(conflictCopies(device).filter((copy) => copy.startsWith('Zu gross')), [], `${name}: no conflict copy`)
+        const text = await readEntry(device.host.bytes(name), 'note.md')
+        assert.ok(text.includes('Eins von A') && text.includes('Drei von B') === alsoText, text)
+        const page = core.openFanote(device.host.bytes(name)).directory.byName.get('preview.pdf')
+        assert.ok(fanoteMerge.PLACEHOLDER_PREVIEWS.has(`${page.crc32}:${page.size}`), `${name}: a placeholder`)
+      }
+    }
+
+    // ── An archive that lost only its preview goes up over the size guard; one that lost anything else does not ──
+    {
+      const record = JSON.stringify({ strokes: Array.from({ length: 120 }, (_, index) => ({ id: `strich-${index}`, at: index })) })
+      const files = { 'pictures/a.png': randomBytes(60_000), 'assets/zeichnung.json': encoder.encode(record) }
+      const body = `# Verlust\n\nEins\n\n${'Ein Satz mit Inhalt. '.repeat(20)}\n\nDrei\n`
+      const edited = body.replace('Eins', 'Eins von A')
+      const own = { bytes: desktopPage, source: ZEROS }
+      const { 'assets/zeichnung.json': _record, ...withoutRecord } = files
+      for (const [title, uploads, changed, during] of [
+        ['Verlust Vorschau', true, { md: edited, extra: files, preview: own }],
+        ['Verlust ohne Seite', true, { md: edited, extra: files }],
+        ['Verlust Text', false, { md: 'x\n', extra: files, preview: own }],
+        ['Verlust Zeichnung', false, { md: edited, extra: { ...files, 'assets/zeichnung.json': encoder.encode('{"strokes":[]}') }, preview: own }],
+        ['Verlust Eintrag', false, { md: edited, extra: withoutRecord, preview: own }],
+        ['Verlust Bild', false, { md: edited, extra: { 'assets/zeichnung.json': files['assets/zeichnung.json'] }, preview: own }],
+        ['Verlust inzwischen', true, { md: edited, extra: files, preview: own }, true],
+      ]) {
+        const name = `${title}.fanote`
+        const first = await makeNote({ md: body, title, extra: files, preview: { bytes: Buffer.concat([pdfBytes('gerendert'), randomBytes(300_000)]) } })
+        A.host.put(name, first.bytes)
+        await syncOk(A, 'A uploads it with its rendered preview')
+        await syncOk(B, 'B pulls it')
+        A.host.put(name, (await makeNote({ ...changed, title, modified: '2026-12-01T16:10:00.000Z' })).bytes)
+        // Another device is faster: the flag names the revision it was judged by, so the newer one is merged, not replaced.
+        if (during) A.wire.beforeUpload = async () => {
+          B.host.put(name, (await makeNote({ md: body.replace('Drei', 'Drei von B'), title, extra: files, modified: '2026-12-01T16:05:00.000Z', preview: { bytes: Buffer.concat([pdfBytes('von B'), randomBytes(300_000)]) } })).bytes)
+          await syncOk(B, 'B uploads in between')
+        }
+        for (let round = 0; round < 2; round += 1) { await syncOk(A, `${title}: A uploads`); await syncOk(B, 'B pulls') }
+        const copies = conflictCopies(A).filter((copy) => copy.startsWith(title))
+        if (uploads) {
+          assert.deepEqual(copies, [], `${title}: no conflict copy`)
+          for (const device of [A, B]) {
+            const text = await readEntry(device.host.bytes(name), 'note.md')
+            assert.ok(text.includes('Eins von A') && text.includes('Drei von B') === Boolean(during), `${title}: ${text}`)
+          }
+        } else {
+          for (const device of [A, B]) assert.deepEqual(device.host.bytes(name), first.bytes, `${title}: the whole note stays everywhere`)
+          assert.equal(copies.length, 1, `${title}: the smaller one is kept beside it`)
+        }
+      }
+    }
+
+    // ── A wiped note is still stopped: the preview of the server's version must not make it look whole ──
+    for (const [title, left, alsoText] of [['Leer eins', '', false], ['Leer zwei', 'x\n', false], ['Leer drei', '# Leer\n\nRest\n', false], ['Leer vier', '# Leer\n\nRest\n', true]]) {
+      const name = `${title}.fanote`
+      const body = `# Leer\n\n${Array.from({ length: 300 }, (_, line) => `Zeile ${line} mit Inhalt`).join('\n')}\n\nRest\n`
+      const placeholder = { bytes: desktopPage, source: ZEROS }
+      const original = await makeNote({ md: body, title, preview: placeholder })
+      const { created, modified } = manifestOf(original.bytes)
+      A.host.put(name, original.bytes)
+      await syncOk(A, 'A uploads the long note')
+      await syncOk(B, 'B pulls the long note')
+      const fromB = await makeNote({ md: alsoText ? body.replace('Rest', 'Rest von B') : body, title, created, modified: alsoText ? '2026-12-01T16:20:00.000Z' : modified, preview: { bytes: Buffer.concat([pdfBytes('gerendert'), randomBytes(20_000)]) } })
+      B.host.put(name, fromB.bytes)
+      await syncOk(B, 'B uploads it with a rendered preview')
+      const wiped = await makeNote({ md: left, title, created, modified: '2026-12-01T16:10:00.000Z', preview: placeholder })
+      A.host.put(name, wiped.bytes)
+      for (let round = 0; round < 2; round += 1) { await syncOk(A, 'A tries to upload the wiped note'); await syncOk(B, 'B pulls') }
+      for (const device of [A, B]) assert.deepEqual(device.host.bytes(name), fromB.bytes, `${title}: the long note stays everywhere`)
+      const kept = conflictCopies(A).filter((copy) => copy.startsWith(title))
+      assert.equal(kept.length, 1, `${title}: the short version is kept beside it`)
+      assert.equal(await readEntry(A.host.bytes(kept[0]), 'note.md'), left)
     }
   }
 
