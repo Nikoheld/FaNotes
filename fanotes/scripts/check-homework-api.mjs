@@ -206,10 +206,10 @@ try {
     assert.equal(keptChanged.tasks.some((task) => task.id === 'task-fr-2'), true, 'a task the server changed after the delete is kept')
     assert.equal(keptChanged.deletedTasks, undefined, 'tombstone dropped when the task is kept')
     const serverGone = mergeHomeworkFromRemote(deletedLocally, [document.tasks[0]])
-    assert.equal(serverGone.deletedTasks, undefined, 'tombstone dropped once the server no longer lists the task')
+    assert.deepEqual(serverGone.deletedTasks, deletedLocally.deletedTasks, 'the tombstone stays for the file on other devices, also when the server no longer lists the task')
     const roundTrip = parseHomeworkMarkdown(serializeHomeworkMarkdown(deletedLocally))
     assert.deepEqual(roundTrip.deletedTasks, deletedLocally.deletedTasks, 'tombstones survive the markdown round trip')
-    assert.equal(rememberPublishedHomeworkIds(afterDeleteSync, ['task-math-1']).deletedTasks, undefined, 'a confirmed publish clears tombstones')
+    assert.deepEqual(rememberPublishedHomeworkIds(afterDeleteSync, ['task-math-1']).deletedTasks, afterDeleteSync.deletedTasks, 'a confirmed publish keeps the tombstones for the file sync')
     const fileMerged = mergeHomeworkDocuments(document, deletedLocally)
     assert.equal(fileMerged.tasks.some((task) => task.id === 'task-fr-2'), false, 'file merge honours the tombstone')
     const localOnly = mergeHomeworkFromRemote(

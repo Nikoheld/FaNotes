@@ -1,4 +1,4 @@
-import { locateEmbeddedJsonComment, stringifyForComment } from './embeddedJsonComment'
+import { keepTextAroundBlock, locateEmbeddedJsonComment, stringifyForComment, unknownFields } from './embeddedJsonComment'
 
 export const CALENDAR_NOTE_PATH = 'Kalender.md'
 export const CALENDAR_NOTE_TITLE = 'Kalender'
@@ -240,6 +240,12 @@ export const healCalendarNames = (next: CalendarDocument, previous: CalendarDocu
   }
 }
 
+export const CALENDAR_FIELDS: ReadonlySet<string> = new Set(['id', 'name', 'color', 'visible'])
+export const EVENT_FIELDS: ReadonlySet<string> = new Set([
+  'id', 'calendarId', 'title', 'start', 'end', 'allDay', 'location', 'notes', 'notePath', 'recurrence', 'recurrenceUntil',
+  'exceptionDates', 'recurrenceInterval', 'recurrenceDays', 'recurrenceMonthDays', 'recurrenceNthWeekdays',
+])
+
 const sanitizeCalendar = (raw: unknown, index: number): CalendarDef | null => {
   if (!raw || typeof raw !== 'object') return null
   const candidate = raw as Partial<CalendarDef>
@@ -247,6 +253,7 @@ const sanitizeCalendar = (raw: unknown, index: number): CalendarDef | null => {
   if (!name) return null
   const id = cleanText(candidate.id, 80) || `calendar-${index + 1}`
   return {
+    ...unknownFields(raw, CALENDAR_FIELDS),
     id,
     name,
     color: cleanColor(candidate.color, CALENDAR_COLORS[index % CALENDAR_COLORS.length]),
@@ -294,6 +301,7 @@ const sanitizeEvent = (raw: unknown, calendarIds: Set<string>): CalendarEvent | 
   const monthDays = recurrence === 'monthly' ? intList(candidate.recurrenceMonthDays, 1, 31) : []
   const nthWeekdays = recurrence === 'monthly' ? cleanNthWeekdays(candidate.recurrenceNthWeekdays) : []
   return {
+    ...unknownFields(raw, EVENT_FIELDS),
     id: cleanText(candidate.id, 80) || newId(),
     calendarId,
     title,
@@ -335,9 +343,10 @@ export const parseCalendarMarkdown = (markdown: string): CalendarDocument => {
   return loaded.ok ? loaded.document : emptyCalendarDocument()
 }
 
-export const serializeCalendarMarkdown = (document: CalendarDocument): string => {
+/** `previous`: the file as it stands; what the user wrote around the calendar in it stays. */
+export const serializeCalendarMarkdown = (document: CalendarDocument, previous?: string | null): string => {
   const payload = sanitizeCalendarDocument(document)
-  return [
+  const text = [
     `# ${CALENDAR_NOTE_TITLE}`,
     '',
     'Diese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.',
@@ -348,6 +357,7 @@ export const serializeCalendarMarkdown = (document: CalendarDocument): string =>
     CALENDAR_MARKER_END,
     '',
   ].join('\n')
+  return keepTextAroundBlock(previous, text, CALENDAR_MARKER_START)
 }
 
 export const createCalendar = (document: CalendarDocument, name: string): CalendarDocument => {
