@@ -2,6 +2,7 @@ import { BookOpen, LoaderCircle, PenLine, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { registerCloseSaver } from '../lib/closeSavers'
 import type { DrawingBoardHandle, DrawingSavePayload } from './DrawingBoard'
+import { inkSaveNote } from '../lib/overlayInteract'
 import { PdfNoteView } from './PdfNoteView'
 import { SafeBoundary } from './SafeBoundary'
 import { SUBJECT_BOOK_TOOLBAR_SLOT_ID, type SubjectBookRecord } from '../lib/subjectBook'
@@ -28,6 +29,8 @@ export function SubjectBookPane({
   const [inking, setInking] = useState(false)
   const [drawing, setDrawing] = useState<DrawingLibraryDocument | null>(null)
   const [drawingKey, setDrawingKey] = useState(0)
+  /** The book `drawing` was read for: the render right after a change of the book still has the one before. */
+  const [drawingBook, setDrawingBook] = useState<string | null>(null)
   const boardRef = useRef<DrawingBoardHandle>(null)
   const title = book.bookPath.replace(/^.*\//u, '').replace(/\.pdf$/iu, '') || 'Buch'
 
@@ -40,22 +43,25 @@ export function SubjectBookPane({
       .then((document) => {
         if (!alive) return
         setDrawing(document)
+        setDrawingBook(book.bookPath)
         setDrawingKey((current) => current + 1)
       })
       .catch(() => {
         if (!alive) return
         setDrawing(null)
+        setDrawingBook(book.bookPath)
         setDrawingKey((current) => current + 1)
       })
     return () => { alive = false }
   }, [book.bookPath])
 
+  const openBookRef = useRef(book.bookPath)
+  openBookRef.current = book.bookPath
   const saveInk = useCallback(async (payload: DrawingSavePayload) => {
-    const asset = await window.fanotes.saveDrawing({
-      ...payload,
-      noteRelativePath: book.bookPath,
-    })
-    setDrawing({
+    const { inkSummary: _summary, notePath: boardBook, ...page } = payload
+    const bookPath = inkSaveNote(boardBook, book.bookPath) ?? book.bookPath
+    const asset = await window.fanotes.saveDrawing({ ...page, noteRelativePath: bookPath })
+    if (bookPath === openBookRef.current) setDrawing({
       id: asset.id,
       title: asset.title ?? payload.title,
       updatedAt: asset.updatedAt ?? new Date().toISOString(),
@@ -106,7 +112,7 @@ export function SubjectBookPane({
             onPageChange={onPageChange}
           />
         </SafeBoundary>
-        {drawingKey > 0 && (
+        {drawingKey > 0 && drawingBook === book.bookPath && (
           <Suspense fallback={inking ? <div className="inline-ink-loading"><LoaderCircle className="spin" size={16} /> Stiftebene wird geladen …</div> : null}>
             <DrawingBoard
               ref={boardRef}
@@ -115,6 +121,7 @@ export function SubjectBookPane({
               drawingId={drawing?.id}
               initialDrawingJson={drawing?.drawingJson}
               inkVersion={drawing ? drawing.inkVersion : null}
+              notePath={book.bookPath}
               title={`Buchnotiz · ${title}`}
               inline
               inputActive={inking}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DrawingLibraryDocument } from '../types'
 import type { DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
+import { inkSaveNote } from '../lib/overlayInteract'
 import { inkJsonForRewrite } from '../lib/packedInk'
 import {
   mergePdfSideInk,
@@ -15,7 +16,8 @@ import {
 /** What PdfNoteView reports while side pages are laid out. `epoch` changes with any re-layout the ink must follow. */
 export type PdfSideLayoutHandle = { path: string; epoch: string; measure: () => PdfSideLayout | null }
 
-export type PdfSideBoard = { key: number; document: DrawingLibraryDocument | null }
+/** `path`: the PDF whose ink and side pages the document was made from. */
+export type PdfSideBoard = { path: string | null; key: number; document: DrawingLibraryDocument | null }
 
 const MEMORY_KEY = 'fanotes.pdfSidePages.v1'
 /** Side boards get keys of their own, far from the app's drawing-session counter. */
@@ -192,6 +194,7 @@ export function usePdfSidePages(options: {
     }
     sideBoardKey += 1
     setBoard({
+      path: source.path,
       key: sideBoardKey,
       document: {
         id: source.pdfDocument?.id ?? '',
@@ -207,7 +210,7 @@ export function usePdfSidePages(options: {
 
   const onSaveDrawing = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null): Promise<DrawingSaveResult> => {
     const context = contextRef.current
-    const notePath = notePathOverride ?? optionsRef.current.activePath
+    const notePath = notePathOverride ?? inkSaveNote(payload.notePath, optionsRef.current.activePath)
     if (!context || notePath !== context.path) return optionsRef.current.saveDrawing(payload, notePathOverride)
     const drawing = JSON.parse(payload.drawingJson) as Record<string, unknown>
     const live = layoutRef.current?.path === context.path ? layoutRef.current.measure() : null
@@ -276,7 +279,8 @@ export function usePdfSidePages(options: {
     available,
     shown,
     /** Null: the normal board. `key: 0`: no board until the side pages are merged. */
-    board: shown ? (board ?? { key: 0, document: null }) : null,
+    // The render right after a switch between two PDFs still has the previous one's board: it never shows on the next note.
+    board: shown ? (board && board.path === activePath ? board : { path: activePath, key: 0, document: null }) : null,
     onSaveDrawing,
     toggle,
     onSideLayout,

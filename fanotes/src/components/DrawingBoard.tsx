@@ -1126,6 +1126,8 @@ export type DrawingSavePayload = {
   inkSummary?: InkSummary
   /** The board that saves (`boardKey`), for a host that can have made another one for the same note since. */
   boardKey?: number
+  /** The note whose page this board was made for. The save goes there and nowhere else (`inkSaveNote`). */
+  notePath?: string
 }
 
 export type InkActivity =
@@ -1244,6 +1246,8 @@ export type DrawingBoardProps = {
   externalInkSeq?: number
   /** Goes with every save of this board. */
   boardKey?: number
+  /** The note whose page this board shows. Taken once, when the board is made: another note needs another board. */
+  notePath?: string | null
   /** The new page cannot be taken into the open board (a stroke was removed or moved, the page changed): load it again. */
   onExternalInkRefused?: () => void
   /** Hands out, once, what was drawn on the board before this one after the page was written (`DrawingBoardHandle.handOver`). */
@@ -1886,6 +1890,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   inkVersion,
   externalInkSeq = 0,
   boardKey,
+  notePath = null,
   onExternalInkRefused,
   takeCarriedInk,
   className = '',
@@ -2003,6 +2008,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** False while a packed page is still becoming strokes, and until its first paint finishes. */
   const inkReadyRef = useRef(!inkPending)
   const inkPendingRef = useRef(inkPending)
+  const boardNoteRef = useRef(notePath)
   inkPendingRef.current = inkPending
   const inkHydratingRef = useRef(false)
   /**
@@ -10086,6 +10092,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ...(inkVersionRef.current === undefined ? {} : { inkBase: inkVersionRef.current }),
       inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
       ...(boardKey === undefined ? {} : { boardKey }),
+      ...(boardNoteRef.current === null ? {} : { notePath: boardNoteRef.current }),
     }
   }, [activeMode, boardKey, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
 
