@@ -88,7 +88,12 @@ fun placeholderPreviewPdf(): ByteArray {
  */
 fun <T : Any> ifFileUnchanged(io: VaultIo, workspace: FanoteWorkspace?, path: String, expected: String?, change: () -> T): T? {
     fun look(): T? {
-        val current = if (io.exists(path)) io.openInput(path)?.use { streamSha256(it).first } ?: return null else null
+        // A read that fails decides nothing: the sync looks again later.
+        val current = try {
+            if (io.exists(path)) io.openInput(path)?.use { streamSha256(it).first } ?: return null else null
+        } catch (_: java.io.IOException) {
+            return null
+        }
         return if (current == expected) change() else null
     }
     val locked = if (isFanotePath(path)) path else listArchiveOf(path)
@@ -225,6 +230,7 @@ private class SessionTreeIo(
     override fun mkdir(path: String) = if (history("$path/")) vault.mkdir(path) else tree.mkdir(path)
     override fun readHead(path: String, maxBytes: Int) = if (history(path)) vault.readHead(path, maxBytes) else tree.readHead(path, maxBytes)
     override fun freeBytes(): Long = vault.freeBytes()
+    override val historyMoves get() = vault.historyMoves
 }
 
 /** No file has this time: the archive is compared by its content at the next look. */
@@ -396,6 +402,16 @@ class FanoteWorkspace(
 
     /** Runs [block] under the lock of [path] (with the session open now, if any). */
     internal fun <T> locked(path: String, block: () -> T): T = synchronized(lockOf(normalize(path))) { block() }
+
+    /**
+     * Packs and closes the working copy of [path], then runs [action] with nobody saving into it or packing it. Not run
+     * (this throws) while something of the copy is not in the archive.
+     */
+    fun alone(path: String, action: () -> Unit): Unit = locked(path) {
+        close(path)
+        check(!sessions.containsKey(normalize(path))) { "$path has unsaved changes" }
+        action()
+    }
 
     /** The working copy was saved: mark it dirty (the pack happens at the next safe point). */
     private fun edited(session: FanoteSession) {

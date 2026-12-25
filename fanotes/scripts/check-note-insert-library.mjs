@@ -92,6 +92,35 @@ try {
     })
   }
 
+  for (const [name, payload] of forms) {
+    await check(`.fanote, ${name}, the strokes only in the copy inside: insert and undo keep them, and that copy stays as it is`, async () => {
+      const note = await setUp({ payload, archive: true, record: null, inside: page(...OWN) })
+      const { stepId } = await note.insert()
+      assert.deepEqual(namesOf(await note.own()), BOTH)
+      assert.deepEqual(namesOf(JSON.parse(note.recordNow())), BOTH, 'the new library copy has the old strokes too')
+      await note.change(stepId, 'undo')
+      assert.deepEqual(namesOf(await note.own()), OWN)
+      await note.change(stepId, 'redo')
+      assert.deepEqual(namesOf(await note.own()), BOTH)
+      await note.archives.packAll({ reason: 'quit' })
+      const { archive } = await store.readFanoteFile(note.at('Ziel.fanote'))
+      assert.equal(Buffer.from(await archive.read('assets/alt-1.json')).toString('utf8'), JSON.stringify(page(...OWN)))
+    })
+  }
+  await check('a damaged copy inside stops the insertion', async () => {
+    const note = await setUp({ archive: true, record: null, inside: [] })
+    assert.equal(await codeOf(note.insert()), 'ink-record')
+    assert.equal(await note.own(), null)
+  })
+  await check('an archive from outside the vault brings the strokes along that are only in the copy inside', async () => {
+    const note = await setUp({ record: null, body: 'Ziel\n\nText\n' })
+    const file = path.join(note.base, 'Fremd.fanote')
+    await writeArchive(file, 'markdown', { 'note.md': encode(BODY), 'assets/alt-1.json': encode(JSON.stringify(page(...OWN))) })
+    const opened = await note.inserts.open({ file })
+    try { await note.inserts.apply({ sessionId: opened.sessionId, notePath: 'Ziel.md', text: await note.text(), options: { mode: 'note', geometry } }, sender) } finally { note.inserts.close(opened.sessionId) }
+    assert.deepEqual(namesOf(await note.own()), OWN)
+  })
+
   for (const payload of [null, {}]) {
     await check(`an archive with an older copy inside, ${payload ? 'a' : 'no'} note.famd: the newer library copy counts, and it never goes back`, async () => {
       const note = await setUp({ archive: true, payload, inside: page(1) })

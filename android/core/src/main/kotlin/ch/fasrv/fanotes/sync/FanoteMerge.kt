@@ -13,6 +13,7 @@ import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.vault.placeholderPreviewPdf
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
@@ -32,6 +33,58 @@ private const val MAX_BASE_BYTES = 8 * 1024 * 1024
 
 /** Archives larger than this are not merged on this device (they are held in memory here): both are kept. */
 const val MAX_FANOTE_MERGE_BYTES = 48 * 1024 * 1024
+
+/** Every entry of [before] is still there, and no text, ink or drawing record shrank to less than a quarter. */
+private fun holdsEntriesOf(kept: FanoteArchive, before: FanoteArchive): Boolean {
+    fun sizes(archive: FanoteArchive) = archive.directory.entries.filter { !it.directory && isContentEntry(it.name) }.associate { it.name to it.size }
+    val now = sizes(kept)
+    return sizes(before).all { (name, size) -> now[name]?.let { !Regex("\\.(?:md|famd|json)$", RegexOption.IGNORE_CASE).containsMatchIn(name) || it * 4 >= size } == true }
+}
+
+/** Whether [kept] is the note of [before] under another name, with everything it held (it may have been edited since). */
+fun isNoteKept(kept: ByteArray, before: ByteArray): Boolean = try {
+    val left = openFanote(kept)
+    val right = openFanote(before)
+    val pdf = ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
+    !left.readOnly && !right.readOnly && left.kind != null && left.kind == right.kind &&
+        left.manifest.created.isNotEmpty() && left.manifest.created == right.manifest.created &&
+        fingerprintsOf(left)[pdf] == fingerprintsOf(right)[pdf] && holdsEntriesOf(left, right)
+} catch (_: Exception) {
+    false
+}
+
+/**
+ * Whether [other] is a note of another kind that was there before [list] was made: only such a note can have made room for
+ * it. False when either does not open or has no usable date.
+ */
+fun isOlderOtherKind(other: ByteArray, list: ByteArray): Boolean = try {
+    val left = openFanote(other)
+    val right = openFanote(list)
+    fun made(archive: FanoteArchive) = java.time.OffsetDateTime.parse(archive.manifest.created).toInstant()
+    !left.readOnly && !right.readOnly && left.kind != null && left.kind != right.kind && made(left) < made(right)
+} catch (_: Exception) {
+    false
+}
+
+/**
+ * Whether a note made at [created] is another one than the note made at [common]: a note keeps its date for life, so a later
+ * one was written in its place. False when either is no date.
+ */
+fun isLaterNote(created: String?, common: String?): Boolean = try {
+    java.time.OffsetDateTime.parse(created!!).toInstant() > java.time.OffsetDateTime.parse(common!!).toInstant()
+} catch (_: Exception) {
+    false
+}
+
+/** Whether two notes of one name were made at different times. Dates that cannot be read differ when their text does. */
+fun differentDates(one: String?, other: String?): Boolean = one != other && try {
+    java.time.OffsetDateTime.parse(one!!).toInstant() != java.time.OffsetDateTime.parse(other!!).toInstant()
+} catch (_: Exception) {
+    true
+}
+
+/** The date in the manifest of [archive], or null when it does not open. */
+fun fanoteCreated(archive: ByteArray): String? = try { openFanote(archive).manifest.created } catch (_: Exception) { null }
 
 /** The merge base of one archive: the manifest facts and the small text entries, never `document.pdf` or the preview. */
 class FanoteBase(
@@ -151,6 +204,76 @@ private fun sameFanoteContentOrThrow(local: ByteArray, remote: ByteArray): Boole
     return true
 }
 
+private fun hasPreview(archive: FanoteArchive) = archive.has(ENTRY_PREVIEW_PDF) && archive.manifest.preview != null
+
+/**
+ * SHA-256 of the pages that only say there is no preview yet: this app's ([placeholderPreviewPdf]) and the desktop's
+ * (`placeholderPreviewPdf` in fanote-store.cjs). A changed page is added here; the old ones stay, notes still hold them.
+ */
+internal val PLACEHOLDER_PREVIEWS = mapOf(
+    "69a0ef702cc45fc559ea46f7618c36f27a8f574901290443b11b2e5f2c7614a7" to 615L,
+    "0822a61cc1c7cedb854b56719327ed47b8950b19a92205426d08318111122bbf" to 820L,
+)
+
+/**
+ * A preview that shows the note. The page itself decides, never the source beside it: a note over the size limit gets
+ * the placeholder under its old source, and what this app renders has the source of a placeholder.
+ */
+private fun hasRenderedPreview(archive: FanoteArchive): Boolean =
+    hasPreview(archive) && !(archive.sizeOf(ENTRY_PREVIEW_PDF) in PLACEHOLDER_PREVIEWS.values && archive.sha256Of(ENTRY_PREVIEW_PDF) in PLACEHOLDER_PREVIEWS)
+
+private fun sizesOf(fingerprints: Map<String, String>) = fingerprints.mapValues { it.value.substringAfter(':').toLong() }
+
+/** Every entry of [before] is still there in [now], none with text or ink is under a quarter of its size there, nor is the whole. */
+private fun keepsContent(before: Map<String, Long>, now: Map<String, Long>): Boolean =
+    before.isNotEmpty() && now.values.sum() * 4 >= before.values.sum() && before.all { (name, size) ->
+        val kept = now[name]
+        kept != null && (listOf(".md", ".famd", ".json").none { name.endsWith(it, ignoreCase = true) } || kept * 4 >= size)
+    }
+
+/**
+ * [next] is much shorter than the version [base] was taken from, but only by its preview: every entry of that version is
+ * still there, no text or drawing is under a quarter of its size there, and neither is the whole without the previews.
+ * Lost ink beside a large picture is not "only the preview", so the entries are looked at one by one. In doubt false.
+ */
+fun shorterOnlyByPreview(base: FanoteBase, next: ByteArray): Boolean = try {
+    val archive = openFanote(next)
+    !archive.readOnly && archive.manifest.kind == base.kind && keepsContent(sizesOf(base.fingerprints), sizesOf(fingerprintsOf(archive)))
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    false
+}
+
+/**
+ * [local] with the rendered preview of [remote], as old as it is there; null when it has one itself, there is none, or
+ * the archive would pass [maxBytes], the sync's limit for one file. Null also when [local] lost content [remote] still
+ * has: with the preview a wiped note would be large enough to pass the size guard.
+ */
+fun withPreviewOf(local: ByteArray, remote: ByteArray, generator: FanoteGenerator, maxBytes: Long = syncMaxFileBytes): ByteArray? = try {
+    val left = openFanote(local)
+    val right = openFanote(remote)
+    val kind = left.kind
+    if (left.readOnly || kind == null || hasRenderedPreview(left) || !hasRenderedPreview(right) || !keepsContent(sizesOf(fingerprintsOf(right)), sizesOf(fingerprintsOf(left)))) null
+    else writeFanote(
+        FanoteWriteInput(
+            kind = kind.id,
+            title = left.manifest.title,
+            created = left.manifest.created,
+            modified = left.manifest.modified,
+            generator = generator,
+            entries = fingerprintsOf(left).keys.associateWithTo(LinkedHashMap()) { left.read(it) }.also { it[ENTRY_PREVIEW_PDF] = right.read(ENTRY_PREVIEW_PDF) },
+            preview = FanotePreviewInput.Source(right.manifest.preview!!.source),
+            legacyExtension = left.manifest.legacyExtension,
+            unknownKeys = left.manifest.unknownKeys,
+        ),
+    ).also { ch.fasrv.fanotes.vault.verifyArchiveBytes(it.bytes, left.manifest.contentHash) }.bytes.takeIf { it.size <= maxBytes }
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
 sealed class FanoteMergeOutcome {
     /** The archive that keeps both sides' edits. */
     class Merged(val bytes: ByteArray) : FanoteMergeOutcome()
@@ -160,31 +283,42 @@ sealed class FanoteMergeOutcome {
 }
 
 /** Null: something cannot be merged losslessly (an entry changed differently on both sides, a deletion against an edit,
- * another kind, an archive this build cannot edit, an archive too large to hold here): keep both archives. */
-fun mergeFanote(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String): FanoteMergeOutcome? = try {
-    mergeFanoteOrThrow(base, local, remote, generator, nowIso)
+ * another kind, another note of the same name ([isLaterNote]), an archive this build cannot edit, an archive too large to hold here or to sync): keep both archives. */
+fun mergeFanote(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long = syncMaxFileBytes): FanoteMergeOutcome? = try {
+    mergeFanoteOrThrow(base, local, remote, generator, nowIso, maxBytes)
 } catch (error: kotlinx.coroutines.CancellationException) {
     throw error
 } catch (_: Exception) {
     null
 }
 
-private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String): FanoteMergeOutcome? {
+private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long): FanoteMergeOutcome? {
     if (local.size > MAX_FANOTE_MERGE_BYTES || remote.size > MAX_FANOTE_MERGE_BYTES) return null
     val left = openFanote(local)
     val right = openFanote(remote)
     val leftKind = left.kind
     if (left.readOnly || right.readOnly || leftKind == null || leftKind != right.kind || leftKind.id != base.kind) return null
+    if (isLaterNote(left.manifest.created, base.created) || isLaterNote(right.manifest.created, base.created)) return null
     val leftPrints = fingerprintsOf(left)
     val rightPrints = fingerprintsOf(right)
     val names = sortedSetOf<String>().apply { addAll(base.fingerprints.keys); addAll(leftPrints.keys); addAll(rightPrints.keys) }
     val merged = LinkedHashMap<String, ByteArray>()
     val fromLocal = HashSet<String>()
+    // Both sides wrote the first ink of this note: FirstInkMerge.kt.
+    fun textOf(bytes: ByteArray?) = bytes?.let { strictText(it) }
+    val baseMd = textOf(base.texts[ENTRY_NOTE_MD])
+    val remoteMd = if (ENTRY_NOTE_MD in rightPrints) textOf(right.read(ENTRY_NOTE_MD)) else null
+    val localMd = if (ENTRY_NOTE_MD in leftPrints) textOf(left.read(ENTRY_NOTE_MD)) else null
+    val firstInk = baseMd != null && localMd != null && remoteMd != null && beganInkTwice(baseMd, localMd, remoteMd)
     for (name in names) {
         val before = base.fingerprints[name]
         val mine = leftPrints[name]
         val theirs = rightPrints[name]
-        if (mine == theirs) {
+        if (name == ENTRY_NOTE_FAMD && before == null && mine != null && theirs != null && mine != theirs) {
+            val text = if (firstInk) mergeFirstInkText(baseMd!!, localMd!!, remoteMd!!) ?: return null else null
+            merged[name] = mergeFirstFamd(baseMd, text, left.read(name), right.read(name)) ?: return null
+            fromLocal.add(name)
+        } else if (mine == theirs) {
             if (mine != null) merged[name] = left.read(name)
         } else if (mine == before) {
             if (theirs != null) merged[name] = right.read(name)
@@ -215,13 +349,19 @@ private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteA
             return null
         }
     }
+    if (firstInk) {
+        // The drawing's record mirrors the page: the web app reads only the record.
+        val record = inkRecordOf(merged[ENTRY_NOTE_FAMD] ?: return null) ?: return null
+        val name = "${ch.fasrv.fanotes.fanote.DIR_ASSETS}${record.first}.json"
+        if (name in merged) merged[name] = record.second
+    }
     if (fromLocal.isEmpty() && merged.size == rightPrints.size) return FanoteMergeOutcome.Remote
     // The preview is rendering, not content: either side's, kept with its old source so it stays stale.
-    val previewFrom = when {
-        left.has(ENTRY_PREVIEW_PDF) && left.manifest.preview != null -> left
-        right.has(ENTRY_PREVIEW_PDF) && right.manifest.preview != null -> right
-        else -> null
-    }
+    // A rendered one goes before a placeholder: it is most of a short note's bytes, and a merge without it would look like
+    // a note that was wiped (the size guards here and on the server). The server's is taken only when the merge still holds
+    // what is there, so that it never hides a note that was wiped.
+    val takesRemote = !hasRenderedPreview(right) || keepsContent(sizesOf(rightPrints), merged.mapValues { it.value.size.toLong() })
+    val previewFrom = listOfNotNull(left, right.takeIf { takesRemote }).let { sides -> sides.firstOrNull(::hasRenderedPreview) ?: sides.firstOrNull(::hasPreview) }
     if (previewFrom != null) merged[ENTRY_PREVIEW_PDF] = previewFrom.read(ENTRY_PREVIEW_PDF)
     val title = if (left.manifest.title != base.title) left.manifest.title else right.manifest.title
     val unknownKeys = LinkedHashMap(right.manifest.unknownKeys).also { it.putAll(left.manifest.unknownKeys) }
@@ -239,7 +379,13 @@ private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteA
             unknownKeys = unknownKeys,
         ),
     )
-    val written = write(nowIso)
+    var written = write(nowIso)
+    if (written.bytes.size > maxBytes && previewFrom != null && hasRenderedPreview(previewFrom)) {
+        // Past the sync limit: the placeholder under the old source, as FanoteWorkspace does it.
+        merged[ENTRY_PREVIEW_PDF] = placeholderPreviewPdf()
+        written = write(nowIso)
+    }
+    if (written.bytes.size > maxBytes) return null
     // Keep the timestamp of a side whose content the merge did not change: `modified` moves only with the content.
     for (side in listOf(left, right)) {
         if (side.manifest.contentHash == written.manifest.contentHash && side.manifest.modified != written.manifest.modified) {

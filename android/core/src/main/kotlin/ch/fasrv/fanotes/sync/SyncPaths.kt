@@ -122,7 +122,13 @@ fun conflictCopyPath(path: String, deviceName: String, at: Instant, zone: ZoneId
     return "$directory$fitted$suffix"
 }
 
-private val CONFLICT_COPY_STEM = Regex("""^(.+) \(Konflikt (.+?) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})(?: (\d{1,13}))?\)$""")
+/**
+ * The words a conflict copy's name may carry (rule: `conflictNames.ts` on the desktop). Written is always `Konflikt`,
+ * in every language: installed versions find a copy by that word alone. The others are only read.
+ */
+internal const val CONFLICT_WORDS = "Konflikt|Conflict|Conflit|Conflitto"
+
+private val CONFLICT_COPY_STEM = Regex("""^(.+) \((?:$CONFLICT_WORDS) (.+?) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})(?: (\d{1,13}))?\)$""")
 
 /** The original path a conflict copy's name records (`parseConflictCopyPath` in conflicts.ts), or null for any other file. */
 fun parseConflictCopyName(path: String): String? {
