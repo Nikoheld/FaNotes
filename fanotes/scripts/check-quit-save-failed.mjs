@@ -175,6 +175,28 @@ section('vault', () => withProfile('vault', { 'Notiz.md': ORIGINAL, 'Andere.md':
   ok('closing afterwards changed nothing', sameText(read(profile, 'Notiz.md'), EXPECTED))
 }, { theme: 'dark' }))
 
+// ---- The drive is unplugged: its mount point stays as an empty folder, which is not the vault ----
+section('mountpoint', () => withProfile('mountpoint', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
+  const first = await open()
+  await openNotiz(first.page)
+  unplug(profile)
+  fs.mkdirSync(profile.vault)
+  await type(first.page, ADDED)
+  await first.page.locator('.external-banner.is-deleted').first().waitFor({ timeout: 15_000 }).catch(() => {})
+  command(profile, 'close')
+  await asks('empty mount point', first, profile)
+  const said = await first.page.locator(DIALOG).first().innerText()
+  ok('empty mount point: the dialog says that the folder is not reachable', said.includes('Der Vault-Ordner ist nicht erreichbar'), said.replace(/\s+/gu, ' '))
+  ok('empty mount point: the app can be left', await quitKeeping(first.app, first.page))
+  ok('empty mount point: nothing was written into it', fs.readdirSync(profile.vault).length === 0, fs.readdirSync(profile.vault, { recursive: true }).join(', '))
+  ok('empty mount point: the text waits in the profile', batches(profile).length === 1)
+  fs.rmdirSync(profile.vault)
+  plugIn(profile)
+  const second = await open()
+  ok('empty mount point: restoring finishes', await restoreAll(second.page))
+  ok('empty mount point: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
+}))
+
 // ---- Read-only note: retry works, and leaving it keeps the content as a copy ----
 section('readonly', () => withProfile('readonly', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   if (process.getuid?.() === 0) { console.log('SKIP read-only section (root ignores file modes)'); return }
