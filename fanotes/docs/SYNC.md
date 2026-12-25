@@ -74,7 +74,7 @@ takes its place.
 
 Per account: username (optional on accounts made before usernames) and e-mail address (optional; either one signs in), the published sharing public key and its vault-secret-wrapped private half, scrypt hash of the auth key, KDF salt and
 iteration count, the wrapped vault secret, device names and platforms, session token hashes
-with timestamps, and a file table of `{ id, revision, size, sha256(plaintext), encrypted meta,
+with timestamps, and a file table of `{ id, revision, size, sha256(ciphertext), encrypted meta,
 deleted, updatedAt, deviceId }`. Blobs live at `accounts/<id>/blobs/<fileId>`. File names,
 folder structure and contents are never visible to the server; sizes and change times are.
 

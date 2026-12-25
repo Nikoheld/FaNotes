@@ -666,6 +666,9 @@ const IPC = Object.freeze({
   readNoteHistory: 'fanotes:read-note-history',
   managedNoteVersions: 'fanotes:managed-note-versions',
   keepNoteHistoryPoint: 'fanotes:keep-note-history-point',
+  listOtherNoteHistories: 'fanotes:list-other-note-histories',
+  copyNoteHistory: 'fanotes:copy-note-history',
+  restoreNoteHistoryFiles: 'fanotes:restore-note-history-files',
   exportNotePdf: 'fanotes:export-note-pdf',
   renderNoteHtmlPdf: 'fanotes:render-note-html-pdf',
   cancelNoteHtmlPdf: 'fanotes:render-note-html-pdf-cancel',
@@ -3443,6 +3446,68 @@ async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalized
   throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
 }
 
+/**
+ * A kept version (note-versions.cjs) as a new note with everything it held, beside the note. Where new notes are no archives
+ * yet, a text note becomes loose files, and what only an archive holds goes into the vault folder.
+ */
+async function createNoteFromVersion({ kind, legacyExtension, entries, stem }, when) {
+  const root = await assertCurrentVaultRoot()
+  const former = path.posix.dirname(stem)
+  let parent = former === '.' ? '' : former
+  if (parent && !await resolveVaultPath(parent, { expected: 'directory', asContent: true }).then(() => true, () => false)) parent = ''
+  const loose = !(fanoteFormatEnabled() && await newNoteAsArchiveFor(root, parent)) && [...entries.keys()].every((name) => name === fanoteLayout.ENTRY.noteMd || name === fanoteLayout.ENTRY.noteFamd)
+  if (!loose && parent && !await newNoteAsArchiveFor(root, parent)) parent = ''
+  const { target: parentTarget } = await resolveVaultPath(parent, { allowRoot: true, expected: 'directory', asContent: true })
+  const contentRoots = folderLocations.contentRoots(folderLocationMap(root), root, parent)
+  const occupiedRoots = contentRoots.mapped ? contentRoots.roots : parentTarget
+  const at = new Date(when)
+  const two = (value) => String(value).padStart(2, '0')
+  const stamp = Number.isFinite(at.getTime()) ? ` ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}-${two(at.getMinutes())}` : ''
+  const desired = `${path.posix.basename(stem) || localizeText('Unbenannte Notiz', currentUiLanguage())} (Version${stamp})`
+  if (loose) {
+    const extension = kind === 'famd' ? '.famd' : legacyExtension ?? '.md'
+    const name = await availableName(occupiedRoots, `${desired}${extension}`, null, { sharedStem: true })
+    const absolutePath = path.join(parentTarget, name)
+    if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
+    // The handwriting first: a note that is there is complete.
+    if (kind !== 'famd' && entries.has(fanoteLayout.ENTRY.noteFamd)) await fsp.writeFile(path.join(parentTarget, companionNotePath(name, '.famd')), entries.get(fanoteLayout.ENTRY.noteFamd), { flag: 'wx', mode: 0o600 })
+    await fsp.writeFile(absolutePath, entries.get(kind === 'famd' ? fanoteLayout.ENTRY.noteFamd : fanoteLayout.ENTRY.noteMd), { flag: 'wx', mode: 0o600 })
+    discardTreeCache(root)
+    return { relativePath: logicalIdentity(root, absolutePath) }
+  }
+  const now = new Date().toISOString()
+  const all = new Map([...entries, [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const archiveName = freeFanoteName(desired, await siblingNames(occupiedRoots))
+    const absolutePath = path.join(parentTarget, archiveName)
+    if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
+    const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
+      kind, title: archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), created: now, modified: now, generator: fanoteStore.generatorFor(app.getVersion()),
+      entries: all, preview: { source: fanoteStore.PLACEHOLDER_PREVIEW_SOURCE }, ...(legacyExtension ? { legacyExtension } : {}),
+    })
+    try {
+      await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: all })
+    } catch (error) {
+      if (error?.code === 'EEXIST') continue
+      throw error
+    }
+    discardTreeCache(root)
+    return { relativePath: fanoteLayout.logicalPathFor(logicalIdentity(root, absolutePath), kind, legacyExtension) }
+  }
+  throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
+}
+
+const noteVersions = require('./note-versions.cjs').createNoteVersions({
+  root: () => assertCurrentVaultRoot(),
+  archives: async (root) => (await fanoteConverter.listArchives(root)).paths,
+  absolute: (root, relative) => fanoteArchiveAbsolute(root, relative, { allowMissing: true }),
+  isLoose: (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, (error) => { if (error?.code === 'ENOENT') return false; throw error }),
+  mount: async (relative) => {
+    const mounted = await fanoteVault().resolve(relative, resolveFanoteArchiveFile)
+    return mounted && { ...mounted, entriesDir: path.dirname(mounted.target) }
+  },
+})
+
 /** True when nothing exists at the path (a legacy file of that name would win over an archive). */
 async function lstatMissing(target) {
   return fsp.lstat(target).then(() => false, (error) => error?.code === 'ENOENT')
@@ -4253,8 +4318,11 @@ async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDir
       await relocateNoteHistory(root, oldRelativePath, nextRelativePath, true)
       return
     }
-    if (!isNoteExtension(path.extname(oldRelativePath).toLocaleLowerCase('en-US'))) return
+    const extension = path.extname(oldRelativePath).toLocaleLowerCase('en-US')
+    // The versions of an archive are kept under its own path, beside the text versions under the logical one.
+    if (extension !== fanoteLayout.FANOTE_EXTENSION && !isNoteExtension(extension)) return
     await relocateNoteHistory(root, oldRelativePath, nextRelativePath)
+    if (extension === fanoteLayout.FANOTE_EXTENSION) return
     for (const oldCompanion of companionPaths(oldRelativePath)) {
       await relocateNoteHistory(root, oldCompanion, companionNotePath(nextRelativePath, path.extname(oldCompanion).toLocaleLowerCase('en-US')))
     }
@@ -7163,7 +7231,9 @@ function registerIpcHandlers() {
       await cleanup('history', async () => {
         if (!undoToken) return
         const { removeNoteHistory } = require('./note-history.cjs')
-        const owned = trashedInfo.isDirectory() ? [trashedRelativePath] : [trashedRelativePath, ...companionPaths(trashedRelativePath), ...(archived ? [trashedFileRelativePath] : [])]
+        // The versions of an archive are not in that copy: they stay, for the undo, for a note taken back out of the
+        // system trash, and in the list of histories without a note.
+        const owned = trashedInfo.isDirectory() ? [trashedRelativePath] : [trashedRelativePath, ...companionPaths(trashedRelativePath)]
         for (const entry of owned) await removeNoteHistory(root, entry, trashedInfo.isDirectory())
       })
       await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => {
@@ -8592,12 +8662,25 @@ function registerIpcHandlers() {
     return createWorksheetFromBuffer(source, extension, name)
   })
 
-  handle(IPC.listNoteHistory, async (_event, relativePath) => {
-    await ensureBootstrap()
+  const historyPathOf = (relativePath) => {
     const normalized = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertMarkdownPath(normalized)
+    return normalized
+  }
+
+  // `archive`: with the versions of the note's `.fanote` file, for the version history. Whoever only wants to know when
+  // the text changed (statistics, shares) gets the text versions.
+  handle(IPC.listNoteHistory, async (_event, relativePath, options) => {
+    await ensureBootstrap()
+    const normalized = historyPathOf(relativePath)
     const { listNoteHistory } = require('./note-history.cjs')
-    return listNoteHistory(await assertCurrentVaultRoot(), normalized)
+    const texts = await listNoteHistory(await assertCurrentVaultRoot(), normalized)
+    return options?.archive === true ? [...texts, ...await noteVersions.list(normalized)] : texts
+  })
+
+  handle(IPC.listOtherNoteHistories, async () => {
+    await ensureBootstrap()
+    return noteVersions.others()
   })
 
   // The task list and the calendar are restored from here when their file is damaged.
@@ -8608,10 +8691,35 @@ function registerIpcHandlers() {
 
   handle(IPC.readNoteHistory, async (_event, relativePath, snapshotId) => {
     await ensureBootstrap()
-    const normalized = normalizeRelativePath(relativePath).split(path.sep).join('/')
-    assertMarkdownPath(normalized)
+    if (typeof snapshotId !== 'string') throw new Error('Ungültiger Verlaufseintrag.')
+    const other = await noteVersions.read(typeof relativePath === 'string' ? relativePath : '', snapshotId)
+    if (other) return other
     const { readNoteHistory } = require('./note-history.cjs')
-    return readNoteHistory(await assertCurrentVaultRoot(), normalized, snapshotId)
+    return readNoteHistory(await assertCurrentVaultRoot(), historyPathOf(relativePath), snapshotId)
+  })
+
+  // `relativePath`: the path of the note, or for a history without one the path it had (without an extension, or empty).
+  handle(IPC.copyNoteHistory, async (_event, relativePath, snapshotId, createdAt) => {
+    await ensureBootstrap()
+    if (typeof relativePath !== 'string' || typeof snapshotId !== 'string') throw new Error('Ungültiger Verlaufseintrag.')
+    const normalized = relativePath ? normalizeRelativePath(relativePath).split(path.sep).join('/') : ''
+    return createNoteFromVersion(await noteVersions.contentsOf(normalized, snapshotId), typeof createdAt === 'string' ? createdAt : '')
+  })
+
+  // Pictures a version shows and the note has lost since come back with a restore. Nothing the note has is replaced.
+  handle(IPC.restoreNoteHistoryFiles, async (_event, relativePath, snapshotId) => {
+    await ensureBootstrap()
+    const normalized = historyPathOf(relativePath)
+    const missing = await noteVersions.missingAttachments(normalized, String(snapshotId))
+    if (!missing.length) return 0
+    const mounted = await fanoteVault().resolve(normalized, resolveFanoteArchiveFile)
+    for (const [name, data] of missing) {
+      const target = path.join(path.dirname(mounted.target), ...name.split('/'))
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      // Takes the lock of the note itself; one that came back meanwhile stays.
+      await atomicWrite(target, Buffer.from(data), { mode: 0o600, exclusive: true }).catch((error) => { if (error?.code !== 'EEXIST') throw error })
+    }
+    return missing.length
   })
 
   // Before a restore replaces a note: the state on disk (text and handwriting companion) is kept as a history entry now,

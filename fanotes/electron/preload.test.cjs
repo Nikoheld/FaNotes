@@ -84,8 +84,8 @@ test('every API function talks to the same channel with the same arguments as be
     }
   }
   const digest = crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex')
-  assert.equal(rows.length, 273)
-  assert.equal(digest, '9ac426a25ccbfa4962513c01123a9e23612b8f242b12dc774df9e4ca451db878')
+  assert.equal(rows.length, 276)
+  assert.equal(digest, '4c5069fc51ef421712f8bd2244b98d1ac572c827853285bf9929d579b2b1e9cb')
 })
 
 test('settings saves tell main the secrets are complete only after they were loaded', async () => {
@@ -145,4 +145,13 @@ test('invoke() channels are registered with handle() and send() channels with ip
     if (kind === 'invoke') assert.ok(handled.has(mainKey) && !listened.has(mainKey), `${key}: invoke needs ipcMain.handle`)
     else assert.ok(listened.has(mainKey) && !handled.has(mainKey), `${key}: send needs ipcMain.on`)
   }
+})
+
+// Electron refuses a second handler for a channel while the app starts, so the window never opens. A merge that keeps
+// both sides of the same lines can leave one twice.
+test('main.cjs registers a handler for every channel only once', () => {
+  const main = otherSources.find(([file]) => file === 'main.cjs')[1]
+  const channels = [...main.matchAll(/^\s*(?:ipcMain\.)?handle\(IPC\.(\w+)/gmu)].map((match) => match[1])
+  assert.ok(channels.length > 100, `only ${channels.length} handlers found: this test no longer reads main.cjs`)
+  assert.deepEqual(channels.filter((channel, index) => channels.indexOf(channel) !== index), [])
 })

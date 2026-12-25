@@ -49,6 +49,7 @@ on:
       - 'fanotes/src/lib/username.ts'
       - 'fanotes-site/account-*.mjs'
       - 'fanotes/scripts/check-live-collab*.mjs'
+      - 'fanotes/scripts/check-live-channel-gaps.mjs'
       - 'fanotes/scripts/check-live-ink-frames.mjs'
       - 'fanotes/electron/inkStrokeMatch.mjs'
       - 'fanotes/scripts/live-collab-harness/**'
@@ -200,6 +201,8 @@ jobs:
       - run: node scripts/check-username.mjs
       - run: node scripts/check-qol-night-sharing.mjs
       - run: node scripts/check-live-collab.mjs
+      # A message the device never got is fetched, also after a failed fetch.
+      - run: node scripts/check-live-channel-gaps.mjs
       # A page that grew: whoever joins again knows the strokes, also next to an older app.
       - run: node scripts/check-live-ink-frames.mjs
       - run: node scripts/check-live-collab-editor.mjs

@@ -64,6 +64,8 @@ export const OwnGradeDialog = ({ courseId, existing, onClose }: { courseId: stri
   const [mark, setMark] = useState(numberText(existing?.mark))
   const [weight, setWeight] = useState(existing ? numberText(existing.weight) : '1')
   const [date, setDate] = useState(existing?.date || zurichToday())
+  // One id for as long as the form is open: a second "Save" after a lost answer changes the same entry.
+  const [id] = useState(() => existing?.id || newId())
   const markValue = parseNumber(mark)
   const weightValue = parseNumber(weight)
   const iso = parseGradeDate(date)
@@ -72,7 +74,7 @@ export const OwnGradeDialog = ({ courseId, existing, onClose }: { courseId: stri
       title={existing ? t.editYourMark : t.addYourMark}
       onClose={onClose}
       ready={inMarkRange(markValue) && positive(weightValue) && iso !== null}
-      onSave={() => actions.saveOwnGrade({ id: existing?.id || newId(), courseId, title: title.trim() || t.ownMark, mark: markValue, weight: weightValue, date: iso as string })}
+      onSave={() => actions.saveOwnGrade({ id, courseId, title: title.trim() || t.ownMark, mark: markValue, weight: weightValue, date: iso as string })}
     >
       <p className="muted small">{t.ownMarkDialogHelp}</p>
       <Field label={t.fieldName}><input value={title} onChange={(event) => setTitle(event.target.value)} autoFocus /></Field>
@@ -93,6 +95,7 @@ export const CollectiveDialog = ({ courseId, existing, onClose }: { courseId: st
   const [title, setTitle] = useState(existing?.title || '')
   const [weight, setWeight] = useState(existing ? numberText(existing.weight) : '1')
   const [date, setDate] = useState(existing?.date || zurichToday())
+  const [id] = useState(() => existing?.id || newId())
   const [drafts, setDrafts] = useState<PartDraft[]>(() => (existing?.parts.length
     ? existing.parts.map((part) => ({ id: part.id || newId(), title: part.title, mark: numberText(part.mark), weight: numberText(part.weight) }))
     : [{ id: newId(), title: '', mark: '', weight: '1' }, { id: newId(), title: '', mark: '', weight: '1' }]))
@@ -110,7 +113,7 @@ export const CollectiveDialog = ({ courseId, existing, onClose }: { courseId: st
       title={existing ? t.editCollectiveGrade : t.collectiveGrade}
       onClose={onClose}
       ready={title.trim() !== '' && parts.length >= 2 && parts.length === drafts.length && positive(factor) && iso !== null}
-      onSave={() => actions.saveCollective({ id: existing?.id || newId(), courseId, title: title.trim(), date: iso as string, weight: factor, parts })}
+      onSave={() => actions.saveCollective({ id, courseId, title: title.trim(), date: iso as string, weight: factor, parts })}
     >
       <p className="muted small">{t.collectiveDialogHelp}</p>
       <Field label={t.fieldName}><input value={title} onChange={(event) => setTitle(event.target.value)} autoFocus /></Field>
@@ -170,10 +173,11 @@ export const WhatIfDialog = ({ courseId, onClose }: { courseId: string; onClose:
   const [title, setTitle] = useState('')
   const [mark, setMark] = useState('')
   const [weight, setWeight] = useState('1')
+  const [id] = useState(newId)
   const markValue = parseNumber(mark)
   const weightValue = parseNumber(weight)
   return (
-    <FormDialog title={t.addLocalMark} onClose={onClose} ready={inMarkRange(markValue) && positive(weightValue)} saveLabel={t.add} onSave={() => actions.addHypothetical(courseId, title.trim() || t.localMark, markValue, weightValue)}>
+    <FormDialog title={t.addLocalMark} onClose={onClose} ready={inMarkRange(markValue) && positive(weightValue)} saveLabel={t.add} onSave={() => actions.addHypothetical(courseId, title.trim() || t.localMark, markValue, weightValue, id)}>
       <p className="muted small">{t.onlyForScenario}</p>
       <Field label={t.labelOptional}><input value={title} onChange={(event) => setTitle(event.target.value)} autoFocus /></Field>
       <div className="form-row">
@@ -196,9 +200,10 @@ export const TaskDialog = ({ task, onClose }: { task?: HomeworkTask | null; onCl
   const [notes, setNotes] = useState(task?.notes || '')
   const [appointment, setAppointment] = useState(task?.kind === 'appointment')
   const [important, setImportant] = useState(task?.priority === 'high')
+  const [id] = useState(() => task?.id || newId())
   const input = { title, subject, dueDate, dueTime, notes, kind: appointment ? 'appointment' : 'homework', priority: important ? 'high' : 'normal' }
   return (
-    <FormDialog title={task ? t.editTask : t.newTask} onClose={onClose} ready={prepareTask(input) !== null} saveLabel={t.saveTask} onSave={() => actions.saveTask(input, task?.id)}>
+    <FormDialog title={task ? t.editTask : t.newTask} onClose={onClose} ready={prepareTask(input) !== null} saveLabel={t.saveTask} onSave={() => actions.saveTask(input, id)}>
       <Field label={t.whatNeedsDoing}><input value={title} maxLength={240} onChange={(event) => setTitle(event.target.value)} autoFocus /></Field>
       <Field label={t.taskSubject}><input value={subject} maxLength={80} onChange={(event) => setSubject(event.target.value)} /></Field>
       <div className="form-row">
@@ -232,6 +237,9 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
   const [notes, setNotes] = useState(event?.notes || '')
   const [recurrence, setRecurrence] = useState<Recurrence>(event?.recurrence || 'none')
   const [until, setUntil] = useState(event?.recurrenceUntil || '')
+  const [id] = useState(() => event?.id || newId())
+  // The id of the copy, should this save detach one day from its series.
+  const [detachedId] = useState(newId)
   const toggleAllDay = (value: boolean) => {
     setAllDay(value)
     setStart((current) => (value ? current.slice(0, 10) : `${current.slice(0, 10)}T09:00`))
@@ -242,7 +250,7 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
   const endOk = startMs !== null && endMs !== null && (allDay ? endMs >= startMs : endMs > startMs)
   const detached = Boolean(event && occurrence && recurrence !== 'none' && event.start.slice(0, 10) !== occurrence)
   const next: CalendarEvent = {
-    id: event?.id || newId(), calendarId, title, start, end, allDay, location, notes, notePath: event?.notePath || '', recurrence, recurrenceUntil: until || null, exceptionDates: event?.exceptionDates || [],
+    id, calendarId, title, start, end, allDay, location, notes, notePath: event?.notePath || '', recurrence, recurrenceUntil: until || null, exceptionDates: event?.exceptionDates || [],
   }
   return (
     <FormDialog
@@ -250,7 +258,7 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
       onClose={onClose}
       ready={title.trim() !== '' && endOk}
       saveLabel={t.saveEvent}
-      onSave={() => actions.saveEvent(next, event ? `${event.id}@${occurrence || event.start.slice(0, 10)}` : null)}
+      onSave={() => actions.saveEvent(next, event ? `${event.id}@${occurrence || event.start.slice(0, 10)}` : null, detachedId)}
     >
       <Field label={t.eventTitle}><input value={title} maxLength={240} onChange={(event_) => setTitle(event_.target.value)} autoFocus /></Field>
       <Toggle checked={allDay} onChange={toggleAllDay} label={t.allDayEvent} />

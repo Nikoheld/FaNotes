@@ -591,6 +591,16 @@ export class SyncApi {
     return result.revision
   }
 
+  /** Deleted files whose earlier versions still take account space. An older server answers 404. */
+  deletedFiles(session: SyncSession) {
+    return this.json<{ deleted: Array<{ id: string; revision: number; deletedAt: string; meta: string | null; bytes: number }>; bytes: number }>('/deleted', { session })
+  }
+
+  /** Deletes the versions of a deleted file for good. 409 when it is not deleted any more. */
+  purgeDeleted(session: SyncSession, fileId: string, revision: number) {
+    return this.json<{ freedBytes: number }>(`/files/${fileId}/revisions`, { method: 'DELETE', session, headers: { 'If-Match': String(revision), 'X-FaNotes-Delete': '1' } })
+  }
+
   // ── .fanote migration steps (self-contained block) ──────────────────────────────────────────────────────────
   // A refusal is a SyncApiError with status 409; `error.body` has `reason`, `fanote` (the state view) and, for
   // `not-ready`, `blocking`. Every step needs `formats=fanote1` in the client header of the request.
