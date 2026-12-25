@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import ts from 'typescript'
 
 const require = createRequire(import.meta.url)
 const { createConverter } = require('../electron/fanote-convert.cjs')
@@ -104,6 +105,29 @@ await check('converting back gives the PDF its old name', async () => {
   await converter.revertVault(root)
   assert.deepEqual(listing(root), { 'Kalender.md': 'file', 'Kalender.pdf': 'file' })
   assert.equal(fs.readFileSync(path.join(root, 'Kalender.pdf'), 'utf8'), PDF)
+})
+await check('every way to a new archive says what the note is, so the two names stay free', () => {
+  const folder = new URL('../electron/', import.meta.url)
+  let calls = 0
+  const wrong = []
+  for (const name of fs.readdirSync(folder).filter((item) => /\.[cm]js$/u.test(item) && !item.includes('.test.'))) {
+    const text = fs.readFileSync(new URL(name, folder), 'utf8')
+    if (!text.includes('freeFanoteName')) continue
+    const source = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+    const visit = (node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'freeFanoteName') {
+        calls += 1
+        const note = node.arguments[2]
+        const fields = note && ts.isObjectLiteralExpression(note) ? note.properties.map((item) => item.name?.text) : null
+        const whole = note && (fields ? ['folder', 'kind', 'legacyExtension'].every((field) => fields.includes(field)) : ts.isIdentifier(note))
+        if (!whole) wrong.push(`${name}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}`)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+  }
+  assert.ok(calls >= 6, `${calls} calls found`)
+  assert.deepEqual(wrong, [], 'freeFanoteName without folder, kind and legacyExtension')
 })
 fs.rmSync(scratch, { recursive: true, force: true })
 console.log(failed ? `list names: ${failed} of ${checks} failed` : `list names: ${checks} checks passed`)

@@ -3481,7 +3481,7 @@ async function createNoteFromVersion({ kind, legacyExtension, entries, stem }, w
   const now = new Date().toISOString()
   const all = new Map([...entries, [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const archiveName = freeFanoteName(desired, await siblingNames(occupiedRoots))
+    const archiveName = freeFanoteName(desired, await siblingNames(occupiedRoots), { folder: parent, kind, legacyExtension })
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
