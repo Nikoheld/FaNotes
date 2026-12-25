@@ -90,7 +90,17 @@ try {
 
   // 13a. Mouse drag of a note onto a CLOSED folder.
   ok('D starts closed', await expandedOf('D') === 'false')
+  // Picking a row up reports a `pointerleave` of the sidebar. The lists above the tree used to change at that moment, the
+  // rows moved down under the pointer, and the note landed in another folder.
+  await page.evaluate(() => {
+    const top = () => document.querySelector('.file-tree__entry-button[data-path="D"]').getBoundingClientRect().top
+    window.__dragTops = []
+    window.addEventListener('dragstart', () => window.__dragTops.push(top()), true)
+    window.addEventListener('drop', () => window.__dragTops.push(top()), true)
+  })
   await row('Loose.md').dragTo(row('D'))
+  const tops = await page.evaluate(() => window.__dragTops)
+  ok('no row moves while a note is dragged', tops.length === 2 && Math.abs(tops[0] - tops[1]) < 1, tops.join(' '))
   ok('note dropped on a closed folder moves into it', await settled(() => onDisk('D/Loose.md') && !onDisk('Loose.md')))
 
   // 14a. Folder moved into a nested folder (A/B, depth 2) stays in the tree, on screen and after a rescan.

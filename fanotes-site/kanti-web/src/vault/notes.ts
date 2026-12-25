@@ -11,6 +11,14 @@ import { readFamd } from '../lib/famd'
 
 export type NoteKind = 'markdown' | 'famd' | 'pdf' | 'fanote' | 'image' | 'audio' | 'video' | 'story' | 'other'
 
+/** The day of a file's time, or '' for none: the time comes from whoever wrote the file and can be any number. */
+export const fileDay = (mtimeMs: number): string => {
+  const date = new Date(mtimeMs)
+  const day = mtimeMs && !Number.isNaN(date.getTime()) ? date.toISOString().slice(0, 10) : ''
+  // A year outside 0000–9999 is written with a sign: not a date anybody can have meant.
+  return /^\d{4}-/u.test(day) ? day : ''
+}
+
 export interface LibNote { path: string; name: string; folder: string; kind: NoteKind; mtimeMs: number; size: number }
 
 const EXTENSIONS: [NoteKind, string[]][] = [

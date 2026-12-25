@@ -242,6 +242,8 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     if (problem instanceof VaultError && problem.code === 'unconfirmed') { setWriteError(kanti.t.vaultSavingOffSave); void reload(); return }
     if (problem instanceof VaultError && problem.code === 'too-large') { setWriteError(kanti.t.vaultTooLargeSave); return }
     if (problem instanceof ManagedArchiveError) { setWriteError(kanti.t.archiveNotSaved(problem.problem)); return }
+    if (problem instanceof VaultError && problem.code === 'gone') { setWriteError(kanti.t.vaultEntryGone); return }
+    if (problem instanceof VaultError && problem.code === 'calendar') { setWriteError(kanti.t.vaultCalendarGone); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
   }, [fail, reload, kanti.t])
   const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn({ ...next, savingBlocked: false }); setWriteError('') }, () => ownRef.current, { slot, onFailure: onWriteFailure }), [backend, slot, onWriteFailure])

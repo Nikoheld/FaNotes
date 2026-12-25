@@ -7,14 +7,16 @@ import { VaultError } from './client'
 import { editManaged } from './managed'
 import {
   CALENDAR_NOTE_PATH, GRADE_BOOK_PATH, HIDDEN_PATH, HOMEWORK_NOTE_PATH, HYPOTHETICAL_PATH, PLANNED_PATH,
-  bytesOf, cleanAdjustment, isUnreadableJsonObject, loadCalendar, loadHomework, newId, parseGradeBook, parseHiddenLessons, parseHypothetical, parsePlannedAbsences,
+  bytesOf, isUnreadableJsonObject, loadCalendar, loadHomework, newId, parseGradeBook, parseHiddenLessons, parseHypothetical, parsePlannedAbsences,
   serializeCalendar, serializeGradeBook, serializeHiddenLessons, serializeHomework, serializeHypothetical, serializePlannedAbsences, slotVaultPath, textOf,
   type CalendarDocument, type CalendarEvent, type CollectiveGrade, type GradeAdjustment, type GradeBook, type HomeworkDocument, type OwnGrade,
 } from './files'
-import { addExam, deleteEvent, saveOccurrence, skipOccurrence } from './calendar'
+import { addExam, deleteEvent, saveOccurrence, skipOccurrence, type EventSession } from './calendar'
 import type { OwnData } from './own'
 import { hideOnce, hideSeries, planAbsence } from './school'
-import { appendSchoolAssignment, deleteTask, prepareTask, setTaskDone, upsertTask, type TaskInput } from './tasks'
+import { appendSchoolAssignment, deleteTask, prepareTask, setTaskDone, upsertTask, type TaskInput, type TaskSession } from './tasks'
+import { saveCollectiveGrade, saveGradeAdjustment, saveMark, type CollectiveSession } from './gradeBook'
+import type { FormSession, SaveProblem } from './edits'
 import type { AgendaEvent } from '../types'
 
 export interface ActionContext { slot: string | null; onFailure?: (problem: unknown) => void }
@@ -24,11 +26,12 @@ export interface OwnActions {
   writable: boolean
   /** The school files of the shown connection can be written (it has a slot). */
   schoolWritable: boolean
-  saveOwnGrade: (grade: OwnGrade) => Promise<boolean>
+  /** `session` (here and below): the open form's own, so that only what was changed in it is written. */
+  saveOwnGrade: (grade: OwnGrade, session?: FormSession<OwnGrade>) => Promise<boolean>
   deleteOwnGrade: (id: string) => Promise<boolean>
-  saveCollective: (grade: CollectiveGrade) => Promise<boolean>
+  saveCollective: (grade: CollectiveGrade, session?: CollectiveSession) => Promise<boolean>
   deleteCollective: (id: string) => Promise<boolean>
-  saveAdjustment: (adjustment: GradeAdjustment) => Promise<boolean>
+  saveAdjustment: (adjustment: GradeAdjustment, session?: FormSession<GradeAdjustment>) => Promise<boolean>
   restoreAdjustment: (targetId: string) => Promise<boolean>
   archiveCourse: (courseId: string) => Promise<boolean>
   restoreCourse: (courseId: string) => Promise<boolean>
@@ -39,13 +42,13 @@ export interface OwnActions {
   showLesson: (ruleId: string) => Promise<boolean>
   planAbsence: (event: AgendaEvent) => Promise<boolean>
   unplanAbsence: (id: string) => Promise<boolean>
-  saveTask: (input: Parameters<typeof prepareTask>[0], id?: string | null) => Promise<boolean>
+  saveTask: (input: Parameters<typeof prepareTask>[0], id?: string | null, session?: TaskSession) => Promise<boolean>
   deleteTask: (id: string) => Promise<boolean>
   setTaskDone: (id: string, done: boolean) => Promise<boolean>
   /** Copies a school assignment into the own tasks. Resolves to 'added', 'exists' or 'failed'. */
   addSchoolHomework: (homework: { title: string; courseName: string; dueDate: string; description: string }) => Promise<'added' | 'exists' | 'failed'>
   /** `detachedId`: the id a day gets that is detached from its series. */
-  saveEvent: (event: CalendarEvent, occurrenceKey: string | null, detachedId?: string) => Promise<boolean>
+  saveEvent: (event: CalendarEvent, occurrenceKey: string | null, detachedId?: string, session?: EventSession) => Promise<boolean>
   deleteEvent: (id: string) => Promise<boolean>
   skipOccurrence: (id: string, day: string) => Promise<boolean>
   /** Copies a school exam into the "Schule" calendar. Resolves to 'added', 'exists' or 'failed'. */
@@ -100,7 +103,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     if (isUnreadableJsonObject(text)) throw new VaultError('corrupt', UNREADABLE)
     return read(text)
   }
-  const editBook = (op: (book: GradeBook) => GradeBook) => edit(schoolPath(GRADE_BOOK_PATH), strict(parseGradeBook), serializeGradeBook, op, (own, book) => ({ ...own, book }))
+  const editBook = (op: (book: GradeBook) => GradeBook | null) => edit(schoolPath(GRADE_BOOK_PATH), strict(parseGradeBook), serializeGradeBook, op, (own, book) => ({ ...own, book }))
   const editHomework = (op: (document: HomeworkDocument) => HomeworkDocument | null) => {
     let skipped = false
     return edit(
@@ -112,7 +115,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       editManaged,
     ).then(() => skipped)
   }
-  const editCalendar = (op: (document: CalendarDocument) => CalendarDocument) => edit(
+  const editCalendar = (op: (document: CalendarDocument) => CalendarDocument | null) => edit(
     CALENDAR_NOTE_PATH,
     (text) => { const loaded = loadCalendar(text); if (!loaded) throw new VaultError('corrupt', UNREADABLE); return loaded },
     serializeCalendar,
@@ -122,18 +125,30 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
   )
   const now = () => new Date().toISOString()
 
+  /**
+   * A form's save. `op` may say that it cannot write: then nothing is written, the page shows the file as it is now,
+   * and the save fails with the reason. After "deleted elsewhere" the form's next save adds the entry back.
+   */
+  const save = <T>(editFile: (op: (value: T) => T | null) => Promise<unknown>, op: (value: T) => T | SaveProblem | null, session?: { addBack: boolean }): Promise<boolean> => run(async () => {
+    let problem = null as SaveProblem | null
+    await editFile((value) => {
+      const next = op(value)
+      problem = typeof next === 'string' ? next as SaveProblem : null
+      return problem ? null : next as T | null
+    })
+    if (!problem) return
+    if (problem === 'gone' && session) session.addBack = true
+    throw new VaultError(problem, problem === 'gone' ? 'The entry was deleted elsewhere. Nothing was written.' : 'The calendar was deleted elsewhere. Nothing was written.')
+  })
+
   return {
     writable: getBackend() !== null,
     schoolWritable: getBackend() !== null && context.slot !== null,
-    saveOwnGrade: (grade) => run(() => editBook((book) => ({ ...book, own: book.own.some((item) => item.id === grade.id) ? book.own.map((item) => (item.id === grade.id ? grade : item)) : [...book.own, grade] }))),
+    saveOwnGrade: (grade, session) => save(editBook, (book) => saveMark(book, grade, session), session),
     deleteOwnGrade: (id) => run(() => editBook((book) => ({ ...book, own: book.own.filter((item) => item.id !== id) }))),
-    saveCollective: (grade) => run(() => editBook((book) => ({ ...book, collective: book.collective.some((item) => item.id === grade.id) ? book.collective.map((item) => (item.id === grade.id ? grade : item)) : [...book.collective, grade] }))),
+    saveCollective: (grade, session) => save(editBook, (book) => saveCollectiveGrade(book, grade, session), session),
     deleteCollective: (id) => run(() => editBook((book) => ({ ...book, collective: book.collective.filter((item) => item.id !== id) }))),
-    saveAdjustment: (adjustment) => run(() => editBook((book) => {
-      const cleaned = cleanAdjustment(adjustment)
-      const others = book.adjustments.filter((item) => item.targetId !== adjustment.targetId)
-      return { ...book, adjustments: cleaned ? [...others, cleaned] : others }
-    })),
+    saveAdjustment: (adjustment, session) => save(editBook, (book) => saveGradeAdjustment(book, adjustment, session)),
     restoreAdjustment: (targetId) => run(() => editBook((book) => ({ ...book, adjustments: book.adjustments.filter((item) => item.targetId !== targetId) }))),
     archiveCourse: (courseId) => run(() => editBook((book) => ({ ...book, archivedCourseIds: [...new Set([...book.archivedCourseIds, courseId])] }))),
     restoreCourse: (courseId) => run(() => editBook((book) => ({ ...book, archivedCourseIds: book.archivedCourseIds.filter((id) => id !== courseId) }))),
@@ -149,10 +164,10 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       (items) => planAbsence(event, items), (own, planned) => ({ ...own, planned }))),
     unplanAbsence: (id) => run(() => edit(schoolPath(PLANNED_PATH), strict(parsePlannedAbsences), serializePlannedAbsences,
       (items) => items.filter((item) => item.id !== id), (own, planned) => ({ ...own, planned }))),
-    saveTask: (input, id = null) => {
+    saveTask: (input, id = null, session) => {
       const prepared = prepareTask(input)
       if (!prepared) return Promise.resolve(false)
-      return run(async () => { await editHomework((document) => upsertTask(document, prepared as TaskInput, id, now())) })
+      return save(editHomework, (document) => upsertTask(document, prepared as TaskInput, id, now(), session), session)
     },
     deleteTask: (id) => run(async () => { await editHomework((document) => deleteTask(document, id, now())) }),
     // A tick that is there already (its first answer was lost, or another device set it) writes nothing.
@@ -167,7 +182,10 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       })
       return ok ? result : 'failed'
     },
-    saveEvent: (event, occurrenceKey, detachedId) => run(() => editCalendar((document) => saveOccurrence(document, occurrenceKey, event, detachedId))),
+    saveEvent: (event, occurrenceKey, detachedId, session) => save(editCalendar, (document) => {
+      const next = saveOccurrence(document, occurrenceKey, event, detachedId, session)
+      return next === document ? null : next
+    }, session),
     deleteEvent: (id) => run(() => editCalendar((document) => deleteEvent(document, id))),
     skipOccurrence: (id, day) => run(() => editCalendar((document) => skipOccurrence(document, id, day))),
     addExam: async (exam) => {
