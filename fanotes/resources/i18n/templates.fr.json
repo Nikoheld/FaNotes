@@ -177,6 +177,7 @@
   "Die native Formelerkennung ist fehlgeschlagen: {c1}": "La reconnaissance native des formules a échoué : {c1}",
   "Die Prüfsumme von „{p1}“ stimmt nach dem Entschlüsseln nicht.": "La somme de contrôle de « {p1} » ne correspond pas après le déchiffrement.",
   "Die Trainings-ZIP darf höchstens {p1} MB groß sein.": "Le ZIP d’entraînement ne doit pas dépasser {p1} MB.",
+  "Letzte gute Fassung wiederherstellen ({p1}, Einträge: {n2})": "Rétablir la dernière bonne version ({p1}, entrées : {n2})",
   "Die ZIP enthält mehr als {p1} Einträge.": "Le ZIP contient plus de {p1} entrées.",
   "Diese Adresse ist für Add-ons nicht erlaubt: {p1}": "Cette adresse n’est pas autorisée pour les add-ons : {p1}",
   "Dieses Add-on braucht FaNotes {v1} oder neuer.": "Cet add-on nécessite FaNotes {v1} ou plus récent.",

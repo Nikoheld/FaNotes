@@ -78,6 +78,7 @@ const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
 const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
+const fanoteZipPool = require('./fanote-zip-pool.cjs')
 const { lookUpShareSource, savingSeenFile } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
 const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
@@ -663,6 +664,7 @@ const IPC = Object.freeze({
   worksheetJournal: 'fanotes:worksheet-journal',
   listNoteHistory: 'fanotes:list-note-history',
   readNoteHistory: 'fanotes:read-note-history',
+  managedNoteVersions: 'fanotes:managed-note-versions',
   keepNoteHistoryPoint: 'fanotes:keep-note-history-point',
   exportNotePdf: 'fanotes:export-note-pdf',
   renderNoteHtmlPdf: 'fanotes:render-note-html-pdf',
@@ -3408,7 +3410,7 @@ async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalized
     const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
     const now = new Date().toISOString()
     const entries = new Map([[fanoteLayout.ENTRY.documentPdf, new Uint8Array(source)], [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
-    const { bytes } = await fanoteStore.core.writeFanote({
+    const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
       kind: 'pdf',
       title,
       created: now,
@@ -6953,7 +6955,7 @@ function registerIpcHandlers() {
             await copyTree(source, copy)
           } else if (item.isFile()) {
             if (++files > 20000) throw new Error('Der Ordner ist zu groß zum Duplizieren.')
-            if (fanoteLayout.isFanotePath(item.name)) await fanoteStore.copyFanoteAsNewNote(source, copy, new Date(copiedAt + files).toISOString())
+            if (fanoteLayout.isFanotePath(item.name)) await fanoteStore.copyFanoteAsNewNote(source, copy, new Date(copiedAt + files).toISOString(), (input) => fanoteZipPool.writeFanote(fanoteStore.core, input))
             else await fsp.copyFile(source, copy, fs.constants.COPYFILE_EXCL)
           }
         }
@@ -8621,6 +8623,12 @@ function registerIpcHandlers() {
     return listNoteHistory(await assertCurrentVaultRoot(), normalized)
   })
 
+  // The task list and the calendar are restored from here when their file is damaged.
+  handle(IPC.managedNoteVersions, async (_event, relativePath) => {
+    await ensureBootstrap()
+    return require('./managed-note-versions.cjs').managedNoteVersions(await assertCurrentVaultRoot(), relativePath)
+  })
+
   handle(IPC.readNoteHistory, async (_event, relativePath, snapshotId) => {
     await ensureBootstrap()
     const normalized = normalizeRelativePath(relativePath).split(path.sep).join('/')
@@ -9507,6 +9515,7 @@ function registerIpcHandlers() {
     }),
     host: {
       renderPreview: conversionHooks.renderPreview,
+      writeFanote: (input) => fanoteZipPool.writeFanote(fanoteStore.core, input),
       isBusy: conversionHooks.isBusy,
       isStatisticsSave: (relativePath, mtimeMs) => statisticsSaves.get(relativePath) === mtimeMs,
       vaultRoot: () => assertCurrentVaultRoot(),
@@ -9644,7 +9653,9 @@ function registerIpcHandlers() {
     const image = await event.sender.capturePage({ x, y, width, height })
     const size = image.getSize()
     if (!size.width || !size.height) return null
-    return { png: image.toPNG(), width: size.width, height: size.height }
+    // Compressed in the worker: this runs 1.2 s after every stroke, and the main thread must be free for the next one.
+    const png = await fanoteZipPool.pngOf(image.toBitmap(), size.width, size.height).catch(() => image.toPNG())
+    return { png, width: size.width, height: size.height }
   })
   handle(IPC.fanotePreviewAck, async (_event, requestId) => {
     const waiter = fanotePreviewWaiters.get(requestId)
