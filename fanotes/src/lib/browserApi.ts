@@ -2325,7 +2325,7 @@ export function createBrowserApi(): FaNotesApi {
         return
       }
       const record = files.get(path)
-      if (!record) throw new Error('Nur Markdown-Notizen und PDF-Notizen können direkt heruntergeladen werden.')
+      if (!record) throw new Error('Nur Notizen und PDF-Notizen können direkt heruntergeladen werden.')
       downloadBlob(new Blob([record.content], { type: 'text/markdown;charset=utf-8' }), fileName(path))
     },
     openExternal: async (rawUrl) => {

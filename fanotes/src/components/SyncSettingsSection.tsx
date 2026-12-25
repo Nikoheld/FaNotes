@@ -1,7 +1,7 @@
 import { ArrowLeftRight, Bell, Check, ChevronRight, Clock, CloudOff, Globe, KeyRound, Laptop, LoaderCircle, LogOut, Mail, RefreshCw, ScrollText, Share2, ShieldCheck, SlidersHorizontal, Smartphone, Trash2, TriangleAlert, UserPlus } from 'lucide-react'
 import { DeletedCloudNotes } from './DeletedCloudNotes'
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
+import { getUiDateLocale, getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { shareAgeLabel } from '../lib/sync/shareUx'
 import { failedLabel, formatHeldLabel, syncStatusLabel } from '../lib/sync/status'
@@ -38,13 +38,13 @@ type Props = {
 
 type Notice = { kind: 'success' | 'error'; text: string } | null
 
-const formatBytes = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GB` : bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`
+const formatBytes = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toLocaleString(getUiLocale(), { maximumFractionDigits: 2 })} GB` : bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toLocaleString(getUiLocale(), { maximumFractionDigits: 1 })} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`
 
 const formatWhen = (iso: string | null) => {
   if (!iso) return uiText('noch nie', 'never')
   const date = new Date(iso)
   if (!Number.isFinite(date.getTime())) return uiText('unbekannt', 'unknown')
-  return date.toLocaleString(getUiLocale(), { dateStyle: 'medium', timeStyle: 'short' })
+  return date.toLocaleString(getUiDateLocale(), { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 /** "Synchronisiert · vor 2 Min": the state in plain words and how old it is. Problems have their own line below it. */
@@ -401,11 +401,11 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                     <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')} · {share.role === 'owner' ? uiFormat('an {p1}', 'to {p1}', { p1: share.peer }) : uiFormat('von {p1}', 'from {p1}', { p1: share.peer })}</span>
                     <small>{share.status === 'pending' ? 'Wartet auf Annahme' : share.status === 'declined' ? 'Hat die Freigabe abgelehnt' : share.status === 'left' ? 'Hat die Freigabe verlassen' : share.permission === 'edit' ? 'Darf bearbeiten' : 'Darf lesen'}{share.problem ? <> · <span>{share.problem}</span></> : ''}{share.held > 0 ? ` · ${share.held === 1 ? uiText('1 Datei heisst wie eine eigene Notiz von dir und wurde nicht übernommen.', '1 file has the name of one of your own notes and was not taken over.') : uiFormat('{p1} Dateien heissen wie eigene Notizen von dir und wurden nicht übernommen.', '{p1} files have the names of your own notes and were not taken over.', { p1: String(share.held) })}` : ''}</small>
                     {isResting(share) && <small>{shareRestText(share)}</small>}
-                    {continueShare === share.id && <small role="alert">{share.role === 'owner' ? uiFormat('Danach wird geteilt, was in diesem Tresor hier liegt: „{p1}“. Wo beide Fassungen abweichen, bleibt deine als Konfliktkopie.', 'From then on, what is here in this vault is shared: “{p1}”. Where the two versions differ, yours is kept as a conflict copy.', { p1: share.unsent ?? share.sourcePath ?? share.name }) : 'Die Dateien der Freigabe liegen danach in diesem Tresor.'}</small>}
+                    {continueShare === share.id && <small role="alert" data-i18n-ignore="">{share.role === 'owner' ? uiFormat('Danach wird geteilt, was in diesem Vault hier liegt: „{p1}“. Wo beide Fassungen abweichen, bleibt deine als Konfliktkopie.', 'From then on, what is here in this vault is shared: “{p1}”. Where the two versions differ, yours is kept as a conflict copy.', { p1: share.unsent ?? share.sourcePath ?? share.name }) : 'Die Dateien der Freigabe liegen danach in diesem Vault.'}</small>}
                   </div>
                   <div className="setting-control">
                     {isResting(share) && (continueShare === share.id
-                      ? <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`vault-${share.id}`, () => userShares.continueHere(share.id), 'Die Freigabe geht in diesem Tresor weiter.').then(() => setContinueShare(null))}>Ja, hier weiterführen</button>
+                      ? <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`vault-${share.id}`, () => userShares.continueHere(share.id), 'Die Freigabe geht in diesem Vault weiter.').then(() => setContinueShare(null))}>Ja, hier weiterführen</button>
                       : <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => setContinueShare(share.id)}>Hier weiterführen …</button>)}
                     {share.role === 'owner' && share.status !== 'declined' && share.status !== 'left' && <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run(`perm-${share.id}`, () => userShares.setPermission(share.id, share.permission === 'edit' ? 'read' : 'edit'))}>{share.permission === 'edit' ? 'Nur lesen' : 'Bearbeiten erlauben'}</button>}
                     {share.role === 'owner' && (share.status === 'declined' || share.status === 'left')

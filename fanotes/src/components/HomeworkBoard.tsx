@@ -39,7 +39,7 @@ import { createManagedNoteStore, rewriteManagedNote, type ManagedNoteFormat, typ
 import { ManagedNoteRestore } from './ManagedNoteRestore'
 import { calendarMarkdownWithHomework } from '../lib/homeworkCalendar'
 import { bindHandGestures } from '../../../src/lib/handGestures'
-import { getUiLanguage, getUiLocale, getUiSourceLanguage } from '../i18n'
+import { getUiDateLocale, localizedCopy } from '../i18n'
 import { nextDayFor, quickDueDate, type QuickDue } from '../lib/calendarQol'
 import { keyOf } from '../lib/shortcutGuards'
 
@@ -109,7 +109,7 @@ const HOMEWORK_COPY = {
     expand: 'anzeigen',
     saveError: 'Hausaufgaben konnten nicht gespeichert werden.',
     loadError: 'Hausaufgaben konnten nicht geladen werden.',
-    unreadable: 'Hausaufgaben.md konnte nicht gelesen werden. Die Datei bleibt unverändert.',
+    unreadable: 'Die Hausaufgaben konnten nicht gelesen werden. Die Datei bleibt unverändert.',
     undo: 'Rückgängig',
     undoHint: 'Letzte Änderung rückgängig machen (Strg+Z)',
     edit: 'Bearbeiten',
@@ -176,7 +176,7 @@ const HOMEWORK_COPY = {
     expand: 'show',
     saveError: 'Homework could not be saved.',
     loadError: 'Homework could not be loaded.',
-    unreadable: 'Hausaufgaben.md could not be read. The file was left unchanged.',
+    unreadable: 'The homework could not be read. The file was left unchanged.',
     undo: 'Undo',
     undoHint: 'Undo the last change (Ctrl+Z)',
     edit: 'Edit',
@@ -188,7 +188,7 @@ const HOMEWORK_COPY = {
   },
 } as const
 
-const homeworkText = () => HOMEWORK_COPY[getUiSourceLanguage()]
+const homeworkText = () => localizedCopy(HOMEWORK_COPY.de, HOMEWORK_COPY.en)
 
 const bucketLabel = (bucket: HomeworkBucket) => {
   const copy = homeworkText()
@@ -200,8 +200,6 @@ const bucketLabel = (bucket: HomeworkBucket) => {
     done: copy.done,
   }[bucket]
 }
-
-const homeworkLocale = () => (getUiLanguage() === 'en' ? 'en-GB' : getUiLocale())
 
 const isoDay = (day: Date) => {
   const month = `${day.getMonth() + 1}`.padStart(2, '0')
@@ -220,15 +218,15 @@ const mondayWeekdayLabels = () => {
   return Array.from({ length: 7 }, (_, index) => {
     const day = new Date(monday)
     day.setDate(monday.getDate() + index)
-    return new Intl.DateTimeFormat(homeworkLocale(), { weekday: 'short' })
+    return new Intl.DateTimeFormat(getUiDateLocale(), { weekday: 'short' })
       .format(day)
       .replace(/\.$/u, '')
   })
 }
 
-const dateFormatter = () => new Intl.DateTimeFormat(homeworkLocale(), {
+const dateFormatter = () => new Intl.DateTimeFormat(getUiDateLocale(), {
   weekday: 'short',
-  day: '2-digit',
+  day: 'numeric',
   month: 'short',
 })
 
@@ -369,7 +367,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const subjectOptions = useMemo(() => {
     const set = new Set<string>(subjects.filter(Boolean))
     for (const task of tasks) if (task.subject) set.add(task.subject)
-    return [...set].sort((left, right) => left.localeCompare(right, homeworkLocale()))
+    return [...set].sort((left, right) => left.localeCompare(right, getUiDateLocale()))
   }, [subjects, tasks])
 
   const persist = useCallback(async (saving: Promise<boolean>) => {
@@ -574,11 +572,11 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const todayIso = dayKey
   const calendarLabel = plannerView === 'week'
     ? `${homeworkText().weekPrefix} ${calendarDays[0] ? dateFormatter().format(calendarDays[0]) : ''} – ${calendarDays[6] ? dateFormatter().format(calendarDays[6]) : ''}`
-    : new Intl.DateTimeFormat(homeworkLocale(), { month: 'long', year: 'numeric' }).format(calendarCursor)
+    : new Intl.DateTimeFormat(getUiDateLocale(), { month: 'long', year: 'numeric' }).format(calendarCursor)
   const copy = homeworkText()
 
   return (
-    <section ref={boardRef} className="homework-board" data-hand-gesture-root="" aria-label={copy.aria} lang={homeworkLocale()} data-i18n-ignore>
+    <section ref={boardRef} className="homework-board" data-hand-gesture-root="" aria-label={copy.aria} lang={getUiDateLocale()} data-i18n-ignore>
       <style>{homeworkStyles}</style>
       <div className="homework-shell">
         <header className="homework-header">
@@ -599,7 +597,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
 
         <div className="homework-stats" aria-live="polite">
           <span className="homework-stat"><strong>{stats.open}</strong> {copy.openStat}</span>
-          <span className="homework-stat is-warn"><strong>{stats.overdue}</strong> {copy.overdueStat}</span>
+          <span className={`homework-stat${stats.overdue > 0 ? ' is-warn' : ''}`}><strong>{stats.overdue}</strong> {copy.overdueStat}</span>
           <span className="homework-stat"><strong>{stats.today}</strong> {copy.todayStat}</span>
           <span className="homework-stat"><strong>{stats.appointments}</strong> {copy.appointmentsStat}</span>
           <span className="homework-stat"><strong>{stats.done}</strong> {copy.doneStat}</span>
@@ -650,7 +648,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
             </label>
             <label className="homework-field">
               <span>{copy.date}</span>
-              <input type="date" lang={homeworkLocale()} value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
+              <input type="date" lang={getUiDateLocale()} value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
               <span className="homework-chips">
                 {([['today', copy.today], ['tomorrow', copy.tomorrow], ['nextWeek', copy.nextWeek]] as [QuickDue, string][]).map(([id, label]) => (
                   <button key={id} type="button" aria-pressed={dueDate === quickDueDate(id)} onClick={() => setDueDate(quickDueDate(id))}>{label}</button>
@@ -659,7 +657,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
             </label>
             <label className="homework-field">
               <span>{copy.time}</span>
-              <input type="time" lang={homeworkLocale()} value={dueTime} onChange={(event) => setDueTime(event.target.value)} />
+              <input type="time" lang={getUiDateLocale()} value={dueTime} onChange={(event) => setDueTime(event.target.value)} />
             </label>
             <label className="homework-field">
               <span>{copy.priority}</span>

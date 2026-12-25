@@ -2,7 +2,7 @@ import { FilePenLine, FileText, LoaderCircle, Search, X } from 'lucide-react'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SearchHit } from '../types'
 import { DocSearchStatus, hitLabel, useDocIndexHits } from './DocSearchStatus'
-import { getUiLanguage } from '../i18n'
+import { uiFormat, uiText } from '../i18n'
 import './docSearch.css'
 
 /** Rows rendered at first; more are added while the list is scrolled (snippets are only marked up for visible rows). */
@@ -89,16 +89,16 @@ export function SearchPanel({
       <div className="search-results" onScroll={(event) => growRows(event.currentTarget)}>
         {query.trim().length < 2 && <div className="empty-mini"><Search size={22} /><strong>Finde alles wieder</strong><p>Tippe mindestens zwei Zeichen. Auch noch nicht konvertierte Handschrift wird durchsucht.</p><p>Pfeil nach unten springt zu den Treffern, Esc schließt die Suche.</p></div>}
         {query.trim().length >= 2 && !loading && failed && <div className="empty-mini"><p>Die Suche ist fehlgeschlagen.</p></div>}
-        {query.trim().length >= 2 && !loading && !failed && !hits.length && <div className="empty-mini"><strong>Keine Treffer für „{query}“</strong><p>Prüfe die Schreibweise oder suche nach einem kürzeren Begriff. Frisch geschriebene Handschrift wird im Hintergrund indexiert.</p><button type="button" className="empty-mini-action" onClick={() => { onQueryChange(''); inputRef.current?.focus() }}>Suche leeren</button></div>}
+        {query.trim().length >= 2 && !loading && !failed && !hits.length && <div className="empty-mini"><strong>Keine Treffer für „<span data-i18n-ignore="">{query}</span>“</strong><p>Prüfe die Schreibweise oder suche nach einem kürzeren Begriff. Frisch geschriebene Handschrift wird im Hintergrund indexiert.</p><button type="button" className="empty-mini-action" onClick={() => { onQueryChange(''); inputRef.current?.focus() }}>Suche leeren</button></div>}
         {visibleHits.map((hit, index) => (
           <button ref={(element) => { resultRefs.current[index] = element }} type="button" key={`${hit.kind ?? 'note'}:${hit.relativePath}:${hit.unit ?? ''}:${hit.page ?? ''}:${index}`} onClick={() => onOpen(hit)} onKeyDown={(event) => {
             if (event.key === 'ArrowDown') { event.preventDefault(); focusResult(index + 1) }
             if (event.key === 'ArrowUp') { event.preventDefault(); if (index === 0) inputRef.current?.focus(); else focusResult(index - 1) }
           }}>
             <span className="search-result-title">{hit.kind === 'drawing' ? <FilePenLine size={14} /> : <FileText size={14} />}<strong>{hit.title}</strong><b>{hit.matches}</b></span>
-            <small>{hit.kind === 'drawing' ? 'Handschrift-Seite · unsichtbar transkribiert' : hit.unit ? <><span className="doc-hit-where">{hitLabel(hit)}</span> · {hit.relativePath}</> : hit.relativePath}</small>
+            <small>{hit.kind === 'drawing' ? uiText('Handschrift-Seite · unsichtbar transkribiert', 'Handwritten page · invisibly transcribed') : hit.unit ? <><span className="doc-hit-where">{hitLabel(hit)}</span> · {hit.relativePath}</> : hit.relativePath}</small>
             <p>{hit.highlights?.length ? markExcerpt(hit.excerpt, hit.highlights) : hit.excerpt}</p>
-            {hit.alsoIn ? <small className="doc-hit-also">{getUiLanguage() === 'en' ? `Same text in ${hit.alsoIn} other ${hit.alsoIn === 1 ? 'file' : 'files'}` : `Gleicher Text auch in ${hit.alsoIn} ${hit.alsoIn === 1 ? 'weiteren Datei' : 'weiteren Dateien'}`}</small> : null}
+            {hit.alsoIn ? <small className="doc-hit-also">{hit.alsoIn === 1 ? uiText('Gleicher Text auch in 1 weiteren Datei', 'Same text in 1 other file') : uiFormat('Gleicher Text auch in {p1} weiteren Dateien', 'Same text in {p1} other files', { p1: hit.alsoIn })}</small> : null}
           </button>
         ))}
       </div>

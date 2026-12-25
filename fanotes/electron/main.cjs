@@ -438,7 +438,7 @@ const auditAccess = createAccessHost({
       title: say('Prüfzugriff'),
       message: say({ 15: 'Prüfzugriff für 15 Minuten einschalten?', 60: 'Prüfzugriff für 1 Stunde einschalten?', 240: 'Prüfzugriff für 4 Stunden einschalten?', 480: 'Prüfzugriff für 8 Stunden einschalten?' }[minutes]),
       detail: [
-        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text, und das Fenster von FaNotes ansehen. An Notizen und Einstellungen ändert es nichts.'),
+        say('Ein AI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text, und das Fenster von FaNotes ansehen. An Notizen und Einstellungen ändert es nichts.'),
         say('Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.'),
         say('Was es liest, kann es an seinen Anbieter senden.'),
         say('Berichte ohne Notiztext bleiben auch nach dem Zugriff auf diesem Gerät, etwa 90 Tage.'),
@@ -1029,7 +1029,7 @@ Viel Freude beim Lernen!
 `
 const WELCOME_NOTE = `# Willkommen bei FaNotes
 
-Hier treffen **Markdown**, freie Handschrift und schön gesetzte Mathematik auf derselben ruhigen Notizseite zusammen. Deine Notizen bleiben normale Markdown-Dateien und lassen sich jederzeit auch mit anderen Editoren öffnen.
+Hier treffen **Markdown**, freie Handschrift und schön gesetzte Mathematik auf derselben ruhigen Notizseite zusammen. Jede Notiz ist eine eigene Datei in deinem Vault und lässt sich jederzeit als PDF, Word oder Markdown ausgeben.
 
 ## Schnellstart
 
@@ -1078,7 +1078,7 @@ Viel Freude beim Festhalten deiner Gedanken!
 `
 const WELCOME_NOTE_EN = `# Welcome to FaNotes
 
-This calm note page brings **Markdown**, free handwriting, and beautifully typeset mathematics together. Your notes remain standard Markdown files and can always be opened in other editors.
+This calm note page brings **Markdown**, free handwriting, and beautifully typeset mathematics together. Every note is a file of its own in your vault and can be exported as PDF, Word or Markdown at any time.
 
 ## Quick start
 
@@ -3515,14 +3515,14 @@ async function releaseFanoteSessions(root, absolutePath) {
 function assertMarkdownPath(relativePath) {
   if (typeof relativePath !== 'string') throw new Error('Ungültiger Markdown-Pfad.')
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
-  if (!MARKDOWN_EXTENSIONS.has(extension)) throw new Error('Es dürfen nur Markdown-Dateien und FaNotes-Handschriftdateien (.famd) bearbeitet werden.')
+  if (!MARKDOWN_EXTENSIONS.has(extension)) throw new Error('Es können nur Notizen bearbeitet werden.')
 }
 
 function assertNotePath(relativePath) {
   if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
   if (!isNoteExtension(extension)) {
-    throw new Error('Es dürfen nur Markdown-Dateien, PDF-Notizen und FaNotes-Handschriftdateien (.famd) bearbeitet werden.')
+    throw new Error('Es können nur Notizen und PDF-Notizen bearbeitet werden.')
   }
 }
 
@@ -3606,7 +3606,7 @@ async function noteInkFile(notePath) {
 /** The same, for whoever has something to write into it. */
 async function writableNoteInkFile(notePath) {
   const file = await noteInkFile(notePath)
-  if (!file.target) throw new Error('Neben dieser Notiz liegt eine Handschrift mit demselben Namen, die wahrscheinlich zu einem PDF gehört. Bitte die Datei „.famd“ umbenennen, dann kann hier geschrieben werden.')
+  if (!file.target) throw new Error('Neben dieser Notiz liegt eine Handschrift mit demselben Namen, die wahrscheinlich zu einem PDF gehört. Benenne die Notiz um, dann kann hier geschrieben werden.')
   return file
 }
 
@@ -6423,7 +6423,7 @@ function registerIpcHandlers() {
       links: folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(root),
       samePlace: async (place) => (linkedPlaceIdentities.has(place) ? isStillFolder(linkedPlaceIdentities.get(place), place) : undefined),
     })
-    if (root !== currentVaultPath) throw new Error('Der Tresor wurde gewechselt.')
+    if (root !== currentVaultPath) throw new Error('Der Vault wurde gewechselt.')
     return answer
   })
 
@@ -6633,7 +6633,7 @@ function registerIpcHandlers() {
     let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()))
     const requestedExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
     if (!requestedExtension) desiredName += '.md'
-    else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Neue Notizen müssen Markdown-Dateien sein.')
+    else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Der Name einer neuen Notiz darf nicht auf diese Endung enden.')
 
     const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
     if (fanoteFormatEnabled() && await newNoteAsArchiveFor(root, normalizedParent)) {
@@ -6922,7 +6922,7 @@ function registerIpcHandlers() {
         // A text note keeps a text extension and a file (PDF, Office, picture, audio) does not become one: `X.md` renamed
         // to `X.docx` is no longer readable as a note, and `X.docx` renamed to `X.md` would be opened and saved as text.
         const textNote = MARKDOWN_EXTENSIONS.has(oldExtension)
-        if (textNote && !MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Notiz behält beim Umbenennen ihre Endung (.md, .markdown oder .famd).')
+        if (textNote && !MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Notiz behält beim Umbenennen ihre Endung.')
         if (!textNote && MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Datei wird durch Umbenennen nicht zur Notiz. Importiere sie stattdessen.')
       }
 
@@ -10454,11 +10454,11 @@ async function handleFanoteLaunch(file, { showContents }) {
     }
   }
   const language = currentUiLanguage()
-  const buttons = vault ? ['In Tresor übernehmen', 'Inhalt anzeigen', 'Abbrechen'] : ['Inhalt anzeigen', 'Abbrechen']
+  const buttons = vault ? ['In Vault übernehmen', 'Inhalt anzeigen', 'Abbrechen'] : ['Inhalt anzeigen', 'Abbrechen']
   const answer = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
     type: 'question',
-    message: localizeText('Diese Notiz liegt nicht in deinem Tresor.', language),
-    detail: `${name}\n\n${localizeText(vault ? 'Du kannst sie in deinen Tresor übernehmen oder nur ihren Inhalt anzeigen.' : 'Es ist kein Tresor geöffnet. Du kannst nur ihren Inhalt anzeigen.', language)}`,
+    message: localizeText('Diese Notiz liegt nicht in deinem Vault.', language),
+    detail: `${name}\n\n${localizeText(vault ? 'Du kannst sie in deinen Vault übernehmen oder nur ihren Inhalt anzeigen.' : 'Es ist kein Vault geöffnet. Du kannst nur ihren Inhalt anzeigen.', language)}`,
     buttons: buttons.map((label) => localizeText(label, language)),
     defaultId: 0,
     cancelId: buttons.length - 1,
@@ -10473,7 +10473,7 @@ async function handleFanoteLaunch(file, { showContents }) {
       await tell('error', ['Der Inhalt ließ sich nicht anzeigen.', String(error?.message ?? '')])
       return { ok: false, reason: 'Der Inhalt ließ sich nicht anzeigen.' }
     }
-  } else if (choice === 'In Tresor übernehmen') {
+  } else if (choice === 'In Vault übernehmen') {
     try {
       // The validated bytes are copied, not the file again: what was checked is what lands in the vault.
       const target = await fanoteOpen().importIntoDirectory(vault, name, loaded.bytes)
@@ -10488,8 +10488,8 @@ async function handleFanoteLaunch(file, { showContents }) {
       }
       return { ok: true }
     } catch (error) {
-      await tell('error', ['Die Notiz ließ sich nicht in den Tresor übernehmen.', String(error?.message ?? '')])
-      return { ok: false, reason: 'Die Notiz ließ sich nicht in den Tresor übernehmen.' }
+      await tell('error', ['Die Notiz ließ sich nicht in den Vault übernehmen.', String(error?.message ?? '')])
+      return { ok: false, reason: 'Die Notiz ließ sich nicht in den Vault übernehmen.' }
     }
   }
   return { ok: false, reason: 'Abgebrochen.' }
@@ -10519,7 +10519,7 @@ async function handleHtmlLaunch(file) {
   const tell = (type, text) => showFanoteMessage(type, Object.assign([...text], { name }))
   const vault = currentVaultPath
   if (!vault) {
-    await tell('info', ['Es ist kein Tresor geöffnet.', 'Öffne zuerst einen Tresor, dann kann FaNotes die Seite anzeigen.'])
+    await tell('info', ['Es ist kein Vault geöffnet.', 'Öffne zuerst einen Vault, dann kann FaNotes die Seite anzeigen.'])
     return
   }
   const inside = await fanoteOpen().relativeInside(vault, file)
@@ -10533,17 +10533,17 @@ async function handleHtmlLaunch(file) {
   const checked = await htmlFile.inspectLaunchFile(file, MAX_HTML_FILE_BYTES)
   if (!checked.ok) {
     await tell('error', [
-      'Die Seite ließ sich nicht in den Tresor übernehmen.',
+      'Die Seite ließ sich nicht in den Vault übernehmen.',
       checked.reason === 'too-large' ? 'Die HTML-Datei ist größer als 16 MB.' : checked.reason === 'missing' ? 'Die Datei wurde nicht gefunden.' : 'Die Datei ist keine reguläre Datei.',
     ])
     return
   }
   const language = currentUiLanguage()
-  const buttons = ['In Tresor übernehmen', 'Abbrechen']
+  const buttons = ['In Vault übernehmen', 'Abbrechen']
   const answer = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
     type: 'question',
-    message: localizeText('Diese Seite liegt nicht in deinem Tresor.', language),
-    detail: `${name}\n\n${localizeText('FaNotes legt eine Kopie im Tresor an und zeigt sie an. Das Original bleibt unverändert.', language)}`,
+    message: localizeText('Diese Seite liegt nicht in deinem Vault.', language),
+    detail: `${name}\n\n${localizeText('FaNotes legt eine Kopie im Vault an und zeigt sie an. Das Original bleibt unverändert.', language)}`,
     buttons: buttons.map((label) => localizeText(label, language)),
     defaultId: 0,
     cancelId: 1,
@@ -10562,7 +10562,7 @@ async function handleHtmlLaunch(file) {
       deliverNoteOpen()
     }
   } catch (error) {
-    await tell('error', ['Die Seite ließ sich nicht in den Tresor übernehmen.', String(error?.message ?? '')])
+    await tell('error', ['Die Seite ließ sich nicht in den Vault übernehmen.', String(error?.message ?? '')])
   }
 }
 
