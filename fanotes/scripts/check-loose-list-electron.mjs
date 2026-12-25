@@ -19,7 +19,7 @@ process.env.FANOTES_FANOTE_MIGRATION = '1'
 const profile = createProfile('loose-list-', { experimentalFanoteFormat: true })
 const task = (id, title) => ({ id, title, subject: '', dueDate: '2026-11-20', dueTime: null, priority: 'normal', done: false, createdAt: '2026-11-10T08:00:00.000Z', updatedAt: '2026-11-10T08:00:00.000Z', notes: '' })
 const tasksNote = (tasks) => `# Hausaufgaben\n\n<!-- fanotes-homework-v1\n${JSON.stringify({ version: 1, tasks }, null, 2)}\n-->\n`
-const event = (id, title) => ({ id, calendarId: 'school', title, start: '2026-11-20T08:00:00.000Z', end: '2026-11-20T09:00:00.000Z', allDay: false, location: '', notes: '', recurrence: 'none', exceptionDates: [] })
+const event = (id, title) => ({ id, calendarId: 'school', title, start: '2026-11-20T08:00', end: '2026-11-20T09:00', allDay: false, location: '', notes: '', recurrence: 'none', exceptionDates: [] })
 const calendarNote = (events) => `# Kalender\n\n<!-- fanotes-calendar-v1\n${JSON.stringify({ version: 1, calendars: [{ id: 'school', name: 'Schule', color: '#4263eb', visible: true }], events }, null, 2)}\n-->\n`
 const inVault = (name) => path.join(profile.vault, name)
 const names = () => fs.readdirSync(profile.vault).filter((name) => !name.startsWith('.')).sort()
