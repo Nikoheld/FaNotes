@@ -18,9 +18,10 @@ import {
   type FanoteGenerator,
   type ZipEntryInfo,
 } from '../fanote'
+import { placeholderPage } from '../fanote/placeholderPreview'
 import { FAMD_SCHEMA, famdEncodingForSave, logicalFamdBytes, parseFamd, serializeFamd, type FamdPayload } from '../famd'
 import { linkFirstInk } from './firstInk'
-import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent } from './autoMerge'
+import { mergeManagedNote, mergeNoteStrict, sameNoteContent } from './autoMerge'
 import type { MergeWhy } from './conflictInfo'
 
 /** Entries that hold famd or markdown text and so can be merged line by line and stroke by stroke. */
@@ -236,27 +237,6 @@ const mergeFirstInk = (base: FanoteBase, mineOf: (name: string) => Uint8Array | 
  */
 export const PLACEHOLDER_PREVIEWS: ReadonlySet<string> = new Set(['2188686895:820', '2004421409:615'])
 
-/** The tablet's placeholder page, byte for byte: a fixed file that readers know by its hash, so it is never translated. */
-const placeholderPage = (): Uint8Array => {
-  const text = 'BT /F1 18 Tf 72 720 Td (Vorschau wird auf dem Computer erstellt.) Tj ET'
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ]
-  let out = '%PDF-1.4\n'
-  const offsets = objects.map((body, index) => {
-    const at = out.length
-    out += `${index + 1} 0 obj\n${body}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  const table = offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')
-  return encoder.encode(`${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`)
-}
-
 const hasPreview = (archive: FanoteArchive) => archive.has(ENTRY_PREVIEW_PDF) && Boolean(archive.manifest.preview)
 const hasRenderedPreview = (archive: FanoteArchive) => {
   const page = hasPreview(archive) ? archive.directory.byName.get(ENTRY_PREVIEW_PDF) : undefined
@@ -367,7 +347,20 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
       const theirs = rightPrints.get(name)
       if (mine === theirs) {
         if (mine !== undefined) merged.set(name, extract(local, left, name))
-      } else if (mine === before) {
+        continue
+      }
+      if (name === ENTRY_NOTE_MD && mine !== undefined && theirs !== undefined && (mine === before || theirs === before)) {
+        // A list changed on one side only: also then an older app may have dropped a field or the text beside the list.
+        const [mineBytes, theirBytes] = [extract(local, left, name), extract(remote, right, name)]
+        const result = mergeManagedNote(mine === before ? mineBytes : theirBytes, mineBytes, theirBytes, why)
+        why.reason = 'archive-entry'
+        if (result) {
+          if (!sameBytes(result, theirBytes)) fromLocal.add(name)
+          merged.set(name, result)
+          continue
+        }
+      }
+      if (mine === before) {
         // Only the other device touched it (changed, added or removed it).
         if (theirs !== undefined) merged.set(name, extract(remote, right, name))
       } else if (theirs === before) {
@@ -375,7 +368,7 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
         if (mine !== undefined) merged.set(name, extract(local, left, name))
       } else if (!input.base && MERGEABLE.has(name) && mine !== undefined && theirs !== undefined) {
         const theirBytes = extract(remote, right, name)
-        const result = mergeManagedWithoutBase(extract(local, left, name), theirBytes, why)
+        const result = mergeManagedNote(null, extract(local, left, name), theirBytes, why)
         if (!result) return null
         why.reason = 'archive-entry'
         if (!sameBytes(result, theirBytes)) fromLocal.add(name)

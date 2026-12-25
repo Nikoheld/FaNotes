@@ -32,7 +32,7 @@ describe('a refused account', () => {
     await server.close()
   })
 
-  it('is told apart from other failures when the server starts converting the account', async () => {
+  it('is told apart from other failures: a request that does not name the format, as an older build sends it', async () => {
     const { authKey, wrappingKey } = await derive(server.origin, EMAIL, PASSWORD)
     const login = () => VaultClient.login({ email: EMAIL, authKey, wrappingKey, deviceName: 'Kanti+ im Browser · Test' }, { origin: server.origin, store: createMemoryStore() })
     const client = await asCapable(async () => {
@@ -42,9 +42,13 @@ describe('a refused account', () => {
       expect(claim.status).toBe(200)
       return signedIn
     })
-    await expect(client.sync()).rejects.toMatchObject({ code: 'refused' })
-    await expect(client.read('Hausaufgaben.md')).rejects.toMatchObject({ code: 'refused' })
-    await expect(client.update('Hausaufgaben.md', () => new Uint8Array([1]))).rejects.toMatchObject({ code: 'refused' })
+    // This build names the format and is let through; without the name the server refuses.
+    await expect(client.sync()).resolves.toBeUndefined()
+    const original = globalThis.fetch
+    const older = await VaultClient.login({ email: EMAIL, authKey, wrappingKey, deviceName: 'Kanti+ im Browser · alt' }, { origin: server.origin, store: createMemoryStore(), fetchImpl: (input, init) => { const headers = new Headers(init?.headers); headers.delete('X-FaNotes-Client'); return original(input, { ...init, headers }) } })
+    await expect(older.sync()).rejects.toMatchObject({ code: 'refused' })
+    await expect(older.read('Hausaufgaben.md')).rejects.toMatchObject({ code: 'refused' })
+    await expect(older.update('Hausaufgaben.md', () => new Uint8Array([1]))).rejects.toMatchObject({ code: 'refused' })
     // Signing in still works: the page reaches its own data only afterwards.
     await expect(login()).resolves.toBeInstanceOf(VaultClient)
   }, 60_000)
@@ -58,5 +62,7 @@ describe('a refused account', () => {
     expect(openMode({ problem: 'refused', loaded: false, held: false })).toBe('refused')
     expect(openMode({ problem: 'refused', loaded: true, held: false })).toBe('refused')
     expect(openMode({ problem: 'refused', loaded: true, held: true })).toBe('ready')
+    expect(openMode({ problem: 'converting', loaded: true, held: false })).toBe('converting')
+    expect(openMode({ problem: 'converting', loaded: true, held: true })).toBe('ready')
   })
 })
