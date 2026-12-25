@@ -149,7 +149,8 @@ export class VaultClient {
 
   /**
    * Brings the list of what exists, and the account's format state with it, up to date (cheap: only entries changed
-   * since the last call). One round at a time, so that an older answer never replaces a newer one.
+   * since the last call). One round at a time: rounds that overlap would share the cursor, so that one stops early
+   * and takes a part of the list for the whole.
    */
   sync(): Promise<void> {
     const round = this.syncing.then(() => this.readChanges(), () => this.readChanges())
@@ -176,7 +177,7 @@ export class VaultClient {
         if (!answer.more || !advanced) break
       }
       if (!agreed) continue
-      for (const entry of entries) this.index.set(entry.id, entry)
+      for (const entry of entries) this.remember(entry)
       this.cursor = cursor
       this.format = format ?? { state: 'unknown', epoch: -1 }
       this.indexed = true
@@ -184,6 +185,12 @@ export class VaultClient {
     }
     this.format = { state: 'unknown', epoch: -1 }
     throw new VaultError('unavailable', 'The account kept changing while its files were listed.')
+  }
+
+  /** An answer that was long on its way never puts an older entry back over a newer one (this page's own write). */
+  private remember(entry: SyncRemoteEntry) {
+    const known = this.index.get(entry.id)
+    if (!known || entry.revision >= known.revision) this.index.set(entry.id, entry)
   }
 
   /** As of the last `sync`; asks nothing itself, as `formatStamp`. */

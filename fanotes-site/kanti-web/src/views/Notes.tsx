@@ -34,10 +34,25 @@ const useBytes = (backend: VaultBackend, path: string, reloadKey = 0) => {
   return state
 }
 
-/** An image of the vault as a data: URL (the CSP allows img-src data:). */
+/** True once the element of `ref` has come near the screen. */
+const useSeen = () => {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [seen, setSeen] = useState(() => typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    if (seen || !ref.current) return undefined
+    const observer = new IntersectionObserver((found) => { if (found.some((item) => item.isIntersecting)) setSeen(true) }, { rootMargin: '200px' })
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [seen])
+  return { ref, seen }
+}
+
+/** An image of the vault as a data: URL (the CSP allows img-src data:), read when it scrolls into view. */
 const VaultImage = ({ backend, path, alt }: { backend: VaultBackend; path: string; alt: string }) => {
-  const file = useBytes(backend, path)
+  const { ref, seen } = useSeen()
+  const file = useBytes(backend, seen ? path : '')
   const url = useMemo(() => (file.bytes ? bytesToDataUrl(file.bytes, mimeOf(path)) : ''), [file.bytes, path])
+  if (!seen) return <span ref={ref} className="muted">{alt || '…'}</span>
   if (file.loading) return <span className="spinner spinner-small" aria-hidden="true" />
   return url ? <img className="md-image" src={url} alt={alt} /> : <span className="muted">{alt}</span>
 }
@@ -95,15 +110,25 @@ const StoryView = ({ name, read }: { name: string; read: (file: string) => Promi
   )
 }
 
-const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backend: VaultBackend; note: LibNote; notes: LibNote[]; paths: Set<string>; onOpen: (path: string) => void; writable: boolean }) => {
+/** Unsaved text per note: it outlives the editor, which a reload of the list or of the vault can take away. */
+type Drafts = Map<string, { draft: string; base: string }>
+interface NoteProps { backend: VaultBackend; note: LibNote; notes: LibNote[]; paths: Set<string>; onOpen: (path: string) => void; writable: boolean; drafts: Drafts; onDiscarded: () => void }
+
+const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, onDiscarded }: NoteProps) => {
   const { t } = useKanti()
   const [reloadKey, setReloadKey] = useState(0)
   const file = useBytes(backend, note.path, reloadKey)
-  const [editing, setEditing] = useState(false)
+  const [kept] = useState(() => drafts.get(note.path))
+  const [editing, setEditing] = useState(Boolean(kept))
   useVaultHold(editing)
   const { reload, own } = useVault()
-  const [draft, setDraft] = useState('')
-  const [base, setBase] = useState('')
+  const [draft, setDraft] = useState(kept?.draft ?? '')
+  const [base, setBase] = useState(kept?.base ?? '')
+  useEffect(() => {
+    if (editing && draft !== base) drafts.set(note.path, { draft, base })
+    // The page shows the note anew once the editor is closed (it may be gone from the list).
+    else if (drafts.delete(note.path) && !editing) onDiscarded()
+  }, [drafts, note.path, editing, draft, base, onDiscarded])
   const [status, setStatus] = useState<'' | 'saving' | 'saved' | 'conflict' | 'failed'>('')
   const [message, setMessage] = useState('')
   const text = textOf(file.bytes) ?? ''
@@ -139,8 +164,9 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backe
       if (code === 'refused' || code === 'converting' || code === 'unconfirmed') void reload()
     }
   }
-  if (file.loading) return <span className="spinner" aria-hidden="true" />
-  if (file.error) return <Banner tone="warning" icon="warning">{t.noteFailed}</Banner>
+  // An open editor stays, whatever the file does meanwhile.
+  if (file.loading && !editing) return <span className="spinner" aria-hidden="true" />
+  if (file.error && !editing) return <Banner tone="warning" icon="warning">{t.noteFailed}</Banner>
   return (
     <>
       {writable || editing || status === 'saved' ? (
@@ -238,9 +264,10 @@ const FolderStory = ({ backend, note }: { backend: VaultBackend; note: LibNote }
   return <StoryView name={note.path} read={read} />
 }
 
-const NoteBody = ({ backend, note, notes, paths, onOpen, writable }: { backend: VaultBackend; note: LibNote; notes: LibNote[]; paths: Set<string>; onOpen: (path: string) => void; writable: boolean }) => {
+const NoteBody = (props: NoteProps) => {
+  const { backend, note, notes, paths, onOpen } = props
   const { t } = useKanti()
-  if (note.kind === 'markdown') return <MarkdownNote backend={backend} note={note} notes={notes} paths={paths} onOpen={onOpen} writable={writable} />
+  if (note.kind === 'markdown') return <MarkdownNote {...props} />
   if (note.kind === 'story') return <FolderStory backend={backend} note={note} />
   if (note.kind === 'fanote') return <ArchiveNote backend={backend} note={note} notes={notes} paths={paths} onOpen={onOpen} />
   return <BinaryNote backend={backend} note={note} paths={paths} fallback={t.fileOpenFailed} />
@@ -320,6 +347,11 @@ export const Notes = () => {
   const picker = useRef<HTMLInputElement>(null)
   const texts = useRef(new Map<string, string>())
   const [textVersion, setTextVersion] = useState(0)
+  const drafts = useRef<Drafts>(new Map())
+  const shown = useRef<LibNote | null>(null)
+  const [, setDiscarded] = useState(0)
+  const onDiscarded = useCallback(() => setDiscarded((count) => count + 1), [])
+  if (vault.mode === 'off') drafts.current.clear()
   const folder = route.params.get('ordner') || ''
   const selectedPath = route.params.get('notiz') || ''
 
@@ -346,7 +378,11 @@ export const Notes = () => {
 
   const notes = useMemo(() => libraryNotes(entries || []), [entries])
   const paths = useMemo(() => new Set((entries || []).map((entry) => entry.path)), [entries])
-  const selected = notes.find((note) => note.path === selectedPath) || null
+  const found = notes.find((note) => note.path === selectedPath) || null
+  if (found) shown.current = found
+  // A note with unsaved text stays open when a new list no longer has it.
+  const gone = !found && entries !== null && drafts.current.has(selectedPath) && shown.current?.path === selectedPath
+  const selected = found ?? (gone ? shown.current : null)
   const go = useCallback((patch: { ordner?: string; notiz?: string }, replace = false) => kanti.navigate('notes', { ordner: patch.ordner ?? folder, notiz: patch.notiz ?? '' }, replace), [kanti, folder])
   const openNote = useCallback((path: string) => kanti.navigate('notes', { ordner: path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '', notiz: path }), [kanti])
 
@@ -440,7 +476,8 @@ export const Notes = () => {
                 <div><h2>{selected.name}</h2><p className="muted small">{[selected.folder, kindName(selected.kind, t)].filter(Boolean).join(' · ')}</p></div>
                 <IconButton icon="close" label={t.close} onClick={() => go({ notiz: '' }, true)} />
               </header>
-              <NoteBody key={selected.path} backend={backend} note={selected} notes={notes} paths={paths} onOpen={openNote} writable={vault.actions.writable} />
+              {gone ? <Banner tone="warning" icon="warning">{t.noteGoneTextKept}</Banner> : null}
+              <NoteBody key={selected.path} backend={backend} note={selected} notes={notes} paths={paths} onOpen={openNote} writable={vault.actions.writable} drafts={drafts.current} onDiscarded={onDiscarded} />
             </>
           ) : <Empty icon="note">{t.pickNote}</Empty>}
         </Card>
