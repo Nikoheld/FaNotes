@@ -10,9 +10,9 @@ const text = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(byt
 const enc = (value: string) => new TextEncoder().encode(value)
 
 let server: TestServer
-const signIn = async (store = createMemoryStore()) => {
-  const { authKey, wrappingKey } = await derive(server.origin, EMAIL, PASSWORD)
-  return VaultClient.login({ email: EMAIL, authKey, wrappingKey, deviceName: 'Kanti+ im Browser · Test' }, { origin: server.origin, store })
+const signIn = async (store = createMemoryStore(), email = EMAIL) => {
+  const { authKey, wrappingKey } = await derive(server.origin, email, PASSWORD)
+  return VaultClient.login({ email, authKey, wrappingKey, deviceName: 'Kanti+ im Browser · Test' }, { origin: server.origin, store })
 }
 
 describe('sign-in key split', () => {
@@ -115,9 +115,12 @@ describe('vault client against the real sync API', () => {
   }, 60_000)
 
   it('two reads of the list at once both see all of an account with more than one page of changes', async () => {
-    const writer = await signIn()
+    // An account of its own: this many files use up much of what one account may ask in a minute.
+    const email = 'vault-many@example.test'
+    await registerAccount(server.origin, email, PASSWORD)
+    const writer = await signIn(createMemoryStore(), email)
     for (let at = 0; at < 510; at += 30) await Promise.all(Array.from({ length: 30 }, (_, i) => writer.create(`Viele/${at + i}.txt`, enc('x'))))
-    const page = await signIn()
+    const page = await signIn(createMemoryStore(), email)
     const [one, two] = await Promise.all([page.list(), page.list()])
     const many = (entries: { path: string }[]) => entries.filter((entry) => entry.path.startsWith('Viele/')).length
     expect([many(one), many(two)]).toEqual([510, 510])
