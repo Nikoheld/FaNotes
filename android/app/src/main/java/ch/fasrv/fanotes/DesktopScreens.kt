@@ -3332,6 +3332,8 @@ private data class CalendarDraft(
     val exceptionDates: List<String>,
     val detaches: Boolean,
     val creating: Boolean = false,
+    /** The stored event: what this form does not show (interval, weekdays, fields of a newer app) stays as it is. */
+    val source: CalendarEvent? = null,
 )
 
 private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
@@ -3357,6 +3359,7 @@ private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
         recurrenceUntil = event.recurrenceUntil.orEmpty(),
         exceptionDates = event.exceptionDates,
         detaches = repeating && day.toString() != event.start.take(10),
+        source = event,
     )
 }
 
@@ -3419,7 +3422,7 @@ private fun coversSlice(
 
 private fun CalendarDraft.toEvent(): CalendarEvent {
     val cleanTitle = title.replace(Regex("""\s+"""), " ").trim().ifEmpty { "Neuer Termin" }
-    return CalendarEvent(
+    return (source ?: CalendarEvent(id = id, calendarId = calendarId, title = cleanTitle, start = "", end = "")).copy(
         id = id,
         calendarId = calendarId,
         title = cleanTitle,
