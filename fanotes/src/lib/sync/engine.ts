@@ -3091,10 +3091,17 @@ export class SyncEngine {
       if (base?.contentSha256 && plainIdentity === base.contentSha256) {
         // The server's newer revision differs from the one this device synced only in its preview: that never
         // beats a real edit. The local archive stays, on top of the new revision, and is uploaded next.
+        // Without a preview of its own it takes that one: the preview is most of a short note's bytes, and an archive
+        // that suddenly is a tenth of the size looks like a wiped note to the size guards here and on the server.
+        const previewed = await runNoteWork('keepPreview', { local: local.bytes, remote: plain, generator: this.fanoteGenerator() })
+        if (previewed) {
+          if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
+          await this.writeGuarded(path, previewed, Date.now(), local)
+        }
         this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, contentSha256: plainIdentity }
         this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
         idIndex.set(entry.id, path)
-        return { result: 'noop', path, merged: true }
+        return { result: previewed ? 'written' : 'noop', path, merged: true }
       }
       const baseBytes = await this.loadBase(path, base)
       const merging = (baseBytes && base) || managed ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base?.sha256 ?? '', managed, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now() }) : null

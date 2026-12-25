@@ -7,7 +7,7 @@ import type { MergeWhy } from './conflictInfo'
 import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
-import { mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
+import { mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
 import type { FanoteGenerator } from '../fanote'
 import { canonicalMetaBytes, mergeMetaJson, type MetaMergeTie } from './metaMerge'
 
@@ -111,6 +111,11 @@ export const noteWork = {
     const why: MergeWhy = {}
     const result = await mergeFanote({ base: record, local, remote, generator, now: new Date(now) }, why)
     return { result, reason: why.reason }
+  },
+
+  /** This device's archive with the rendered preview of the server's; null when it has one, or there is none. */
+  async keepPreview({ local, remote, generator }: { local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator }): Promise<Uint8Array | null> {
+    return withPreviewOf(local, remote, generator)
   },
 
   fanoteBase({ parts }: { parts: FanoteBaseParts }): Uint8Array | null {
