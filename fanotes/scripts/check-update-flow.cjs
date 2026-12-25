@@ -21,6 +21,7 @@ const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
 const { createUpdateManager, githubReleaseAssetUrl, stableStringify, UPDATE_EVENT } = require('../electron/updater.cjs')
+const { isPidAlive } = require('../electron/update-lock.cjs')
 
 if (process.platform === 'win32') {
   console.log('Update-Ablaufprüfung übersprungen: der Linux-Helfer braucht /bin/sh.')
@@ -186,11 +187,13 @@ async function main() {
     return profile
   }
 
+  /** The helper frees the lock before it starts the new version and judges that start afterwards: wait for its end. */
   async function waitForHelper(profile) {
     const lock = path.join(profile.userData, 'updates', 'install.lock')
     const result = path.join(profile.userData, 'updates', 'install-result.json')
+    const started = path.join(profile.userData, 'updates', 'helper-started.json')
     for (let waited = 0; waited < 60_000; waited += 100) {
-      if (fs.existsSync(result) && !fs.existsSync(lock)) return JSON.parse(await fsp.readFile(result, 'utf8'))
+      if (fs.existsSync(result) && !fs.existsSync(lock) && !isPidAlive(JSON.parse(await fsp.readFile(started, 'utf8')).pid)) return JSON.parse(await fsp.readFile(result, 'utf8'))
       await sleep(100)
     }
     throw new Error('Der Update-Helfer ist nicht fertig geworden.')

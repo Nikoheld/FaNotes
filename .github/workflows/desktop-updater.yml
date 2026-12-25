@@ -18,6 +18,8 @@ on:
       - 'fanotes/build/installer.nsh'
       - 'fanotes/scripts/check-updater.cjs'
       - 'fanotes/scripts/check-update-feed.cjs'
+      - 'fanotes/scripts/check-update-flow.cjs'
+      - 'fanotes/scripts/check-update-helper.cjs'
       - 'fanotes-site/release-feed.mjs'
       - 'fanotes/scripts/check-updater-vectors.mjs'
       - 'fanotes/scripts/check-release-publish.mjs'
@@ -93,6 +95,9 @@ jobs:
       - run: npx tsc -p tsconfig.app.json --noEmit
       - run: node scripts/check-updater.cjs
       - run: node scripts/check-update-feed.cjs
+      - run: node scripts/check-update-flow.cjs
+      - name: Install helper (window at once, FaNotes opened meanwhile, quick close, rollback, helper of beta.5)
+        run: node scripts/check-update-helper.cjs
       - run: node scripts/check-updater-vectors.mjs
       - run: node scripts/check-release-publish.mjs
       - run: node scripts/check-build-scripts.mjs

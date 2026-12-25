@@ -29,7 +29,11 @@ on:
       - 'fanotes/build/**'
       - 'fanotes/package.json'
       - 'fanotes/scripts/build-fanote-core.mjs'
-      - 'fanotes/scripts/fanote-electron-entry.ts'
+      - 'fanotes/scripts/fanote-electron-*.ts'
+      - 'fanotes/electron/famd*'
+      - 'fanotes/electron/bitmap-png*'
+      - 'fanotes/scripts/check-ink-during-save-electron.mjs'
+      - 'fanotes/scripts/lib/x-strokes.py'
       - '.github/workflows/fanote-desktop.yml'
   workflow_dispatch:
 
@@ -57,6 +61,11 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Bundled format core is up to date
         run: node scripts/build-fanote-core.mjs --check
+      - name: The main process's zlib accepts and refuses what the JavaScript reader does; the archive worker
+        run: node --test electron/fanote-native-codec.test.cjs electron/fanote-zip-pool.test.cjs electron/bitmap-png.test.cjs
+      # One retry: the runner itself can stand still for a moment.
+      - name: Opening, saving and merging big handwriting does not block the main process
+        run: npm run check:fanote-main-pauses || { echo "::warning::main pause check failed once; retrying"; npm run check:fanote-main-pauses; }
       - name: Working copies
         run: node --expose-gc scripts/check-fanote-sessions.mjs --big
       - name: Working copies after a power cut
@@ -109,6 +118,8 @@ jobs:
         run: node scripts/check-fanote-desktop-app.mjs || { echo "::warning::fanote app check failed once; retrying"; node scripts/check-fanote-desktop-app.mjs; }
       - name: Text and handwriting in one typed note (converted, new, restart, another device, repair, rename, move, delete)
         run: node scripts/check-fanote-typed-ink-app.mjs || { echo "::warning::typed note ink app check failed once; retrying"; node scripts/check-fanote-typed-ink-app.mjs; }
+      - name: Strokes drawn while the app saves keep their points (real X11 pointer events, 2,500 strokes on the page)
+        run: npm run check:ink-during-save || { echo "::warning::ink during save check failed once; retrying"; npm run check:ink-during-save; }
       - name: Opening and closing a note never rewrites it (statistics are no edit)
         run: node scripts/check-fanote-open-close-app.mjs || { echo "::warning::open/close app check failed once; retrying"; node scripts/check-fanote-open-close-app.mjs; }
       - name: A conflict of a .fanote open in pen mode resolves to exactly the chosen version, the board does not write the old ink back

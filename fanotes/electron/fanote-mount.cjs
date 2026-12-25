@@ -476,8 +476,9 @@ class FanoteVault {
   async absorbWorksheets(root, session) {
     const texts = []
     for (const name of [layout.ENTRY.noteMd, layout.ENTRY.noteFamd]) {
-      const data = await fsp.readFile(path.join(session.entriesDir, name), 'utf8').catch(() => null)
-      if (data) texts.push(data)
+      // Megabytes of handwriting, before every pack: only a text that has the word is decoded and searched for markers.
+      const data = await fsp.readFile(path.join(session.entriesDir, name)).catch(() => null)
+      if (data?.includes('fanotes-worksheet:')) texts.push(data.toString('utf8'))
     }
     const ids = layout.worksheetIdsIn(texts.join('\n'))
     if (!ids.length) return
