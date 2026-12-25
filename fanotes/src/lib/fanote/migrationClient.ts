@@ -701,9 +701,21 @@ export class FanoteMigrationController {
   }
 
   /** Legacy notes that show up after the conversion (11.4); never while the account is reverting. */
+  /** An old task list or calendar beside its archive: united with it, before the import would make a separate copy of it. */
+  private async uniteLists(host: FanoteConvertHostApi) {
+    const files = typeof window === 'undefined' ? undefined : window.fanotes?.sync
+    if (!files || !host.setAsideList) return
+    const run = async () => {
+      const { uniteLooseLists } = await import('./looseLists')
+      this.markRemoved((await uniteLooseLists(host, files)).removed)
+    }
+    await (this.engine ? this.engine.whileQuiet(run) : run()).catch(() => undefined)
+  }
+
   private async stragglers(host: FanoteConvertHostApi, activeStart = false): Promise<{ converted: number; retry: boolean }> {
     let converted = 0, retry = false, activeHandoff = false, activeSkipped: string | undefined
     try {
+      await this.uniteLists(host)
       const imported = await this.importOldNotes(activeStart)
       if (imported?.waiting === 'conversion-open') {
         // A standalone pass retains the hint. An active start attempts the handoff, but the converter can answer

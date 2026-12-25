@@ -2028,7 +2028,26 @@ const createConverter = (config = {}) => {
     return repairQuietly(root)
   }
 
-  return { beforeImport, physicalPath, repairLinkedLeftovers, listArchives, runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion }
+  /**
+   * An old task list or calendar beside its archive, whose entries the renderer put into the archive and read back
+   * (looseLists.ts): into the backup folder, never deleted. False when it changed since, or its archive is not there.
+   */
+  const setAsideList = async (root, relative, expected) => {
+    if (relative !== 'Hausaufgaben.md' && relative !== 'Kalender.md') throw errorOf('bad-path', 'Ungültiger Notizpfad.')
+    return cfg.withNoteLock([relative], async () => {
+      const source = await at(root, relative)
+      const { kind } = await store.peekFanote(await at(root, relative.replace(/\.md$/u, layout.FANOTE_EXTENSION)))
+      if (!kind || !await exists(source) || await hashFileStreaming(source) !== expected) return false
+      const item = { mainPath: relative, migrationId: newMigrationId() }
+      await writeBackupInfo(root, item.migrationId, { createdAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, notes: 1, kind: 'united-list' })
+      await backupFile(root, item, relative, expected)
+      if (await hashFileStreaming(backupPathOf(root, item, relative)) !== expected || await hashFileStreaming(source) !== expected) return false
+      await fsp.unlink(source)
+      return true
+    })
+  }
+
+  return { beforeImport, physicalPath, repairLinkedLeftovers, listArchives, runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion, setAsideList }
 }
 
 // ── IPC ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2043,6 +2062,7 @@ const CONVERT_CHANNELS = Object.freeze({
   exportLegacy: 'fanotes:fanote-convert-export',
   preflight: 'fanotes:fanote-convert-preflight',
   removed: 'fanotes:fanote-convert-removed',
+  setAsideList: 'fanotes:fanote-convert-set-aside-list',
   archives: 'fanotes:fanote-convert-archives',
   policy: 'fanotes:fanote-new-note-policy',
 })
@@ -2130,6 +2150,10 @@ function registerFanoteConversionIpc({ handle, host }) {
   }))
   handle(CONVERT_CHANNELS.removed, (_event, paths) => wrapIpc(async () => ({ paths: await converter.removedByConversion(await root(), Array.isArray(paths) ? paths.slice(0, 10_000) : []) })))
   handle(CONVERT_CHANNELS.revert, (_event, migrationId, options) => wrapIpc(async () => converter.revertVault(await root(), typeof migrationId === 'string' && migrationId ? migrationId : null, { allArchives: options?.allArchives === true })))
+  handle(CONVERT_CHANNELS.setAsideList, (_event, relative, expected) => wrapIpc(async () => {
+    if (!enabled()) throw errorOf('disabled', 'Das neue Notizformat ist ausgeschaltet.')
+    return { moved: await converter.setAsideList(await root(), relative, expected) }
+  }))
   handle(CONVERT_CHANNELS.archives, () => wrapIpc(async () => converter.listArchives(await root())))
   handle(CONVERT_CHANNELS.policy, (_event, policy) => wrapIpc(async () => {
     // "unknown": the renderer could not ask the server (offline, signed out). The last known policy stays.

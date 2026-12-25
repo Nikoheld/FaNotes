@@ -1502,6 +1502,8 @@ export type FanoteConvertHostApi = {
   stragglers: (options?: FanoteRunOptions) => Promise<{ converted: number; /** Of `converted`, legacy copies of notes whose archive existed already. */ duplicates?: number; skipped?: string; removedPaths?: string[] } | FanoteConvertError>
   /** Before the claim: what would be converted and whether there is room (throws no-space as an error result). */
   preflight?: (options?: FanoteRunOptions) => Promise<{ total: number; bytes: number; needed: number; free: number | null; tooLarge: Array<{ path: string; bytes: number }> } | FanoteConvertError>
+  /** Moves `Hausaufgaben.md` or `Kalender.md` beside its archive into the backup folder, when it still has these bytes. */
+  setAsideList?: (path: string, sha256: string) => Promise<{ moved: boolean } | FanoteConvertError>
   /** Of `paths`, the legacy files a conversion removed (still absent). */
   removed?: (paths: string[]) => Promise<{ paths: string[] } | FanoteConvertError>
   /** `allArchives`: the account-level undo also converts back archives no run of this device wrote (review 2, H2). */
