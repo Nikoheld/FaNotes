@@ -55,6 +55,14 @@ export class HeldTyping {
         event.stopPropagation()
         return true
       },
+      // Text without a key of its own: the emoji panel, dictation, an on-screen keyboard. Keys that wait never get here.
+      beforeinput: (event, view) => {
+        if (!this.holding || event.isComposing || event.inputType !== 'insertText' || !event.data) return false
+        this.hold(view, event.data)
+        event.preventDefault()
+        event.stopPropagation()
+        return true
+      },
       paste: (event, view) => {
         const text = this.holding ? event.clipboardData?.getData('text/plain') : ''
         if (!text) return false
