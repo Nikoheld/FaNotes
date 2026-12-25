@@ -444,7 +444,7 @@ fun statusModeLabel(
 ): String = when (destination) {
     "calendar" -> "Kalender"
     "tasks" -> "Hausaufgaben & Termine"
-    "overview" -> "Vault-Übersicht"
+    "overview" -> "Übersicht"
     else -> when {
         !noteOpen -> "Bereit"
         penOpen -> "Stiftmodus"

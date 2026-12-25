@@ -193,8 +193,8 @@ data class BookPaneState(
     val needsPassword: Boolean = false,
 )
 
-private const val HOMEWORK_UNREADABLE = "Hausaufgaben.md konnte nicht gelesen werden. Die Datei bleibt unverändert."
-private const val CALENDAR_UNREADABLE = "Kalender.md konnte nicht gelesen werden. Die Datei bleibt unverändert."
+private const val HOMEWORK_UNREADABLE = "Die Hausaufgaben konnten nicht gelesen werden. Die Datei bleibt unverändert."
+private const val CALENDAR_UNREADABLE = "Der Kalender konnte nicht gelesen werden. Die Datei bleibt unverändert."
 
 /** Shown when a save fails for a reason that has no friendlier text. */
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
@@ -2406,7 +2406,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             openCreatedFolder(folder)
             refreshTree()
             openPath(path, force = true)
-            message.value = "Neue Markdown-Notiz erstellt."
+            message.value = "Neue Notiz erstellt."
         }
     }
 
@@ -3065,7 +3065,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 if (note.kind != NoteKind.MARKDOWN) {
-                    message.value = "Arbeitsblätter gehören in Markdown-Notizen. Eine PDF-Notiz ist bereits das Dokument selbst."
+                    message.value = "Arbeitsblätter gehören in normale Notizen. Eine PDF-Notiz ist bereits das Dokument selbst."
                     return@launch
                 }
                 val imageMime = mime.ifBlank { if (name.endsWith(".png", true)) "image/png" else "image/jpeg" }
@@ -3165,7 +3165,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 if (note.kind != NoteKind.MARKDOWN) {
-                    message.value = "Arbeitsblätter gehören in Markdown-Notizen. Eine PDF-Notiz ist bereits das Dokument selbst."
+                    message.value = "Arbeitsblätter gehören in normale Notizen. Eine PDF-Notiz ist bereits das Dokument selbst."
                     return@launch
                 }
                 val stored = try {

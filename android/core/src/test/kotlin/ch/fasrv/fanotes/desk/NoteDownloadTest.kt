@@ -16,7 +16,7 @@ class NoteDownloadTest {
         assertFalse(noteCanDownload("Schule"))
         assertFalse(noteCanDownload("Schule/Algebra.famd"))
         assertEquals(
-            "Nur Markdown-Notizen und PDF-Notizen können direkt heruntergeladen werden.",
+            "Nur Notizen und PDF-Notizen können direkt heruntergeladen werden.",
             NOTE_DOWNLOAD_REFUSED,
         )
     }
