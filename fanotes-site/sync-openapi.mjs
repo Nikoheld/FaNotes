@@ -100,7 +100,7 @@ const operationObject = (operation) => {
   if (['PUT', 'DELETE'].includes(operation.method) && ['/files/{fileId}', '/files/{fileId}/revisions'].includes(operation.path)) parameters.push(parameter('ifMatch'))
   if (operation.method === 'POST' && (operation.path.endsWith('/restore') || operation.path.endsWith('/complete'))) parameters.push(parameter('ifMatch'))
   if (operation.method === 'PUT' || operation.path.endsWith('/complete') || operation.path === '/files/{fileId}/uploads') {
-    parameters.push(parameter('meta'), parameter('sha256'), parameter('blank'), parameter('clear'))
+    parameters.push(parameter('meta'), parameter('sha256'), parameter('blank'), parameter('clear'), parameter('exactBase'))
   }
   if (operation.method === 'DELETE' && ['/files/{fileId}', '/files/{fileId}/revisions'].includes(operation.path)) parameters.push(parameter('confirmDelete'))
   if (['GET', 'HEAD'].includes(operation.method) && operation.path === '/files/{fileId}') parameters.push(parameter('range'), parameter('ifRange'))
@@ -283,6 +283,7 @@ export const buildSyncOpenApi = (operations) => {
         sha256: headerParam('X-FaNotes-Sha256', 'Hex SHA-256 of the ciphertext.', true),
         blank: headerParam('X-FaNotes-Blank', '1 when the client says the note is empty, 0 when it still has content.'),
         clear: headerParam('X-FaNotes-Clear', '1 is the only header that may store an empty or collapsed body over a note.'),
+        exactBase: headerParam('X-FaNotes-Exact-Base', '1: any base other than the current revision is refused with 409 (stale), also over a deleted file. Without it a real note from an older base puts a deleted file back.'),
         range: headerParam('Range', 'Optional single range, bytes=START- or bytes=START-END, to resume a download. Anything else (several ranges, a suffix range, garbage) is ignored and the full body is sent.'),
         ifRange: headerParam('If-Range', 'Optional ETag from an earlier response. When it is not the current ETag, Range is ignored and the full body is sent.'),
         confirmDelete: headerParam('X-FaNotes-Delete', 'Must be 1. A delete without it does not tombstone the file.', true),
@@ -359,7 +360,7 @@ export const buildSyncOpenApi = (operations) => {
             deviceId: { type: 'string', nullable: true },
           },
         },
-        Changes: { type: 'object', properties: { revision: { type: 'integer' }, entries: { type: 'array', items: { $ref: '#/components/schemas/FileEntry' } }, more: { type: 'boolean' }, nextSince: { type: 'integer' }, fanote: { type: 'object', description: 'Where the account stands on the way to .fanote, read after the entries. A server from before this field leaves it out: treat that as unknown.', properties: { state: { type: 'string', enum: ['none', 'pending', 'leader-leased', 'converting', 'converted', 'reverting'] }, epoch: { type: 'integer' } } } } },
+        Changes: { type: 'object', properties: { revision: { type: 'integer' }, entries: { type: 'array', items: { $ref: '#/components/schemas/FileEntry' } }, more: { type: 'boolean' }, nextSince: { type: 'integer' }, fanote: { type: 'object', description: 'Where the account stands on the way to .fanote, read after the entries. A server from before this field leaves it out: treat that as unknown.', properties: { state: { type: 'string', enum: ['none', 'pending', 'leader-leased', 'converting', 'converted', 'reverting'] }, epoch: { type: 'integer' } } }, exactBase: { type: 'boolean', description: 'true: this server knows X-FaNotes-Exact-Base.' } } },
         Conflict: { type: 'object', required: ['reason'], properties: { error: { type: 'string' }, reason: { type: 'string', enum: ['stale', 'guard', 'offset', 'incomplete'] }, entry: { $ref: '#/components/schemas/FileEntry' }, offset: { type: 'integer' }, size: { type: 'integer' } } },
         Limits: {
           type: 'object',
