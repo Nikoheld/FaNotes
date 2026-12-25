@@ -49,6 +49,7 @@ await uiFlow('ui tabs electron', { 'Kurz.md': '# Kurz\n' }, async ({ page, vault
     await until(() => fs.readFileSync(file(named()), 'utf8').includes('Licht bricht sich.'), 'its text on disk', 8000).catch(() => undefined)
     const text = fs.readFileSync(file(named()), 'utf8')
     ok('it takes that title as its name when it is left', text.startsWith('# Optik\n') && text.includes('Licht bricht sich.'), JSON.stringify(text.slice(0, 80)))
+    ok('leaving it shows no error', await page.locator('.toast.error').count() === 0, (await page.locator('.toast.error').allInnerTexts()).join(' | '))
     ok('and no copy under the old name stays', !fs.readdirSync(vault, { recursive: true }).some((name) => /Unbenannt/u.test(String(name))))
 
     // Names a note does not take by itself: the calendar's in the main folder, a conflict copy's. No message either.
@@ -61,8 +62,11 @@ await uiFlow('ui tabs electron', { 'Kurz.md': '# Kurz\n' }, async ({ page, vault
       await until(async () => /Unbenannt/u.test(await editorText()), 'it in the editor'); await sleep(700)
       const first = added()
       await page.keyboard.type(title); await sleep(300)
+      if (title === 'Kalender') { await row('Alpha').click(); await sleep(60) }
       await row('Beta').click(); await until(async () => /Ein Satz in Beta/u.test(await editorText()), 'the next note'); await sleep(2500)
-      ok(`a new note titled "${title}" keeps its first name`, !first.includes('/') && fs.readFileSync(file(first), 'utf8').startsWith(`# ${title}`) && await page.locator('.toast.error').count() === 0, fs.readdirSync(vault).join(', '))
+      ok(`a new note titled "${title}" keeps its first name`, !first.includes('/') && fs.readFileSync(file(first), 'utf8').startsWith(`# ${title}`) && await page.locator('.toast.error').count() === 0, JSON.stringify([first, fs.readFileSync(file(first), 'utf8'), await page.locator('.toast.error').allInnerTexts(), fs.readdirSync(vault)]))
+      // This note has the name the first new one had a moment ago: its text once went into that one.
+      ok('and the note named before keeps its own text', fs.readFileSync(file(named()), 'utf8') === text)
       fs.rmSync(file(first)); await until(async () => await row(first.replace(/\.md$/u, '')).count() === 0, 'its row is gone')
     }
   })

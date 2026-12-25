@@ -279,7 +279,7 @@ try {
         return overlay
       }, { type, value, fx, fy })
       const paths = await page.evaluate(() => [...document.querySelectorAll('.note-tab:not(.active)')].map((tab) => tab.getAttribute('title') ?? ''))
-      const alphaPath = paths.find((path) => /Unbenannte Notiz( 2)?\.md$/.test(path))
+      const alphaPath = paths.find((path) => /Unbenannte Notiz[^/]*\.md$/.test(path))
       assert.ok(alphaPath, `tab paths: ${paths.join(' | ')}`)
       const otherWord = (await texts())[0].includes('ALPHAWORD') ? 'BETAWORD' : 'ALPHAWORD'
       const before = await texts()

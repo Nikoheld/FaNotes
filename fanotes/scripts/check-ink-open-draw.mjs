@@ -138,6 +138,11 @@ try {
     const rect = (document.querySelector('.paper-view .unified-paper') ?? document.querySelector('.paper-view')).getBoundingClientRect()
     return { x: rect.left + Math.min(rect.width * 0.5, 400), y: Math.max(rect.top + 400, 450) }
   })
+  // The heavy note was left in pen mode the last time: a note has a mode of its own, the one in use here is not carried over.
+  await page.evaluate(() => {
+    const key = 'fanotes.docInputMode.v1'
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? '{}'), 'Dicht.famd': true }))
+  })
   await page.locator('.file-tree__entry-button[data-path="Dicht.famd"]').first().click()
   // Hands on the paper a moment after the click, as a user starts writing: sent without asking the page anything.
   await sleep(Number(process.env.FANOTES_INK_OPEN_DRAW_DELAY || 300))

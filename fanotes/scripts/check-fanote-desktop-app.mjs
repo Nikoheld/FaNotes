@@ -69,7 +69,9 @@ try {
   const byPath = new Map(flat.map((entry) => [entry.relativePath, entry]))
   ok('markdown archive listed as Mathe/Vektoren.md', byPath.get('Mathe/Vektoren.md')?.archivePath === 'Mathe/Vektoren.fanote', JSON.stringify([...byPath.keys()]))
   ok('PDF archive listed as Mathe/Blatt.pdf', byPath.get('Mathe/Blatt.pdf')?.archivePath === 'Mathe/Blatt.fanote')
-  ok('legacy note still listed', byPath.has('Alt.md') && !byPath.get('Alt.md').archivePath)
+  // The app turns it into an archive by itself after a while; on a runner where connecting takes half a minute that has happened by now.
+  const converted = !fs.existsSync(path.join(profile.vault, 'Alt.md')) && fs.existsSync(path.join(profile.vault, 'Alt.fanote'))
+  ok('legacy note still listed', byPath.has('Alt.md') && (byPath.get('Alt.md').archivePath ?? '') === (converted ? 'Alt.fanote' : ''), JSON.stringify(byPath.get('Alt.md')))
   ok('no raw .fanote entry in the tree', !flat.some((entry) => entry.relativePath.endsWith('.fanote')))
 
   // ---- open + edit + idle pack -------------------------------------------------------------------------------

@@ -1394,6 +1394,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const closedBatchRef = useRef<string[]>([])
   /** old → new path of renamed/moved entries, so late keystrokes never recreate the old file. */
   const movedPathsRef = useRef<Map<string, { to: string; at: number }>>(new Map())
+  /** Paths a note was opened under after the one that had the name moved away: its text is its own, never the moved note's. */
+  const reusedPathsRef = useRef(new Set<string>())
   const workspaceRestoredRef = useRef(false)
   // True once the remembered tabs and split are applied; a pagehide flush before that would overwrite them with the startup note alone.
   const workspaceAppliedRef = useRef(false)
@@ -1480,6 +1482,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const applySettingsRef = useRef<(next: AppSettings) => void>(() => undefined)
   /** The note made last, until it has a name of its own. */
   const freshNoteRef = useRef<{ path: string; stem: string } | null>(null)
+  /** The structure revision after the last automatic name. */
+  const namedRevisionRef = useRef(0)
+  /** Writes under way, by note. */
+  const runningSavesRef = useRef(new Map<string, Set<Promise<boolean>>>())
   /** true = pen. A note that was never left in a mode starts with the keyboard; a new one keeps the mode in use. */
   const inputModeOfNote = (path: string) => readDocInputMode(path) ?? (path === modePathRef.current || freshNoteRef.current?.path === path ? drawingOpenRef.current : false)
   const settingsRevisionRef = useRef(0)
@@ -3016,11 +3022,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const opening = { sequence, done: new Promise<boolean>((resolve) => { settle = resolve }) }
     openingNotesRef.current.set(requestKey, opening)
     try {
+      // A new note took its title as its name meanwhile: that was not the user, so the click still counts and the note is read again.
+      const namedMeanwhile = () => session === vaultSessionGenerationRef.current && opening.sequence === openSequenceRef.current
+        && namedRevisionRef.current > structureRevision
       const tab = await readNoteTab(path)
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current
-      ) return false
+      ) return namedMeanwhile() ? openNoteRef.current(path) : false
       const { content } = tab
       if (!isPdfNotePath(path)) await loadMarkdownEditor()
       await prepareDocumentOpen(path, content)
@@ -3028,8 +3037,10 @@ export default function App({ startupBootstrap }: AppProps) {
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
         opening.sequence !== openSequenceRef.current
-      ) return false
+      ) return namedMeanwhile() ? openNoteRef.current(path) : false
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
+      // Read after every rename so far (the revision above): the file under this name is another note than one that moved away.
+      reusedPathsRef.current.add(path)
       // A note clicked in the sidebar takes the place of the preview tab; that one is closed the normal way, so nothing in it is lost.
       const fromSidebar = previewClickRef.current === path
       // Double-clicked meanwhile: a tab that stays, at the same place.
@@ -3637,7 +3648,14 @@ export default function App({ startupBootstrap }: AppProps) {
       return false
     }
   }, [flushPageStats, noteOwnWrite, noteTabSaved, pushEditableShare, tabHoldsRef, tabOwnWritesRef, toast])
-  const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => trackActivity('save', saveContentUntracked(path, content, options)), [saveContentUntracked])
+  const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => {
+    const save = trackActivity('save', saveContentUntracked(path, content, options))
+    const running = runningSavesRef.current.get(path) ?? new Set<Promise<boolean>>()
+    runningSavesRef.current.set(path, running.add(save))
+    const done = () => { running.delete(save); if (!running.size && runningSavesRef.current.get(path) === running) runningSavesRef.current.delete(path) }
+    save.then(done, done)
+    return save
+  }, [saveContentUntracked])
   saveContentRef.current = (path, content) => saveContent(path, content)
 
   /** Writes statistics that moved on without any typing, without touching the save indicator. */
@@ -3681,10 +3699,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const nameFreshNoteRef = useRef<(path: string, stem: string) => Promise<void>>(async () => undefined)
   useEffect(() => {
     const fresh = freshNoteRef.current
-    if (!fresh || fresh.path === activePath || modePathRef.current === fresh.path) return
+    if (!fresh || fresh.path === activePath || fresh.path === splitPath || modePathRef.current === fresh.path) return
     freshNoteRef.current = null
     void nameFreshNoteRef.current(fresh.path, fresh.stem)
-  }, [activePath])
+  }, [activePath, splitPath])
 
   // Leaving a note writes its statistics once the text is settled.
   useEffect(() => {
@@ -3919,7 +3937,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // An editor that flushes after its note was renamed or moved books the text under the new name.
     let path = rawPath
     const now = Date.now()
-    for (let hop = 0; hop < 8; hop += 1) {
+    for (let hop = 0; hop < 8 && !reusedPathsRef.current.has(path); hop += 1) {
       const moved = [...movedPathsRef.current.entries()]
         .find(([from, move]) => now - move.at < MOVED_PATH_ALIAS_MS && (path === from || path.startsWith(`${from}/`)))
       if (!moved) break
@@ -6300,6 +6318,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const remapWorkspacePaths = useCallback((from: string, to: string) => {
     movedPathsRef.current.delete(to)
     movedPathsRef.current.set(from, { to, at: Date.now() })
+    for (const path of [...reusedPathsRef.current]) if (path === from || path.startsWith(`${from}/`)) reusedPathsRef.current.delete(path)
     remapSavedPaperViewMemory(from, to)
     remapSavedNoteCarets(from, to)
     remapDocInputModes(from, to)
@@ -6423,12 +6442,24 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushDocumentLayers, followRenamedPath, toast, updateContentFor])
 
   nameFreshNoteRef.current = async (path, stem) => {
-    const text = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content
-      ?? await window.fanotes.readFile(path).catch(() => null)
+    // Its last words and its statistics are written first: a write still under way would look for the old name.
+    await Promise.resolve()
+    for (let round = 0; round < 5; round += 1) {
+      await Promise.allSettled([...(runningSavesRef.current.get(path) ?? [])])
+      const unsaved = pendingWrites.current.get(path)
+      if (unsaved === undefined && !runningSavesRef.current.has(path)) break
+      if (unsaved !== undefined && !await saveContent(path, unsaved)) return
+    }
+    if (pendingWrites.current.has(path) || tabHoldsRef.current[path]) return
+    const text = tabsRef.current.find((tab) => tab.path === path)?.content ?? await window.fanotes.readFile(path).catch(() => null)
     const wanted = text === null ? null : ownPathForNewNote(path, stem, text, bootstrap?.vaultPath ?? '')
-    if (!wanted || tabHoldsRef.current[path]) return
+    if (!wanted) return
+    // On the screen again: the name comes when it is left the next time.
+    if (activePathRef.current === path || splitPathRef.current === path) { freshNoteRef.current ??= { path, stem }; return }
     // Taken already: the note keeps its first name.
     if (collectNotePaths(treeRef.current).some((entry) => entry.toLocaleLowerCase() === wanted.toLocaleLowerCase())) return
+    // renameEntry raises the revision twice: before the rename and after it.
+    namedRevisionRef.current = vaultStructureRevisionRef.current + 2
     await renameEntry(path, fileName(wanted)).catch((error) => console.warn('FaNotes: a new note could not take its title as its name:', error))
   }
 
