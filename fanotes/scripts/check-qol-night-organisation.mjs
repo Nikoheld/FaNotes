@@ -52,7 +52,7 @@ try {
   // wiring
   const app = read('src/App.tsx')
   const tree2 = read('src/components/FileTree.tsx')
-  assert.match(app, /onMoveTo=\{openMoveTo\}/u)
+  assert.match(app, /onMoveTo: openMoveTo,/u)
   assert.match(app, /<MoveToDialog/u)
   assert.match(app, /<QuickCaptureDialog/u)
   assert.match(app, /event\.shiftKey && !event\.altKey && (?:event\.key\.toLowerCase\(\)|letterKey) === 'n'/u, 'Ctrl+Shift+N opens the quick capture')
