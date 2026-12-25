@@ -1,7 +1,6 @@
 package ch.fasrv.fanotes.sync
 
 import ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH
-import ch.fasrv.fanotes.desk.mergeHomeworkMarkdownBytes
 import ch.fasrv.fanotes.famd.NoteSyncKind
 import ch.fasrv.fanotes.famd.SyncDocumentLimitException
 import ch.fasrv.fanotes.famd.requireSyncDocumentBudget
@@ -2001,22 +2000,29 @@ class SyncEngine(
                 if (metaPolicy != null && local != null && changedLocal != null && local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT) {
                     settleMetaClash(path, metaPolicy, entry, meta, download.revision, plain, plainIdentity, local.bytes, base, idIndex, table, currentHost)?.let { return it }
                 }
-                val mergedHomework = if (ch.fasrv.fanotes.vault.isManagedNotePath(path, HOMEWORK_NOTE_PATH) && local != null && changedLocal != null &&
-                    local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT
-                ) {
-                    if (ch.fasrv.fanotes.vault.isFanotePath(path)) ch.fasrv.fanotes.desk.mergeHomeworkFanoteBytes(local.bytes, plain, options.now())
-                    else mergeHomeworkMarkdownBytes(local.bytes, plain)
-                } else null
-                if (mergedHomework != null) {
-                    // Task-by-task merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
-                    log("info", "“$path” was merged task by task.", "merged", path)
-                    // A save made while the remote copy downloaded is newer than the snapshot this merge was built from.
-                    if (pathBusy(path) || changedSince(path, local!!.bytes, currentHost)) return ApplyResult("deferred", path)
-                    currentHost.writeIfUnchanged(path, mergedHomework, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
-                    // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
-                    table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
-                    idIndex[entry.id] = path
-                    return ApplyResult("written", path)
+                val managedKind = managedKindOfPath(path)
+                if (managedKind != null && local != null && changedLocal != null && local.kind != NoteSyncKind.UNREADABLE) {
+                    val stored = loadNoteBase(path, base, syncKeys, currentHost)
+                    val mergedList = if (ch.fasrv.fanotes.vault.isFanotePath(path)) {
+                        mergeManagedFanote(managedKind, stored?.let { parseFanoteBase(it, base!!.sha256) }, local.bytes, plain, options.now())
+                    } else {
+                        mergeManagedNote(managedKind, stored, local.bytes, plain)
+                    }
+                    if (mergedList === plain) {
+                        // Everything this device had is in the server's version already.
+                        changedLocal = null
+                    } else if (mergedList != null) {
+                        // Entry-by-entry merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
+                        // A save made while the remote copy downloaded is newer than the snapshot this merge was built from.
+                        if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
+                        currentHost.writeIfUnchanged(path, mergedList, options.now(), sha256Hex(local.bytes)) ?: return ApplyResult("deferred", path)
+                        log("info", if (managedKind == ManagedKind.HOMEWORK) "“$path” was merged task by task." else "“$path” was merged event by event.", "merged", path)
+                        // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
+                        table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
+                        keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
+                        idIndex[entry.id] = path
+                        return ApplyResult("written", path)
+                    }
                 }
                 var storyAdopt = false
                 if (storyRoleOf(path) != null && local != null && changedLocal != null && local.kind == NoteSyncKind.PRESENT) {

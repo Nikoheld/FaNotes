@@ -51,6 +51,8 @@ private fun baseWithInkLine(base: String, remote: String): String {
 
 /** Text of a note both sides began to draw on. Null: the same lines were changed on both sides. */
 internal fun mergeFirstInkText(base: String, local: String, remote: String): String? {
+    // The task list and the calendar are never merged by line.
+    if (managedKindOf(base, local, remote) != null) return null
     val merged = mergeTextStrict(baseWithInkLine(base, remote), withInkIdOf(local, remote), remote) ?: return null
     return merged.takeIf { INK_LINE.findAll(it).count() == 1 && noteInkId(it) == noteInkId(remote) }
 }
