@@ -1,5 +1,5 @@
 // Browser check of "deleted notes in the cloud": the user sees them with name and size, nothing is chosen beforehand, nothing
-// is deleted before the second click, and then only what was chosen. An older server without the list says so.
+// is deleted before the second click, and then only what was chosen. An older server without the list shows nothing.
 // Usage: node scripts/check-deleted-cloud-notes-browser.mjs   Env: FANOTES_PLAYWRIGHT, FANOTES_CHROMIUM, FANOTES_CHECK_PORT, FANOTES_SHOT.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
@@ -19,17 +19,23 @@ try {
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/scripts/deleted-cloud-notes-harness/index.html`)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const state = () => page.evaluate(() => ({ requests: window.__server.requests, left: window.__server.rows.map((row) => row.id), refreshed: window.__server.refreshed }))
-  await button('Anzeigen').waitFor({ timeout: 60_000 })
-  assert.deepEqual((await state()).requests, [], 'nothing is asked before the click')
+  // An older server: nothing is offered.
+  await page.waitForFunction(() => window.__server?.requests.length > 0, null, { timeout: 60_000 })
+  await page.waitForTimeout(300)
+  assert.equal(await page.locator('#settings-sync-deleted').count(), 0, 'an older server without the list shows nothing')
 
-  // An older server.
+  // No answer at all: the card stays and can be asked again.
+  await page.evaluate(() => window.__open('offline'))
+  await button('Anzeigen').waitFor()
   await button('Anzeigen').click()
-  await page.getByText('Der Server kann das noch nicht. Bitte später erneut versuchen.').waitFor()
-  assert.equal(await page.getByRole('checkbox').count(), 0)
+  await page.locator('#settings-sync-deleted [role=status]').waitFor()
 
-  await page.evaluate(() => { window.__server.old = false; window.__server.requests = [] })
-  await button('Anzeigen').click()
+  await page.evaluate(() => window.__open('new'))
   await page.getByText('Gelöscht: 4 · 5249024 B').waitFor()
+  assert.equal(await page.getByRole('checkbox').count(), 0, 'the list opens on a click')
+  await button('Anzeigen').click()
+  await page.getByRole('checkbox').first().waitFor()
+  await page.evaluate(() => { window.__server.requests = [] })
   assert.deepEqual(await page.locator('.sync-deleted-list strong').allTextContents(), ['Physik/Alt.md', 'Mathe/Zurück.md', 'Bio/Zelle.fanote', 'Name nicht lesbar'], 'biggest first, a name that cannot be read is said')
   assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 0, 'nothing is chosen beforehand')
   assert.ok(await button('Endgültig löschen …').isDisabled())
@@ -50,7 +56,7 @@ try {
   await page.getByRole('checkbox', { name: /Bio\/Zelle/u }).check()
   assert.equal(await button('Endgültig löschen').count(), 0, 'another choice needs a new yes')
   await page.getByRole('checkbox', { name: /Bio\/Zelle/u }).uncheck()
-  assert.deepEqual((await state()).requests, ['GET /deleted'], 'asking deletes nothing')
+  assert.deepEqual((await state()).requests, [], 'asking deletes nothing')
 
   // The yes: exactly the two, with the revision that was shown. One was put back meanwhile and stays.
   await page.evaluate(() => { window.__server.back = ['d4'] })
@@ -58,7 +64,7 @@ try {
   await button('Endgültig löschen').click()
   await page.getByText('Wieder frei: 5242880 B · Nicht gelöscht, weil inzwischen geändert: 1').waitFor()
   const after = await state()
-  assert.deepEqual(after.requests, ['GET /deleted', 'DELETE /files/b2/revisions 7 1', 'DELETE /files/d4/revisions 7 1', 'GET /deleted'])
+  assert.deepEqual(after.requests, ['DELETE /files/b2/revisions 7 1', 'DELETE /files/d4/revisions 7 1', 'GET /deleted'])
   assert.deepEqual([after.left, after.refreshed], [['a1', 'c3'], 1], 'what was not chosen stays, the space of the account is read again')
   assert.equal(await page.getByRole('checkbox', { checked: true }).count(), 0)
 

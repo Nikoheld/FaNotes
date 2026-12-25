@@ -363,7 +363,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 <div className="setting-control"><textarea spellCheck={false} value={settings.syncExcludedFolders} rows={4} aria-label="Ordner nur auf diesem Gerät" onChange={(event) => update('syncExcludedFolders', event.target.value)} /></div>
               </div>
             </div>
-            <DeletedCloudNotes key={account.accountId} engine={engine} disabled={busy !== null} formatBytes={formatBytes} formatWhen={formatWhen} />
+            {page === 'options' && <DeletedCloudNotes key={account.accountId} engine={engine} disabled={busy !== null} formatBytes={formatBytes} formatWhen={formatWhen} />}
           </Page>
 
           <Page id="devices" current={page}>

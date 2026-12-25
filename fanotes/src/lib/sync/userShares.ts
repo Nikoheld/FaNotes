@@ -214,6 +214,12 @@ const LIVE_LEFT_MS = 60_000
 export type LiveNoteInfo = { shareId: string; rel: string; canWrite: boolean; role: 'owner' | 'recipient'; peer: string; username: string; deviceId: string }
 export type LiveOpenOutcome = { note: LiveNote } | { note: null; reason: 'unavailable' | 'offline' | 'denied' | 'idle' | 'aborted' }
 
+/**
+ * The checksum of the readable file, from the encrypted metadata; null when that cannot be read. Never the one in the server's
+ * list: that one is of the encrypted file (from an older app: of the readable one).
+ */
+const sharedSha = async (keys: SyncKeys, file: { id: string; meta?: string | null }) => (file.meta ? decryptMeta(keys, file.id, file.meta).then((meta) => meta.sha256, () => null) : null)
+
 /** What can still be said about a share that ended while the app was closed: its folder is `Mit mir geteilt/<person>/<name>`. */
 const endedView = (id: string, localRoot: string): UserShareView => ({
   id, role: 'recipient', kind: 'folder', permission: 'read', status: 'accepted', name: basename(localRoot), peer: basename(dirname(localRoot)),
@@ -601,7 +607,7 @@ export class UserShareManager {
     const fileId = await fileIdFor(entry.keys, basename(there.archive))
     const shared = entries.find((file) => file.id === fileId && !file.deleted)
     // (Without a mark the drive may not keep the times of its files either.)
-    const certain = shared ? shared.sha256 === await this.hashOf(host, there.archive)
+    const certain = shared ? await sharedSha(entry.keys, shared) === await this.hashOf(host, there.archive)
       : !entries.length && Boolean(mark && there.proven) && there.restsSince !== undefined && there.restsSince <= made && Date.parse(there.created) <= made
     // Still the same after the server was asked.
     const now = certain ? await shareSourceLookup()?.(sourcePath).catch(() => null) : null
@@ -778,7 +784,7 @@ export class UserShareManager {
     let bytes = 0
     for (const file of wanted) {
       const local = here.get(file.id)
-      if (!local || await this.hashOf(host, local.path) !== file.sha256) return false
+      if (!local || await this.hashOf(host, local.path) !== await sharedSha(entry.keys, file)) return false
       bytes += local.size
     }
     return bytes >= TELLING_BYTES
@@ -1906,8 +1912,7 @@ export class UserShareManager {
     const page = await this.api.shareChanges(session, entry.view.id, 0)
     const remote = page.entries.find((candidate) => candidate.id === fileId)
     if (!remote) return false
-    // Not the checksum in the server's list: that one is of the encrypted file (of the readable one from an older app).
-    const same = !remote.deleted && remote.meta ? (await decryptMeta(entry.keys, fileId, remote.meta).catch(() => null))?.sha256 === sha : false
+    const same = !remote.deleted && await sharedSha(entry.keys, remote) === sha
     if (!cycle.current()) return true
     if (same) {
       local.files[fileId] = { rel, revision: remote.revision, sha256: sha, size: file.size, mtimeMs: file.mtimeMs, own: true }

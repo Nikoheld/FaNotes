@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { LoaderCircle, Trash2 } from 'lucide-react'
 import type { DeletedCloudFile, SyncEngine } from '../lib/sync/engine'
 import { uiFormat, uiText } from '../i18n'
@@ -10,9 +10,12 @@ const SHOWN = 200
 /**
  * Deleted notes keep their earlier versions on the server and count towards the account's space. Here the user sees them with
  * their size and can delete chosen ones for good. Nothing is chosen beforehand, and nothing is deleted without the second click.
+ * A server without the list (an older one) shows nothing at all.
  */
 export function DeletedCloudNotes({ engine, disabled, formatBytes, formatWhen }: Props) {
   const [files, setFiles] = useState<DeletedCloudFile[] | null>(null)
+  const [offered, setOffered] = useState(false)
+  const [open, setOpen] = useState(false)
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -21,9 +24,15 @@ export function DeletedCloudNotes({ engine, disabled, formatBytes, formatWhen }:
   const load = async () => {
     const found = await engine.deletedInCloud()
     setFiles(found)
+    setOffered(found !== null)
     setChosen(new Set())
-    if (!found) setMessage(uiText('Der Server kann das noch nicht. Bitte später erneut versuchen.', 'The server cannot do this yet. Please try again later.'))
   }
+  // Opening the page only asks how much there is. Without an answer (offline) the card stays and can be asked again.
+  useEffect(() => {
+    let current = true
+    engine.deletedInCloud().then((found) => { if (current) { setFiles(found); setOffered(found !== null) } }, () => { if (current) setOffered(true) })
+    return () => { current = false }
+  }, [engine])
   const run = async (task: () => Promise<void>) => {
     setBusy(true)
     setMessage('')
@@ -37,16 +46,18 @@ export function DeletedCloudNotes({ engine, disabled, formatBytes, formatWhen }:
     setMessage(uiFormat('Wieder frei: {p1}', 'Freed: {p1}', { p1: formatBytes(done.freedBytes) }) + (done.kept ? ` · ${uiFormat('Nicht gelöscht, weil inzwischen geändert: {p1}', 'Not deleted, because changed meanwhile: {p1}', { p1: done.kept })}` : ''))
   })
   const toggle = (id: string) => { setAsking(false); setChosen((now) => { const next = new Set(now); if (!next.delete(id)) next.add(id); return next }) }
-  const shown = (files ?? []).slice(0, SHOWN)
+  const shown = open ? (files ?? []).slice(0, SHOWN) : []
+  if (!offered) return null
 
   return (
     <div id="settings-sync-deleted" className="setting-card">
       <div className="setting-row">
         <div className="setting-copy">
           <span>Gelöschte Notizen in der Cloud</span>
-          <small>{files ? <span data-i18n-ignore>{files.length ? uiFormat('Gelöscht: {p1} · {p2}', 'Deleted: {p1} · {p2}', { p1: files.length, p2: sum(files) }) : uiText('Keine. Es gibt nichts zu löschen.', 'None. There is nothing to delete.')}</span> : 'Ihre früheren Fassungen bleiben gespeichert und belegen Speicher. Auch alte Fassungen umbenannter oder umgewandelter Notizen stehen hier.'}</small>
+          <small>Ihre früheren Fassungen bleiben gespeichert und belegen Speicher. Auch alte Fassungen umbenannter oder umgewandelter Notizen stehen hier.</small>
+          {files && <small data-i18n-ignore>{files.length ? uiFormat('Gelöscht: {p1} · {p2}', 'Deleted: {p1} · {p2}', { p1: files.length, p2: sum(files) }) : uiText('Keine. Es gibt nichts zu löschen.', 'None. There is nothing to delete.')}</small>}
         </div>
-        <div className="setting-control"><button type="button" className="secondary-button" disabled={disabled || busy} onClick={() => void run(load)}>{busy && !files && <LoaderCircle className="spin" size={14} />} {files ? 'Neu laden' : 'Anzeigen'}</button></div>
+        <div className="setting-control"><button type="button" className="secondary-button" disabled={disabled || busy || files?.length === 0} onClick={() => { setOpen(true); void run(load) }}>{busy && !asking && <LoaderCircle className="spin" size={14} />} {open ? 'Neu laden' : 'Anzeigen'}</button></div>
       </div>
       {shown.length > 0 && <>
         <ul className="sync-failed-list sync-deleted-list" data-i18n-ignore>
