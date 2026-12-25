@@ -23,6 +23,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
@@ -1793,7 +1794,7 @@ class FanoteSessions {
     let failure = null
     try {
       const archiveExists = await exists(archivePath)
-      if (!archiveExists) await fsp.mkdir(path.dirname(archivePath), { recursive: true })
+      if (!archiveExists) await makeFolders(path.dirname(archivePath))
       result = await this.packLocked(archivePath, { reason: 'recovery' })
     } catch (error) {
       failure = error

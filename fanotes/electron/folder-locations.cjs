@@ -5,6 +5,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 const { samePhysicalPath } = require('./entry-names.cjs')
+const { makeFolders } = require('./folder-guard.cjs')
 
 const MAX_PATHS = 8
 const MAX_FOLDERS = 200
@@ -429,7 +430,7 @@ async function moveContents(from, to, { rename = fsp.rename } = {}) {
     throw error
   }
   if (fromInfo.isSymbolicLink() || !fromInfo.isDirectory()) return { moved: 0, conflicts: [] }
-  await fsp.mkdir(to, { recursive: true, mode: 0o700 })
+  await makeFolders(to, { mode: 0o700 })
   const fromReal = await fsp.realpath(from)
   const toReal = await fsp.realpath(to)
   if (samePhysicalPath(fromReal, toReal)) return { moved: 0, conflicts: [] }
