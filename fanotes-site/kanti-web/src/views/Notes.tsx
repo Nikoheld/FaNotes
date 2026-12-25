@@ -14,9 +14,9 @@ import {
   buildTextIndex, bytesToDataUrl, countIn, folderContents, libraryNotes, mimeOf, readTrash, resolveVaultPath, resolveWikiLink, searchNotes, sortNotes,
   type LibNote, type NoteSort, type TrashItem,
 } from '../vault/notes'
-import { useVault } from '../vault/store'
+import { useVault, useVaultHold } from '../vault/store'
 import { uploadFiles, uploadMessage } from '../vault/upload'
-import { VaultHint } from '../vault/ui'
+import { VaultHint, useVaultDown } from '../vault/ui'
 
 const PdfViewer = lazy(() => import('../components/PdfViewer').then((module) => ({ default: module.PdfViewer })))
 
@@ -97,6 +97,8 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backe
   const [reloadKey, setReloadKey] = useState(0)
   const file = useBytes(backend, note.path, reloadKey)
   const [editing, setEditing] = useState(false)
+  useVaultHold(editing)
+  const { reload } = useVault()
   const [draft, setDraft] = useState('')
   const [base, setBase] = useState('')
   const [status, setStatus] = useState<'' | 'saving' | 'saved' | 'conflict' | 'failed'>('')
@@ -128,8 +130,11 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backe
       setEditing(false)
       setReloadKey((value) => value + 1)
     } catch (problem) {
-      setStatus(problem instanceof VaultError && problem.code === 'conflict' ? 'conflict' : 'failed')
-      setMessage(problem instanceof VaultError && problem.code === 'conflict' ? t.noteChangedElsewhere : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
+      const code = problem instanceof VaultError ? problem.code : ''
+      setStatus(code === 'conflict' ? 'conflict' : 'failed')
+      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'refused' ? t.vaultRefusedSave : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
+      // The page learns of the refusal; it switches once the editor is closed.
+      if (code === 'refused') void reload()
     }
   }
   if (file.loading) return <span className="spinner" aria-hidden="true" />
@@ -218,7 +223,9 @@ export const Notes = () => {
   const kanti = useKanti()
   const { t, language, route } = kanti
   const vault = useVault()
+  const down = useVaultDown()
   const backend = vault.backend
+  const reload = vault.reload
   const [entries, setEntries] = useState<VaultEntry[] | null>(null)
   const [failed, setFailed] = useState(false)
   const [sort, setSort] = useState<NoteSort>('recent')
@@ -235,8 +242,9 @@ export const Notes = () => {
 
   const load = useCallback(async () => {
     if (!backend) return
-    try { setEntries(await backend.list()); setFailed(false) } catch { setFailed(true) }
-  }, [backend])
+    // A list that cannot be loaded may mean the account was converted meanwhile: the vault finds out.
+    try { setEntries(await backend.list()); setFailed(false) } catch { setFailed(true); void reload() }
+  }, [backend, reload])
   useEffect(() => { void load() }, [load])
 
   const upIn = useCallback(async (picked: File[], target: string) => {
@@ -267,8 +275,10 @@ export const Notes = () => {
   }, [backend, query, entries, notes])
   const hits = useMemo(() => searchNotes(notes, query, texts.current), [notes, query, textVersion])
 
+  // VaultNotice says why there is nothing here.
+  if (down) return <div className="view view-notes" />
   if (vault.mode !== 'ready' || !backend) {
-    return <div className="view view-notes"><VaultHint />{vault.mode === 'pair' || vault.mode === 'locked' || vault.mode === 'unavailable' ? null : <Card><Empty icon="note">{vault.mode === 'off' ? t.notesNeedAccount : t.noteOpening}</Empty></Card>}</div>
+    return <div className="view view-notes"><VaultHint />{vault.mode === 'pair' || vault.mode === 'locked' ? null : <Card><Empty icon="note">{vault.mode === 'off' ? t.notesNeedAccount : t.noteOpening}</Empty></Card>}</div>
   }
   const here = folderContents(notes, folder)
   const listed = sortNotes(here.notes, sort)

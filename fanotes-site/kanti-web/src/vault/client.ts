@@ -15,7 +15,7 @@ const decoder = new TextDecoder()
 export const MAX_WRITE_ATTEMPTS = 3
 
 export class VaultError extends Error {
-  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'failed', message: string) {
+  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'failed', message: string) {
     super(message)
     this.name = 'VaultError'
   }
@@ -29,6 +29,8 @@ const fromApiError = (error: unknown): VaultError => {
     if (error.guarded) return new VaultError('guard', error.message)
     if (error.status === 409) return new VaultError('conflict', error.message)
     if (error.status === 507) return new VaultError('quota', error.message)
+    // The account keeps its files in the new note format and this page may not sync them (426).
+    if (error.status === 426) return new VaultError('refused', error.message)
     if (error.status === 404 || error.status === 502 || error.status === 503) return new VaultError('unavailable', error.message)
     return new VaultError('failed', error.message)
   }
