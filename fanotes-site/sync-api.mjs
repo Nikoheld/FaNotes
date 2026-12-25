@@ -30,7 +30,7 @@ import { hashFile, inspectSyncAccount } from './sync-integrity.mjs'
 import { announceVaultRevision, handleUserShareRoute, pushToAccount, removeAccountShares, userShareLimits } from './user-shares.mjs'
 import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
 import { diskHasRoom, reserveSpool } from './disk-guard.mjs'
-import { ClientHeaderError, accountFanoteSummary, applyFanoteAction, clientHasFanote, clientRecord, fanoteGateActive, fanoteNow, fanoteState, parseClientHeader, publicFanote, releaseMissingLeader, sameClient } from './fanote-migration.mjs'
+import { ClientHeaderError, accountFanoteSummary, applyFanoteAction, clientHasFanote, clientRecord, fanoteGateActive, fanoteNow, fanoteRecord, fanoteState, parseClientHeader, publicFanote, releaseMissingLeader, sameClient } from './fanote-migration.mjs'
 import { rateClientKey } from './rate-limit.mjs'
 
 const syncRoot = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
@@ -1463,11 +1463,16 @@ const handleChanges = async (request, response, auth, url) => {
   }
   const table = await loadTable(auth.account.id)
   const page = changesSince(table.entries.values(), since, table.revision)
+  // Read after the table, so a conversion that began meanwhile is never reported as `none`. A client behind a proxy
+  // that lets only a few sync paths through (Kanti+ web) learns the state here, in the same answer as its file list.
+  const account = await loadAccountById(auth.account.id)
+  if (!account) fail(401, 'Bitte erneut anmelden.')
   sendJson(request, response, 200, {
     revision: table.revision,
     entries: page.entries.map(publicEntry),
     more: page.more,
     nextSince: page.nextSince,
+    fanote: { state: fanoteState(account), epoch: fanoteRecord(account).epoch },
   })
 }
 

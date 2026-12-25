@@ -558,6 +558,20 @@ test('the state survives a restart (a fresh module instance reads account.json)'
   }
 })
 
+test('the change feed names the state beside the file list, on every page and after every step', async () => {
+  const owner = await signUp(CAPABLE)
+  const feed = async (since = 0) => (await call('GET', `/changes?since=${since}`, { session: owner.session, client: CAPABLE })).json
+  const seen = async () => { const { fanote: { state, epoch } } = await feed(); return [state, epoch] }
+  const told = async () => { const { json } = await fanote(owner.session); return [json.state, json.epoch] }
+  assert.deepEqual((await feed()).fanote, { state: 'none', epoch: 0 })
+  assert.equal((await feed(999)).fanote.state, 'none', 'also when nothing is new')
+  for (const [action, body, state] of [['claim', {}, 'leader-leased'], ['progress', { done: 1, total: 1 }, 'converting'], ['done', {}, 'converted'], ['revert', {}, 'reverting'], ['done', {}, 'none']]) {
+    assert.equal((await step(owner.session, action, CAPABLE, body)).status, 200, action)
+    assert.equal((await seen())[0], state)
+    assert.deepEqual(await seen(), await told())
+  }
+})
+
 test('the other devices hear about a new state on their event stream', async () => {
   const owner = await signUp(CAPABLE)
   const tablet = await signIn(owner, TABLET)

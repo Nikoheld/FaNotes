@@ -2742,6 +2742,26 @@
           },
           "nextSince": {
             "type": "integer"
+          },
+          "fanote": {
+            "type": "object",
+            "description": "Where the account stands on the way to .fanote, read after the entries. A server from before this field leaves it out: treat that as unknown.",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "pending",
+                  "leader-leased",
+                  "converting",
+                  "converted",
+                  "reverting"
+                ]
+              },
+              "epoch": {
+                "type": "integer"
+              }
+            }
           }
         }
       },

@@ -359,7 +359,7 @@ export const buildSyncOpenApi = (operations) => {
             deviceId: { type: 'string', nullable: true },
           },
         },
-        Changes: { type: 'object', properties: { revision: { type: 'integer' }, entries: { type: 'array', items: { $ref: '#/components/schemas/FileEntry' } }, more: { type: 'boolean' }, nextSince: { type: 'integer' } } },
+        Changes: { type: 'object', properties: { revision: { type: 'integer' }, entries: { type: 'array', items: { $ref: '#/components/schemas/FileEntry' } }, more: { type: 'boolean' }, nextSince: { type: 'integer' }, fanote: { type: 'object', description: 'Where the account stands on the way to .fanote, read after the entries. A server from before this field leaves it out: treat that as unknown.', properties: { state: { type: 'string', enum: ['none', 'pending', 'leader-leased', 'converting', 'converted', 'reverting'] }, epoch: { type: 'integer' } } } } },
         Conflict: { type: 'object', required: ['reason'], properties: { error: { type: 'string' }, reason: { type: 'string', enum: ['stale', 'guard', 'offset', 'incomplete'] }, entry: { $ref: '#/components/schemas/FileEntry' }, offset: { type: 'integer' }, size: { type: 'integer' } } },
         Limits: {
           type: 'object',
