@@ -184,6 +184,11 @@ section('mountpoint', () => withProfile('mountpoint', { 'Notiz.md': ORIGINAL, 'A
   fs.mkdirSync(profile.vault)
   await type(first.page, ADDED)
   await first.page.locator('.external-banner.is-deleted').first().waitFor({ timeout: 15_000 }).catch(() => {})
+  // The app checks the vault anew every five seconds. Reads that make their own folder must not slip in right after it.
+  for (const end = Date.now() + 6500; Date.now() < end; await sleep(60)) {
+    await first.page.evaluate(() => Promise.allSettled([window.fanotes.readAccountStats(), window.fanotes.readToolbarProfiles()]))
+  }
+  ok('empty mount point: reading makes no folder in it', fs.readdirSync(profile.vault).length === 0, fs.readdirSync(profile.vault, { recursive: true }).join(', '))
   command(profile, 'close')
   await asks('empty mount point', first, profile)
   const said = await first.page.locator(DIALOG).first().innerText()

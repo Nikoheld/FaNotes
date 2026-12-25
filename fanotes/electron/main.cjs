@@ -1765,9 +1765,8 @@ async function ensureInternalVaultDirectory(root) {
       if (legacyError?.code !== 'ENOENT' && legacyError?.code !== 'EEXIST') throw legacyError
     }
     if (!migrated) {
-      await fsp.mkdir(internalDirectory, { mode: 0o700 }).catch((mkdirError) => {
-        if (mkdirError?.code !== 'EEXIST') throw mkdirError
-      })
+      // Not into the empty folder a drive leaves behind.
+      await makeFolders(internalDirectory, { mode: 0o700 })
     }
   }
   const realInternalDirectory = await fsp.realpath(internalDirectory)
@@ -1925,7 +1924,7 @@ function mutateSchoolSubjects(root, vaultGeneration, mutation) {
     const snapshot = schoolSubjects.serializeSubjects(updated)
     if (Buffer.byteLength(snapshot, 'utf8') > MAX_SCHOOL_SUBJECTS_BYTES) throw new Error('Zu viele Fächer für diesen Vault.')
     const directory = path.join(await ensureInternalVaultDirectory(root), 'schulnetz')
-    await fsp.mkdir(directory, { recursive: true })
+    await makeFolders(directory)
     // A file that does not parse is someone's data: keep it beside the new one instead of overwriting it.
     if (corrupt !== null) await fsp.writeFile(path.join(directory, schoolSubjects.corruptBackupName()), corrupt, { encoding: 'utf8', flag: 'wx' })
     await writeDataFileIfChanged(path.join(directory, schoolSubjects.SUBJECTS_FILE), snapshot)
@@ -2449,12 +2448,14 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
   const vaultPathAtValidation = currentVaultPath
   const vaultGenerationAtValidation = currentVaultGeneration
   const validatedVaultPath = await validateVaultRoot(vaultPathAtValidation)
+  // The empty folder an unplugged drive left behind gets no lease: assertCurrentVaultRoot looks at it again and refuses it.
+  const present = await rootIsThere(validatedVaultPath, vaultRootIdentity)
   if (
     currentVaultPath === vaultPathAtValidation &&
     currentVaultGeneration === vaultGenerationAtValidation
   ) {
     setCurrentVaultPath(validatedVaultPath)
-    markCurrentVaultValidated()
+    if (present) markCurrentVaultValidated()
   }
   assertOnboardingComplete(allowOnboarding)
   await repairInterruptedInserts()
@@ -8764,7 +8765,7 @@ function registerIpcHandlers() {
     const mounted = await fanoteVault().resolve(normalized, resolveFanoteArchiveFile)
     for (const [name, data] of missing) {
       const target = path.join(path.dirname(mounted.target), ...name.split('/'))
-      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      await makeFolders(path.dirname(target), { mode: 0o700 })
       // Takes the lock of the note itself; one that came back meanwhile stays.
       await atomicWrite(target, Buffer.from(data), { mode: 0o600, exclusive: true }).catch((error) => { if (error?.code !== 'EEXIST') throw error })
     }
