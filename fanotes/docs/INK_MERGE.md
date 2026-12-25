@@ -57,6 +57,9 @@ one page first. For each axis: origin = the larger origin of L and R; size = tha
 origin). A side on another page is converted as the apps do it when a page grows: new = (old x own size + (common origin -
 own origin)) / common size. A side that is on the common page already keeps its points as they are.
 
+Known difference: the tablet refuses a common page larger than its paper can get (18,000 x 50,920 px), the desktop has no
+such limit. Both notes are kept then, so nothing is lost.
+
 ## The first ink on both devices
 
 The common version has no ink, both sides have.
