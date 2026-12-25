@@ -153,3 +153,17 @@ test('a note with a PDF of 60 MB is packed without holding it in memory', async 
   clearInterval(watching)
   assert.ok(peak < 40 * 1024 * 1024, `${Math.round(peak / 1024 / 1024)} MB more than before`)
 })
+
+test('the file in the folder follows a save within 5 seconds (FN-65)', async (t) => {
+  let now = NOW
+  const { note, sessions, save } = await setup(t, { options: { timings: {}, now: () => now } })
+  const text = async () => Buffer.from(await (await store.readFanoteFile(note)).archive.read('note.famd')).toString()
+  await save('note.famd', utf8('zwei'))
+  await sessions.tick()
+  now += 1_000
+  await sessions.tick()
+  assert.equal(await text(), 'eins', 'not in the middle of writing')
+  now += 4_000
+  await sessions.tick()
+  assert.equal(await text(), 'zwei')
+})
