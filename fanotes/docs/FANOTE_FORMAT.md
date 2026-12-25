@@ -559,6 +559,26 @@ with `source` = contentHash: it is accurate for what can be shown.
   The next desktop that has the note idle refreshes stale previews.
 - **Web:** never renders; read-only in v1.
 
+### 6.2a Which preview is a placeholder
+
+Only the bytes of `preview.pdf` tell, never `preview.source`. In existing notes a placeholder can carry the source of the
+rendered preview it replaced (6.3), and "never rendered" is written in two ways: 64 zeros, and
+`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. Readers must expect both. The two placeholder pages:
+
+| Written by | Bytes | CRC-32 | SHA-256 |
+| --- | --- | --- | --- |
+| Desktop (`electron/fanote-store.cjs`) | 820 | 2188686895 | `0822a61cc1c7cedb854b56719327ed47b8950b19a92205426d08318111122bbf` |
+| Tablet, Kanti+ (`FanoteWorkspace.kt`) | 615 | 2004421409 | `69a0ef702cc45fc559ea46f7618c36f27a8f574901290443b11b2e5f2c7614a7` |
+
+An archive without `preview.pdf` is treated like one with a placeholder. These pages must not change: an app that writes
+another one needs its hash added to this table and to every reader first.
+
+In a sync merge a rendered preview wins over a placeholder and keeps its old source, so it stays stale and is rendered
+again. Where that archive would pass the sync limit, it gets a placeholder. The size guard (a much smaller file does not
+replace a note) stays; an archive passes it with the clear flag only when, compared with the server's version of the
+revision it replaces: without both previews it would pass, every content entry is still there, and each `.md`, `.famd` and
+`.json` entry has at least a quarter of its size.
+
 ### 6.3 Preview-only writes never win
 
 A rewrite that only changed `preview.pdf` (same `contentHash` as the sync base) loses silently against any remote
@@ -674,6 +694,18 @@ re-uploads of large archives (risk 0.2).
   hash changed. The index records the document hash so a restore can re-attach it; a pruned snapshot that is the
   only one carrying a document still needed is kept. History stays local (not synced, unless the existing "sync
   history" option is on), as today. Saves of the note text also keep recording the existing per-path text history.
+  Snapshots of one folder are written one at a time, the file before the index and the index before old files go; a
+  snapshot file the index does not name (or a damaged index, kept as `fanote-index.unreadable.json`) is found by the
+  files. Index entries also carry `created` and `kind` of the note. The limit of 30 counts the versions of this note
+  (`created`), not those of another one that had the path before.
+- **Whose version it is** (`electron/fanote-history.cjs`). A rename or move in the app takes the folder along. A folder
+  left under a former path (older versions, a rename on another device or in a file manager) is shown with the note that
+  has the same `created` and kind, when exactly one archive of the vault has it (conflict copies apart) and its own
+  versions do not alternate in time with those of the folder; it is read where it is, nothing is moved. When a folder of
+  the vault does not answer, nothing is proven. Every other history is listed as "versions without a note".
+- **Restore.** In place: text and handwriting, plus pictures the note no longer has; the current state is kept first,
+  whatever its size (up to 128 MB, else the restore stops). As a new note: every entry, each checked against the manifest,
+  with the PDF from the snapshot that holds it and a `created` of its own. Deleting a note leaves its snapshots.
 
 ### 7.5 Crash recovery and archive-level conflicts
 

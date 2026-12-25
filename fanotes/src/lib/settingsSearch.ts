@@ -5,6 +5,7 @@
 const ACCOUNT_ONLY_TARGETS: ReadonlySet<string> = new Set([
   'settings-sync-status',
   'settings-sync-options',
+  'settings-sync-deleted',
   'settings-sync-security',
   'settings-sync-devices',
   'settings-sync-shares',

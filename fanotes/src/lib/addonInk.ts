@@ -31,13 +31,16 @@ export const inkDocumentWithStrokes = (
   strokes: readonly AddonInkStroke[],
   mode: 'append' | 'replace',
 ) => {
-  let base: Record<string, unknown> = { schemaVersion: 1, strokes: [] }
+  // A new page needs a title and a size, or the desktop refuses to save it.
+  const now = new Date().toISOString()
+  const fresh = { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, createdAt: now, updatedAt: now, strokes: [] }
+  let base: Record<string, unknown> = fresh
   if (existingJson) {
     try {
       const parsed = JSON.parse(existingJson) as unknown
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed as Record<string, unknown>
     } catch {
-      base = { schemaVersion: 1, strokes: [] }
+      base = fresh
     }
   }
   const current = mode === 'replace' || !Array.isArray(base.strokes) ? [] : base.strokes
