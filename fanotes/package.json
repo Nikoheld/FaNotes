@@ -133,6 +133,7 @@
     "check:sync-ink-stalls": "node scripts/check-sync-ink-stalls.mjs",
     "check:ink-sync-soon": "node scripts/check-ink-sync-soon.mjs",
     "check:typing-during-sync": "node scripts/check-typing-during-sync.mjs",
+    "check:typing-during-save": "node scripts/check-typing-during-save-electron.mjs",
     "check:sync-storm-desktop": "node scripts/check-sync-storm-desktop.mjs",
     "check:sync-note-judge": "node scripts/check-sync-note-judge.mjs",
     "check:sync-edit-during-work": "node scripts/check-sync-edit-during-work.mjs",

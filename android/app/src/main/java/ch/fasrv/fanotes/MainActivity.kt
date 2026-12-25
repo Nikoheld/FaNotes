@@ -194,6 +194,18 @@ class MainActivity : WatchedActivity() {
     /** Closes the panel over the page; false when none is open. */
     internal var closePagePanel: () -> Boolean = { false }
 
+    internal val pageKeys = PageKeys(this)
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        pageKeys.beforeKey(event)
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        pageKeys.touched(event)
+        return super.dispatchTouchEvent(event)
+    }
+
     /** Escape that nothing on the screen took: while only the pen is in use, no field has the keys. */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
         (keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers() && closePagePanel()) || super.onKeyDown(keyCode, event)
@@ -377,6 +389,7 @@ class MainActivity : WatchedActivity() {
         // A share that arrived while the writing mode was open and no editor window existed.
         ShareIntakeActivity.takeParked()?.let { handleSharedImport(it) }
         live = java.lang.ref.WeakReference(this)
+        pageKeys.watch()
         setContent {
             LaunchedEffect(model) {
                 model.glyphImports.collect {
@@ -1017,6 +1030,14 @@ fun FaNotesScreen(
             target?.let(dismissByEscape)
             target != null
         }
+        activity?.pageKeys?.let { keys ->
+            keys.shown = { shownPath to split }
+            keys.pageInFront = {
+                val open = currentEscapeLayer().copy(selection = false, selectedLink = false, sheet = false, pen = false, focus = false)
+                open == ch.fasrv.fanotes.desk.EscapeLayer() && (wide || !showList) && !tabsOpen && !statusOpen && !trashOpen &&
+                    movingMany == null && !model.aiAreaSelecting.value
+            }
+        }
     }
     val chromeBackground = ch.fasrv.fanotes.desk.workspaceBackground(desk["background"])
     val compact = ch.fasrv.fanotes.desk.compactChrome(desk["compact"])
@@ -1600,6 +1621,7 @@ fun FaNotesScreen(
         model,
         themeId = ch.fasrv.fanotes.desk.themePalette(desk["theme"], androidx.compose.foundation.isSystemInDarkTheme()).id,
     )
+    RecoveryCopiesHost(model)
     if (trashOpen) {
         TrashDialog(
             trashItems,
@@ -3243,6 +3265,7 @@ internal fun SplitPane(
             factory = { context ->
                 InkSurfaceView(context).apply {
                     session = model.splitSession
+                    splitPane = true
                     showMarkdown = true
                     onChanged = { model.splitChanged() }
                 }
@@ -4602,7 +4625,7 @@ private fun TrashDialog(
     }
 }
 
-private fun trashWhen(iso: String): String {
+internal fun trashWhen(iso: String): String {
     val instant = runCatching { java.time.Instant.parse(iso) }.getOrNull() ?: return iso
     val local = instant.atZone(java.time.ZoneId.systemDefault())
     return "%02d.%02d.%04d %02d:%02d".format(local.dayOfMonth, local.monthValue, local.year, local.hour, local.minute)
@@ -4706,7 +4729,7 @@ private fun PromptChoice(label: String, verbatim: Boolean = false, onClick: () -
 }
 
 @Composable
-private fun PromptButton(label: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun PromptButton(label: String, primary: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PROMPT_BUTTON_RADIUS_DP).dp)
     val fill = if (primary) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.panelStrong
     val ink = if (primary) MaterialTheme.colorScheme.background else LocalStatusInk.current.soft

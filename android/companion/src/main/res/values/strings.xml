@@ -390,6 +390,8 @@
     <string name="new_grades_arrive_instantly_no_background_check">New grades arrive instantly. No background check while push is healthy.</string>
     <string name="new_mark">New mark</string>
     <string name="new_mark_in">New mark in %1$s</string>
+    <string name="new_mark_in_tap">New grade in %1$s – tap to reveal</string>
+    <string name="changed_mark_in_tap">Grade change in %1$s – tap to reveal</string>
     <string name="new_note">New note</string>
     <string name="new_or_changed_marks">New or changed marks</string>
     <string name="new_task">New task</string>
@@ -903,6 +905,13 @@
     <string name="school_page_failed">The school page did not load. Check your connection, then try again.</string>
     <string name="schulnetz_connected">Schulnetz connected.</string>
     <string name="schulnetz_disconnected">Schulnetz disconnected.</string>
+    <string name="schulnetz_disconnect_waiting">Disconnected on this phone. The server could not be reached yet, so it may still hold the school sign-in and keep reading. Kanti+ sends the disconnect again until the server confirms.</string>
+    <string name="connection_removed_waiting">Removed from this phone. The server could not be reached yet, so it may still hold this school and keep reading. Kanti+ sends the removal again until the server confirms.</string>
+    <string name="disconnect_waiting_title">Disconnect not confirmed yet</string>
+    <string name="disconnect_waiting_body">The server may still hold the school sign-in and keep reading. Kanti+ sends the disconnect again until the server confirms.</string>
+    <string name="disconnect_waiting_account_body">A disconnect belongs to your FaNotes account. Sign in to it again so it can be sent; until then the server may keep reading.</string>
+    <string name="disconnect_superseded_title">School connected again</string>
+    <string name="disconnect_superseded_body">The school was connected again on another device after you disconnected it here. It stays connected there.</string>
     <string name="share_diagnostics">Share diagnostics</string>
     <string name="sign_in_failed">Sign in failed.</string>
     <string name="signin_cancelled">School sign-in cancelled.</string>
@@ -973,6 +982,22 @@
     <plurals name="new_grades_tap">
         <item quantity="one">%d new grade – tap to reveal</item>
         <item quantity="other">%d new grades – tap to reveal</item>
+    </plurals>
+    <plurals name="changed_grades">
+        <item quantity="one">%d grade change</item>
+        <item quantity="other">%d grade changes</item>
+    </plurals>
+    <plurals name="changed_grades_tap">
+        <item quantity="one">%d grade change – tap to reveal</item>
+        <item quantity="other">%d grade changes – tap to reveal</item>
+    </plurals>
+    <plurals name="new_or_changed_grades">
+        <item quantity="one">%d new or changed grade</item>
+        <item quantity="other">%d new or changed grades</item>
+    </plurals>
+    <plurals name="new_or_changed_grades_tap">
+        <item quantity="one">%d new or changed grade – tap to reveal</item>
+        <item quantity="other">%d new or changed grades – tap to reveal</item>
     </plurals>
     <plurals name="upload_started">
         <item quantity="one">%d file is uploading</item>

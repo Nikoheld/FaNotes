@@ -154,6 +154,7 @@ import ch.fasrv.fanotes.vault.listNoteHistory
 import ch.fasrv.fanotes.vault.readNoteHistory
 import ch.fasrv.fanotes.vault.OpenNote
 import ch.fasrv.fanotes.vault.VaultNode
+import ch.fasrv.fanotes.vault.inkRecordPaths
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -197,7 +198,12 @@ private const val CALENDAR_UNREADABLE = "Kalender.md konnte nicht gelesen werden
 
 /** Shown when a save fails for a reason that has no friendlier text. */
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
-internal const val WORK_KEPT_NOTICE = "Die Notiz konnte nicht gespeichert werden. Deine Arbeit liegt in einer Sicherungskopie auf diesem Tablet."
+internal const val WORK_KEPT_NOTICE = "Die Notiz konnte nicht gespeichert werden. Deine Arbeit liegt in einer Sicherungskopie auf diesem Tablet: Befehl „Sicherungskopien“."
+internal const val RECOVERY_RESTORED_NOTICE = "Als neue Notiz geöffnet. Die Sicherungskopie bleibt, bis du sie löschst."
+internal const val RECOVERY_PARTIAL_NOTICE = "Nicht alles ließ sich wiederherstellen. Die neue Notiz enthält, was lesbar war. Die Sicherungskopie bleibt."
+internal const val RECOVERY_NOTHING_NOTICE = "In dieser Sicherungskopie ist nichts lesbar. Sie bleibt, bis du sie löschst."
+internal const val RECOVERY_NO_NOTE_NOTICE = "Diese Sicherungskopie ist zu groß für eine Notiz. Sie bleibt auf diesem Tablet."
+internal const val RECOVERY_NO_MEMORY_NOTICE = "Für diese Sicherungskopie reicht der freie Arbeitsspeicher nicht. Sie bleibt auf diesem Tablet."
 internal const val WORK_NOT_KEPT_NOTICE = "Die Notiz konnte weder gespeichert noch gesichert werden. Sie bleibt offen: Schaffe zuerst Speicherplatz."
 internal const val INK_NOT_LOADED_NOTICE = "Die Handschrift dieser Notiz ist nicht geladen. Sie lässt sich so nur lesen."
 private const val VAULT_PERMISSION_LOST_NOTICE =
@@ -296,6 +302,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val stampRequest = MutableStateFlow<String?>(null)
     val taskToggleRequest = MutableStateFlow(0)
     private var consumedTaskToggle = 0
+    /** The recovery copies on show; null while their dialog is closed. */
+    val recoveryCopies = MutableStateFlow<List<ch.fasrv.fanotes.vault.RecoveryCopy>?>(null)
+    /** The copy that is being put into a new note. */
+    val restoringCopy = MutableStateFlow<java.io.File?>(null)
     val trashOpen = MutableStateFlow(false)
     val trashItems = MutableStateFlow<List<ch.fasrv.fanotes.vault.TrashItem>>(emptyList())
     val backdrop = MutableStateFlow<List<BackdropSlice>>(emptyList())
@@ -2822,6 +2832,73 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun openRecoveryCopies() {
+        paletteOpen.value = false
+        viewModelScope.launch { recoveryCopies.value = withContext(Dispatchers.IO) { graph.noteRecovery.list() } }
+    }
+
+    fun closeRecoveryCopies() {
+        recoveryCopies.value = null
+    }
+
+    private suspend fun refreshRecoveryCopies() {
+        val copies = withContext(Dispatchers.IO) { graph.noteRecovery.list() }
+        if (recoveryCopies.value != null) recoveryCopies.value = copies
+    }
+
+    /** Puts the work of [copy] into a new note and shows it. The copy stays until the user deletes it. */
+    fun restoreRecoveryCopy(copy: ch.fasrv.fanotes.vault.RecoveryCopy) {
+        if (restoringCopy.value != null) return
+        restoringCopy.value = copy.file
+        viewModelScope.launch {
+            val restored = try {
+                // Not cut short when this screen goes away: the new note is whole or not there.
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    val ui = ch.fasrv.fanotes.desk.ChromeText::ui
+                    val work = graph.noteRecovery.read(copy)
+                    // The new note is written in several steps: no conversion of it in between.
+                    graph.noteGate.holdingAll {
+                        ch.fasrv.fanotes.vault.restoreRecoveredWork(graph.store, graph.vault, work, ui("(wiederhergestellt)"), ui("Unbekannte Notiz"))
+                    }
+                }
+            } catch (_: ch.fasrv.fanotes.vault.NothingToRestoreException) {
+                message.value = RECOVERY_NOTHING_NOTICE
+                return@launch
+            } catch (_: ch.fasrv.fanotes.famd.FamdTooLargeException) {
+                message.value = RECOVERY_NO_NOTE_NOTICE
+                return@launch
+            } catch (_: OutOfMemoryError) {
+                message.value = RECOVERY_NO_MEMORY_NOTICE
+                return@launch
+            } catch (error: Exception) {
+                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Sicherungskopie konnte nicht geöffnet werden.")
+                refreshRecoveryCopies()
+                return@launch
+            } finally {
+                restoringCopy.value = null
+            }
+            closeRecoveryCopies()
+            loadTree()
+            graph.engine.notifyLocalChange()
+            openPath(restored.path)
+            destination.value = "notes"
+            message.value = if (restored.complete) RECOVERY_RESTORED_NOTICE else RECOVERY_PARTIAL_NOTICE
+        }
+    }
+
+    fun askDeleteRecoveryCopy(copy: ch.fasrv.fanotes.vault.RecoveryCopy) {
+        val ui = ch.fasrv.fanotes.desk.ChromeText::ui
+        val name = copy.path?.let { ch.fasrv.fanotes.vault.titleOf(it) } ?: ui("Unbekannte Notiz")
+        val question = ch.fasrv.fanotes.vault.recoveryDeleteMessage(name, copy.size) { ui(it) }
+        askConfirm(ch.fasrv.fanotes.desk.PendingConfirm("Sicherungskopie löschen", question, "Löschen")) {
+            viewModelScope.launch {
+                val deleted = withContext(Dispatchers.IO) { graph.noteRecovery.delete(copy) }
+                refreshRecoveryCopies()
+                message.value = if (deleted) "Sicherungskopie gelöscht." else "Die Sicherungskopie wurde nicht gelöscht: Sie hat sich inzwischen geändert."
+            }
+        }
+    }
+
     fun openTrash() {
         paletteOpen.value = false
         trashOpen.value = true
@@ -2844,7 +2921,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreTrash(id: String, known: ch.fasrv.fanotes.vault.TrashItem? = trashItems.value.find { it.id == id }) {
         viewModelScope.launch {
             val restored = try {
-                withContext(Dispatchers.IO) { graph.store.restoreTrash(id) }
+                // No note is converted until all files of this one are back.
+                withContext(Dispatchers.IO) { graph.noteGate.holdingAll { graph.store.restoreTrash(id) } }
             } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Wiederherstellen ist fehlgeschlagen.")
                 return@launch
@@ -4585,8 +4663,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun publishBusy() {
         val note = open.value ?: return
         val famd = if (note.path.endsWith(".famd")) note.path else companionPath(note.path, ".famd")
-        val asset = ".fanotes/assets/${note.inkId}.json"
-        graph.busy.set(EDITOR_BUSY_OWNER, setOf(note.path, famd, asset))
+        graph.busy.set(EDITOR_BUSY_OWNER, setOf(note.path, famd) + note.inkRecordPaths())
     }
 
     private var backdropGeneration = 0
@@ -6986,7 +7063,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitNote?.let { note ->
             // Sync leaves the split note alone while it holds an unsaved edit (A-12).
             val famd = if (note.path.endsWith(".famd")) note.path else companionPath(note.path, ".famd")
-            graph.busy.set(SPLIT_BUSY_OWNER, setOf(note.path, famd, ".fanotes/assets/${note.inkId}.json"))
+            graph.busy.set(SPLIT_BUSY_OWNER, setOf(note.path, famd) + note.inkRecordPaths())
         }
         val generation = ++splitSaveGeneration
         splitSaveJob?.cancel()
@@ -8035,6 +8112,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             "bug-report" -> openBugReport()
             "work-requests" -> openWorkRequests()
             "trash" -> openTrash()
+            "recovery-copies" -> openRecoveryCopies()
             "pin-tab" -> togglePinTab()
             "close-others" -> closeTabs("others")
             "close-right" -> closeTabs("right")

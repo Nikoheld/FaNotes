@@ -392,6 +392,8 @@
     <string name="new_grades_arrive_instantly_no_background_check">Les nouvelles notes arrivent instantanément. Aucune vérification en arrière-plan tant que le push fonctionne.</string>
     <string name="new_mark">Nouvelle note</string>
     <string name="new_mark_in">Nouvelle note en %1$s</string>
+    <string name="new_mark_in_tap">Nouvelle note en %1$s – touche pour l’afficher</string>
+    <string name="changed_mark_in_tap">Modification de note en %1$s – touche pour l’afficher</string>
     <string name="new_note">Nouvelle note</string>
     <string name="new_or_changed_marks">Notes nouvelles ou modifiées</string>
     <string name="new_task">Nouvelle tâche</string>
@@ -905,6 +907,13 @@
     <string name="school_page_failed">La page de l’école ne s’est pas chargée. Vérifie la connexion et réessaie.</string>
     <string name="schulnetz_connected">Schulnetz connecté.</string>
     <string name="schulnetz_disconnected">Schulnetz déconnecté.</string>
+    <string name="schulnetz_disconnect_waiting">Déconnecté sur ce téléphone. Le serveur n’était pas encore joignable : il garde peut-être la connexion à l’école et continue de lire. Kanti+ renvoie la déconnexion jusqu’à ce que le serveur la confirme.</string>
+    <string name="connection_removed_waiting">Supprimée de ce téléphone. Le serveur n’était pas encore joignable : il garde peut-être cette école et continue de lire. Kanti+ renvoie la suppression jusqu’à ce que le serveur la confirme.</string>
+    <string name="disconnect_waiting_title">Déconnexion pas encore confirmée</string>
+    <string name="disconnect_waiting_body">Le serveur garde peut-être la connexion à l’école et continue de lire. Kanti+ renvoie la déconnexion jusqu’à ce que le serveur la confirme.</string>
+    <string name="disconnect_waiting_account_body">Une déconnexion appartient à ton compte FaNotes. Reconnecte-toi pour qu’elle puisse être envoyée ; d’ici là, le serveur continue peut-être de lire.</string>
+    <string name="disconnect_superseded_title">École reconnectée</string>
+    <string name="disconnect_superseded_body">L’école a été reconnectée sur un autre appareil après que tu l’as déconnectée ici. Elle y reste connectée.</string>
     <string name="share_diagnostics">Partager le diagnostic</string>
     <string name="sign_in_failed">Échec de la connexion.</string>
     <string name="signin_cancelled">Connexion à l’école annulée.</string>
@@ -983,6 +992,26 @@
         <item quantity="one">%d nouvelle note – touche pour l’afficher</item>
         <item quantity="many">%d nouvelles notes – touche pour les afficher</item>
         <item quantity="other">%d nouvelles notes – touche pour les afficher</item>
+    </plurals>
+    <plurals name="changed_grades">
+        <item quantity="one">%d modification de note</item>
+        <item quantity="many">%d modifications de notes</item>
+        <item quantity="other">%d modifications de notes</item>
+    </plurals>
+    <plurals name="changed_grades_tap">
+        <item quantity="one">%d modification de note – touche pour l’afficher</item>
+        <item quantity="many">%d modifications de notes – touche pour les afficher</item>
+        <item quantity="other">%d modifications de notes – touche pour les afficher</item>
+    </plurals>
+    <plurals name="new_or_changed_grades">
+        <item quantity="one">%d note nouvelle ou modifiée</item>
+        <item quantity="many">%d notes nouvelles ou modifiées</item>
+        <item quantity="other">%d notes nouvelles ou modifiées</item>
+    </plurals>
+    <plurals name="new_or_changed_grades_tap">
+        <item quantity="one">%d note nouvelle ou modifiée – touche pour l’afficher</item>
+        <item quantity="many">%d notes nouvelles ou modifiées – touche pour les afficher</item>
+        <item quantity="other">%d notes nouvelles ou modifiées – touche pour les afficher</item>
     </plurals>
     <plurals name="upload_started">
         <item quantity="one">Envoi de %d fichier en cours</item>

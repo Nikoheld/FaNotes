@@ -207,6 +207,8 @@ data class SchulnetzLinkState(
     val signInExpiresAt: String = "",
     /** The server can keep a FaNotes account's changed and deleted grades after a disconnect. */
     val keepsGradeHistory: Boolean = false,
+    /** The server orders a disconnect sent late by when the user made it, and leaves what was connected after. */
+    val lateDisconnect: Boolean = false,
 )
 
 /** The answer of POST /refresh: the server read Schulnetz for this connection now (or its copy was fresh already). */
@@ -325,7 +327,7 @@ class SchulnetzClient(
         )
     }
 
-    fun linkWeb(session: SchoolAuth, baseUrl: String, deviceId: String, userAgent: String, ssoCookies: Map<String, String>, displayName: String, hideGrades: Boolean): SchulnetzLinkState {
+    fun linkWeb(session: SchoolAuth, baseUrl: String, deviceId: String, userAgent: String, ssoCookies: Map<String, String>, displayName: String, hideGrades: Boolean, signInAge: Long? = null): SchulnetzLinkState {
         val cookies = ssoCookies.entries.joinToString(",") { (host, value) -> "${escapeJson(host)}:${escapeJson(value)}" }
         val payload = buildString {
             append("{\"mode\":\"web\",\"baseUrl\":").append(escapeJson(baseUrl))
@@ -335,6 +337,8 @@ class SchulnetzClient(
             append(",\"ssoCookies\":{").append(cookies).append('}')
             // This phone hides new marks: the server hides them from the first moment of the link.
             if (hideGrades) append(",\"guessGrades\":true")
+            // How long ago the user signed in: a disconnect made since then wins over it (410).
+            if (signInAge != null) append(",\"signInAge\":").append(signInAge)
             append('}')
         }
         val (code, body) = fanotes("PUT", "/link", session, payload)
@@ -1177,11 +1181,21 @@ class SchulnetzClient(
     /**
      * Disconnects the school on the server. The server keeps grade history only when [history] asks, and only for a
      * FaNotes account; with [hideGrades] (this phone hides new marks) the hidden grades stay hidden there.
+     * [age] and [deviceOnly] are for a disconnect sent late: the seconds since the user made it, and that only a TAM
+     * share may go. True when the server left a newer connection in place.
      */
-    fun unlink(session: SchoolAuth, history: UnlinkHistory, hideGrades: Boolean = false) {
-        val query = if (session.guest || history == UnlinkHistory.NONE) "" else "?history=${history.query}" + if (hideGrades) "&hidden=1" else ""
-        val (code, body) = fanotes("DELETE", "/link$query", session, null)
+    fun unlink(session: SchoolAuth, history: UnlinkHistory, hideGrades: Boolean = false, age: Long? = null, deviceOnly: Boolean = false): Boolean {
+        val query = buildList {
+            if (!session.guest && history != UnlinkHistory.NONE) {
+                add("history=${history.query}")
+                if (hideGrades) add("hidden=1")
+            }
+            if (age != null) add("age=$age")
+            if (deviceOnly) add("only=device")
+        }.joinToString("&")
+        val (code, body) = fanotes("DELETE", if (query.isEmpty()) "/link" else "/link?$query", session, null)
         if (code !in 200..299 && code != 404) throw SchulnetzHttpException(code, errorMessage(body, code))
+        return code != 404 && (parseJson(body) as? JsonValue.Obj)?.bool("superseded") == true
     }
 
     /** The changed and deleted grades the FaNotes account holds; none on an older server. */
@@ -1271,7 +1285,8 @@ class SchulnetzClient(
 
     /** Links a connection the phone reads itself (TAM): no school secret, the server never polls it. */
     fun linkDevice(session: SchoolAuth, baseUrl: String, deviceId: String, displayName: String, hideGrades: Boolean): SchulnetzLinkState {
-        val (code, body) = fanotes("PUT", "/link", session, deviceLinkBody(baseUrl, deviceId, displayName, hideGrades))
+        // Only a pairing sends this: the user's own action just now.
+        val (code, body) = fanotes("PUT", "/link", session, deviceLinkBody(baseUrl, deviceId, displayName, hideGrades, signInAge = 0))
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return parseStatus(body)
     }
@@ -1607,6 +1622,7 @@ class SchulnetzClient(
             webSessions = obj.double("webSessions")?.toInt() ?: 0,
             signInExpiresAt = obj.string("signInExpiresAt").orEmpty(),
             keepsGradeHistory = obj.bool("keepsGradeHistory") == true,
+            lateDisconnect = obj.bool("lateDisconnect") == true,
         )
     }
 

@@ -140,12 +140,39 @@ class UnloadedInkTest {
         assertEquals(20, strokes(split))
     }
 
+    private fun record(name: String) = File(graph.defaultRoot, ".fanotes/assets/${NoteStore(graph.vault).peekNote("$name.md").inkId}.json")
+    /** Neither the page nor its copy in the drawing library is here: with the copy the note opens from that. */
+    private fun notArrived(name: String) { record(name).delete(); file("$name.famd").delete() }
+
     private fun damage() = file("B.famd").let { f -> f.writeBytes(f.readBytes().also { b -> for (i in b.size / 2 until b.size / 2 + 40) b[i] = 'x'.code.toByte() }) }
 
     @Test fun tooLargeInTheMainView() = takesNothing("TOO_LARGE", split = false) { limit = 600 }
     @Test fun tooLargeInTheSplit() = takesNothing("TOO_LARGE", split = true) { limit = 600 }
-    @Test fun notArrivedInTheMainView() = takesNothing("PENDING", split = false) { file("B.famd").delete() }
-    @Test fun notArrivedInTheSplit() = takesNothing("PENDING", split = true) { file("B.famd").delete() }
+    @Test fun aLibraryCopyTooLargeInTheMainView() = takesNothing("TOO_LARGE", split = false) { file("B.famd").delete(); limit = 600 }
+    @Test fun aLibraryCopyTooLargeInTheSplit() = takesNothing("TOO_LARGE", split = true) { file("B.famd").delete(); limit = 600 }
+    @Test fun aLibraryCopyThatIsUnreadableInTheMainView() = takesNothing("PENDING", split = false) { record("B").writeText("{\"strokes\":[{"); file("B.famd").delete() }
+    @Test fun aLibraryCopyThatIsUnreadableInTheSplit() = takesNothing("PENDING", split = true) { record("B").writeText("{\"strokes\":[{"); file("B.famd").delete() }
+
+    /** The handwriting is only in the drawing library: the note opens with it, takes work, and has a page of its own then. */
+    private fun opensFromTheLibrary(split: Boolean) {
+        vault()
+        file("B.famd").delete()
+        start()
+        show("B.md", split)
+        assertEquals(null, missing(split))
+        assertEquals(20, strokes(split))
+        work(split)
+        settle("the save") { !model.unsaved.value && !model.splitUnsaved.value && file("B.famd").exists() }
+        val stored = NoteStore(graph.vault).peekNote("B.md")
+        assertEquals(21, stored.document.strokes.size)
+        assertTrue("neu" in stored.markdown)
+        assertFalse(stored.inkFromCopy)
+    }
+    @Test fun aNoteOnlyInTheLibraryOpensInTheMainView() = opensFromTheLibrary(split = false)
+    @Test fun aNoteOnlyInTheLibraryOpensInTheSplit() = opensFromTheLibrary(split = true)
+
+    @Test fun notArrivedInTheMainView() = takesNothing("PENDING", split = false) { notArrived("B") }
+    @Test fun notArrivedInTheSplit() = takesNothing("PENDING", split = true) { notArrived("B") }
     @Test fun damagedInTheMainView() = takesNothing("UNREADABLE", split = false) { damage() }
     @Test fun damagedInTheSplit() = takesNothing("UNREADABLE", split = true) { damage() }
 
@@ -192,7 +219,7 @@ class UnloadedInkTest {
     private fun missingHandwritingAppearsWhenTheSyncBringsIt(split: Boolean) {
         vault()
         val famd = file("B.famd").readBytes()
-        file("B.famd").delete()
+        notArrived("B")
         start()
         show("B.md", split)
         assertEquals("PENDING", missing(split))
@@ -255,7 +282,7 @@ class UnloadedInkTest {
     @Test
     fun panesSwapWhenOneHasNoHandwriting() {
         vault()
-        file("B.famd").delete()
+        notArrived("B")
         start()
         show("A.md", split = false)
         show("B.md", split = true)
@@ -273,7 +300,7 @@ class UnloadedInkTest {
     @Test
     fun aTabWithoutItsHandwritingCloses() {
         vault()
-        file("B.famd").delete()
+        notArrived("B")
         start()
         show("B.md", split = false)
         model.closeTabs("all")
@@ -307,6 +334,41 @@ class UnloadedInkTest {
     }
     @Test fun anUnsavableNoteIsLeftInTheMainView() = aNoteThatCannotBeSavedDoesNotHoldTheUser(split = false)
     @Test fun anUnsavableNoteIsLeftInTheSplit() = aNoteThatCannotBeSavedDoesNotHoldTheUser(split = true)
+
+    /** The way back: the copy opens as a new note beside the old one, and goes only when the user says so. */
+    @Test
+    fun theWorkInACopyComesBackAsANewNote() {
+        unsavable(split = false)
+        show("A.md", split = false)
+        locked = false
+        val old = file("B.famd").readBytes()
+        model.openRecoveryCopies()
+        settle("the list") { model.recoveryCopies.value != null }
+        val copy = model.recoveryCopies.value!!.single()
+        assertEquals("B.md", copy.path)
+        assertTrue(copy.complete)
+        model.restoreRecoveryCopy(copy)
+        settle("the new note") { shown() == "B (wiederhergestellt).md" && opened() && model.message.value == RECOVERY_RESTORED_NOTICE }
+        assertEquals(21, strokes(false))
+        assertTrue("neu" in text(false))
+        assertEquals(listOf("Feld"), model.noteTextFields.value.map { it.text })
+        assertArrayEquals(old, file("B.famd").readBytes())
+        assertEquals(null, model.recoveryCopies.value)
+        assertTrue("the copy stays", copy.file.exists())
+
+        model.openRecoveryCopies()
+        settle("the list") { model.recoveryCopies.value != null }
+        model.askDeleteRecoveryCopy(model.recoveryCopies.value!!.single())
+        quiet()
+        assertTrue("nothing goes before the answer", copy.file.exists())
+        model.dismissConfirm()
+        quiet()
+        assertTrue(copy.file.exists())
+        model.askDeleteRecoveryCopy(model.recoveryCopies.value!!.single())
+        model.acceptConfirm()
+        settle("the deletion") { model.recoveryCopies.value?.isEmpty() == true }
+        assertFalse(copy.file.exists())
+    }
 
     @Test
     fun laterWorkNeverReplacesAnEarlierCopy() {
@@ -396,8 +458,8 @@ class UnloadedInkTest {
     /** A page moved aside does not move the next note aside; a note that was moved itself keeps its place in the split. */
     private fun anotherNoteStartsAtItsOwnPlace(split: Boolean) {
         vault()
-        file("A.famd").delete()
-        file("B.famd").delete()
+        notArrived("A")
+        notArrived("B")
         start()
         show("A.md", split)
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).create().start().resume().visible()

@@ -324,7 +324,14 @@ const gatedSetup = async (name, extra) => {
   }
   return { ...ctx, guests }
 }
-const settle = () => new Promise((done) => setTimeout(done, 40))
+/** Polls for [ready]: a busy machine needs longer than any fixed pause, a real fault fails after the limit. */
+const until = async (ready, what) => {
+  const limit = Date.now() + 10_000
+  while (!ready()) {
+    assert.ok(Date.now() < limit, `timed out waiting for ${what}`)
+    await new Promise((done) => setTimeout(done, 5))
+  }
+}
 const pagesRead = (school) => school.calls.filter((url) => url.includes('pageid=21311')).length
 
 test('pull-to-refresh reads are capped globally: at most the limit in flight, the rest answer busy without a request', async () => {
@@ -332,8 +339,10 @@ test('pull-to-refresh reads are capped globally: at most the limit in flight, th
   try {
     let release
     school.gate = new Promise((done) => { release = done })
-    const pulls = guests.map((guest) => call(runtime, guest, 'POST', '/refresh', {}))
-    await settle()
+    let answered = 0
+    const pulls = guests.map((guest) => call(runtime, guest, 'POST', '/refresh', {}).finally(() => { answered += 1 }))
+    // Both slots are blocked at Schulnetz, and the third pull has given up.
+    await until(() => school.calls.length >= 2 && answered >= 1, 'two reads and one busy answer')
     const callsWhileBlocked = school.calls.length
     release()
     school.gate = null
@@ -361,7 +370,7 @@ test('a pull that waits long enough reads after a slot frees', async () => {
     let release
     school.gate = new Promise((done) => { release = done })
     const pulls = guests.map((guest) => call(runtime, guest, 'POST', '/refresh', {}))
-    await settle()
+    await until(() => school.calls.length >= 2, 'two reads at Schulnetz')
     release()
     school.gate = null
     const answers = await Promise.all(pulls)
@@ -380,8 +389,9 @@ test('a fresh account answers at once while every slot is busy', async () => {
     state.clock += READ_NOW_FRESH_MS - 1_000
     let release
     school.gate = new Promise((done) => { release = done })
+    const before = school.calls.length
     const slow = call(runtime, guests[0], 'POST', '/refresh', {})
-    await settle()
+    await until(() => school.calls.length > before, 'the slow read at Schulnetz')
     const quiet = school.calls.length
     const fresh = await call(runtime, guests[2], 'POST', '/refresh', {})
     assert.equal(fresh.body.ok, true)
