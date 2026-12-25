@@ -84,8 +84,8 @@ test('every API function talks to the same channel with the same arguments as be
     }
   }
   const digest = crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex')
-  assert.equal(rows.length, 274)
-  assert.equal(digest, 'e3a46c199ec840e4ee125636fab94a2e97bb6d28792604a1ce77e047891da359')
+  assert.equal(rows.length, 275)
+  assert.equal(digest, '191917c640967ab74e0e8304b291b956f04b3f82027944f55433882a82114823')
 })
 
 test('settings saves tell main the secrets are complete only after they were loaded', async () => {

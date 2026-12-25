@@ -663,6 +663,7 @@ const IPC = Object.freeze({
   worksheetJournal: 'fanotes:worksheet-journal',
   listNoteHistory: 'fanotes:list-note-history',
   readNoteHistory: 'fanotes:read-note-history',
+  managedNoteVersions: 'fanotes:managed-note-versions',
   keepNoteHistoryPoint: 'fanotes:keep-note-history-point',
   listOtherNoteHistories: 'fanotes:list-other-note-histories',
   copyNoteHistory: 'fanotes:copy-note-history',
@@ -8660,6 +8661,12 @@ function registerIpcHandlers() {
   handle(IPC.listOtherNoteHistories, async () => {
     await ensureBootstrap()
     return noteVersions.others()
+  })
+
+  // The task list and the calendar are restored from here when their file is damaged.
+  handle(IPC.managedNoteVersions, async (_event, relativePath) => {
+    await ensureBootstrap()
+    return require('./managed-note-versions.cjs').managedNoteVersions(await assertCurrentVaultRoot(), relativePath)
   })
 
   handle(IPC.readNoteHistory, async (_event, relativePath, snapshotId) => {
