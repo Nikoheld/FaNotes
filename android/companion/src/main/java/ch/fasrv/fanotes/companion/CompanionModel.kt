@@ -127,6 +127,14 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var editor by mutableStateOf<NoteEditorController?>(null)
         private set
     private val writes = kotlinx.coroutines.sync.Mutex()
+    /** Work that could not be saved, kept on this phone (see [RecoveryList]). */
+    val recovery by lazy {
+        RecoveryList(graph, viewModelScope, openCopy = { editor?.openRecoveryFile }, say = { message = it }) { path ->
+            reload()
+            // Opened only for a user who is still looking at the list; anyone who left finds it in the library.
+            if (route.page == Page.Recovery) openNote(path)
+        }
+    }
     private var reloadJob: kotlinx.coroutines.Job? = null
     private var deskGeneration = 0L
     private var deskPending = 0
@@ -673,7 +681,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             // Indexed text belongs to the account that could read it.
             runCatching { graph.docSearch.forgetAll() }
             runCatching { graph.refreshSchulnetz("fa-notes-logout") }
-            if (route.destination == Destination.Notes || route.page == Page.Editor || route.page == Page.File || route.page == Page.Trash || route.page == Page.Profile || route.page == Page.DocSearch) {
+            if (route.destination == Destination.Notes || route.page == Page.Editor || route.page == Page.File || route.page == Page.Trash || route.page == Page.Recovery || route.page == Page.Profile || route.page == Page.DocSearch) {
                 history = emptyList()
                 route = CompanionRoute(Destination.Today)
             }
@@ -691,7 +699,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 graph.engine.deleteAccount(password)
                 runCatching { graph.docSearch.forgetAll() }
                 withContext(Dispatchers.IO) { graph.forgetSchoolOfDeletedAccount() }
-                if (route.destination == Destination.Notes || route.page == Page.Editor || route.page == Page.File || route.page == Page.Trash || route.page == Page.Profile || route.page == Page.DocSearch) {
+                if (route.destination == Destination.Notes || route.page == Page.Editor || route.page == Page.File || route.page == Page.Trash || route.page == Page.Recovery || route.page == Page.Profile || route.page == Page.DocSearch) {
                     history = emptyList()
                     route = CompanionRoute(Destination.Today)
                 }

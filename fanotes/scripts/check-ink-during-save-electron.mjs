@@ -21,10 +21,12 @@ const baseline = process.env.FANOTES_INK_SAVE_BASELINE === '1'
 const SECONDS = Number(process.env.FANOTES_INK_SAVE_SECONDS || 40)
 const STROKES = 2500
 const STEPS = 150
-/** A pause this long costs the pen a visible corner. */
-const MAX_PAUSE_MS = 100
-/** So many of the 150 moves must reach the page in every stroke (X11 folds moves that come faster than a frame). */
-const MIN_MOVES = 120
+// Wide enough for a busy machine, which takes time from every process: before the fix it was a pause of 1,051 ms and a
+// stroke with 3 of 150 moves. The tight limits, free of the window, are in check-fanote-main-pauses.mjs.
+const MAX_PAUSE_MS = 250
+/** So many of the 150 moves must reach the page in every stroke, and in half of them (X11 folds moves that come together). */
+const MIN_MOVES = 50
+const MIN_MEDIAN_MOVES = 110
 
 const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')
@@ -116,6 +118,7 @@ try {
   judge(result.archiveWrites >= 5, `the archive was written only ${result.archiveWrites} times, nothing was measured`)
   judge(pause.max <= MAX_PAUSE_MS, `the main process stood still for ${pause.max} ms (limit ${MAX_PAUSE_MS})`)
   judge(result.strokesWithTooFew === 0, `${result.strokesWithTooFew} of ${count} strokes lost points (fewest ${sorted[0]} of ${STEPS})`)
+  judge(result.median >= MIN_MEDIAN_MOVES, `half of the strokes have fewer than ${result.median + 1} of ${STEPS} moves (at least ${MIN_MEDIAN_MOVES})`)
 
   await quit(app, page)
   await stop(app, browser)
