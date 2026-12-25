@@ -88,13 +88,16 @@ try {
   {
     let saved = null
     const store = { async load() { return null }, async save(value) { saved = value } }
-    let release
+    // Every send from here on fails, but only once released: on a busy computer close() may send a second time.
+    const waiting = []
+    let released = false
+    const release = () => { released = true; for (const refuse of waiting) refuse() }
     let failNext = false
     const slow = {
       ...port,
       send(body) {
         if (body.k === 'u' && failNext) {
-          return new Promise((_, reject) => { release = () => reject(Object.assign(new Error('network'), { status: 500 })) })
+          return new Promise((_, reject) => { const refuse = () => reject(Object.assign(new Error('network'), { status: 500 })); if (released) refuse(); else waiting.push(refuse) })
         }
         return port.send(body)
       },
@@ -104,7 +107,9 @@ try {
     failNext = true
     ch.text.insert(4, '!')
     const flushing = ch.flush()
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    const end = Date.now() + 10_000
+    while (!waiting.length && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.ok(waiting.length, 'the update is being sent (test setup)')
     const closing = ch.close()
     await new Promise((resolve) => setTimeout(resolve, 20))
     release()
