@@ -19,6 +19,8 @@ const MCP_RUNTIME_FILES = [
   'german-search.cjs', 'fs-retry.cjs', 'exclusion-list.cjs', 'note-companions.cjs', 'famd.cjs', 'famdV2.mjs', 'famdPack.mjs', 'noteAnnotation.mjs', 'officeSource.mjs',
   // .fanote archives are read (never written) by the MCP vault.
   'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs',
+  // The version history gets the text before a change.
+  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-guard.cjs', 'entry-presence.cjs',
 ]
 
 /** Copies the stdio server files to `<userData>/mcp`; returns the entry path, or '' when that failed. */
