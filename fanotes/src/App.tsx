@@ -1505,7 +1505,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, (tree, touch: { path: string; modifiedAt: string }) => touchTreeEntry(tree, touch.path, touch.modifiedAt))
   const vaultSwitchInProgressRef = useRef(false)
   const searchRequestRef = useRef(0)
-  const openingNotesRef = useRef(new Set<string>())
+  /** Notes being read right now, each with the last click that asked for it. */
+  const openingNotesRef = useRef(new Map<string, { sequence: number; done: Promise<boolean> }>())
   const toastCounter = useRef(0)
   const trashUndoCounter = useRef(0)
   const updateStatusRef = useRef<UpdateState['status']>('idle')
@@ -2984,8 +2985,16 @@ export default function App({ startupBootstrap }: AppProps) {
       return true
     }
     const requestKey = `${session}:${structureRevision}:${path}`
-    if (openingNotesRef.current.has(requestKey)) return false
-    openingNotesRef.current.add(requestKey)
+    // Asked for again while it is still being read (a double click, a click on the note the start is opening): that read
+    // goes on and counts as the latest wish. Otherwise the second click would cancel the first and open nothing itself.
+    const underWay = openingNotesRef.current.get(requestKey)
+    if (underWay) {
+      underWay.sequence = sequence
+      return underWay.done
+    }
+    let settle: (shown: boolean) => void = () => undefined
+    const opening = { sequence, done: new Promise<boolean>((resolve) => { settle = resolve }) }
+    openingNotesRef.current.set(requestKey, opening)
     try {
       const tab = await readNoteTab(path)
       if (
@@ -2998,7 +3007,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
-        sequence !== openSequenceRef.current
+        opening.sequence !== openSequenceRef.current
       ) return false
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
       setTabs((current) => current.some((item) => item.path === path) ? current : [...current, tab])
@@ -3030,6 +3039,7 @@ export default function App({ startupBootstrap }: AppProps) {
       return false
     } finally {
       openingNotesRef.current.delete(requestKey)
+      settle(activePathRef.current === path)
     }
   }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
   const openNote = useCallback((path: string) => {

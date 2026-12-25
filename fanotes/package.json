@@ -52,6 +52,7 @@
     "check:note-text-field-convergence": "node scripts/check-note-text-field-convergence.mjs",
     "check:note-state": "node scripts/check-note-state-electron.mjs",
     "check:note-scroll": "node scripts/check-note-scroll-restore-electron.mjs",
+    "check:open-note-twice": "node scripts/check-open-note-twice.mjs",
     "check:quit-save-failed": "node scripts/check-quit-save-failed.mjs",
     "check:held-note-typing": "node scripts/check-held-note-typing-electron.mjs",
     "check:switch-sections": "node scripts/check-switch-sections-electron.mjs",

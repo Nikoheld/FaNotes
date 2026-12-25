@@ -58,14 +58,22 @@ const asks = async (label, { app, page }, profile) => {
   throw new Error('no dialog')
 }
 const button = (page, scope, name) => page.locator(scope).first().getByRole('button', { name, exact: true })
+/** Opens the text note and waits until it is there to type in: every section starts from an open note. */
+const openNotiz = async (page) => {
+  await openFile(page, 'Notiz')
+  await page.locator('.cm-content', { hasText: 'Erster Satz äöü.' }).first().waitFor({ timeout: 30_000 })
+}
 const type = async (page, text) => {
   await page.locator('.cm-content').first().click()
   await page.keyboard.press('Control+End')
   await page.keyboard.type(text)
   await soon(() => page.locator('.cm-content').first().textContent().then((content) => content.includes(text)), 'typed text')
 }
-/** A pen stroke across the visible middle of `target`; `row` moves it down so that strokes never overlap. */
-const draw = async (page, target, row = 0) => {
+/**
+ * A pen stroke across the visible middle of `target`; `row` moves it down so that strokes never overlap. `justBefore` runs
+ * with the pen in place, right before it touches the paper, `halfway` in the middle of the stroke.
+ */
+const draw = async (page, target, row = 0, justBefore = () => {}, halfway = null) => {
   if (!await page.locator('.lw-drawing-board.is-input-active').count()) await page.locator('button[aria-label="Stift"]').first().click()
   await page.waitForSelector('.lw-drawing-board.is-input-active', { timeout: 20_000 })
   // The pen layer needs a moment after it opens. A second stroke comes at once: the app soon notices that the file is gone
@@ -77,8 +85,12 @@ const draw = async (page, target, row = 0) => {
   const x = left + (Math.min(box.x + box.width, size.width) - left) * 0.3
   const y = Math.max(box.y, 120) + 230 + row * 60
   await page.mouse.move(x, y)
+  justBefore()
   await page.mouse.down()
-  for (let step = 1; step <= 14; step += 1) await page.mouse.move(x + step * 14, y + (step % 3))
+  for (let step = 1; step <= 14; step += 1) {
+    await page.mouse.move(x + step * 14, y + (step % 3))
+    if (step === 7) await halfway?.()
+  }
   await page.mouse.up()
 }
 const unplug = (profile) => fs.renameSync(profile.vault, `${profile.vault}-weg`)
@@ -125,7 +137,7 @@ const sameText = (left, right) => left === right || left === `${right}\n`
 // ---- Vault folder gone: X, cancel, Ctrl+Q, quit, reconnect, restore ----
 section('vault', () => withProfile('vault', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
   const first = await open()
-  await openFile(first.page, 'Notiz')
+  await openNotiz(first.page)
   unplug(profile)
   await type(first.page, ADDED)
   command(profile, 'close')
@@ -168,7 +180,7 @@ section('readonly', () => withProfile('readonly', { 'Notiz.md': ORIGINAL }, asyn
   if (process.getuid?.() === 0) { console.log('SKIP read-only section (root ignores file modes)'); return }
   const file = path.join(profile.vault, 'Notiz.md')
   const first = await open()
-  await openFile(first.page, 'Notiz')
+  await openNotiz(first.page)
   fs.chmodSync(file, 0o444)
   await type(first.page, ADDED)
   command(profile, 'close')
@@ -189,7 +201,7 @@ section('readonly', () => withProfile('readonly', { 'Notiz.md': ORIGINAL }, asyn
 // ---- The file changed meanwhile: a copy, never an overwrite ----
 section('newer', () => withProfile('newer', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const first = await open()
-  await openFile(first.page, 'Notiz')
+  await openNotiz(first.page)
   unplug(profile)
   await type(first.page, ADDED)
   command(profile, 'close')
@@ -209,7 +221,7 @@ section('newer', () => withProfile('newer', { 'Notiz.md': ORIGINAL }, async (pro
 // ---- Save a copy elsewhere ----
 section('copy', () => withProfile('copy', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const first = await open()
-  await openFile(first.page, 'Notiz')
+  await openNotiz(first.page)
   unplug(profile)
   await type(first.page, ADDED)
   profile.answerDialogs({})
@@ -236,8 +248,7 @@ const inkSection = (name, note, target, companion) => section(name, () => withPr
   await draw(first.page, target)
   ok(`${name}: the first stroke is saved`, await soon(() => strokes().length === 1, 'first stroke'), strokes().length)
   const before = read(profile, companion)
-  unplug(profile)
-  await draw(first.page, target, 1)
+  await draw(first.page, target, 1, () => unplug(profile))
   // The app notices that the file is gone and pauses the note: the stroke just drawn must stay in it.
   await soon(() => first.page.locator('.external-banner.is-deleted').count(), 'paused', 8000)
   await shoot(first.page, `${name}-paused`)
@@ -264,11 +275,33 @@ const inkSection = (name, note, target, companion) => section(name, () => withPr
 inkSection('ink', 'Notiz.md', '.unified-paper', 'Notiz.famd')
 inkSection('pdf', 'Blatt.pdf', '[data-pdf-page="1"]', 'Blatt.famd')
 
+// ---- The note's file goes away while the pen is on the sheet ----
+section('midstroke', () => withProfile('midstroke', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const { app, page } = await open()
+  await openNotiz(page)
+  await draw(page, '.unified-paper')
+  ok('mid-stroke: the first stroke is saved', await soon(() => read(profile, 'Notiz.famd'), 'first stroke'))
+  await sleep(1500)
+  await draw(page, '.unified-paper', 1, () => {}, async () => {
+    for (const name of ['Notiz.md', 'Notiz.famd']) fs.renameSync(path.join(profile.vault, name), path.join(profile.home, name))
+    ok('mid-stroke: the pen is put away while it draws', await soon(async () => !await page.locator('.lw-drawing-board.is-input-active').count(), 'pen away'))
+  })
+  command(profile, 'close')
+  await asks('mid-stroke', { app, page }, profile)
+  const strokes = batches(profile).flatMap((id) => {
+    const directory = path.join(profile.userData, 'unsaved', id)
+    return JSON.parse(fs.readFileSync(path.join(directory, 'batch.json'), 'utf8')).items.filter((item) => item.kind === 'ink')
+      .map((item) => JSON.parse(JSON.parse(fs.readFileSync(path.join(directory, item.file), 'utf8')).drawingJson).strokes.map((stroke) => stroke.points.length))
+  })
+  ok('mid-stroke: what was drawn until then is kept', strokes.length === 1 && strokes[0].length === 2 && strokes[0][1] >= 5, JSON.stringify(strokes))
+  ok('mid-stroke: the app can be left', await quitKeeping(app, page))
+}))
+
 // ---- .fanote archive ----
 section('fanote', () => withProfile('fanote', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   await convertFixtureVault(profile.vault)
   const first = await open()
-  await openFile(first.page, 'Notiz')
+  await openNotiz(first.page)
   await sleep(1500)
   unplug(profile)
   await type(first.page, ADDED)
@@ -317,7 +350,7 @@ section('story', () => withProfile('story', { 'Deutsch/Notiz.md': ORIGINAL }, as
 for (const route of ['sigterm', 'session-end']) section(route, () => withProfile(route, { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const end = (app) => (route === 'sigterm' ? process.kill(mainPid(app), 'SIGTERM') : command(profile, 'session-end'))
   const saved = await open()
-  await openFile(saved.page, 'Notiz')
+  await openNotiz(saved.page)
   await type(saved.page, ADDED)
   end(saved.app)
   ok(`${route}: a vault that works is saved and the app ends`, await gone(saved.app, 9000))
@@ -326,7 +359,7 @@ for (const route of ['sigterm', 'session-end']) section(route, () => withProfile
 
   fs.writeFileSync(path.join(profile.vault, 'Notiz.md'), ORIGINAL)
   const first = await open()
-  await openFile(first.page, 'Notiz')
+  await openNotiz(first.page)
   unplug(profile)
   await type(first.page, ADDED)
   end(first.app)
@@ -356,7 +389,7 @@ section('hung', () => withProfile('hung', { 'Notiz.md': ORIGINAL }, async (profi
   const hang = async (page) => { void page.evaluate(() => { setTimeout(() => { for (;;) { /* hung */ } }, 50) }).catch(() => {}); await sleep(600) }
   const file = path.join(profile.vault, 'Notiz.md')
   const first = await open()
-  await openFile(first.page, 'Notiz')
+  await openNotiz(first.page)
   unplug(profile)
   await type(first.page, ADDED)
   // The tab is paused because its file is gone; its text goes to the main process a second after the last key.
@@ -395,7 +428,7 @@ section('update', () => withProfile('update', { 'Notiz.md': ORIGINAL }, async (p
   process.env.FANOTES_TEST_UPDATER = path.join(profile.temporary, 'install.txt')
   try {
     const first = await open()
-    await openFile(first.page, 'Notiz')
+    await openNotiz(first.page)
     unplug(profile)
     await type(first.page, ADDED)
     await first.page.evaluate(() => window.fanotes.installUpdate())
@@ -546,7 +579,7 @@ section('live', async () => {
 // ---- The normal case stays silent ----
 section('normal', () => withProfile('normal', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const first = await open()
-  await openFile(first.page, 'Notiz')
+  await openNotiz(first.page)
   let asked = false
   const watch = setInterval(() => { void first.page.locator(DIALOG).count().then((value) => { asked ||= value > 0 }).catch(() => {}) }, 60)
   await type(first.page, ADDED)
@@ -555,7 +588,7 @@ section('normal', () => withProfile('normal', { 'Notiz.md': ORIGINAL }, async (p
   clearInterval(watch)
   ok('normal close: no dialog, everything on disk, nothing stored', !asked && sameText(read(profile, 'Notiz.md'), EXPECTED) && batches(profile).length === 0)
   const second = await open()
-  await openFile(second.page, 'Notiz')
+  await openNotiz(second.page)
   await sleep(1500)
   unplug(profile)
   command(profile, 'close')
