@@ -87,7 +87,7 @@ const textIn = (path, bytes) => (path.endsWith('.fanote') ? decoder.decode(fanot
 const plain = (value) => JSON.parse(JSON.stringify(value))
 const sorted = (value) => (Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value)
 const { cases, homeworkCases } = JSON.parse(readFileSync(new URL('./fixtures/calendar-merge-cases.json', import.meta.url), 'utf8'))
-assert.ok(cases.length >= 40 && homeworkCases.length >= 16, 'the shared cases are there')
+assert.ok(cases.length >= 46 && homeworkCases.length >= 28, 'the shared cases are there')
 const { buildFanoteBase, mergeFanote, parseFanoteBase } = await load('/src/lib/sync/fanoteMerge.ts')
 const { locateEmbeddedJsonComment, stringifyForComment } = await load('/src/lib/embeddedJsonComment.ts')
 /** The same merge with the texts as `note.md` of archives. */

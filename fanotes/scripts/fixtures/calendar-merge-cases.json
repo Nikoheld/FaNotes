@@ -1714,6 +1714,368 @@
         "after": "\n\nDarunter\n"
       },
       "entryAt": "remote"
+    },
+    {
+      "id": "23",
+      "title": "one side unchanged: an event deleted, an unknown field of another and the own text dropped in the same save (older app there)",
+      "base": "Eigene Zeile\n\n# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "local": "Eigene Zeile\n\n# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"Neu\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "a",
+            "calendarId": "school",
+            "title": "Neu",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": [],
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "calendarId": "school",
+            "title": "c",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      },
+      "around": {
+        "before": "Eigene Zeile\n\n# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n",
+        "after": "\n\nDarunter\n"
+      },
+      "entryAt": "local"
+    },
+    {
+      "id": "23b",
+      "title": "one side unchanged: an event deleted, an unknown field of another and the own text dropped in the same save (older app here)",
+      "base": "Eigene Zeile\n\n# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"Neu\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "Eigene Zeile\n\n# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "a",
+            "calendarId": "school",
+            "title": "Neu",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": [],
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "calendarId": "school",
+            "title": "c",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      },
+      "around": {
+        "before": "Eigene Zeile\n\n# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n",
+        "after": "\n\nDarunter\n"
+      },
+      "entryAt": "remote"
+    },
+    {
+      "id": "24",
+      "title": "one side unchanged: a calendar deleted with its events (older app there)",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true,\n      \"fresh\": 7\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"chor\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true,\n      \"fresh\": 7\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"chor\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "a",
+            "calendarId": "school",
+            "title": "a",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      },
+      "around": {
+        "before": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "local"
+    },
+    {
+      "id": "24b",
+      "title": "one side unchanged: a calendar deleted with its events (older app here)",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true,\n      \"fresh\": 7\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"chor\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true,\n      \"fresh\": 7\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"chor\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "a",
+            "calendarId": "school",
+            "title": "a",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          }
+        ]
+      },
+      "around": {
+        "before": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "remote"
+    },
+    {
+      "id": "25",
+      "title": "one side unchanged: an event added, one deleted, another order, also of the calendars (older app there)",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true,\n      \"fresh\": 7\n    },\n    {\n      \"id\": \"sport\",\n      \"name\": \"Sport\",\n      \"color\": \"#654321\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true,\n      \"fresh\": 7\n    },\n    {\n      \"id\": \"sport\",\n      \"name\": \"Sport\",\n      \"color\": \"#654321\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"sport\",\n      \"name\": \"Sport\",\n      \"color\": \"#654321\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"d\",\n      \"calendarId\": \"school\",\n      \"title\": \"d\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "sport",
+            "name": "Sport",
+            "color": "#654321",
+            "visible": true
+          },
+          {
+            "id": "chor",
+            "name": "Chor",
+            "color": "#123456",
+            "visible": true,
+            "fresh": 7
+          },
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "d",
+            "calendarId": "school",
+            "title": "d",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "c",
+            "calendarId": "school",
+            "title": "c",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "a",
+            "calendarId": "school",
+            "title": "a",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": [],
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          }
+        ]
+      },
+      "around": {
+        "before": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "local"
+    },
+    {
+      "id": "25b",
+      "title": "one side unchanged: an event added, one deleted, another order, also of the calendars (older app here)",
+      "base": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true,\n      \"fresh\": 7\n    },\n    {\n      \"id\": \"sport\",\n      \"name\": \"Sport\",\n      \"color\": \"#654321\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "local": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"sport\",\n      \"name\": \"Sport\",\n      \"color\": \"#654321\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"d\",\n      \"calendarId\": \"school\",\n      \"title\": \"d\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "remote": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n<!-- fanotes-calendar-v1\n{\n  \"version\": 1,\n  \"calendars\": [\n    {\n      \"id\": \"school\",\n      \"name\": \"Schule\",\n      \"color\": \"#3d8bfd\",\n      \"visible\": true\n    },\n    {\n      \"id\": \"chor\",\n      \"name\": \"Chor\",\n      \"color\": \"#123456\",\n      \"visible\": true,\n      \"fresh\": 7\n    },\n    {\n      \"id\": \"sport\",\n      \"name\": \"Sport\",\n      \"color\": \"#654321\",\n      \"visible\": true\n    }\n  ],\n  \"events\": [\n    {\n      \"id\": \"a\",\n      \"calendarId\": \"school\",\n      \"title\": \"a\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": [],\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"calendarId\": \"school\",\n      \"title\": \"b\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    },\n    {\n      \"id\": \"c\",\n      \"calendarId\": \"school\",\n      \"title\": \"c\",\n      \"start\": \"2026-05-04T10:00\",\n      \"end\": \"2026-05-04T11:00\",\n      \"allDay\": false,\n      \"location\": \"\",\n      \"notes\": \"\",\n      \"notePath\": \"\",\n      \"recurrence\": \"none\",\n      \"recurrenceUntil\": null,\n      \"exceptionDates\": []\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "calendars": [
+          {
+            "id": "sport",
+            "name": "Sport",
+            "color": "#654321",
+            "visible": true
+          },
+          {
+            "id": "chor",
+            "name": "Chor",
+            "color": "#123456",
+            "visible": true,
+            "fresh": 7
+          },
+          {
+            "id": "school",
+            "name": "Schule",
+            "color": "#3d8bfd",
+            "visible": true
+          }
+        ],
+        "events": [
+          {
+            "id": "d",
+            "calendarId": "school",
+            "title": "d",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "c",
+            "calendarId": "school",
+            "title": "c",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": []
+          },
+          {
+            "id": "a",
+            "calendarId": "school",
+            "title": "a",
+            "start": "2026-05-04T10:00",
+            "end": "2026-05-04T11:00",
+            "allDay": false,
+            "location": "",
+            "notes": "",
+            "notePath": "",
+            "recurrence": "none",
+            "recurrenceUntil": null,
+            "exceptionDates": [],
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          }
+        ]
+      },
+      "around": {
+        "before": "# Kalender\n\nDiese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.\nTermine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "remote"
     }
   ],
   "homeworkCases": [
@@ -2372,6 +2734,596 @@
         "after": "\n\nDarunter\n"
       },
       "entryAt": "remote"
+    },
+    {
+      "id": "h9",
+      "title": "one side unchanged: a task deleted without a mark stays deleted (older app there)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z",
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "title": "c",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "local"
+    },
+    {
+      "id": "h9b",
+      "title": "one side unchanged: a task deleted without a mark stays deleted (older app here)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z",
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "title": "c",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "remote"
+    },
+    {
+      "id": "h10",
+      "title": "one side unchanged: a task deleted with a mark stays deleted, the mark stays (older app there)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ],\n  \"deletedTasks\": [\n    {\n      \"id\": \"b\",\n      \"deletedAt\": \"2026-10-02T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z",
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "title": "c",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ],
+        "deletedTasks": [
+          {
+            "id": "b",
+            "deletedAt": "2026-10-02T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "local"
+    },
+    {
+      "id": "h10b",
+      "title": "one side unchanged: a task deleted with a mark stays deleted, the mark stays (older app here)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ],\n  \"deletedTasks\": [\n    {\n      \"id\": \"b\",\n      \"deletedAt\": \"2026-10-02T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z",
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "title": "c",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ],
+        "deletedTasks": [
+          {
+            "id": "b",
+            "deletedAt": "2026-10-02T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "remote"
+    },
+    {
+      "id": "h11",
+      "title": "one side unchanged: one task deleted without a mark, an unknown field of another and the own text dropped in the same save (older app there)",
+      "base": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "local": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"Neu\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-03T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "Neu",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-03T10:00:00.000Z",
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "title": "c",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n\nDarunter\n"
+      },
+      "entryAt": "local"
+    },
+    {
+      "id": "h11b",
+      "title": "one side unchanged: one task deleted without a mark, an unknown field of another and the own text dropped in the same save (older app here)",
+      "base": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"Neu\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-03T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "Neu",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-03T10:00:00.000Z",
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          },
+          {
+            "id": "c",
+            "title": "c",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n\nDarunter\n"
+      },
+      "entryAt": "remote"
+    },
+    {
+      "id": "h12",
+      "title": "one side unchanged: a deletion undone: the task is back with its old time, its mark is gone (older app there)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ],\n  \"deletedTasks\": [\n    {\n      \"id\": \"b\",\n      \"deletedAt\": \"2026-10-02T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ],\n  \"deletedTasks\": [\n    {\n      \"id\": \"b\",\n      \"deletedAt\": \"2026-10-02T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          },
+          {
+            "id": "b",
+            "title": "b",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "local"
+    },
+    {
+      "id": "h12b",
+      "title": "one side unchanged: a deletion undone: the task is back with its old time, its mark is gone (older app here)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ],\n  \"deletedTasks\": [\n    {\n      \"id\": \"b\",\n      \"deletedAt\": \"2026-10-02T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ],\n  \"deletedTasks\": [\n    {\n      \"id\": \"b\",\n      \"deletedAt\": \"2026-10-02T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          },
+          {
+            "id": "b",
+            "title": "b",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "remote"
+    },
+    {
+      "id": "h13",
+      "title": "one side unchanged: a task added, one deleted, another order (older app there)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"d\",\n      \"title\": \"d\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"fresh\": 7\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "d",
+            "title": "d",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z",
+            "fresh": 7
+          },
+          {
+            "id": "c",
+            "title": "c",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          },
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z",
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          }
+        ]
+      },
+      "around": {
+        "before": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "local"
+    },
+    {
+      "id": "h13b",
+      "title": "one side unchanged: a task added, one deleted, another order (older app here)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"d\",\n      \"title\": \"d\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"fresh\": 7\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\",\n      \"future\": {\n        \"k\": [\n          1,\n          \"a>b\"\n        ]\n      }\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"c\",\n      \"title\": \"c\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "d",
+            "title": "d",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z",
+            "fresh": 7
+          },
+          {
+            "id": "c",
+            "title": "c",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          },
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z",
+            "future": {
+              "k": [
+                1,
+                "a>b"
+              ]
+            }
+          }
+        ]
+      },
+      "around": {
+        "before": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n"
+      },
+      "entryAt": "remote"
+    },
+    {
+      "id": "h14",
+      "title": "the list is as in the common version, but the own text changed here, there a task was deleted without a mark: both sides changed the note, the task comes back (older app there)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "remote": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          },
+          {
+            "id": "b",
+            "title": "b",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n\nDarunter\n"
+      }
+    },
+    {
+      "id": "h14b",
+      "title": "the list is as in the common version, but the own text changed here, there a task was deleted without a mark: both sides changed the note, the task comes back (older app here)",
+      "base": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "local": "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n",
+      "remote": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n    {\n      \"id\": \"a\",\n      \"title\": \"a\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    },\n    {\n      \"id\": \"b\",\n      \"title\": \"b\",\n      \"notes\": \"\",\n      \"subject\": \"\",\n      \"dueDate\": null,\n      \"dueTime\": null,\n      \"done\": false,\n      \"kind\": \"homework\",\n      \"priority\": \"normal\",\n      \"createdAt\": \"2026-10-01T10:00:00.000Z\",\n      \"updatedAt\": \"2026-10-01T10:00:00.000Z\"\n    }\n  ]\n}\n-->\n\nDarunter\n",
+      "expected": {
+        "tasks": [
+          {
+            "id": "a",
+            "title": "a",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          },
+          {
+            "id": "b",
+            "title": "b",
+            "notes": "",
+            "subject": "",
+            "dueDate": null,
+            "dueTime": null,
+            "done": false,
+            "kind": "homework",
+            "priority": "normal",
+            "createdAt": "2026-10-01T10:00:00.000Z",
+            "updatedAt": "2026-10-01T10:00:00.000Z"
+          }
+        ]
+      },
+      "around": {
+        "before": "Eigene Zeile\n\n# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\nTrage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n",
+        "after": "\n\nDarunter\n"
+      }
     }
   ]
 }

@@ -48,7 +48,7 @@ class ManagedMergeTest {
     fun theSharedCasesGiveTheSameResultAsOnTheDesktop() {
         val root = parseJson(File("../../fanotes/scripts/fixtures/calendar-merge-cases.json").readText()) as JsonValue.Obj
         val wrong = ArrayList<String>()
-        for ((name, kind, least) in listOf(Triple("cases", ManagedKind.CALENDAR, 40), Triple("homeworkCases", ManagedKind.HOMEWORK, 16))) {
+        for ((name, kind, least) in listOf(Triple("cases", ManagedKind.CALENDAR, 46), Triple("homeworkCases", ManagedKind.HOMEWORK, 28))) {
             fun read(text: String): Any =
                 if (kind == ManagedKind.CALENDAR) parseCalendarMarkdown(text).copy(around = null) else parseHomeworkMarkdown(text).copy(around = null)
             val cases = root.array(name)!!.items.map { it as JsonValue.Obj }

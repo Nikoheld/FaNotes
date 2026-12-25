@@ -117,10 +117,7 @@ internal fun parseHomeworkInstant(value: String): Instant? {
 fun mergeHomeworkDocuments(local: HomeworkDocument, remote: HomeworkDocument, base: HomeworkDocument? = null): HomeworkDocument {
     val localById = local.tasks.associateBy { it.id }
     val baseById = base?.tasks.orEmpty().associateBy { it.id }
-    // A malformed lesson is kept in `extra`, but it is a field this version knows: it follows its own side.
-    fun unknown(task: HomeworkTask?) = task?.extra.orEmpty() - "lesson"
-    fun whole(winner: HomeworkTask, other: HomeworkTask? = null) =
-        winner.copy(extra = unknown(baseById[winner.id]) + unknown(other) + winner.extra)
+    fun whole(winner: HomeworkTask, other: HomeworkTask? = null) = winner.withUnknownOf(other).withUnknownOf(baseById[winner.id])
     val seen = HashSet<String>()
     val merged = ArrayList<HomeworkTask>(local.tasks.size + remote.tasks.size)
     for (theirs in remote.tasks) {
@@ -147,6 +144,11 @@ fun mergeHomeworkDocuments(local: HomeworkDocument, remote: HomeworkDocument, ba
     }
     return HomeworkDocument(kept, published, tombstones)
 }
+
+/** This task with the fields this version does not know that only [other] has. */
+internal fun HomeworkTask.withUnknownOf(other: HomeworkTask?): HomeworkTask =
+    // A malformed lesson is kept in `extra`, but it is a field this version knows: it follows its own side.
+    copy(extra = other?.extra.orEmpty() - "lesson" + extra)
 
 private fun pickNewerHomeworkTask(local: HomeworkTask, remote: HomeworkTask): HomeworkTask {
     val l = parseHomeworkInstant(local.updatedAt)

@@ -20,6 +20,7 @@ import {
   HOMEWORK_NOTE_TITLE,
   loadHomeworkMarkdown,
   mergeHomeworkDocuments,
+  TASK_FIELDS,
   serializeHomeworkMarkdown,
   type HomeworkDocument,
 } from '../homeworkStore'
@@ -214,8 +215,24 @@ const mergeAround = (standard: Around, base: Around | undefined, local: Around, 
 }
 
 /**
+ * The list when one side is still the common version `before`: the side that changed says alone which entries there are, in
+ * which order and with which marks. An entry it no longer has was deleted, also without a mark (2026.12.2-beta.5 and older
+ * set none). Only what an older app cannot keep comes back from `before`: fields it does not know and the text around.
+ */
+const restoreDropped = <D extends Documents[ManagedKind]>(changed: D, before: D): D => {
+  const fill = <T extends { id: string }>(entries: readonly T[], old: readonly T[], fields: ReadonlySet<string>): T[] => {
+    const known = byId(old)
+    return entries.map((entry) => ({ ...unknownFields(known.get(entry.id) ?? {}, fields), ...entry }))
+  }
+  if ('tasks' in changed) return { ...changed, tasks: fill(changed.tasks, (before as HomeworkDocument).tasks, TASK_FIELDS) }
+  const old = before as CalendarDocument
+  return { ...changed, calendars: fill(changed.calendars, old.calendars, CALENDAR_FIELDS), events: fill(changed.events, old.events, EVENT_FIELDS) }
+}
+
+/**
  * Two versions of a managed note as one text. `base`: the last common version (null: not known, then nothing counts
- * as deleted). Returns `remote` itself when it holds everything, and null when the merge is not certain.
+ * as deleted). One side is `base` itself: the other one with what an older app dropped (restoreDropped). Returns `remote`
+ * itself when it holds everything, and null when the merge is not certain.
  */
 export const mergeManagedText = (kind: ManagedKind, base: string | null, local: string, remote: string): string | null => {
   if (local === remote) return remote
@@ -226,7 +243,10 @@ export const mergeManagedText = (kind: ManagedKind, base: string | null, local: 
   const stored = base === null ? null : readSide(kind, base)
   const b = stored?.empty ? null : stored
   const write = (document: Documents[ManagedKind]) => (kind === 'homework' ? serializeHomeworkMarkdown(document as HomeworkDocument) : serializeCalendarMarkdown(document as CalendarDocument))
-  const merged = kind === 'homework'
+  const oneSided = b !== null && (local === base || remote === base)
+  const merged = oneSided
+    ? restoreDropped((local === base ? r : l).document as Documents[ManagedKind], b.document as Documents[ManagedKind])
+    : kind === 'homework'
     ? mergeHomeworkDocuments(l.document as HomeworkDocument, r.document as HomeworkDocument, b?.document as HomeworkDocument ?? null)
     : mergeCalendarDocuments(b?.document as CalendarDocument ?? null, l.document as CalendarDocument, r.document as CalendarDocument)
   if (!merged) return null
@@ -239,7 +259,7 @@ export const mergeManagedText = (kind: ManagedKind, base: string | null, local: 
   // Nothing is written that does not read back as exactly this merge.
   const check = readSide(kind, text)
   if (!check || !same(check.document, merged)) return null
-  if (kind === 'homework') {
+  if (kind === 'homework' && !oneSided) {
     const gone = byId((merged as HomeworkDocument).deletedTasks ?? [])
     const kept = byId((merged as HomeworkDocument).tasks)
     for (const side of [l, r]) for (const task of (side.document as HomeworkDocument).tasks) if (!kept.has(task.id) && !gone.has(task.id)) return null

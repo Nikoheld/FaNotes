@@ -53,7 +53,10 @@ that are there at every save, also after the list was published to an API channe
 - **Text around the block** is kept, three-way, in this order: both sides equal; a side with only the app's standard text
   (an older app writes it over whatever stood there, so that side has not changed it, also when the other side equals B); a
   side equal to B. Changed differently on both sides: refuse.
-- **In an archive** `note.md` goes through this rule also when only one side changed it.
+- **One side is B itself**, byte for byte (in an archive that is merged because of another entry): the other side alone says
+  which entries and marks there are and in which order. An entry missing there was deleted, with or without a mark
+  (2026.12.2-beta.5 and older delete a task without one). Only unknown fields and the text around the block come back from
+  B, as above. If that side also has another text around the block, the note changed on both sides and the steps above hold.
 - **Order:** R's entries in R's order, then those only in L.
 - **Limits:** more than 2,000 events, 24 calendars or 400 skipped days in one event: refuse.
 - **Before writing** the result is read back and must hold exactly the merged entries, else refuse. If it equals R, R's file

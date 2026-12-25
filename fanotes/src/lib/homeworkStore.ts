@@ -88,7 +88,7 @@ const isIsoTime = (value: unknown): value is string => {
   return hours <= 23 && minutes <= 59
 }
 
-const TASK_FIELDS: ReadonlySet<string> = new Set(['id', 'title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'lesson', 'createdAt', 'updatedAt'])
+export const TASK_FIELDS: ReadonlySet<string> = new Set(['id', 'title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'lesson', 'createdAt', 'updatedAt'])
 
 const sanitizeTask = (raw: unknown): HomeworkTask | null => {
   if (!raw || typeof raw !== 'object') return null
