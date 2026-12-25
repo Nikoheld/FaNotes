@@ -50,3 +50,10 @@ export const uniteLooseLists = async (host: FanoteConvertHostApi, files: Pick<Sy
   }
   return { removed, kept }
 }
+
+/** The same for the open vault, while the sync stands still: the old files that are gone. Never fails: the import goes on. */
+export const uniteVaultLists = async (): Promise<string[]> => {
+  const api = typeof window === 'undefined' ? undefined : window.fanotes
+  if (!api?.fanoteConvert || !api.sync) return []
+  return uniteLooseLists(api.fanoteConvert, api.sync).then(({ removed }) => removed, () => [])
+}
