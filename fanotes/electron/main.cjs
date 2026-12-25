@@ -8678,12 +8678,6 @@ function registerIpcHandlers() {
     return require('./managed-note-versions.cjs').managedNoteVersions(await assertCurrentVaultRoot(), relativePath)
   })
 
-  // The task list and the calendar are restored from here when their file is damaged.
-  handle(IPC.managedNoteVersions, async (_event, relativePath) => {
-    await ensureBootstrap()
-    return require('./managed-note-versions.cjs').managedNoteVersions(await assertCurrentVaultRoot(), relativePath)
-  })
-
   handle(IPC.readNoteHistory, async (_event, relativePath, snapshotId) => {
     await ensureBootstrap()
     if (typeof snapshotId !== 'string') throw new Error('Ungültiger Verlaufseintrag.')
