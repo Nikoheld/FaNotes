@@ -224,15 +224,21 @@ const readEnds = (place, first, last) => {
 
 const readText = (place, max) => readBytes(place, max).bytes.toString('utf8')
 
+const readBefore = new Set()
 /** `{ value }`, `{ missing: true }`, or `{ error: word }` for a file that is there and cannot be used. */
 const readJson = (place, max) => {
   let text
   for (let look = 1; text === undefined; look += 1) {
-    try { text = readText(place, max) } catch (error) {
+    try {
+      text = readText(place, max)
+      if (parts.swaps) readBefore.add(place.abs)
+    } catch (error) {
       const word = wordOf(error)
       // While the app puts a new version in place, Windows has no file of that name for a moment, or refuses to open it.
-      if (parts.swaps && look < TRIES && (word === 'gone' || word === 'in-use')) pause(20)
-      else return word === 'gone' ? { missing: true } : { error: word }
+      // Only a file that was there before is waited for: most that are missing never existed, and a call has little time.
+      if (readBefore.has(place.abs) && look < TRIES && (word === 'gone' || word === 'in-use')) { pause(20); continue }
+      readBefore.delete(place.abs)
+      return word === 'gone' ? { missing: true } : { error: word }
     }
   }
   try { return { value: JSON.parse(text.replace(/^\uFEFF/u, '')) } } catch { return { error: 'damaged' } }

@@ -112,15 +112,22 @@ test('a file that is missing only while it is replaced is looked for again', (co
   const place = rootOf(area.profile).at('swap.json')
   const failing = (times, code) => { let left = times; fs.openSync = (name, ...rest) => { if (name === place.abs && left > 0) { left -= 1; throw Object.assign(new Error(code), { code }) } return open(name, ...rest) } }
   parts.swaps = true
+  failing(1, 'ENOENT')
+  assert.deepEqual(readJson(place, 1000), { missing: true }, 'one that was never read is not waited for')
+  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
   failing(2, 'ENOENT')
   assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
   failing(2, 'EBUSY')
   assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
   failing(9, 'ENOENT')
   assert.deepEqual(readJson(place, 1000), { missing: true }, 'one that stays away is missing')
+  failing(0)
+  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
   failing(9, 'EBUSY')
   assert.deepEqual(readJson(place, 1000), { error: 'in-use' })
   parts.swaps = false
+  failing(0)
+  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
   failing(1, 'ENOENT')
   assert.deepEqual(readJson(place, 1000), { missing: true })
 })
