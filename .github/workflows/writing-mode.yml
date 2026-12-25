@@ -30,6 +30,8 @@ on:
       - 'fanotes-site/sync-api.mjs'
       - 'fanotes-site/share-edit.mjs'
       - 'fanotes/electron/sync.cjs'
+      - 'fanotes/electron/sync-scan*.cjs'
+      - 'fanotes/src/components/SyncSettingsSection.tsx'
       - 'fanotes/electron/folder-locations.cjs'
       - 'fanotes/electron/config-recovery.cjs'
       - 'fanotes/scripts/check-account-share.mjs'
@@ -174,6 +176,8 @@ jobs:
       # The share list never drops the owner key of a live link.
       - run: node scripts/check-sync-share-directory.mjs
       - run: node scripts/check-sync-clear.mjs
+      # Keys and sign-in behind a locked keyring, long waiting lists, cut notes, and what the user is told.
+      - run: node scripts/check-sync-nothing-dropped.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
       - run: node scripts/check-sync-data-safety.mjs
       # `.fanotes/` metadata: shared merge vectors (also read by the Kotlin MetaMergeTest) and the two-device check.

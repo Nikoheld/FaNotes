@@ -65,9 +65,10 @@ export const parse = (line) => { try { return JSON.parse(line) } catch { return 
 
 /**
  * Files, bytes and the times of the newest and oldest file below a folder. `each(size, mtimeMs, parts)` sees every file.
- * Links are counted and not followed.
+ * Links are counted and not followed. `once`: a file with several names (hard links) takes its bytes once.
  */
-export const walk = (place, { each, limit = 400_000 } = {}) => {
+export const walk = (place, { each, limit = 400_000, once = false } = {}) => {
+  const taken = new Set()
   const total = { state: 'ok', files: 0, folders: 0, bytes: 0, links: 0, newestMs: 0, oldestMs: 0, unreadableFolders: 0, complete: true }
   let left = limit
   const visit = (at, parts) => {
@@ -87,7 +88,9 @@ export const walk = (place, { each, limit = 400_000 } = {}) => {
       const stat = info(next)
       if (!stat) continue
       total.files += 1
-      total.bytes += stat.size
+      const again = once && stat.nlink > 1 && taken.has(`${stat.dev}:${stat.ino}`)
+      if (once && stat.nlink > 1) taken.add(`${stat.dev}:${stat.ino}`)
+      if (!again) total.bytes += stat.size
       if (stat.mtimeMs > total.newestMs) total.newestMs = stat.mtimeMs
       if (!total.oldestMs || stat.mtimeMs < total.oldestMs) total.oldestMs = stat.mtimeMs
       each?.(stat.size, stat.mtimeMs, [...parts, entry.name])

@@ -452,8 +452,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
 
   /**
    * The tree the app shows now. Its own refresh becomes the watcher's baseline, so a change made outside in the second
-   * before it is never reported. A tab notices when the window gets the focus; a note in a window of its own is looked
-   * at here, once the app's own moves and the watcher are through (then there is usually nothing left to do).
+   * before it is never reported. A note that went away with it is looked at here, once the app's own moves and the
+   * watcher are through (then there is usually nothing left to do): a tab that missed it writes the note's files anew.
+   * An edit is looked at here for a note in a window of its own; a tab notices when the window gets the focus.
    */
   const shownTreeRef = useRef<VaultEntry[]>([])
   /** The file of each such note as it was when it was last looked at. */
@@ -462,15 +463,19 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   const treeShown = useCallback((tree: VaultEntry[]) => {
     const earlier = shownTreeRef.current
     shownTreeRef.current = tree
-    const openPaths = () => depsRef.current.tabsRef.current.filter((tab) => tab.popout && !isExternalNotePath(tab.path)).map((tab) => tab.path)
+    const inVault = () => depsRef.current.tabsRef.current.filter((tab) => noteFamily(tab.path) !== '' && !isExternalNotePath(tab.path))
+    const openPaths = () => inVault().filter((tab) => tab.popout).map((tab) => tab.path)
+    const tabs = inVault().map((tab) => tab.path)
     const open = openPaths()
     for (const path of lookedAtRef.current.keys()) if (!open.includes(path)) lookedAtRef.current.delete(path)
-    if (!open.length || !earlier.length || !tree.length) return
+    if (!tabs.length || !earlier.length) return
     const session = depsRef.current.vaultSessionGenerationRef.current
-    const signatures = signaturesIn(tree, new Set(open))
+    const signatures = signaturesIn(tree, new Set(tabs))
     let changed = false
-    for (const [path, { modifiedAt, size }] of signatures) {
-      const signature = `${modifiedAt} ${size}`
+    for (const path of open) {
+      const found = signatures.get(path)
+      if (!found) continue
+      const signature = `${found.modifiedAt} ${found.size}`
       changed ||= lookedAtRef.current.get(path) !== signature
       lookedAtRef.current.set(path, signature)
     }
@@ -483,8 +488,10 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
         if (paths.length) void enqueue({ change: normalizeVaultChange({ added: [], removed: [], changed: paths }), before: new Map(), presentOnly: true })
       }, TREE_SETTLE_MS)
     }
+    const missing = tabs.filter((path) => !signatures.has(path))
+    if (!missing.length) return
     const known = new Set(pathsIn(earlier))
-    const gone = new Set(open.filter((path) => known.has(path) && !signatures.has(path)))
+    const gone = new Set(missing.filter((path) => known.has(path)))
     if (!gone.size) return
     const before = signaturesIn(earlier, gone)
     const added = pathsIn(tree).filter((path) => !known.has(path))

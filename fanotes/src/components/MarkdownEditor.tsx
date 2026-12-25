@@ -243,6 +243,8 @@ export type MarkdownEditorProps = {
   mayWrite?: boolean
   /** Text typed while the note was being joined that this person may not add to the shared text: keep it as a copy. */
   onLiveTypedAside?: (text: string, path: string) => void
+  /** A key began to wait (lib/heldTyping.ts). */
+  onTypingHeld?: () => void
   /** Vault path of the note: relative image paths resolve against its folder. */
   notePath?: string
   /** Follows a clicked link (web address or note link). Read once on mount; without it links stay inert. */
@@ -305,6 +307,8 @@ export type MarkdownEditorHandle = {
   flushChanges: () => void
   /** For leaving, saving or closing the note: ends the wait of keys typed while it is being joined, then `flushChanges`. */
   settleHeldTyping: () => void
+  /** The text with the keys that still wait typed into it; they go on waiting. Null when none do. */
+  textWithHeldTyping: () => string | null
   revealLine: (line: number) => boolean
   /** `revealLine`, and pans the paper so the line is near the top (a followed heading link). */
   showLine: (line: number) => boolean
@@ -2024,6 +2028,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   joining = false,
   mayWrite = true,
   onLiveTypedAside,
+  onTypingHeld,
   notePath = '',
   onOpenLink,
   embedded,
@@ -2056,6 +2061,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const unsentRef = useRef<ChangeSet | null>(null)
   const initialConfigurationAppliedRef = useRef(false)
   const heldTyping = useMemo(() => new HeldTyping(), [])
+  useLayoutEffect(() => { heldTyping.onHeld = onTypingHeld ?? null }, [heldTyping, onTypingHeld])
   // Before the editor mounts: keys held during a note switch arrive with the mount.
   useLayoutEffect(() => { if (joining) heldTyping.holding = true }, [heldTyping, joining])
   /** Types what waited into the note, or keeps it as a copy when this person may only read it. Also works while the note is locked. */
@@ -2135,6 +2141,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       if (view) flushTableEdits(view)
       changeSchedulerRef.current?.flush()
     },
+    textWithHeldTyping: () => (viewRef.current && mayWrite ? heldTyping.peek(viewRef.current) : null),
     foldHeading: (line, collapsed) => {
       const view = viewRef.current
       if (!view) return false

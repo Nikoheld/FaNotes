@@ -88,7 +88,7 @@ const isIsoTime = (value: unknown): value is string => {
   return hours <= 23 && minutes <= 59
 }
 
-const TASK_FIELDS: ReadonlySet<string> = new Set(['id', 'title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'lesson', 'createdAt', 'updatedAt'])
+export const TASK_FIELDS: ReadonlySet<string> = new Set(['id', 'title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'lesson', 'createdAt', 'updatedAt'])
 
 const sanitizeTask = (raw: unknown): HomeworkTask | null => {
   if (!raw || typeof raw !== 'object') return null
@@ -353,9 +353,16 @@ const taskInstant = (task: HomeworkTask) => {
  * a tie prefers `done`, then the remote one. A task missing on one side is
  * kept unless a tombstone (`deletedTasks`) newer than its last change says it
  * was deleted. `publishedIds` and the tombstones are united.
+ *
+ * `base`: the last common version, when it is known. It only gives back fields this version does not know: an older
+ * app drops them when it saves, so they are taken from the other side, then from `base`. A value the winner has stays.
  */
-export const mergeHomeworkDocuments = (local: HomeworkDocument, remote: HomeworkDocument): HomeworkDocument => {
+export const mergeHomeworkDocuments = (local: HomeworkDocument, remote: HomeworkDocument, base: HomeworkDocument | null = null): HomeworkDocument => {
   const localById = new Map(local.tasks.map((task) => [task.id, task]))
+  const baseById = new Map((base?.tasks ?? []).map((task) => [task.id, task]))
+  const whole = (winner: HomeworkTask, other?: HomeworkTask): HomeworkTask => ({
+    ...unknownFields(baseById.get(winner.id) ?? {}, TASK_FIELDS), ...unknownFields(other ?? {}, TASK_FIELDS), ...winner,
+  })
   const seen = new Set<string>()
   const tasks: HomeworkTask[] = []
   for (const theirs of remote.tasks) {
@@ -363,7 +370,7 @@ export const mergeHomeworkDocuments = (local: HomeworkDocument, remote: Homework
     seen.add(theirs.id)
     const ours = localById.get(theirs.id)
     if (!ours) {
-      tasks.push(theirs)
+      tasks.push(whole(theirs))
       continue
     }
     const ourAt = taskInstant(ours)
@@ -373,12 +380,12 @@ export const mergeHomeworkDocuments = (local: HomeworkDocument, remote: Homework
     else if (ourAt === null && theirAt !== null) pickLocal = false
     else if (ourAt !== null && theirAt !== null && ourAt !== theirAt) pickLocal = ourAt > theirAt
     else pickLocal = ours.done && !theirs.done
-    tasks.push(pickLocal ? ours : theirs)
+    tasks.push(pickLocal ? whole(ours, theirs) : whole(theirs, ours))
   }
   for (const ours of local.tasks) {
     if (seen.has(ours.id)) continue
     seen.add(ours.id)
-    tasks.push(ours)
+    tasks.push(whole(ours))
   }
   const publishedIds = sanitizePublishedIds([...(remote.publishedIds ?? []), ...(local.publishedIds ?? [])])
   const deletedTasks = sanitizeTombstones([...(remote.deletedTasks ?? []), ...(local.deletedTasks ?? [])])

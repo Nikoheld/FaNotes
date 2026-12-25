@@ -545,13 +545,13 @@ const mergeProse = (base: string | null, local: string, remote: string, why: Mer
   return base === null ? null : mergeTextStrict(base, local, remote)
 }
 
-/** The task list or the calendar changed on both sides, with no common version known. Null: another note, or not certain. */
-export const mergeManagedWithoutBase = (local: Uint8Array, remote: Uint8Array, why: MergeWhy = {}): Uint8Array | null => {
+/** The task list or the calendar, entry by entry. `base` null: no common version is known. Null: another note, or not certain. */
+export const mergeManagedNote = (base: Uint8Array | null, local: Uint8Array, remote: Uint8Array, why: MergeWhy = {}): Uint8Array | null => {
   why.reason = 'unparsable'
   try {
     const [localText, remoteText] = [decoder.decode(local), decoder.decode(remote)]
     if (`${localText}${remoteText}`.includes('fanotes-famd:') || !managedKindOf(localText, remoteText)) return null
-    const merged = mergeProse(null, localText, remoteText, why)
+    const merged = mergeProse(base && decoder.decode(base), localText, remoteText, why)
     return merged === null ? null : encoder.encode(merged)
   } catch {
     return null

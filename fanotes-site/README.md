@@ -40,6 +40,22 @@ Die Daten liegen außerhalb des Webroots unter `/var/lib/fanotes-backups`, gehö
 
 ClamAV benötigt für die erlaubte PDF-Größe `StreamMaxLength 100M` in `/etc/clamav/clamd.conf`. Nach einer Änderung wird `clamav-daemon.service` neu gestartet. Der systemd-Dienst darf nur `/var/lib/fanotes-backups` beschreiben; `/etc/fanotes` und das Release-Verzeichnis bleiben schreibgeschützt.
 
+## Nächtliche Sicherung des Sync-Speichers
+
+`scripts/sync-backup.mjs` legt jede Nacht unter `/var/lib/fanotes-sync-backups/<Zeitstempel>` einen vollständigen Ordner an (`deploy/fanotes-sync-backup.*`). Gespeichert wird nur, was sich geändert hat: Eine Notizdatei, die in der neuesten fertigen Sicherung mit demselben Inhalt liegt, wird mit ihr verknüpft (Hardlink), alles andere kopiert.
+
+- Verknüpft wird nur zwischen Sicherungen, nie mit dem laufenden Speicher, und nur nach dem Lesen beider Dateien (SHA-256), nie nach Zeit. Tabellen und Protokolle (`*.json`, `changes.jsonl`), die der Server an Ort ändert, werden immer kopiert.
+- **Dateien in einer Sicherung nie an Ort ändern** (auch nicht mit `chmod`, `chown` oder `touch`) und nie einen Server darauf laufen lassen: Mehrere Tage teilen sich dieselbe Datei. `restore` kopiert immer.
+- `<Zeitstempel>.manifest` neben dem Ordner enthält Größe und SHA-256 jeder Datei. Daran erkennt der nächste Lauf eine beschädigte Datei; sie wird gemeldet, nicht verknüpft und neu kopiert. Ein abgebrochener Lauf heißt `.partial`, zählt nicht und wird beim nächsten Lauf entfernt.
+- Zwei Tage teilen sich eine unveränderte Datei auf der Platte. Gegen einen Ausfall der Platte hilft nur eine Kopie auf einem anderen Gerät; dabei Hardlinks erhalten (`rsync -aH`).
+
+```
+sync-backup.mjs backup --dry-run      liest alles und zeigt, was verknüpft und was kopiert würde
+sync-backup.mjs check [--names]       vergleicht jede Sicherung mit ihrer Liste (Exit-Code 3 bei Schäden)
+sync-backup.mjs link --dry-run        zählt gleiche Dateien in fertigen Sicherungen; ohne --dry-run werden sie verknüpft
+sync-backup.mjs restore --archive <Ordner> --dest <leerer Ordner>
+```
+
 ## Schulnetz für Kanti+
 
 Die Telefon-App heißt Kanti+. `schulnetz-api.mjs` hält unter `/api/v1/schulnetz` genau ein Schulnetz-Konto je FaNotes-Konto. Refresh-Tokens liegen AES-256-GCM-verschlüsselt unter `/var/lib/fanotes-schulnetz` und werden nur vom einen Poller erneuert. Der Server liest Noten, Stundenplan, Prüfungen, Absenzen und Mitteilungen; Einschreiben und Bestätigen sind gesperrt. Push läuft über Firebase Cloud Messaging (HTTP v1, nur ein Sync-Ereignis, kein Notentext). Fehlt das Dienstkonto, bleibt das 15-Minuten-Netz. Einrichtung: `server-changes/schulnetz-companion/README.md`.

@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -284,7 +285,9 @@ await test('stragglers: a duplicate is removed (backup first), a different legac
   await write(root, 'Kalender.md', utf8('# Kalender\n\nvon altem Gerät\n'), 0)
   // 3. a note that only exists as a legacy file
   await write(root, 'Neu.md', utf8('# Neu\n'), 0)
-  const result = await converter.convertStragglers(root)
+  // The app found that these bytes cannot be united with the calendar; without that they wait (check-list-names.mjs).
+  const listCopies = { 'Kalender.md': createHash('sha256').update('# Kalender\n\nvon altem Gerät\n').digest('hex') }
+  const result = await converter.convertStragglers(root, { listCopies })
   assert.equal(result.finished, true)
   assert.equal(result.converted, 3)
   assert.equal(result.duplicates, 1, 'the returning copy (Hausaufgaben.md) is reported as a duplicate, not as a new conversion')

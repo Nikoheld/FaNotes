@@ -394,7 +394,8 @@ import {
   type RemoteSupportCommand,
   type RemoteSupportSession,
 } from './lib/remoteSupport'
-import { rewriteManagedNote } from './lib/managedNoteStore'
+import { notesInTheWay } from './lib/managedNames'
+import { rewriteManagedNote, setManagedNameClearer } from './lib/managedNoteStore'
 import { HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
@@ -3530,6 +3531,8 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!prose && !inkHasMarks(parsed.payload) && !fieldText) {
           syncEngine.markCleared(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path)
         }
+        // `expect` held: the tab was made from the whole file on the disk, so a much shorter text is a real cut.
+        if (expect && !options?.untyped) syncEngine.markEdited(path)
         syncEngine.notifyLocalChange()
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
@@ -4290,8 +4293,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote, reloadCleanTab, syncPathNotes])
 
   const openSharesRef = useRef<() => void>(() => undefined)
-  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict })
-  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict }
+  const syncDepsRef = useRef({ isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') })
+  syncDepsRef.current = { isSyncPathBusy, syncPathNotes, applyRemoteChanges, toast, conflictBusyReason, prepareConflictFiles, releaseConflictFiles, reloadAfterConflict, openConflicts: () => openSettings('conflicts') }
   // Test-only: a check writes a file into the vault and reports it here, as the sync layer does when a change is applied
   // (the sync layer itself holds a change back while the note is busy). Does nothing unless the check set `__beautifyTest`.
   useEffect(() => {
@@ -4370,7 +4373,12 @@ export default function App({ startupBootstrap }: AppProps) {
         // Old-format files that arrive from another device are converted in place, silently, a few seconds later.
         fanoteMigration.noteApplied(change)
       },
-      onConflict: (conflict) => syncDepsRef.current.toast(`Sync-Konflikt bei „${fileName(conflict.path)}“ – beide Fassungen sind gesichert. Vergleichen unter Einstellungen → Konflikte.`, 'info'),
+      onNewConflicts: (groups) => syncDepsRef.current.toast(
+        groups.length === 1
+          ? uiFormat('„{p1}“ hat zwei Fassungen. Beide sind gesichert.', '“{p1}” has two versions. Both are kept.', { p1: groups[0].title })
+          : uiFormat('{p1} Notizen haben zwei Fassungen. Alle sind gesichert.', '{p1} notes have two versions. All are kept.', { p1: String(groups.length) }),
+        'info', { label: uiText('Vergleichen', 'Compare'), run: () => syncDepsRef.current.openConflicts() }),
+      onNotice: (text) => syncDepsRef.current.toast(text, 'info', undefined, 'stay'),
       onSignedOut: (reason) => syncDepsRef.current.toast(reason, 'error'),
       onDiagnostic: createSyncDiagnostics({
         platform: window.fanotes.platform,
@@ -6353,6 +6361,15 @@ export default function App({ startupBootstrap }: AppProps) {
     return nextPath
   }, [flushDocumentLayers, followRenamedPath, toast, updateContentFor])
 
+  // A PDF, page or writing project called like the task list or the calendar makes room for it (docs/MANAGED_NOTES_MERGE.md).
+  useEffect(() => {
+    setManagedNameClearer(async (title) => {
+      const tree = await refreshTree()
+      for (const { path, name } of notesInTheWay(tree, title)) await renameEntry(path, name)
+    })
+    return () => setManagedNameClearer(async () => undefined)
+  }, [refreshTree, renameEntry])
+
   /** After an import of old notes: open notes and the sidebar first, then the notice, so it never speaks of a state the sidebar does not show. */
   showOldNotesImportRef.current = async (result) => {
     const session = vaultSessionGenerationRef.current
@@ -7923,10 +7940,13 @@ export default function App({ startupBootstrap }: AppProps) {
     const notes: CloseFailure['notes'] = []
     for (const path of new Set([...pendingWrites.current.keys(), ...held, ...front])) {
       const tab = tabs.get(path)
-      const content = stripFamdPayload(pendingWrites.current.get(path) ?? tab?.content ?? '')
+      // Keys that wait for a locked editor are in no text yet.
+      const waiting = (path === activePathRef.current ? editorRef.current?.textWithHeldTyping() : null)
+        ?? (path === splitPathRef.current ? splitEditorRef.current?.textWithHeldTyping() : null) ?? null
+      const content = stripFamdPayload(waiting ?? pendingWrites.current.get(path) ?? tab?.content ?? '')
       const base = tab ? stripFamdPayload(tab.savedContent) : undefined
       // Page statistics alone also wait as a write; nobody typed anything then.
-      const unsaved = (pendingWrites.current.has(path) || held.includes(path)) && (base === undefined || !sameNoteText(content, base))
+      const unsaved = (waiting !== null || pendingWrites.current.has(path) || held.includes(path)) && (base === undefined || !sameNoteText(content, base))
       notes.push({ path, content, base, unsaved })
     }
     // Under the name of the copy: the shared note itself is not this text's place.
@@ -7941,11 +7961,23 @@ export default function App({ startupBootstrap }: AppProps) {
     const paused = Object.keys(tabHolds).length > 0
     if (!window.fanotes?.unsaved || (!paused && !pausedHandoverRef.current)) return
     const timer = window.setTimeout(() => {
-      pausedHandoverRef.current = paused
-      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving' }).catch(() => undefined)
+      const unsaved = unsavedNotes()
+      // Once more when what is still being written here is on disk: main must not keep it as unsaved.
+      pausedHandoverRef.current = paused || unsaved.notes.some((note) => note.unsaved)
+      void window.fanotes.unsaved?.report({ ...unsaved, stage: 'saving' }).catch(() => undefined)
     }, 1_000)
     return () => window.clearTimeout(timer)
   }, [tabHolds, tabs, unsavedNotes])
+  // The keys pressed while it is locked change no tab. Not put off by the next key: whoever goes on typing is covered too.
+  const heldKeysTimerRef = useRef<number | null>(null)
+  const typingHeld = useCallback(() => {
+    if (!window.fanotes?.unsaved || heldKeysTimerRef.current !== null) return
+    heldKeysTimerRef.current = window.setTimeout(() => {
+      heldKeysTimerRef.current = null
+      pausedHandoverRef.current = true
+      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving' }).catch(() => undefined)
+    }, 1_000)
+  }, [unsavedNotes])
 
   /** Saves everything before the window closes. One part that fails never keeps the others from being written. */
   const flushForClose = useCallback(async (sessionEnding = false): Promise<CloseFailure | null> => {
@@ -11323,7 +11355,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -11532,6 +11564,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           settings={settings}
                           paperMode
                           readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}
+                          onTypingHeld={typingHeld}
                           joining={noteLockHoldsKeys(false, tabHolds[splitTab.path]) && !(drawingOpen && focusedPane === 'split')}
                         />
                       </SafeBoundary>

@@ -87,6 +87,8 @@ const { isTransientConfigReadError, preserveUnreadableConfig } = require('./conf
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
+const { watchFolders } = require('./folder-watch.cjs')
+const { guardRoot } = require('./folder-guard.cjs')
 const { createMountMemory, folderIdentity, isStillFolder, sameFolder, showsEntries } = require('./entry-presence.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
@@ -1635,6 +1637,7 @@ function setCurrentVaultPath(nextVaultPath, { reopened = false } = {}) {
     setTimeout(() => auditAccess.check(), 1000).unref()
   }
   currentVaultPath = nextVaultPath
+  if (nextVaultPath) guardRoot(nextVaultPath)
   // A vault the user opens (also the same folder again) is recorded anew, and only from a folder that holds something:
   // an empty mount point records nothing, so nothing is ever called "certainly missing" there.
   if (opening) {
@@ -2623,7 +2626,7 @@ function ensureVaultWatch(root) {
     getRoots,
     scan: scanRoot,
     scanFolders,
-    watch: fs.watch,
+    watch: watchFolders,
     onChange: (diff) => {
       vaultSearchIndex?.markDirty()
       const visible = (list) => list.filter((entry) => !vaultWatch.isIgnoredWatchPath(entry))
@@ -2659,7 +2662,7 @@ function ensureVaultWatch(root) {
     getRoots,
     scan: () => scanImports(),
     scanFolders: async (folders) => importCandidateFolders(await scanImports(folders), folders),
-    watch: fs.watch,
+    watch: watchFolders,
     isIgnoredPath: vaultWatch.isIgnoredImportWatchPath,
     fileChangesOnly: true,
     onChange: (diff) => {
@@ -3108,10 +3111,15 @@ async function resolveFanoteMount(logical, { allowMissing = false, expected = nu
 
 const FANOTE_LOGICAL_EXTENSIONS = ['.md', '.markdown', '.famd', '.pdf', '.story']
 
-/** A free `<stem>.fanote` in a folder: neither the archive name nor any logical name of its stem is taken. */
-function freeFanoteName(desiredStem, occupied) {
+/**
+ * A free `<stem>.fanote` in a folder: neither the archive name nor any logical name of its stem is taken. `note`: what it is
+ * for, `{ folder, kind, legacyExtension }`. The names of the task list and the calendar stay free of other notes: a PDF
+ * called `Kalender` becomes `Kalender (PDF).fanote`.
+ */
+function freeFanoteName(desiredStem, occupied, { folder, kind, legacyExtension }) {
+  const labelled = fanoteLayout.isListNameOfOther(folder, desiredStem, kind, legacyExtension)
   for (let number = 1; number <= 10000; number += 1) {
-    const stem = number === 1 ? desiredStem : `${desiredStem} ${number}`
+    const stem = labelled ? `${desiredStem}${fanoteLayout.kindSuffix(kind, number)}` : number === 1 ? desiredStem : `${desiredStem} ${number}`
     const lower = stem.normalize('NFC').toLocaleLowerCase('de-DE')
     if (occupied.has(`${lower}${fanoteLayout.FANOTE_EXTENSION}`)) continue
     if (FANOTE_LOGICAL_EXTENSIONS.some((extension) => occupied.has(`${lower}${extension}`))) continue
@@ -3361,12 +3369,15 @@ async function fanoteFlushArchive(archiveAbsolutePath) {
   await fanoteVaultInstance.flush(currentVaultPath, path.resolve(archiveAbsolutePath), 'show-contents')
 }
 
+const nameTakenError = (name) => Object.assign(new Error(`EEXIST: ${name}`), { code: 'EEXIST' })
+
 /** A new text note as `<stem>.fanote` (kind markdown, placeholder preview), returned under its logical path. */
-async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalizedParent, desiredName, initialText = null) {
+async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalizedParent, desiredName, initialText = null, exact = false) {
   const extension = path.extname(desiredName)
   const legacyExtension = extension.toLocaleLowerCase('en-US') === '.md' ? undefined : extension
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const archiveName = freeFanoteName(desiredName.slice(0, -extension.length), await siblingNames(occupiedRoots))
+    const archiveName = freeFanoteName(desiredName.slice(0, -extension.length), await siblingNames(occupiedRoots), { folder: normalizedParent, kind: 'markdown', legacyExtension })
+    if (exact && archiveName !== `${desiredName.slice(0, -extension.length)}${fanoteLayout.FANOTE_EXTENSION}`) throw nameTakenError(desiredName)
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
@@ -3406,8 +3417,9 @@ async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalized
   const stems = Array.isArray(desiredStem) ? desiredStem : [desiredStem]
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const occupied = await siblingNames(occupiedRoots)
-    const exact = stems.find((stem) => freeFanoteName(stem, occupied) === `${stem}${fanoteLayout.FANOTE_EXTENSION}`)
-    const archiveName = exact ? `${exact}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied)
+    const note = { folder: normalizedParent, kind: 'pdf' }
+    const exact = stems.find((stem) => freeFanoteName(stem, occupied, note) === `${stem}${fanoteLayout.FANOTE_EXTENSION}`)
+    const archiveName = exact ? `${exact}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied, note)
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
@@ -3469,7 +3481,7 @@ async function createNoteFromVersion({ kind, legacyExtension, entries, stem }, w
   const now = new Date().toISOString()
   const all = new Map([...entries, [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const archiveName = freeFanoteName(desired, await siblingNames(occupiedRoots))
+    const archiveName = freeFanoteName(desired, await siblingNames(occupiedRoots), { folder: parent, kind, legacyExtension })
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
@@ -6615,7 +6627,7 @@ function registerIpcHandlers() {
     return convertFamdDirectory(root)
   })
 
-  handle(IPC.createNote, async (_event, rawParentPath, rawPreferredName) => {
+  handle(IPC.createNote, async (_event, rawParentPath, rawPreferredName, rawOptions) => {
     await ensureBootstrap()
     const parentPath = typeof rawParentPath === 'string' ? rawParentPath : ''
     const preferredName = typeof rawPreferredName === 'string' && rawPreferredName.trim()
@@ -6632,14 +6644,16 @@ function registerIpcHandlers() {
     if (!requestedExtension) desiredName += '.md'
     else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Neue Notizen müssen Markdown-Dateien sein.')
 
+    const exact = rawOptions?.exact === true
     const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
     if (fanoteFormatEnabled() && await newNoteAsArchiveFor(root, normalizedParent)) {
       // New notes are .fanote archives once the format is on and the vault may hold them (docs/FANOTE_FORMAT.md 11.1;
       // review 2: a local vault or a converted account, never in a share), else legacy files that convert later.
-      return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName)
+      return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName, null, exact)
     }
     let candidate = await availableName(noteRoots.mapped ? noteRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
+      if (exact && candidate !== desiredName) throw nameTakenError(desiredName)
       const absolutePath = path.join(parentTarget, candidate)
       if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       let fileHandle
@@ -6927,7 +6941,7 @@ function registerIpcHandlers() {
       const currentExtension = path.extname(currentName).toLocaleLowerCase('en-US')
       const guardCompanions = info.isFile() && isNoteExtension(currentExtension)
       const uniqueName = archived
-        ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), await siblingNames(parentTarget, currentName))
+        ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), await siblingNames(parentTarget, currentName), { folder: archived.logical.split('/').slice(0, -1).join('/'), kind: archived.kind, legacyExtension: archived.legacyExtension })
         : await availableName(parentTarget, desiredName, currentName, guardCompanions ? {
           currentName,
           ownCompanionNames: new Set(companionPaths(currentName).map((item) => lowerName(path.basename(item)))),
@@ -7103,7 +7117,7 @@ function registerIpcHandlers() {
       const noteExtension = info.isFile() ? path.extname(currentName).toLocaleLowerCase('en-US') : ''
       const guardCompanions = info.isFile() && isNoteExtension(noteExtension)
       let uniqueName = ''
-      if (archived) uniqueName = freeFanoteName(currentName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied)
+      if (archived) uniqueName = freeFanoteName(currentName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied, { folder: destRelative, kind: archived.kind, legacyExtension: archived.legacyExtension })
       for (let number = 1; !archived && number <= 10000; number += 1) {
         const candidate = numberedName(currentName, number)
         if (occupied.has(lowerName(candidate))) continue
@@ -10473,7 +10487,10 @@ async function handleFanoteLaunch(file, { showContents }) {
   } else if (choice === 'In Tresor übernehmen') {
     try {
       // The validated bytes are copied, not the file again: what was checked is what lands in the vault.
-      const target = await fanoteOpen().importIntoDirectory(vault, name, loaded.bytes)
+      const { kind, manifest } = loaded.archive
+      const stem = fanoteLayout.stemOf(name)
+      const freeName = fanoteLayout.isListNameOfOther('', stem, kind, manifest.legacyExtension) ? `${stem}${fanoteLayout.kindSuffix(kind)}${fanoteLayout.FANOTE_EXTENSION}` : name
+      const target = await fanoteOpen().importIntoDirectory(vault, freeName, loaded.bytes)
       treeScanCache.bump()
       vaultSearchIndex?.markDirty()
       vaultWatcher?.nudge()

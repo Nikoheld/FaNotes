@@ -17,7 +17,7 @@ import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
 import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
-import { fanoteBaseParts, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
+import { fanoteBaseParts, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
@@ -155,7 +155,7 @@ type LocalBase = { id: string; revision: number; sha256: string; size: number; m
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** The skip list was full and dropped entries: the linked folders that were offline then. Everything is listed again once there is room or one of them is back. Older versions ignore the field. */ skipDropped?: string[]; /** Set by the versions that keep `skipDropped`; without it, entries may have been dropped before and the list is read once from the start. */ skipsCounted?: true; /** Notes the user cut down in the open editor since their last upload (see `markEdited`). */ trimmed?: string[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** Attachments did not sync at the last pull: turned on again, everything is listed from the start. False: checked. Older versions ignore the field. */ withoutAttachments?: boolean; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Notes of the account whose name Windows cannot hold, so they are not downloaded here. Saved because the pull lists each only once. Older versions ignore the field and drop it; the next start finds them again. */ unsupported?: UnsupportedRemote[]; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string }; /** The first sync of this vault began, or this state replaced one of a vault that had synced or one that could not be read (electron/syncHistory.mjs). */ syncedBefore?: true }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 /**
  * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
@@ -245,6 +245,10 @@ export type SyncEngineOptions = {
   /** Files the engine wrote or removed on behalf of another device – the app refreshes its tree and open tabs. */
   onApplied?: (change: { written: string[]; removed: string[]; /** Names of the other devices that wrote the files (when known). */ from?: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
+  /** Something the user has to know that is no error (shown as a message in the app). */
+  onNotice?: (text: string) => void
+  /** Notes that have two versions since the last look, whichever device or part of the app made the copy. */
+  onNewConflicts?: (groups: ConflictGroup[]) => void
   onSignedOut?: (reason: string) => void
   /**
    * For a host without an app around it (folder-sync/): tracked files that are gone here, without a delete mark and not
@@ -284,6 +288,8 @@ const STOP_ABORT_MS = 3_000
 const THROTTLE_RETRY_MS = 20_000
 const THROTTLE_MAX_MS = 65_000
 const MAX_LOG = 120
+/** Pauses before a stored sign-in that could not be read is tried again; the last one repeats. */
+const SESSION_RETRY_MS = [5_000, 15_000, 60_000]
 const MAX_SKIPPED = 1000
 /** How old the known .fanote migration state may be for the callers that poll it (GET /formats/fanote). */
 export const FANOTE_VIEW_MAX_AGE_MS = 60_000
@@ -477,6 +483,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
         mtimeMs: Number(candidate.mtimeMs) || 0,
         ...(typeof candidate.contentSha256 === 'string' && candidate.contentSha256 ? { contentSha256: candidate.contentSha256 } : {}),
         ...(candidate.blank === true ? { blank: true } : {}),
+        ...(typeof candidate.previewCrc === 'number' && Number.isFinite(candidate.previewCrc) ? { previewCrc: candidate.previewCrc } : {}),
         ...(candidate.pdf === true ? { pdf: true as const } : {}),
       }
     }
@@ -490,9 +497,12 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       lastSyncAt: typeof parsed.lastSyncAt === 'string' ? parsed.lastSyncAt : null,
       files,
       conflicts: Array.isArray(parsed.conflicts) ? parsed.conflicts.filter((item): item is SyncConflict => Boolean(item) && typeof item.path === 'string' && typeof item.copyPath === 'string').slice(-50) : [],
-      pendingDeletes: Array.isArray(parsed.pendingDeletes) ? parsed.pendingDeletes.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(-500) : [],
+      pendingDeletes: Array.isArray(parsed.pendingDeletes) ? parsed.pendingDeletes.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024) : [],
       skipped: Array.isArray(parsed.skipped) ? parsed.skipped.filter((item): item is SkippedEntry => Boolean(item) && typeof item.id === 'string' && typeof item.revision === 'number').slice(-MAX_SKIPPED) : [],
-      pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })).slice(-500) : [],
+      pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })) : [],
+      ...(Array.isArray(parsed.skipDropped) ? { skipDropped: parsed.skipDropped.filter((item): item is string => typeof item === 'string') } : {}),
+      ...(parsed.skipsCounted === true ? { skipsCounted: true as const } : {}),
+      ...(Array.isArray(parsed.trimmed) ? { trimmed: parsed.trimmed.filter((item): item is string => typeof item === 'string' && Boolean(files[item])) } : {}),
       ...(typeof parsed.withoutAttachments === 'boolean' ? { withoutAttachments: parsed.withoutAttachments } : {}),
       ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
       ...(Array.isArray(parsed.unsupported) ? { unsupported: parsed.unsupported.filter((item): item is UnsupportedRemote => Boolean(item) && typeof item.id === 'string' && typeof item.path === 'string' && item.path.length > 0 && item.path.length <= 1024).map(({ id, path }) => ({ id, path })).slice(-MAX_UNSUPPORTED) } : {}),
@@ -912,9 +922,9 @@ export class SyncEngine {
   /** Local-only PDF text sidecars (`.fanotes/pdf-ocr|page-text/<hash>.json`) whose recorded PDF is in a folder kept on this device. Rebuilt on every push. */
   private blockedSidecars = new Set<string>()
   private sidecarPaths = new Map<string, string | null>()
-  /** Why a held-back sidecar could not be classified; listed as failed so it is never dropped silently. */
   /** Drawing records to write once the pull is through, by path. */
   private readonly mergedInkRecords = new Map<string, string>()
+  /** Why a held-back sidecar could not be classified; listed as failed so it is never dropped silently. */
   private sidecarProblems = new Map<string, string>()
 
   /**
@@ -1394,19 +1404,68 @@ export class SyncEngine {
       window.addEventListener('focus', focus)
       this.windowListeners.push(() => window.removeEventListener('online', kick), () => window.removeEventListener('focus', focus))
     }
+    await this.restoreSession()
+  }
+
+  private restoring: Promise<void> | null = null
+  private restoreTimer: number | null = null
+  private restoreFailures = 0
+
+  /**
+   * Reads the stored sign-in and goes on with it. A failure (a keyring that is still locked after the login) is tried
+   * again by itself after 5, 15 and then every 60 seconds, and at once with the button in the settings: without that the
+   * sync stayed off until the app was restarted. Does nothing once someone signed in.
+   */
+  restoreSession(): Promise<void> {
+    if (this.restoring) return this.restoring
+    this.dropRestoreTimer()
+    if (!this.host || !this.options || this.disposed || this.session || this.leaving) return Promise.resolve()
+    if (this.switching) {
+      this.restoreLater()
+      return Promise.resolve()
+    }
+    const run = this.tryRestore(this.host).finally(() => { if (this.restoring === run) this.restoring = null })
+    this.restoring = run
+    return run
+  }
+
+  private dropRestoreTimer() {
+    if (this.restoreTimer !== null) window.clearTimeout(this.restoreTimer)
+    this.restoreTimer = null
+  }
+
+  private async tryRestore(host: SyncHostApi) {
     try {
-      this.vaultId = await this.host.vaultId()
-      const secrets = parseSecrets(await this.host.readSecrets())
+      this.vaultId = await host.vaultId()
+      const secrets = parseSecrets(await host.readSecrets())
+      // Signed in by hand (or closed) while the keyring was asked: that sign-in stands.
+      if (this.session || this.disposed) return
+      if (this.switching) return this.restoreLater()
       if (!secrets) {
-        this.setState({ status: 'signed-out', vaultId: this.vaultId })
+        this.restoreFailures = 0
+        this.setState({ status: 'signed-out', vaultId: this.vaultId, error: null })
         return
       }
       await this.adoptSecrets(secrets)
+      this.restoreFailures = 0
+      this.setState({ error: null })
       this.log('info', `Angemeldet als ${secrets.username || secrets.email}.`)
       this.schedule(0)
     } catch (error) {
-      this.setState({ status: 'error', error: error instanceof Error ? error.message : 'Sync konnte nicht starten.' })
+      if (this.disposed) return
+      if (this.switching) return this.restoreLater()
+      // Half a session (the state could not be read) is none: the next try starts from the beginning.
+      this.session = null
+      this.setState({ status: 'error', account: null, error: error instanceof Error ? error.message : 'Sync konnte nicht starten.' })
+      this.restoreLater()
     }
+  }
+
+  private restoreLater() {
+    this.dropRestoreTimer()
+    const delay = SESSION_RETRY_MS[Math.min(this.restoreFailures, SESSION_RETRY_MS.length - 1)]
+    this.restoreFailures += 1
+    this.restoreTimer = window.setTimeout(() => { this.restoreTimer = null; void this.restoreSession() }, delay)
   }
 
   /** Throws once a stop was requested. Called before each file, never in the middle of one, so the file in flight finishes and is recorded. */
@@ -1466,6 +1525,7 @@ export class SyncEngine {
 
   dispose() {
     this.disposed = true
+    this.dropRestoreTimer()
     this.requestStop()
     if (this.timer !== null) window.clearTimeout(this.timer)
     if (this.debounce !== null) window.clearTimeout(this.debounce)
@@ -1599,14 +1659,17 @@ export class SyncEngine {
     else this.requestStop()
   }
 
-  /** The account's own device keys. Only desktop hosts that can protect them offer this. */
+  /**
+   * The account's own device keys. Only desktop hosts that can protect them offer this. Throws when they are there and
+   * cannot be read (a locked keyring): only a missing file means "none", or the next write would drop the only key.
+   */
   private async readDeviceKeys(): Promise<DeviceKeys> {
-    try {
-      const raw = await this.host?.readSecrets(DEVICE_KEYS_SLOT)
-      const parsed = raw ? JSON.parse(raw) as Partial<DeviceKeys> : null
-      if (parsed?.v === 1 && parsed.keys && typeof parsed.keys === 'object') return { v: 1, keys: parsed.keys }
-    } catch { /* unreadable: treated as empty */ }
-    return { v: 1, keys: {} }
+    const raw = await this.host?.readSecrets(DEVICE_KEYS_SLOT)
+    if (!raw) return { v: 1, keys: {} }
+    let parsed: Partial<DeviceKeys> | null = null
+    try { parsed = JSON.parse(raw) as Partial<DeviceKeys> } catch { /* refused below */ }
+    if (parsed?.v !== 1 || !parsed.keys || typeof parsed.keys !== 'object') throw new Error('Die Schlüssel der Konten ohne Passwort lassen sich nicht lesen. Sie bleiben unverändert.')
+    return { v: 1, keys: parsed.keys }
   }
 
   private async writeDeviceKeys(keys: DeviceKeys) {
@@ -1779,11 +1842,23 @@ export class SyncEngine {
     const kdf = newKdf()
     const next = await deriveFromPassword(nextSecret, kdf)
     const vaultKeyWrap = await wrapVaultSecret(fromBase64(this.vaultSecretBase64), next.wrappingKey)
-    await this.api.changePassword(session, { authKey: current.authKey, newAuthKey: next.authKey, kdf, vaultKeyWrap })
+    // The same password with today's derivation signs nobody out. A server before 2026.12.1 does not know the field and does.
+    const otherDevices = onlyIfOlder ? await this.otherDevices(session) : 0
+    await this.api.changePassword(session, { authKey: current.authKey, newAuthKey: next.authKey, kdf, vaultKeyWrap, ...(onlyIfOlder ? { keepSessions: true as const } : {}) })
+    if (otherDevices > 0 && await this.otherDevices(session) === 0) {
+      const text = 'Die Verschlüsselung deines Kontos wurde erneuert. Deine anderen Geräte müssen sich einmal neu anmelden, mit demselben Passwort.'
+      this.log('warn', text)
+      this.options?.onNotice?.(text)
+    }
     // Accepted: this device now expects at least the new count for the account.
     this.pendingKdf = { name: (session.username ?? session.email ?? '').trim().toLowerCase(), iterations: KDF_ITERATIONS }
     await this.rememberKdfOf([session.username, session.email, ...names])
     return true
+  }
+
+  /** How many other devices the account has, or -1 when the server does not say. */
+  private async otherDevices(session: SyncSession) {
+    return this.api.account(session).then((info) => info.devices.filter((device) => device.id !== session.deviceId).length, () => -1)
   }
 
   /** Signs in again on a device that holds the account's device key. */
@@ -1925,6 +2000,9 @@ export class SyncEngine {
 
   private async signInWith(secrets: Secrets) {
     this.diagnose({ event: 'sign-in' })
+    this.dropRestoreTimer()
+    await this.restoring?.catch(() => undefined)
+    this.dropRestoreTimer()
     this.switching += 1
     try {
       await this.stopAndWait()
@@ -2152,9 +2230,9 @@ export class SyncEngine {
     await this.rekeyPassword(await this.accountSecret(currentPassword || undefined), nextPassword)
     if (this.session.credential === 'device-key') {
       // The password replaces the device key: the account now opens anywhere with it.
-      const stored = await this.readDeviceKeys()
-      delete stored.keys[this.session.accountId]
-      await this.writeDeviceKeys(stored)
+      // The password is already set on the server: a key that cannot be removed now stays, it opens nothing any more.
+      const accountId = this.session.accountId
+      await this.readDeviceKeys().then((stored) => { delete stored.keys[accountId]; return this.writeDeviceKeys(stored) }).catch(() => undefined)
       this.session = { ...this.session, credential: 'password' }
       this.setState({ account: this.snapshot.account ? { ...this.snapshot.account, credential: 'password' } : null })
     }
@@ -2168,11 +2246,12 @@ export class SyncEngine {
     const { authKey } = await deriveFromPassword(await this.accountSecret(password || undefined), kdf)
     const accountId = this.session.accountId
     await this.api.deleteAccount(this.session, authKey)
-    const stored = await this.readDeviceKeys()
-    if (stored.keys[accountId]) {
+    // The account is gone: a key that cannot be read or removed now must not keep this device signed in.
+    await this.readDeviceKeys().then((stored) => {
+      if (!stored.keys[accountId]) return undefined
       delete stored.keys[accountId]
-      await this.writeDeviceKeys(stored).catch(() => undefined)
-    }
+      return this.writeDeviceKeys(stored)
+    }).catch(() => undefined)
     await this.forgetSession()
     this.log('info', 'Konto und alle Daten auf dem Server gelöscht.')
   }
@@ -2366,6 +2445,37 @@ export class SyncEngine {
     if (reason === 'sync' && this.inFlight) return
     if (reason === 'sync' || reason === 'idle' || reason === 'preview') this.notifyInkSaved()
     else this.notifyLocalChange()
+  }
+
+  /**
+   * The user changed this note in the open editor, which had loaded the version on the disk in full. If the note became
+   * much shorter, that is a real cut and no half-loaded file, and it goes up as it is. Kept until the note was uploaded,
+   * also over a restart: a cut made offline is still the user's.
+   */
+  markEdited(path: string) {
+    if (!this.state?.files[path] || this.state.trimmed?.includes(path)) return
+    this.state.trimmed = [...(this.state.trimmed ?? []), path]
+    // Online the cycle this edit starts saves the state; otherwise it may take long.
+    if (this.snapshot.status !== 'idle' && this.snapshot.status !== 'syncing') void this.persistState().catch((error) => this.reportStateFailure(error))
+  }
+
+  private forgetEdited(path: string) {
+    if (!this.state?.trimmed) return
+    const rest = this.state.trimmed.filter((item) => item !== path)
+    if (rest.length) this.state.trimmed = rest
+    else delete this.state.trimmed
+  }
+
+  private knownConflicts: { vaultId: string | null; ids: Set<string> } | null = null
+
+  private publishConflicts(present: ReadonlySet<string>) {
+    const groups = groupConflicts(present)
+    this.setState({ openConflicts: groups.length })
+    const known = this.knownConflicts?.vaultId === this.vaultId ? this.knownConflicts.ids : null
+    this.knownConflicts = { vaultId: this.vaultId, ids: new Set(groups.map((group) => group.id)) }
+    // The first look at a vault finds the old ones; the app's data files are merged by themselves.
+    const fresh = known ? groups.filter((group) => !known.has(group.id) && !group.internal) : []
+    if (fresh.length) this.options?.onNewConflicts?.(fresh)
   }
 
   /** The editor cleared this note on purpose. A blank file is not uploaded without it. */
@@ -2726,6 +2836,8 @@ export class SyncEngine {
     if (!this.session || !this.host || !this.state || !this.keys) return 0
     this.followExcludedFolders()
     await this.refreshOfflineFolders()
+    // Before the first sync there is nothing to list again, and the state must not look like a synced one yet.
+    if (stateShowsSync(this.state)) this.listDroppedAgain()
     let conflicts = 0
     const written: string[] = []
     const removed: string[] = []
@@ -2752,11 +2864,13 @@ export class SyncEngine {
       // also between a finished upload and its entry in `files`, must not leave a vault that looks as if it never synced.
       const state = this.state
       state.syncedBefore = true
+      state.skipsCounted = true
       try {
         await this.persistState()
       } catch (error) {
         // Not on disk: the next try has to save it before anything is sent.
         delete state.syncedBefore
+        delete state.skipsCounted
         throw error
       }
     }
@@ -2877,6 +2991,27 @@ export class SyncEngine {
       if (this.state.ctimes) delete this.state.ctimes[path]
       this.dropBase(base.id)
     }
+  }
+
+  /**
+   * Entries that did not fit the skip list (MAX_SKIPPED) are behind the cursor and on no list. Once there is room, or a
+   * linked folder that was offline when they were dropped is back, the server's list is read from the start: what is here
+   * at its revision stays as it is, the dropped ones arrive. A list that overflows again sets the mark again.
+   */
+  private listDroppedAgain() {
+    const state = this.state
+    if (!state) return
+    if (!state.skipsCounted) {
+      // Not part of an empty state: a vault that never synced must keep looking like one (electron/syncHistory.mjs).
+      state.skipsCounted = true
+      state.cursor = 0
+      delete state.skipDropped
+      return
+    }
+    if (!state.skipDropped) return
+    if (state.skipped.length >= MAX_SKIPPED && !state.skipDropped.some((folder) => !this.offlineFolders.includes(folder))) return
+    delete state.skipDropped
+    state.cursor = 0
   }
 
   /** The host's compare-and-swap: `local` is the snapshot the decision was made on (null: the file was not there). */
@@ -3497,7 +3632,7 @@ export class SyncEngine {
     const entries = scanned.filter((entry) => this.acceptsPath(entry.path))
     this.scanCache = new Map(entries.map((entry) => [entry.path, entry]))
     const present = new Set(entries.map((entry) => entry.path))
-    this.setState({ openConflicts: groupConflicts(present).length })
+    this.publishConflicts(present)
     // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
     const consideredDeletes = new Set(this.state.pendingDeletes)
     const changed: SyncScanEntry[] = []
@@ -3627,7 +3762,7 @@ export class SyncEngine {
     const ranks = new Map(changed.map((entry) => [entry, rank(entry)]))
     changed.sort((left, right) => ranks.get(left)! - ranks.get(right)! || (ranks.get(left) === 0 ? right.mtimeMs - left.mtimeMs : 0))
     const bigBytes = changed.reduce((sum, entry) => sum + (entry.size > SMALL_FILE_BYTES ? entry.size : 0), 0)
-    await this.besideTransfers(bigBytes, () => runLimited(changed, PUSH_CONCURRENCY, async (entry) => {
+    const send = async (entry: SyncScanEntry) => {
       try {
         this.checkStop()
         const outcome = await this.uploadPath(entry)
@@ -3651,7 +3786,11 @@ export class SyncEngine {
       } finally {
         tick()
       }
-    }, { weight: (entry) => entry.size, budget: PUSH_BYTE_BUDGET }))
+    }
+    // The two lists last: one that got its name back from another note needs that note on the server first (judgeMovedAside).
+    const isList = (entry: SyncScanEntry) => managedKindOfPath(entry.path) !== null
+    await this.besideTransfers(bigBytes, () => runLimited(changed.filter((entry) => !isList(entry)), PUSH_CONCURRENCY, send, { weight: (entry) => entry.size, budget: PUSH_BYTE_BUDGET }))
+    for (const entry of changed) if (isList(entry)) await send(entry)
     // Renamed outside the app: the old name goes once the new one is on the server. If the upload did not
     // happen the old file is put back (nothing is deleted while its content is not safe under the new name).
     for (const [oldPath, newPath] of renames) {
@@ -3879,14 +4018,22 @@ export class SyncEngine {
         ...(kind === 'blank' ? { blank: true } : { blank: undefined }),
       }
       this.cleared.delete(entry.path)
+      this.forgetEdited(entry.path)
       return 'unchanged'
     }
     const clearing = this.cleared.has(entry.path)
     const lostPdf = Boolean(base?.pdf) && isFanoteSyncPath(entry.path) && !fanoteHoldsPdf(raw)
+    // Cut down by the user in the open editor (see `markEdited`). A lost original PDF is never an edit of the text.
+    const trimmed = kind === 'present' && Boolean(this.state.trimmed?.includes(entry.path)) && !lostPdf
     let severeShrink = Boolean(base) && !base?.blank && (muchSmaller(raw.byteLength, base!.size) || lostPdf)
     // An archive that lost its preview only (a placeholder in its place, or none) is as much of a note as before.
-    const previewGone = severeShrink && !lostPdf && !clearing && kind === 'present' && isFanoteSyncPath(entry.path) ? await this.judgePreviewLoss(base!, raw) : 'guard'
+    const previewGone = severeShrink && !lostPdf && !clearing && !trimmed && kind === 'present' && isFanoteSyncPath(entry.path) ? await this.judgePreviewLoss(base!, raw) : 'guard'
     if (previewGone !== 'guard') severeShrink = false
+    // The list that got its name back from a PDF (or another note) which is kept under a name of its own.
+    let movedAside = (severeShrink || kind === 'blank') && base && !base.blank && !clearing && !trimmed && managedKindOfPath(entry.path) !== null && isFanoteSyncPath(entry.path) ? await this.judgeMovedAside(entry.path, base, raw) : 'guard'
+    // Until the other note is on the server, or while the new list is still empty, this one waits.
+    if (movedAside === 'waits' || (movedAside === 'kept' && kind === 'blank')) return 'held'
+    if (movedAside !== 'guard') severeShrink = false
     const baseHoldsContent = Boolean(base) && !base?.blank && (base!.size > raw.byteLength + 64 || kind === 'blank' || severeShrink)
     // A scene or manifest that shrank a lot is checked against the server's version:
     // a cut the writer made (every paragraph still there, deleted ones as tombstones)
@@ -3906,8 +4053,10 @@ export class SyncEngine {
       if (verdict.kind === 'guard') return this.restoreInstead(entry, base, raw)
       // 'cut' uploads with the clear flag; 'stale' (a newer version exists) is refused as stale and merged below.
       storyClear = verdict.kind === 'cut'
-    } else if ((kind === 'blank' || severeShrink) && baseHoldsContent && !clearing) {
-      this.log('warn', `„${entry.path}“ ist leer und wird nicht über die vorhandene Fassung hochgeladen.`)
+    } else if ((kind === 'blank' || severeShrink) && baseHoldsContent && !clearing && !trimmed) {
+      this.log('warn', kind === 'blank'
+        ? `„${entry.path}“ ist leer und wird nicht über die vorhandene Fassung hochgeladen.`
+        : `„${entry.path}“ ist viel kürzer als die vorhandene Fassung und wird nicht darüber hochgeladen.`)
       return this.restoreInstead(entry, base!, raw)
     }
     const id = base?.id ?? await fileIdFor(this.keys, entry.path)
@@ -3933,10 +4082,11 @@ export class SyncEngine {
     // upload would be refused on every cycle and the note would never sync.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear || previewGone === 'lost' }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
+        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear || trimmed || previewGone === 'lost' || movedAside === 'kept' }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
         if (isInkNote(entry.path)) this.inkBytes += blob.byteLength
         if (isInkRecord(entry.path)) this.inkRecords.set(entry.path, { at: Date.now(), bytes: blob.byteLength })
         this.cleared.delete(entry.path)
+        this.forgetEdited(entry.path)
         this.uploadRefusals.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, bytes)
         this.keepBase(entry.path, id, revision, sha256, { blob, archive: bytes })
@@ -4005,6 +4155,12 @@ export class SyncEngine {
           // note in place of the deleted one. It is not recorded as synced (it exists only here: a note another device
           // puts under this name later must meet it as a local change and become a conflict copy, never replace it).
           // It stays listed as not synced, and the same bytes are not sent again until they change.
+          // The other note's move was sent before the list was there: the name is a deleted one, and that note is on the server.
+          if (current?.deleted && attempt === 0 && kind === 'present' && movedAside === 'guard' && await this.isListAfterMove(entry.path, raw)) {
+            movedAside = 'kept'
+            baseRevision = current.revision
+            continue
+          }
           if (current?.deleted) {
             this.uploadRefusals.set(entry.path, { key: refusalKey, count: MAX_UPLOAD_REFUSALS, reason: TOMBSTONE_REFUSED_MESSAGE })
             this.failures.set(entry.path, TOMBSTONE_REFUSED_MESSAGE)
@@ -4083,6 +4239,46 @@ export class SyncEngine {
     if ('deleted' in download || download.revision !== base.revision) return 'stale'
     if (await sha256Hex(download.blob) !== download.sha256) return 'guard'
     return lostOnlyItsPreview(raw, await decryptBytes(this.keys, base.id, download.blob)) ? 'lost' : 'guard'
+  }
+
+  /**
+   * `path` is the task list or the calendar here, and the server's version under this name is a note of another kind
+   * (docs/MANAGED_NOTES_MERGE.md, "The two names"). 'kept': that very note is on the server under another name, so the list may
+   * replace it here, with the clear flag. 'waits': it is here under its new name and not on the server yet. 'stale': as in
+   * `judgePreviewLoss`. 'guard': any other case, the size guard as ever.
+   */
+  private async judgeMovedAside(path: string, base: LocalBase, raw: Uint8Array): Promise<'kept' | 'waits' | 'stale' | 'guard'> {
+    if (!this.session || !this.keys || !this.host || !this.state || fanoteKindOf(raw) !== 'markdown') return 'guard'
+    const download = await this.api.download(this.session, base.id)
+    if ('deleted' in download || download.revision !== base.revision) return 'stale'
+    if (await sha256Hex(download.blob) !== download.sha256) return 'guard'
+    const before = await decryptBytes(this.keys, base.id, download.blob)
+    const kind = fanoteKindOf(before)
+    if (!kind || kind === 'markdown') return 'guard'
+    const stem = path.slice(0, -'.fanote'.length)
+    let waits = false
+    for (const other of this.scanCache?.keys() ?? []) {
+      if (other === path || !isFanoteSyncPath(other)) continue
+      const synced = this.state.files[other]
+      if (!other.startsWith(`${stem} (`) && !(synced?.contentSha256 && synced.contentSha256 === base.contentSha256)) continue
+      const bytes = await this.host.read(other).catch(() => null)
+      if (!bytes || !isNoteKept(bytes, before)) continue
+      if (synced && !this.failures.has(other)) return 'kept'
+      waits = true
+    }
+    return waits ? 'waits' : 'guard'
+  }
+
+  /** `path` is a list, and a note of another kind that can have made room for it (`Kalender (PDF).fanote`, older than the list) is on the server. */
+  private async isListAfterMove(path: string, raw: Uint8Array): Promise<boolean> {
+    if (managedKindOfPath(path) === null || !isFanoteSyncPath(path) || fanoteKindOf(raw) !== 'markdown') return false
+    const prefix = `${path.slice(0, -'.fanote'.length)} (`
+    for (const other of this.scanCache?.keys() ?? []) {
+      if (!other.startsWith(prefix) || !isFanoteSyncPath(other) || !this.state?.files[other] || this.failures.has(other)) continue
+      const bytes = await this.host?.read(other).catch(() => null)
+      if (bytes && isOlderOtherKind(bytes, raw)) return true
+    }
+    return false
   }
 
   /** What the server's version says about a much smaller story file (see `judgeStoryShrink`). */
@@ -4210,7 +4406,9 @@ export class SyncEngine {
     this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
     this.log('warn', why === 'guard'
       ? `Der Sync-Server hat die stark gekürzte Fassung von „${entry.path}“ nicht übernommen. Die lokale Kopie liegt unter „${copyPath}“.`
-      : `Leere Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`)
+      : judgedLocal.kind === 'blank'
+        ? `Leere Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`
+        : `Stark gekürzte Fassung von „${entry.path}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „${copyPath}“.`)
     this.options?.onConflict?.(conflict)
     const lost = corrupt ? 'corrupt' : why === 'blank' && judgedLocal.kind === 'blank' ? 'blank' : 'shrunk'
     this.diagnoseConflict(entry.path, { type: lost, reason: `upload-${lost}`, outcome: 'copy', base: 'present' }, { base, bytes: plain.byteLength, copyPath })
@@ -4494,6 +4692,7 @@ export class SyncEngine {
       else kept.push(item)
     }
     this.state.skipped = excess > 0 ? kept.slice(excess) : kept
+    if (next.length > MAX_SKIPPED) this.state.skipDropped = [...this.offlineFolders]
   }
 
   private forgetSkip(id: string) {
