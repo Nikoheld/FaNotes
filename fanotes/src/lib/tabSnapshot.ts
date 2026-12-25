@@ -43,8 +43,8 @@ const entries: Snapshot[] = []
 let host: TabSnapshotHost | null = null
 let timer = 0
 let epoch = 0
-/** `waiting`: the note of the picture is not the open one yet. */
-let overlay: { element: HTMLCanvasElement; shownAt: number; waiting: boolean; stop: () => void } | null = null
+/** `waiting`: right now the note of the picture is not the open one yet, the note that leaves still is. */
+let overlay: { element: HTMLCanvasElement; shownAt: number; waiting: () => boolean; stop: () => void } | null = null
 
 const environmentKey = () => `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}:${document.documentElement.dataset.theme ?? ''}:${document.documentElement.style.zoom ?? ''}`
 const viewRect = (): Rect | null => {
@@ -136,7 +136,7 @@ const noteInput = (contact = false) => {
   epoch += 1
   // A pen on the picture of a note that is still being opened: the stroke is kept for that note (`keepStrokes`), and taking
   // the picture away would show the note that leaves under the pen.
-  if (!(contact && overlay?.waiting)) hide()
+  if (!(contact && overlay?.waiting())) hide()
   const path = host?.activePath() ?? null
   if (path) drop(path)
   schedule()
@@ -214,6 +214,12 @@ export const showTabSnapshot = (path: string, content: string, pen: boolean) => 
   const shownAt = performance.now()
   // The next note is still being read: until it is the open one, the note that leaves is.
   const leaving = host?.activePath() ?? null
+  let opened = leaving === path
+  const waiting = () => {
+    const active = host?.activePath() ?? null
+    if (active === path) opened = true
+    return !opened && active === leaving
+  }
   let frame = 0
   let lastMoved = shownAt
   let lastTop = -1
@@ -226,13 +232,10 @@ export const showTabSnapshot = (path: string, content: string, pen: boolean) => 
     if (document.documentElement.hasAttribute('data-tab-snapshot-hold')) { frame = requestAnimationFrame(poll); return }
     const painted = livePaintedAt()
     const settled = painted !== null && painted >= shownAt && now - painted >= SETTLE_MS && now - lastMoved >= SETTLE_MS
-    const active = host?.activePath() ?? null
-    if (overlay && active === path) overlay.waiting = false
-    const gone = active !== path && !(overlay?.waiting && active === leaving)
-    if (settled || now - shownAt > MAX_SHOWN_MS || gone) { hide(); schedule(); return }
+    if (settled || now - shownAt > MAX_SHOWN_MS || (host?.activePath() !== path && !waiting())) { hide(); schedule(); return }
     frame = requestAnimationFrame(poll)
   }
   frame = requestAnimationFrame(poll)
-  overlay = { element, shownAt, waiting: leaving !== path, stop: () => cancelAnimationFrame(frame) }
+  overlay = { element, shownAt, waiting, stop: () => cancelAnimationFrame(frame) }
   return true
 }
