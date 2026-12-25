@@ -80,6 +80,7 @@ const fanoteStore = require('./fanote-store.cjs')
 const fanoteZipPool = require('./fanote-zip-pool.cjs')
 const { lookUpShareSource, savingSeenFile } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
+const { PREVIEW_IS_DOCUMENT } = require('./fanote-sessions.cjs')
 const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
@@ -3189,7 +3190,7 @@ function fanotePdfEntriesUnmarked(sidePages, famd) {
 async function requestFanotePreview(root, session, contentHash) {
   if (root !== currentVaultPath) return null
   if (session.manifest.kind === 'pdf' && await fanotePdfIsUnmarked(session)) {
-    return new Uint8Array(await fsp.readFile(path.join(session.entriesDir, 'document.pdf')))
+    return PREVIEW_IS_DOCUMENT
   }
   if (session.manifest.kind === 'story') return null
   const archiveRelative = fanoteArchiveIdentity(root, session.archivePath)

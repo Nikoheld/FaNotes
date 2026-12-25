@@ -591,7 +591,8 @@ class FanoteVault {
     if (Number.isFinite(newestAt)) this.lastSnapshotAt.set(directory, newestAt)
     if (!force && Number.isFinite(newestAt) && Date.now() - newestAt < HISTORY_MIN_INTERVAL_MS) return { paced: true }
     if (newest && newest.contentHash === manifest.contentHash && newest.documentSha256 === (manifest.entries['document.pdf']?.sha256 ?? null)) return
-    const archive = core.openFanote(bytes)
+    // An archive that was not read as a whole comes with its entries, read when they are asked for.
+    const archive = bytes instanceof Uint8Array ? core.openFanote(bytes) : bytes
     const documentSha = manifest.entries['document.pdf']?.sha256 ?? null
     const previousDocument = index.snapshots.find((item) => item.documentIncluded && item.documentSha256 === documentSha)
     const zipEntries = [{ name: 'manifest.json', data: new TextEncoder().encode(core.canonicalJson(manifest)), method: core.METHOD_DEFLATED }]

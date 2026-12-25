@@ -37,6 +37,8 @@ const SESSION_VERSION = 1
 const REQUIRED_ENTRIES = Object.freeze({ markdown: [ENTRY.noteMd], famd: [ENTRY.noteFamd], pdf: [ENTRY.documentPdf], story: [ENTRY.storyJson] })
 const BASE_MAX_BYTES = 8 * 1024 * 1024
 const LARGE_STORED_BYTES = 32 * 1024 * 1024
+// A PDF or picture from this size on that did not change is copied from the old archive to the new one, piece by piece.
+const COPY_STORED_BYTES = 1024 * 1024
 // How often one pack starts again when another program replaces the archive while it is being written.
 const PACK_ATTEMPTS = 3
 
@@ -80,10 +82,14 @@ const sameLogically = async (name, a, b) => {
 }
 
 const sha256 = core.sha256Hex
+/** Of an entry; one that stays in its file brings its own. */
+const hashOf = async (data) => (core.isStoredSource(data) ? data.sha256 : sha256(data))
+/** Instead of the bytes of a rendered preview: the document of a PDF note without marks is its own preview. */
+const PREVIEW_IS_DOCUMENT = 'document'
 /** SHA-256 of every entry, `name -> hex`. */
 const hashesOf = async (entries) => {
   const result = new Map()
-  for (const [name, data] of entries) result.set(name, await sha256(data))
+  for (const [name, data] of entries) result.set(name, await hashOf(data))
   return result
 }
 const toUint8 = (buffer) => new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
@@ -280,6 +286,7 @@ class FanoteSessions {
     this.onConflict = options.onConflict || (() => {})
     this.renderPreview = options.renderPreview || null
     this.snapshotPrevious = options.snapshotPrevious || null
+    this.copyStoredBytes = options.copyStoredBytes ?? COPY_STORED_BYTES
     /** Notes written since their last history snapshot because of the pace (see PACED_PACK_REASONS). */
     this.pacedSkips = new Set()
     this.prepareEntries = options.prepareEntries || null
@@ -735,14 +742,41 @@ class FanoteSessions {
   }
 
   /** Reads the working copy: entry name -> bytes, plus the file state it was read at. */
-  async readWorkingCopy(session) {
+  async readWorkingCopy(session, known = null) {
     const state = await walkFiles(session.entriesDir)
     const entries = new Map()
     for (const name of [...state.keys()].sort(core.compareEntryNames)) {
       try { core.assertEntryName(name) } catch { continue }
+      const stored = known && this.storedUnchanged(session, known, name, state.get(name))
+      if (stored) {
+        entries.set(name, stored)
+        continue
+      }
       entries.set(name, toUint8(await fsp.readFile(entryTarget(session.entriesDir, name))))
     }
     return { entries, state }
+  }
+
+  /**
+   * What `store.readFanoteFile` would answer, without reading it, when the archive on disk is the one this session read or
+   * wrote last (size, time and inode) and an entry in it is big enough to be copied. Else null: everything is read.
+   */
+  async knownArchive(session) {
+    if (session.needsRewrite || !session.archiveIdentity || !session.unpacked) return null
+    const known = await store.outlineOfKnown(session.archivePath, { identity: session.archiveIdentity, sha256: session.archiveSha256 }).catch(() => null)
+    if (!known || known.archive.manifest.contentHash !== session.manifest.contentHash) return null
+    return known.archive.directory.entries.some((entry) => core.isStoredByName(entry.name) && entry.size >= this.copyStoredBytes) ? known : null
+  }
+
+  /** The archive's own entry in place of a file of the working copy that is still exactly as it was unpacked from it. */
+  storedUnchanged(session, known, name, stamp) {
+    const unpacked = session.unpacked[name]
+    const entry = known.archive.directory.entries.find((item) => item.name === name)
+    const record = known.archive.manifest.entries[name]
+    if (!unpacked || !entry || !record || entry.method !== 0 || !core.isStoredByName(name) || entry.size < this.copyStoredBytes || entry.size !== stamp.size) return null
+    if (!sameFileState(new Map([[name, stamp]]), new Map([[name, unpacked]]))) return null
+    if (name !== ENTRY.preview && session.baseEntries[name] !== record.sha256) return null
+    return { stored: true, length: entry.size, crc32: entry.crc32, sha256: record.sha256, from: name }
   }
 
   async readBase(session) {
@@ -777,6 +811,13 @@ class FanoteSessions {
         try {
           return await this.packSerialized(archivePath, options)
         } catch (error) {
+          if (error?.code === 'fanote-stored-entry') {
+            // The archive is damaged where it did not change: the working copy has these bytes too.
+            this.log('fanote: an unchanged entry could not be copied; packing from the working copy', { archivePath, error: error.message })
+            options = { ...options, copyStored: false }
+            attempt -= 1
+            continue
+          }
           if (error?.code !== 'fanote-archive-changed') throw error
           this.log('fanote: the archive was changed by another program while packing', { archivePath, attempt })
           // The working copy stays as it is, still dirty; the next pack tries again.
@@ -786,7 +827,7 @@ class FanoteSessions {
     })
   }
 
-  async packSerialized(archivePath, { preview = null, previewFor = null, force = false, reason = 'idle' } = {}) {
+  async packSerialized(archivePath, { preview = null, previewFor = null, force = false, reason = 'idle', copyStored = true } = {}) {
     const session = this.get(archivePath)
     if (!session) return { written: false, reason: 'no-session' }
     if (session.readOnly) return { written: false, reason: 'read-only' }
@@ -803,13 +844,15 @@ class FanoteSessions {
         this.log('fanote: preparing entries failed', { archivePath, error: String(error?.message || error) })
       }
     }
-    let { entries: working, state } = await this.readWorkingCopy(session)
+    // The archive is the one we wrote or read last and holds big entries that did not change: they stay in their file.
+    const known = copyStored && !force ? await this.knownArchive(session) : null
+    let { entries: working, state } = await this.readWorkingCopy(session, known)
     let entries = working
 
     // Did someone else write the archive since we opened or packed it?
-    let onDisk = null
+    let onDisk = known
     try {
-      onDisk = await store.readFanoteFile(archivePath)
+      onDisk ??= await store.readFanoteFile(archivePath)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         this.log('fanote: archive unreadable while packing; keeping the working copy', { archivePath, code: error?.code })
@@ -849,7 +892,7 @@ class FanoteSessions {
 
     const hashRecords = async (list) => {
       const result = {}
-      for (const [name, data] of list) if (name !== ENTRY.preview) result[name] = { sha256: await sha256(data), size: data.length }
+      for (const [name, data] of list) if (name !== ENTRY.preview) result[name] = { sha256: await hashOf(data), size: data.length }
       return result
     }
     let records = await hashRecords(entries)
@@ -868,8 +911,8 @@ class FanoteSessions {
 
     let previewInput
     entries = new Map(entries)
-    if (preview && previewFor === contentHash) {
-      entries.set(ENTRY.preview, preview)
+    if (preview && previewFor === contentHash && (preview !== PREVIEW_IS_DOCUMENT || entries.has(ENTRY.documentPdf))) {
+      entries.set(ENTRY.preview, preview === PREVIEW_IS_DOCUMENT ? entries.get(ENTRY.documentPdf) : preview)
       previewInput = 'current'
     } else if (entries.has(ENTRY.preview)) {
       // The working copy's preview is the archive's: it describes the content it was rendered from.
@@ -889,7 +932,8 @@ class FanoteSessions {
       return { written: false, contentHash, reason: 'unchanged' }
     }
     const nowIso = new Date(this.now()).toISOString()
-    const { bytes, manifest } = await zipPool.writeFanote(core, {
+    const writeArchive = known ? zipPool.writeFanoteParts : zipPool.writeFanote
+    const packed = await writeArchive(core, {
       kind: session.manifest.kind,
       title,
       created: diskManifest?.created ?? session.manifest.created ?? nowIso,
@@ -905,20 +949,24 @@ class FanoteSessions {
     // next start does not take it for a change from elsewhere.
     const taken = {}
     for (const name of (remoteTaken ?? new Map()).keys()) taken[name] = working.has(name) ? await sha256(working.get(name)) : null
-    session.pending = {
-      archiveSha256: await sha256(bytes),
-      baseEntries: Object.fromEntries(Object.entries(records).map(([name, record]) => [name, record.sha256])),
-      taken,
+    const { manifest } = packed
+    const announce = async (archiveSha256) => {
+      session.pending = { archiveSha256, baseEntries: Object.fromEntries(Object.entries(records).map(([name, record]) => [name, record.sha256])), taken }
+      await this.persist(session).catch(() => {})
     }
-    await this.persist(session).catch(() => {})
-    const written = await store.writeFanoteFile(archivePath, bytes, {
+    if (packed.bytes) await announce(await sha256(packed.bytes))
+    const keepPrevious = onDisk && this.snapshotPrevious
+    const written = await store.writeFanoteFile(archivePath, packed.bytes ?? packed, {
       exclusive: !onDisk,
       expectedEntries: entries,
       replaces: onDisk,
-      beforeReplace: onDisk && this.snapshotPrevious
-        ? async () => {
+      beforeReplace: keepPrevious || !packed.bytes
+        ? async (archiveSha256) => {
+          // Of an archive in pieces the checksum is known only now.
+          if (!packed.bytes) await announce(archiveSha256)
+          if (!keepPrevious) return
           try {
-            const kept = await this.snapshotPrevious(archivePath, onDisk.bytes, onDisk.archive.manifest, { force: !PACED_PACK_REASONS.has(reason) })
+            const kept = await this.snapshotPrevious(archivePath, onDisk.bytes ?? onDisk.archive, onDisk.archive.manifest, { force: !PACED_PACK_REASONS.has(reason) })
             // The pace skipped a restore point: the note is kept once more when it is closed or the app quits.
             if (kept?.paced) this.pacedSkips.add(this.keyOf(archivePath))
           } catch (error) {
@@ -1019,8 +1067,13 @@ class FanoteSessions {
    */
   async afterPack(session, state, archive, manifest, entries, remoteTaken) {
     const updates = new Map(remoteTaken ?? [])
-    const currentPreview = await fsp.readFile(entryTarget(session.entriesDir, ENTRY.preview)).catch(() => null)
-    const packedPreview = entries.get(ENTRY.preview)
+    let packedPreview = entries.get(ENTRY.preview)
+    // Not touched here: the copy already holds the same bytes. A preview that is the document is copied like one.
+    if (packedPreview && core.isStoredSource(packedPreview)) {
+      if (packedPreview.from !== ENTRY.preview) updates.set(ENTRY.preview, packedPreview)
+      packedPreview = null
+    }
+    const currentPreview = packedPreview && await fsp.readFile(entryTarget(session.entriesDir, ENTRY.preview)).catch(() => null)
     if (packedPreview && (!currentPreview || Buffer.compare(currentPreview, Buffer.from(packedPreview.buffer, packedPreview.byteOffset, packedPreview.byteLength)) !== 0)) {
       updates.set(ENTRY.preview, packedPreview)
     }
@@ -1040,7 +1093,8 @@ class FanoteSessions {
         continue
       }
       const temporary = path.join(path.dirname(target), ownTempName())
-      await writeNewFile(temporary, data)
+      if (core.isStoredSource(data)) await fsp.copyFile(entryTarget(session.entriesDir, data.from), temporary, fs.constants.COPYFILE_EXCL)
+      else await writeNewFile(temporary, data)
       await renameWithRetry(temporary, target)
     }
     // Worked out before the session changes: it is never seen with a new archive and the old base.
@@ -1057,12 +1111,21 @@ class FanoteSessions {
       contentHash: manifest.contentHash,
       previewSource: manifest.preview?.source ?? null,
     }
+    const previousBase = session.baseEntries
     session.baseEntries = baseEntries
     try {
       // base/ only mirrors baseEntries (the hashes decide every merge); a failure here costs nothing but the copy.
-      await removeTree(session.baseDir)
+      // What did not change stays: a small edit of a note with pictures does not write all of them again.
       await fsp.mkdir(session.baseDir, { recursive: true, mode: 0o700 })
-      for (const [name, data] of contentEntries) if (data.length <= BASE_MAX_BYTES) await writeNewFile(entryTarget(session.baseDir, name), data)
+      const kept = new Set()
+      for (const [name, info] of await walkFiles(session.baseDir)) {
+        const data = entries.get(name)
+        if (data && name !== ENTRY.preview && info.size === data.length && previousBase[name] === baseEntries[name]) kept.add(name)
+        else await fsp.rm(entryTarget(session.baseDir, name), { force: true })
+      }
+      for (const [name, data] of contentEntries) {
+        if (!kept.has(name) && data.length <= BASE_MAX_BYTES && !core.isStoredSource(data)) await writeNewFile(entryTarget(session.baseDir, name), data)
+      }
     } catch (error) {
       this.log('fanote: refreshing the merge base copy failed', { archivePath: session.archivePath, error: String(error?.message || error) })
     }
@@ -1144,7 +1207,7 @@ class FanoteSessions {
     const result = new Map(entries)
     let adopted = false
     for (const [name, data] of entries) {
-      if (name === ENTRY.preview) continue
+      if (name === ENTRY.preview || core.isStoredSource(data)) continue
       const known = directory.get(name)
       if (!known) return null
       if (known.size === data.length && known.crc32 === await core.crc32Async(data)) continue
@@ -1724,4 +1787,4 @@ class FanoteSessions {
   }
 }
 
-module.exports = { DEFAULT_TIMINGS, FanoteSessions, RETRY, canonicalPath, conflictCopyPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, walkFiles, writeDurable, writeJsonAtomic }
+module.exports = { DEFAULT_TIMINGS, FanoteSessions, PREVIEW_IS_DOCUMENT, RETRY, canonicalPath, conflictCopyPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, walkFiles, writeDurable, writeJsonAtomic }
