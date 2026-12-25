@@ -10374,7 +10374,10 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (homeworkOpen) setHomeworkOpen(false)
         else if (overviewOpen) setOverviewOpen(false)
         else if (glyphenWerkOpen) setGlyphenWerkOpen(false)
-        else if (drawingOpenRef.current) closeDrawing()
+        else if (drawingOpenRef.current) {
+          // A panel or tool of pen mode closes first; the board may have done that already.
+          if (!event.defaultPrevented && !drawingBoardRef.current?.closeTopPanel()) closeDrawing()
+        }
         else if (toolbarFullscreen) setToolbarFullscreenMode(false)
       }
     }

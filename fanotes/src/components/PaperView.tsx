@@ -23,6 +23,8 @@ import {
   beginPaperZoomGesture,
   keepPaperTextOnCameraMove,
   centrePageInViewportIfFits,
+  hiddenPageStart,
+  pageStartScrollLeft,
   PAPER_CENTRED_ATTR,
   PAPER_KEPT_IN_PLACE_ATTR,
   paperSidewaysPanHeld,
@@ -258,6 +260,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
   // Set by a user zoom/rotate/reset immediately before the store write. PDF
   // fit calls zoomTo and must not set this — that zoom is not the user's.
   const userAdjustedRef = useRef(false)
+  const settleSidewaysRef = useRef(() => {})
   const [view, setViewState] = useState(store.read)
   const [recalled, setRecalled] = useState(false)
 
@@ -447,6 +450,11 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       if (anchorY !== null && Number.isFinite(anchorY)) {
         camera.scrollTop = scrollTopForAnchorClientY(scroller, scrollerRect, anchorY)
       }
+      // The left edge was on screen when the camera was saved: a window of another width does not cut it off.
+      if (remembered.viewWidth && remembered.centreX * zoom <= remembered.viewWidth / 2 + 1 && !remembered.rotation
+        && pageRect.width > scroller.clientWidth + 1 && !scroller.querySelector('.pdf-note-view')) {
+        camera.scrollLeft = Math.min(camera.scrollLeft, pageStartScrollLeft(scroller, scrollerRect.left, pageRect) ?? scroller.scrollLeft)
+      }
       scrollTo(camera)
       // A sheet that fits the pane never rests scrolled sideways: the remembered
       // spot may come from a pane of another width, and the scroll room around
@@ -529,6 +537,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         const page = scroller.querySelector<HTMLElement>(PDF_PAGE_COLUMN_SELECTOR)
         if (page) centreHoldObserver?.observe(page)
         syncPaperCentreHold(scroller, gesturePlane ?? scroller.querySelector<HTMLElement>('.unified-paper'), sheetRecentres(), pointerHeld)
+        settleSidewaysRef.current()
       })
     }
     const clampScroll = () => {
@@ -681,7 +690,9 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         room,
       })
       if (!camera) return false
-      scrollTo({ scrollLeft: camera.x, scrollTop: camera.y })
+      // A sheet wider than the window opens at its left edge: in the middle, the first letters of every line are cut off.
+      const wide = pageWidth > scroller.clientWidth + 1 && !scroller.querySelector('.pdf-note-view')
+      scrollTo({ scrollLeft: wide ? room : camera.x, scrollTop: camera.y })
       return true
     }
     let openCameraId = 0
@@ -833,12 +844,44 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     }
     clampScroll()
     let lastColumn = { width: scroller.clientWidth, height: scroller.clientHeight }
+    // The window before it became narrower, and how much of a wide sheet it hid on the left; `grew` since then.
+    let wideColumn: { width: number; hidden: number } | null = null
+    let columnGrew = 0
+    let columnChangedAt = -Infinity
+    /** After a new window size the start of the lines is where it was: nothing scrolled for the narrow window stays. */
+    const settleSideways = () => {
+      if (performance.now() - columnChangedAt > 1000 || pointerHeld || touchHeld || (restoring && !userInteracted)) return
+      const page = writePage()
+      if (!page || scroller.querySelector('.pdf-note-view')) return
+      const box = page.getBoundingClientRect()
+      if (!(box.width > 0)) return
+      if (box.width <= scroller.clientWidth + 1) {
+        if (Math.abs(viewRef.current.rotation) < 0.01) centrePageInViewportIfFits(scroller, gesturePlane)
+      } else if (wideColumn && columnGrew > 0) {
+        const hidden = scroller.getBoundingClientRect().left - box.left
+        const next = hiddenPageStart(hidden, columnGrew, scroller.clientWidth, wideColumn)
+        if (hidden - next >= 0.5) scrollTo({ scrollLeft: scroller.scrollLeft - (hidden - next), scrollTop: scroller.scrollTop })
+      }
+      columnGrew = 0
+      if (wideColumn && scroller.clientWidth >= wideColumn.width - 1) wideColumn = null
+    }
     const pinColumnStayPut = () => {
       const nextColumn = { width: scroller.clientWidth, height: scroller.clientHeight }
       if (
         Math.abs(nextColumn.width - lastColumn.width) < 0.5
         && Math.abs(nextColumn.height - lastColumn.height) < 0.5
       ) return
+      const widthChange = nextColumn.width - lastColumn.width
+      if (Math.abs(widthChange) >= 0.5) {
+        columnChangedAt = performance.now()
+        if (widthChange > 0) columnGrew += widthChange
+        else {
+          columnGrew = 0
+          const page = writePage()
+          if (page) wideColumn ??= { width: lastColumn.width, hidden: Math.max(0, scroller.getBoundingClientRect().left - page.getBoundingClientRect().left) }
+        }
+        settleSidewaysRef.current = settleSideways
+      }
       lastColumn = nextColumn
       if (restoring && !userInteracted) return
       pinPaperViewportAfterColumnResize(scroller, nextColumn, {
@@ -1170,7 +1213,11 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       return
     }
     apply(defaultPaperView())
-    centrePageInViewportIfFits(scroller, sheet)
+    if (centrePageInViewportIfFits(scroller, sheet) || !scroller || scroller.querySelector('.pdf-note-view')) return
+    // A sheet wider than the window cannot be centred without cutting off its lines: it goes to their start.
+    const page = scroller.querySelector<HTMLElement>('.unified-paper')
+    const start = page ? pageStartScrollLeft(scroller, scroller.getBoundingClientRect().left, page.getBoundingClientRect()) : null
+    if (start !== null) scroller.scrollLeft = start
   }, [apply])
 
   const api = useMemo<PaperViewApi>(() => ({
