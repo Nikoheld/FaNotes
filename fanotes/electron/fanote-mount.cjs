@@ -142,6 +142,7 @@ class FanoteVault {
       renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(rootPath, session, contentHash) : null,
       snapshotPrevious: (archivePath, bytes, manifest, options) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest, options),
       prepareEntries: (session) => this.absorbWorksheets(rootPath, session),
+      isList: (archivePath) => ['Hausaufgaben.fanote', 'Kalender.fanote'].includes(path.relative(rootPath, archivePath)),
     })
     this.byRoot.set(key, sessions)
     return sessions

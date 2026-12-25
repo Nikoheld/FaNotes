@@ -277,6 +277,7 @@ class FanoteSessions {
    * @param {(info: object) => void} [options.onConflict]  after a conflict copy was written
    * @param {(session: object, contentHash: string) => Promise<Uint8Array|null>} [options.renderPreview]
    * @param {(archivePath: string, previousBytes: Uint8Array, manifest: object) => Promise<void>} [options.snapshotPrevious]
+   * @param {(archivePath: string) => boolean} [options.isList]  the task list or the calendar (see replacedByAnother)
    * @param {(message: string, detail?: object) => void} [options.log]
    */
   constructor(options) {
@@ -292,6 +293,7 @@ class FanoteSessions {
     /** Notes written since their last history snapshot because of the pace (see PACED_PACK_REASONS). */
     this.pacedSkips = new Set()
     this.prepareEntries = options.prepareEntries || null
+    this.isList = options.isList || (() => false)
     this.log = options.log || (() => {})
     this.now = options.now || (() => Date.now())
     this.timings = { ...DEFAULT_TIMINGS, ...(options.timings || {}) }
@@ -868,7 +870,8 @@ class FanoteSessions {
       entries = working
     }
     if (onDisk && onDisk.sha256 !== session.archiveSha256) {
-      const merged = await this.mergeWithDisk(session, entries, onDisk)
+      const another = this.replacedByAnother(session, onDisk)
+      const merged = another ? { conflict: true } : await this.mergeWithDisk(session, entries, onDisk)
       if (merged.conflict) {
         // The same working copy against the same archive is kept once: when the reload after a conflict copy fails
         // (directory busy), the next packs retry the reload instead of writing a copy each time.
@@ -876,7 +879,7 @@ class FanoteSessions {
         let conflictPath
         if (saved && saved.archiveSha256 === onDisk.sha256 && sameFileState(state, saved.fileState) && await exists(saved.conflictPath)) {
           conflictPath = saved.conflictPath
-        } else {
+        } else if (!another || await this.editedHere(session, entries)) {
           conflictPath = await this.writeConflictCopy(session, entries)
           session.conflictSaved = { archiveSha256: onDisk.sha256, fileState: fileStateObject(state), conflictPath }
           await this.persist(session).catch(() => {})
@@ -887,7 +890,7 @@ class FanoteSessions {
           this.log('fanote: reload after a conflict copy failed; retried at the next pack', { archivePath, error: String(error?.message || error) })
           return { written: false, conflictPath, reason: 'conflict', reloadFailed: true }
         }
-        return { written: false, conflictPath, reason: 'conflict' }
+        return conflictPath ? { written: false, conflictPath, reason: 'conflict' } : { written: false, reason: 'replaced' }
       }
       entries = merged.entries
       remoteTaken = new Map([...(remoteTaken ?? []), ...merged.remoteTaken])
@@ -1220,6 +1223,26 @@ class FanoteSessions {
       }
     }
     return { conflict: false, entries: merged, remoteTaken }
+  }
+
+  /**
+   * Another note took the place of the one this copy was made from (that one was renamed or trashed on another device and its
+   * name used again): the archive on disk was made later. The two are never merged. Two devices make the task list and the
+   * calendar each for themselves; those stay one list.
+   */
+  replacedByAnother(session, onDisk) {
+    return Date.parse(onDisk.archive.manifest.created) > Date.parse(session.manifest?.created) && !this.isList(session.archivePath)
+  }
+
+  /** Whether the working copy holds an edit; statistics and timestamps are none. In doubt it does. */
+  async editedHere(session, entries) {
+    if (Object.keys(session.baseEntries).some((name) => name !== ENTRY.preview && !entries.has(name))) return true
+    for (const [name, data] of entries) {
+      if (name === ENTRY.preview || await hashOf(data) === session.baseEntries[name]) continue
+      const base = LOGICAL_ENTRIES.has(name) ? await this.readBaseEntry(session, name) : null
+      if (!base || !await sameLogically(name, data, base)) return true
+    }
+    return false
   }
 
   /** The bytes of a small entry as last opened or packed (the merge base), or null. */

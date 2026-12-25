@@ -79,3 +79,57 @@ test('the importer does not write over what the sync puts in place meanwhile', a
   assert.notEqual(outcome === 'written', synced, 'one of them wins, the other knows')
   assert.equal(await textOf(file), synced ? 'vom Tablet' : 'eins und importiert')
 })
+
+// Another device renamed or trashed a note and made a new one with its name: the sync puts that one in the place of ours.
+const LATER = '2026-12-05T08:00:00.000Z'
+const noteOf = async (entries, created = AT) => (await store.core.writeFanote({ kind: 'markdown', title: 'Notiz', created, modified: created, generator: store.generatorFor('1'), entries: Object.fromEntries(Object.entries(entries).map(([name, text]) => [name, new TextEncoder().encode(text)])) })).bytes
+const entriesOf = async (file) => Object.fromEntries([...await (await store.readFanoteFile(file)).archive.readAll()].filter(([name]) => name !== 'preview.pdf').map(([name, data]) => [name, Buffer.from(data).toString('utf8')]))
+const copiesIn = (root) => fs.readdirSync(root).filter((name) => /\(Konflikt/u.test(name)).map((name) => path.join(root, name))
+/** Opens `name`, writes `edits` into its working copy and then replaces the archive on the disk by `theirs`. */
+const replacedWhileOpen = async (t, name, edits, theirs) => {
+  const { root, vault } = await setup(t)
+  const file = path.join(root, `${name}.fanote`)
+  fs.writeFileSync(file, await noteOf({ 'note.md': 'alter Text' }))
+  const sessions = vault.sessions(root)
+  const session = await sessions.open(file)
+  for (const [entry, text] of Object.entries(edits)) await sessions.saveEntry(file, entry, async () => { fs.mkdirSync(path.dirname(sessions.entryPath(session, entry)), { recursive: true }); fs.writeFileSync(sessions.entryPath(session, entry), text) })
+  fs.writeFileSync(`${file}.neu`, theirs)
+  fs.renameSync(`${file}.neu`, file)
+  return { root, file, sessions, vault }
+}
+
+test('what was added to a note is not packed into another note that took its place', async (t) => {
+  const { root, file, sessions } = await replacedWhileOpen(t, 'Notiz', { 'assets/bild.txt': 'nur hier' }, await noteOf({ 'note.md': 'ganz andere Notiz' }, LATER))
+  await sessions.pack(file)
+  assert.deepEqual(await entriesOf(file), { 'note.md': 'ganz andere Notiz' })
+  const copies = copiesIn(root)
+  assert.equal(copies.length, 1)
+  assert.deepEqual(await entriesOf(copies[0]), { 'assets/bild.txt': 'nur hier', 'note.md': 'alter Text' })
+  assert.equal(fs.readFileSync(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'ganz andere Notiz')
+  await sessions.pack(file)
+  assert.equal(copiesIn(root).length, 1)
+})
+
+test('the same for a working copy that was left over after a crash', async (t) => {
+  const { root, file, sessions } = await replacedWhileOpen(t, 'Notiz', { 'assets/bild.txt': 'nur hier' }, await noteOf({ 'note.md': 'ganz andere Notiz' }, LATER))
+  const other = new sessions.constructor({ workRoot: sessions.workRoot, appVersion: '1', deviceName: () => 'Test', timings: { tickMs: 1_000_000 } })
+  await other.recoverAll()
+  assert.deepEqual(await entriesOf(file), { 'note.md': 'ganz andere Notiz' })
+  assert.deepEqual(await Promise.all(copiesIn(root).map(entriesOf)), [{ 'assets/bild.txt': 'nur hier', 'note.md': 'alter Text' }])
+})
+
+for (const [what, name, created] of [['a newer version of the same note', 'Notiz', AT], ['an archive with an earlier date', 'Notiz', '2026-11-01T08:00:00.000Z'], ['the task list, made on two devices,', 'Hausaufgaben', LATER], ['a date nobody can read', 'Notiz', 'irgendwann']]) {
+  test(`${what} still takes in what was added here`, async (t) => {
+    const { root, file, sessions } = await replacedWhileOpen(t, name, { 'assets/bild.txt': 'nur hier' }, await noteOf({ 'note.md': 'neuer Text' }, created))
+    await sessions.pack(file)
+    assert.deepEqual(await entriesOf(file), { 'assets/bild.txt': 'nur hier', 'note.md': 'neuer Text' })
+    assert.deepEqual(copiesIn(root), [])
+  })
+}
+
+test('a copy that was saved without an edit follows the other note without a conflict copy', async (t) => {
+  const { root, file, sessions } = await replacedWhileOpen(t, 'Notiz', { 'note.md': 'alter Text' }, await noteOf({ 'note.md': 'ganz andere Notiz' }, LATER))
+  await sessions.pack(file)
+  assert.equal(fs.readFileSync(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'ganz andere Notiz')
+  assert.deepEqual(copiesIn(root), [])
+})
