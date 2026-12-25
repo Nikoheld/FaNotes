@@ -198,6 +198,30 @@ section('mountpoint', () => withProfile('mountpoint', { 'Notiz.md': ORIGINAL, 'A
   ok('empty mount point: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), EXPECTED), JSON.stringify(read(profile, 'Notiz.md')))
 }))
 
+// ---- The vault is opened through a linked folder, and the folder behind the link goes away ----
+section('linkedvault', () => withProfile('linkedvault', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
+  const real = `${profile.vault}-echt`
+  fs.renameSync(profile.vault, real)
+  fs.symlinkSync(real, profile.vault)
+  const first = await open()
+  await openNotiz(first.page)
+  await type(first.page, ' Durch den Link.')
+  const saved = `${ORIGINAL.trimEnd()} Durch den Link.`
+  for (let left = 60; left && !sameText(read(profile, 'Notiz.md'), saved); left -= 1) await sleep(250)
+  ok('linked vault: a save arrives in the folder behind the link', sameText(fs.readFileSync(path.join(real, 'Notiz.md'), 'utf8'), saved))
+  fs.renameSync(real, `${real}-weg`)
+  await type(first.page, ADDED)
+  command(profile, 'close')
+  await asks('linked vault away', first, profile)
+  ok('linked vault away: the app can be left', await quitKeeping(first.app, first.page))
+  ok('linked vault away: the folder behind the link was not created again', !fs.existsSync(real) && fs.lstatSync(profile.vault).isSymbolicLink())
+  ok('linked vault away: the text waits in the profile', batches(profile).length === 1)
+  fs.renameSync(`${real}-weg`, real)
+  const second = await open()
+  ok('linked vault: restoring finishes', await restoreAll(second.page))
+  ok('linked vault: the note holds exactly the typed text', sameText(read(profile, 'Notiz.md'), `${saved}${ADDED}`), JSON.stringify(read(profile, 'Notiz.md')))
+}))
+
 // ---- The drive comes back while the note is still open: its text is saved, and nothing newer is overwritten ----
 section('mountback', () => withProfile('mountback', { 'Notiz.md': ORIGINAL, 'Andere.md': '# Andere\n' }, async (profile, open) => {
   const { app, page } = await open()
