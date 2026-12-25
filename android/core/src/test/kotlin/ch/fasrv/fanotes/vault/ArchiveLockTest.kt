@@ -225,6 +225,26 @@ class ArchiveLockTest {
         assertEquals(1, fullReads, "the look after a new start")
     }
 
+    /** The app is killed before the second compare: the next start does not trust the time either, and a pack compares first. */
+    @Test
+    fun aTimeNotYetTrustedStaysSoAfterAKill() {
+        sameStamp = true
+        edit("vom Tablet\n")
+        assertIs<FanotePackResult.Written>(workspace.pack(path))
+        clock += 1_000
+        disk.write(path, remote)
+        // Nothing is closed: the next start finds the working copy as the killed app left it.
+        val next = FanoteWorkspace(io, work, FanoteWorkspaceOptions(FanoteTestVault.generator, deviceName = { "Tablet" }, writable = { true }, now = { clock }))
+        val nextStore = NoteStore(io, deviceName = { "Tablet" }, fanote = next)
+        val open = nextStore.readNote(path)
+        assertEquals("vom Tablet", open.markdown.trim())
+        assertTrue(assertNotNull(next.sessionIfOpen(path)).meta.archiveSeenAt != 0L)
+        nextStore.save(open, open.document, "vom Tablet, weiter\n")
+        next.pack(path)
+        assertTrue("vom Laptop" in texts(), texts().toString())
+        assertTrue(texts().any { it.startsWith("vom Tablet, weiter") }, texts().toString())
+    }
+
     @Test
     fun aPackWithinThreeSecondsReadsTheNoteOnceMore() {
         for (text in listOf("eins\n", "zwei\n", "drei\n")) {
