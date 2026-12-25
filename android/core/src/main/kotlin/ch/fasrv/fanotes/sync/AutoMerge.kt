@@ -524,7 +524,8 @@ private fun mergeNoteStrictOrThrow(base: ByteArray, local: ByteArray, remote: By
         managedKindOf(baseText, localText, remoteText)?.let { return mergeManagedNote(it, base, local, remote) }
         return mergeTextStrict(baseText, localText, remoteText)?.toByteArray(Charsets.UTF_8)
     }
-    if (withPayload != 3) return null
+    // With ink or text boxes in the same file as well: not decided here, and never by line.
+    if (withPayload != 3 || managedKindOf(baseText, localText, remoteText) != null) return null
     val markdown = mergeTextStrict(pb.markdown, pl.markdown, pr.markdown) ?: return null
     // v2 stores points packed; copies stored differently are all read as v2 and the merge is saved as v2.
     val encodings = setOf(baseText, localText, remoteText).map { famdEncodingForSave(it) }.toSet()

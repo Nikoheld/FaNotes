@@ -2000,7 +2000,8 @@ class SyncEngine(
                     if (ch.fasrv.fanotes.vault.isFanotePath(path)) {
                         val baseRecord = loadNoteBase(path, base, syncKeys, currentHost)?.let { parseFanoteBase(it, base!!.sha256) }
                         val generator = try { ch.fasrv.fanotes.fanote.openFanote(local.bytes).manifest.generator } catch (_: Exception) { null }
-                        val outcome = if (baseRecord != null && generator != null) mergeFanote(baseRecord, local.bytes, plain, generator, ch.fasrv.fanotes.vault.isoMillis(options.now())) else null
+                        // The task list and the calendar were refused above: no line merge decides over them, whatever they hold.
+                        val outcome = if (managedKind == null && baseRecord != null && generator != null) mergeFanote(baseRecord, local.bytes, plain, generator, ch.fasrv.fanotes.vault.isoMillis(options.now())) else null
                         when (outcome) {
                             is FanoteMergeOutcome.Merged -> merged = outcome.bytes
                             FanoteMergeOutcome.Remote -> remoteHoldsLocal = true
@@ -2018,7 +2019,7 @@ class SyncEngine(
                             // differently), also without a common version: the server's version is taken, no copy.
                             remoteHoldsLocal = true
                         } else {
-                            val result = loadNoteBase(path, base, syncKeys, currentHost)?.let { mergeNoteStrict(it, localCanonical, plain) }
+                            val result = (if (managedKind == null) loadNoteBase(path, base, syncKeys, currentHost) else null)?.let { mergeNoteStrict(it, localCanonical, plain) }
                             if (result != null && result.contentEquals(plain)) remoteHoldsLocal = true
                             else if (result != null) merged = withLocalPageStats(result, local.bytes, path)
                         }
