@@ -76,6 +76,9 @@ const serveStatic = async (url, response) => {
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://localhost')
+    // The whole suite signs in more often than one address may in 15 minutes: each browser project counts as its own
+    // client, named the way nginx names one.
+    request.headers['x-real-ip'] = /Mobile/u.test(request.headers['user-agent'] || '') ? '192.0.2.2' : '192.0.2.1'
     if (url.pathname.startsWith('/api/')) {
       if (await handleSyncRequest(request, response, url)) return
       if (await schulnetz.handle(request, response, url)) return

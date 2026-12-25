@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { EVENT_TITLE, OWN_MARK_TITLE, PASSWORD, STORY_TEXT, TASK_TITLE, appIdentity, noteFiles, vaultAccount } from './seed'
+import { EVENT_TITLE, NOTE_PATH, OWN_MARK_TITLE, PASSWORD, STORY_TEXT, TASK_TITLE, appIdentity, noteFiles, vaultAccount } from './seed'
 
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
 
@@ -300,4 +300,94 @@ test('own data: tasks and calendar kept as .fanote archives are not shown as emp
   await page.goto('/termine')
   await expect(page.getByText('Der Kalender lässt sich nicht lesen.', { exact: false })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Neuer Termin' })).toHaveCount(0)
+})
+
+test('a save whose answer is lost and is pressed again changes the same entry, it adds no second one', async ({ page }) => {
+  const { email, client } = await vaultAccount(base())
+  const stored = async (path: string) => { await client.sync(); return new TextDecoder().decode((await client.read(path)).bytes ?? new Uint8Array()) }
+  let lose = false
+  // The server takes the upload, the answer never arrives.
+  await page.route(/\/api\/v1\/sync\/files\//u, async (route) => {
+    if (!lose || route.request().method() !== 'PUT') return route.fallback()
+    lose = false
+    await route.fetch()
+    await route.abort()
+  })
+  const twice = async (save: string) => {
+    lose = true
+    const button = page.getByRole('dialog').getByRole('button', { name: save, exact: true })
+    await button.click()
+    await expect(button).toBeEnabled()
+    await button.click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+  const times = async (path: string, title: string) => (await stored(path)).split(`"${title}"`).length - 1
+  await signIn(page, email)
+  await page.getByRole('button', { name: /Neue Aufgabe/ }).click()
+  await page.getByLabel('Was ist zu tun?').fill('E2E Einmal Aufgabe')
+  await twice('Aufgabe speichern')
+  expect(await times('Hausaufgaben.md', 'E2E Einmal Aufgabe')).toBe(1)
+
+  await page.goto('/termine')
+  await page.getByRole('button', { name: 'Neuer Termin' }).first().click()
+  await page.getByLabel('Titel des Termins').fill('E2E Einmal Termin')
+  await twice('Termin speichern')
+  expect(await times('Kalender.md', 'E2E Einmal Termin')).toBe(1)
+
+  await page.goto('/noten?fach=ALPHA-1')
+  await page.getByRole('button', { name: 'Deine Note hinzufügen' }).click()
+  await page.getByLabel('Name', { exact: true }).fill('E2E Einmal Note')
+  await page.getByLabel('Note · 1 bis 6').fill('4')
+  await twice('Speichern')
+  expect(await times('.fanotes/schulnetz/grade-book.json', 'E2E Einmal Note')).toBe(1)
+  await page.getByRole('button', { name: 'Was wäre wenn?', exact: true }).click()
+  await page.getByLabel('Note · 1 bis 6').fill('6')
+  await twice('Hinzufügen')
+  expect((await stored('.fanotes/schulnetz/hypothetical.json')).split('"courseId"').length - 1).toBe(1)
+})
+
+test('notes: unsaved text stays when the list no longer has the note, and when another note was looked at', async ({ page }) => {
+  const { email, client } = await vaultAccount(base(), { 'E2E Fach/Zweite.md': 'E2E andere Notiz' })
+  await signIn(page, email)
+  await page.goto(`/notizen?ordner=${encodeURIComponent('E2E Fach')}&notiz=${encodeURIComponent(NOTE_PATH)}`)
+  await page.getByRole('button', { name: 'Bearbeiten' }).click()
+  const editor = page.locator('textarea.note-editor')
+  await editor.fill('E2E nur hier getippt')
+  await page.getByRole('button', { name: /^Zweite/ }).click()
+  await expect(page.getByText('E2E andere Notiz')).toBeVisible()
+  await page.getByRole('button', { name: /^E2E Notiz Iota/ }).click()
+  await expect(editor).toHaveValue('E2E nur hier getippt')
+
+  // Deleted on another device; an upload makes the page load its list again.
+  await client.remove(NOTE_PATH)
+  await page.locator('input[type=file]').setInputFiles({ name: 'neu.md', mimeType: 'text/markdown', buffer: Buffer.from('x') })
+  await expect(page.getByRole('button', { name: /^neu/ })).toBeVisible()
+  await expect(page.getByText('Diese Notiz ist nicht mehr da')).toBeVisible()
+  await expect(editor).toHaveValue('E2E nur hier getippt')
+  // Saving does not bring the deleted note back.
+  await page.getByRole('button', { name: 'Notiz speichern' }).click()
+  await expect(page.getByText('woanders geändert')).toBeVisible()
+  await expect(editor).toHaveValue('E2E nur hier getippt')
+  expect((await client.list()).map((entry) => entry.path)).not.toContain(NOTE_PATH)
+  await page.getByRole('button', { name: 'Abbrechen' }).click()
+  await expect(editor).toHaveCount(0)
+  await expect(page.getByText('Diese Notiz ist nicht mehr da')).toHaveCount(0)
+})
+
+test('notes: a picture is read when it comes near the screen', async ({ page }) => {
+  const picture = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
+  const long = `${Array.from({ length: 150 }, (_, at) => `Absatz ${at}`).join('\n\n')}\n\n![E2E Bild](unten.png)\n`
+  const { email } = await vaultAccount(base(), { 'E2E Fach/Lang.md': long, 'E2E Fach/unten.png': picture })
+  await signIn(page, email)
+  await page.waitForLoadState('networkidle')
+  let files = 0
+  page.on('request', (request) => { if (request.url().includes('/api/v1/sync/files/')) files += 1 })
+  await page.goto(`/notizen?ordner=${encodeURIComponent('E2E Fach')}&notiz=${encodeURIComponent('E2E Fach/Lang.md')}`)
+  await expect(page.getByText('Absatz 149')).toBeAttached()
+  await page.waitForLoadState('networkidle')
+  await expect(page.locator('img.md-image')).toHaveCount(0)
+  const before = files
+  await page.getByText('Absatz 149').scrollIntoViewIfNeeded()
+  await expect(page.locator('img.md-image')).toHaveCount(1)
+  expect(files).toBe(before + 1)
 })
