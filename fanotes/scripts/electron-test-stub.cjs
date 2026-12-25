@@ -41,6 +41,20 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1') {
   })
 }
 
+// With FANOTES_TEST_READ_DELAY=<file> a note's text is read at once and handed to the window as many milliseconds later as the
+// file says (a busy computer): by then the window has saved again.
+if (process.env.FANOTES_TEST_READ_DELAY) {
+  const { ipcMain } = require('electron')
+  const handle = ipcMain.handle.bind(ipcMain)
+  ipcMain.handle = (channel, listener) => handle(channel, channel !== 'fanotes:read-file' ? listener : async (...args) => {
+    const text = await listener(...args)
+    let wait = 0
+    try { wait = Number(fs.readFileSync(process.env.FANOTES_TEST_READ_DELAY, 'utf8')) || 0 } catch { /* no delay */ }
+    if (wait) await new Promise((resolve) => { setTimeout(resolve, wait) })
+    return text
+  })
+}
+
 if (process.env.FANOTES_TEST_EXTERNAL) {
   shell.openExternal = async (url) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `${url}\n`) }
   // Files handed to another program or shown in the file manager: `open <path>` and `show <path>`.

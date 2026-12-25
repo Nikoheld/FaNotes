@@ -200,6 +200,43 @@ else {
         await close()
       }
     })
+    await test('the ink marker the app writes at the end of the note while someone types there', async () => {
+      // App.tsx attachNoteInk: the first save of the handwriting page adds the marker line to the text the app has.
+      const attach = (text) => `${text}${text && !text.endsWith('\n') ? '\n' : ''}${MARK}\n`
+      const bare = (text) => text.replace(new RegExp(`\\n?${MARK}\\n?`, 'u'), '\n').trimEnd()
+      for (const [start, caret, name] of [
+        [NOTE, END, 'in the middle'],
+        ['eins\n\nzwei', 10, 'behind the last word'],
+        ['eins\n\nzwei\n', 10, 'behind the last word, with a last line break'],
+        ['eins\n\nzwei\n', 11, 'on the empty last line'],
+      ]) for (const unseen of ['', 'qw']) {
+        const where = `${name}, ${unseen ? 'with' : 'without'} keys the app has not seen`
+        const { page, reports, close } = await open(start, caret)
+        const state = () => page.evaluate(() => ({ text: window.__text(), head: window.__selection()[1] }))
+        await page.keyboard.type('ab')
+        await page.waitForFunction(() => window.__reports.at(-1) === window.__text())
+        const known = (await reports()).at(-1)
+        await page.evaluate((text) => window.__give(text), known)
+        await page.evaluate(async ([keys, text]) => { for (const key of keys) { document.execCommand('insertText', false, key); await null } window.__give(text) }, [unseen, attach(known)])
+        const word = `ab${unseen}`
+        const wanted = `${start.slice(0, caret)}${word}`
+        let now = await state()
+        assert.equal(now.text.split(MARK).length, 2, `${where}: one marker`)
+        assert.ok(now.text.slice(0, now.head).endsWith(word), `${where}: the caret is behind the word: ${JSON.stringify(now)}`)
+        await page.keyboard.type('cd')
+        now = await state()
+        assert.equal(bare(now.text), `${wanted}cd${start.slice(caret)}`.trimEnd(), `${where}: the text`)
+        assert.ok(now.text.slice(0, now.head).endsWith(`${word}cd`), `${where}: the caret after more keys`)
+        assert.ok(now.text.endsWith(`\n${MARK}\n`), `${where}: the marker is the last line: ${JSON.stringify(now.text)}`)
+        for (let step = 0; step < 6; step += 1) await page.evaluate(() => window.__undo())
+        now = await state()
+        assert.equal(bare(now.text), start.trimEnd(), `${where}: undo takes back what was typed`)
+        assert.equal(now.text.split(MARK).length, 2, `${where}: undo leaves the marker`)
+        for (let step = 0; step < 6; step += 1) await page.evaluate(() => window.__redo())
+        assert.equal(bare((await state()).text), `${wanted}cd${start.slice(caret)}`.trimEnd(), `${where}: redo brings it back`)
+        await close()
+      }
+    })
     await test('an IME composition goes on while outside texts arrive', async () => {
       const { page, cdp, marked, give, close } = await open(NOTE, END)
       const compose = (text) => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
