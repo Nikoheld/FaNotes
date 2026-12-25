@@ -18,6 +18,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
 const { fileMark } = require('./share-source.cjs')
@@ -345,7 +346,7 @@ const createConverter = (config = {}) => {
       renamed = true
     }
     const kind = (how) => (renamed ? `renamed-${how}` : how)
-    await fsp.mkdir(path.dirname(destination), { recursive: true })
+    await makeFolders(path.dirname(destination))
     try {
       await fsp.link(source, destination)
       return kind('link')
@@ -374,7 +375,7 @@ const createConverter = (config = {}) => {
 
   const writeBackupInfo = async (root, id, patch) => {
     const file = path.join(backupDirOf(root, id), BACKUP_INFO)
-    await fsp.mkdir(path.dirname(file), { recursive: true })
+    await makeFolders(path.dirname(file))
     const previous = await readJson(file) || {}
     await writeJsonAtomic(file, { ...previous, id, ...patch })
   }
@@ -504,7 +505,7 @@ const createConverter = (config = {}) => {
 
   const hardLinksWork = async (root) => {
     const dir = abs(root, `${BACKUP_ROOT}`)
-    await fsp.mkdir(dir, { recursive: true })
+    await makeFolders(dir)
     const probe = path.join(dir, `.probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
     try {
       await fsp.writeFile(probe, 'x')
@@ -608,7 +609,7 @@ const createConverter = (config = {}) => {
       const target = await at(root, relative, item.mainPath)
       const backup = backupPathOf(root, item, relative)
       if (await exists(target) || !await exists(backup) || await hashFileStreaming(backup) !== item.legacy[relative]) continue
-      await fsp.mkdir(path.dirname(target), { recursive: true })
+      await makeFolders(path.dirname(target))
       const temporary = temporaryBeside(target)
       try {
         // A copy, never a link: what is written into the file later must not reach the backup.
@@ -902,7 +903,7 @@ const createConverter = (config = {}) => {
         })
         // Next to the legacy files: in the linked folder's location when the note lives there.
         const archivePath = await at(root, item.target, item.mainPath)
-        await fsp.mkdir(path.dirname(archivePath), { recursive: true })
+        await makeFolders(path.dirname(archivePath))
         try {
           const hash = sha256(archiveBytes)
           await logWritten(root, item, { sha256: hash })
@@ -1355,7 +1356,7 @@ const createConverter = (config = {}) => {
    * of a share that went away would be made anew on the disk underneath, and the note written there.
    */
   const writeExclusive = async (target, data, rightsOf = null, below = null) => {
-    if (below === null) await fsp.mkdir(path.dirname(target), { recursive: true })
+    if (below === null) await makeFolders(path.dirname(target))
     else {
       if (!await exists(below)) throw errorOf('ENOENT', `${below} is not there now`)
       let directory = below
@@ -1395,7 +1396,7 @@ const createConverter = (config = {}) => {
     for (let number = 2; (await Promise.all(mainPaths(stem).map((relative) => exists(abs(targetDir, relative))))).some(Boolean); number += 1) {
       stem = `${base.slice(0, -layout.FANOTE_EXTENSION.length)} (${number})`
     }
-    await fsp.mkdir(targetDir, { recursive: true })
+    await makeFolders(targetDir)
     const written = []
     const skipped = []
     for (const { entry, legacyPath, sharedAsset } of plan(stem)) {
@@ -1486,7 +1487,7 @@ const createConverter = (config = {}) => {
   const asidePathOf = (root, id, relative) => path.join(backupDirOf(root, id), 'edited-archives', ...relative.split('/'))
   const moveAside = async (root, id, relative) => {
     const destination = asidePathOf(root, id, relative)
-    await fsp.mkdir(path.dirname(destination), { recursive: true })
+    await makeFolders(path.dirname(destination))
     let final = destination
     for (let number = 2; await exists(final); number += 1) final = `${destination}.${number}`
     const source = await at(root, relative)

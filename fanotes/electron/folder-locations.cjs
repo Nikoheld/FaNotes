@@ -5,6 +5,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 const { samePhysicalPath } = require('./entry-names.cjs')
+const { makeFolders } = require('./folder-guard.cjs')
 
 const MAX_PATHS = 8
 const MAX_FOLDERS = 200
@@ -131,6 +132,19 @@ function mapFor(store, vaultPath) {
     if (clean.length) map[folder] = clean.slice(0, MAX_PATHS)
   }
   return map
+}
+
+/**
+ * The links of one vault for another process that only reads them (the stdio MCP server): no waiting, no backup copy.
+ * null when they cannot be read now or are damaged: the caller then must not guess where a folder lies.
+ */
+function readMapOnly(userData, vaultPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storePath(userData), 'utf8'))
+    return parsed?.version === 1 && parsed.vaults && typeof parsed.vaults === 'object' && !Array.isArray(parsed.vaults) ? mapFor(parsed, vaultPath) : null
+  } catch (error) {
+    return error?.code === 'ENOENT' ? {} : null
+  }
 }
 
 function writeMap(store, vaultPath, map) {
@@ -416,7 +430,7 @@ async function moveContents(from, to, { rename = fsp.rename } = {}) {
     throw error
   }
   if (fromInfo.isSymbolicLink() || !fromInfo.isDirectory()) return { moved: 0, conflicts: [] }
-  await fsp.mkdir(to, { recursive: true, mode: 0o700 })
+  await makeFolders(to, { mode: 0o700 })
   const fromReal = await fsp.realpath(from)
   const toReal = await fsp.realpath(to)
   if (samePhysicalPath(fromReal, toReal)) return { moved: 0, conflicts: [] }
@@ -515,6 +529,7 @@ module.exports = {
   mapFor,
   moveContents,
   occupiedNames,
+  readMapOnly,
   resolveLocated,
   retargetMap,
   saveStore,

@@ -322,7 +322,9 @@ import {
   type SubjectBookRecord,
 } from './lib/subjectBook'
 import {
+  isUnreadableInkRecord,
   noteInkDocument,
+  unreadableInkDocument,
   overlaySessionAfterInkReady,
   overlaySessionAfterNoteSwitch,
   overlaySessionForNote,
@@ -430,6 +432,7 @@ import { certainlyGone, trashLeftover } from './lib/goneEntry'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSearchQuery } from './lib/noteTags'
+import { readNoteTags, TAG_SCAN_BATCH } from './lib/noteTagScan'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
@@ -857,7 +860,9 @@ const readNoteInk = async (path: string, content: string, fresh = false): Promis
     try {
       const embedded = await window.fanotes.readFamdInk(path)
       if (embedded) return noteInkDocument(embedded, markerId)
-    } catch {
+    } catch (error) {
+      // Strokes are there that nobody could read: a board given this shows that and stays read-only, instead of an empty page to write on.
+      if (isUnreadableInkRecord(error)) return unreadableInkDocument(markerId)
       // Fall through to the drawing library.
     }
   }
@@ -1983,11 +1988,8 @@ export default function App({ startupBootstrap }: AppProps) {
     let cancelled = false
     const todo = tagScanKey.split('\n').filter((path) => !(path in tagIndexRef.current)).slice(0, 3000)
     void (async () => {
-      for (let start = 0; start < todo.length && !cancelled; start += 16) {
-        const found: Record<string, string[]> = {}
-        await Promise.all(todo.slice(start, start + 16).map(async (path) => {
-          try { found[path] = parseNoteTags(await window.fanotes.readFile(path)) } catch { /* unreadable or gone: skip */ }
-        }))
+      for (let start = 0; start < todo.length && !cancelled; start += TAG_SCAN_BATCH) {
+        const found = await readNoteTags(todo.slice(start, start + TAG_SCAN_BATCH))
         if (cancelled || session !== vaultSessionGenerationRef.current) return
         setTagIndex((current) => {
           const next = { ...current }
@@ -2628,11 +2630,9 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!change.truncated) {
           const stale = change.changed.filter((entryPath) => entryPath in tagIndexRef.current && !openPaths.has(entryPath) && present.has(entryPath)).slice(0, 40)
           if (stale.length) {
-            void Promise.all(stale.map(async (entryPath) => {
-              try { return [entryPath, parseNoteTags(await window.fanotes.readFile(entryPath))] as const } catch { return null }
-            })).then((results) => {
+            void readNoteTags(stale).then((found) => {
               if (session !== vaultSessionGenerationRef.current) return
-              const fresh = results.filter((item): item is readonly [string, string[]] => item !== null)
+              const fresh = Object.entries(found)
               if (!fresh.length) return
               setTagIndex((current) => {
                 const next = { ...current }
@@ -4218,6 +4218,10 @@ export default function App({ startupBootstrap }: AppProps) {
     if (writingPathRef.current) notifyStoryWritten(writingPathRef.current, written)
     const writtenAt = Date.now()
     for (const entryPath of written) syncWrittenRef.current.set(entryPath, writtenAt)
+    // The tree fetched next is the watcher's new baseline, so nobody else reports these files: the open Tasks page or calendar reads its list again.
+    const touchedList = (notePath: string) => [...written, ...removed].some((path) => path === notePath || path === notePath.replace(/\.md$/u, '.fanote'))
+    if (touchedList(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
+    if (touchedList(HOMEWORK_NOTE_PATH)) setHomeworkReloadToken((value) => value + 1)
     await refreshTree()
     const stories = new Set([...written, ...removed].flatMap((path) => /^(.+?\.story)\//iu.exec(path)?.[1] ?? []))
     if (stories.size) void import('./lib/docSearch/service').then(({ docSearch }) => { for (const story of stories) docSearch.notifyStoryChanged(story) })
@@ -10704,7 +10708,7 @@ export default function App({ startupBootstrap }: AppProps) {
             const saveFailed = shownSaveState === 'error'
             return (
               <>
-                <button type="button" className={`save-status ${saveFailed ? 'save-pending is-alert' : 'save-ok is-calm'}`} title={shownSaveState === 'saved' ? (liveEnabled && live.connecting ? 'Die geteilte Notiz wird verbunden.' : 'Gespeichert. Jetzt speichern (Strg+S)') : shownSaveState === 'saving' ? 'Speichert … Jetzt speichern (Strg+S)' : activeHeld ? 'Nicht gespeichert. Jetzt speichern (Strg+S)' : 'Speicherfehler. Jetzt speichern (Strg+S)'} onClick={() => void saveCurrentWork()}>{saveFailed ? <CircleAlert aria-hidden="true" size={12} /> : <CheckCircle2 aria-hidden="true" size={12} />}{saveFailed && <span>{saveText}</span>}</button>
+                <button type="button" className={`save-status ${saveFailed ? 'save-pending is-alert' : 'save-ok is-calm'}`} title={shownSaveState === 'saved' ? (liveEnabled && live.connecting ? 'Die geteilte Notiz wird verbunden.' : isDesktopShell ? 'Gespeichert. Die Notizdatei im Ordner folgt nach wenigen Sekunden. Jetzt speichern (Strg+S)' : 'Gespeichert. Jetzt speichern (Strg+S)') : shownSaveState === 'saving' ? 'Speichert … Jetzt speichern (Strg+S)' : activeHeld ? 'Nicht gespeichert. Jetzt speichern (Strg+S)' : 'Speicherfehler. Jetzt speichern (Strg+S)'} onClick={() => void saveCurrentWork()}>{saveFailed ? <CircleAlert aria-hidden="true" size={12} /> : <CheckCircle2 aria-hidden="true" size={12} />}{saveFailed && <span>{saveText}</span>}</button>
                 <span className="sr-only" role="status">{saveText}</span>
               </>
             )

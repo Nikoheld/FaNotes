@@ -15,6 +15,7 @@
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const layout = require('./fanote-layout.cjs')
 const { retryWhileBusy } = require('./fs-retry.cjs')
 
@@ -44,7 +45,7 @@ const assertReadable = async (root) => { parse(await readRaw(path.join(root, ...
 
 /** Replaces the list only while it still is `before`. False: the sync (or another program) wrote it meanwhile. */
 const replace = async (file, before, data) => {
-  await fsp.mkdir(path.dirname(file), { recursive: true })
+  await makeFolders(path.dirname(file))
   const temporary = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
   try {
     const handle = await fsp.open(temporary, 'wx', 0o600)

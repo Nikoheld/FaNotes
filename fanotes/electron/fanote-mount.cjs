@@ -318,6 +318,12 @@ class FanoteVault {
     return this.byRoot.get(this.rootKey(root))?.get(archivePath)?.manifest?.created ?? null
   }
 
+  /** The file of an entry in the working copy of an archive that is open right now, or null. Opens nothing. */
+  openEntry(root, archivePath, entry) {
+    const session = this.byRoot.get(this.rootKey(root))?.get(archivePath)
+    return session && !session.recovering ? path.join(session.entriesDir, ...entry.split('/')) : null
+  }
+
   /** Like resolve(), but only finds the archive (for rename, move, trash, reveal): no session is opened. */
   async archiveFor(logical, resolveArchive) {
     // Only "not there" means there is no such note: an archive that is locked or cannot be read is a note that exists,
