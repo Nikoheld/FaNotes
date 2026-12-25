@@ -18,7 +18,7 @@ const val HOMEWORK_NOTE_PATH = "Hausaufgaben.md"
 
 /** What [ch.fasrv.fanotes.vault.readManagedNoteText] gives for an archive it cannot read; both loaders refuse it. */
 const val UNREADABLE_MANAGED_NOTE_TEXT = "<!-- fanotes-unreadable-archive -->"
-private const val HOMEWORK_START = "<!-- fanotes-homework-v1"
+internal const val HOMEWORK_START = "<!-- fanotes-homework-v1"
 private const val MARKER_END = "-->"
 
 data class HomeworkTask(
@@ -100,7 +100,40 @@ data class HomeworkDocument(
     val tasks: List<HomeworkTask>,
     val publishedIds: List<String> = emptyList(),
     val deletedTasks: List<HomeworkTombstone> = emptyList(),
+    /** What the note holds around the task block; a save writes it back. Null: the app's own heading. */
+    val around: ManagedAround? = null,
 )
+
+/**
+ * The text before and after the JSON block of a managed note. The user may have written something above or below it, and
+ * no save may take that away: the readers put it into the document, the writers write it back.
+ */
+data class ManagedAround(val before: String, val after: String)
+
+private const val HOMEWORK_HEADING = """# Hausaufgaben
+
+Diese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.
+Trage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.
+
+"""
+private const val CALENDAR_HEADING = """# Kalender
+
+Diese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.
+Termine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.
+
+"""
+
+/** The text around [block] of [markdown]; a note without a block keeps its text in front of the new one. Null: only [heading]. */
+private fun managedAround(markdown: String, block: EmbeddedJsonComment?, heading: String): ManagedAround? {
+    if (block == null) {
+        val text = markdown.removePrefix("\uFEFF")
+        return if (text.isBlank() || heading.startsWith(text.trim())) null else ManagedAround(text.trimEnd() + "\n\n", "\n")
+    }
+    return ManagedAround(markdown.substring(0, block.start), markdown.substring(block.end)).takeIf { it != ManagedAround(heading, "\n") }
+}
+
+private fun managedNoteText(around: ManagedAround?, heading: String, block: String): String =
+    (around?.before ?: heading) + block + (around?.after ?: "\n")
 
 /** One deleted task: its id and when it was deleted (ISO time). */
 data class HomeworkTombstone(val id: String, val deletedAt: String)
@@ -113,7 +146,7 @@ sealed class NoteMarkdownLoad<out T> {
 
 fun loadHomeworkMarkdown(markdown: String): NoteMarkdownLoad<HomeworkDocument> {
     if (markdown == UNREADABLE_MANAGED_NOTE_TEXT) return NoteMarkdownLoad.Unreadable
-    if (markdown.indexOf(HOMEWORK_START) < 0) return NoteMarkdownLoad.Ready(HomeworkDocument(emptyList()))
+    if (markdown.indexOf(HOMEWORK_START) < 0) return NoteMarkdownLoad.Ready(HomeworkDocument(emptyList(), around = managedAround(markdown, null, HOMEWORK_HEADING)))
     val block = locateEmbeddedJsonComment(markdown, HOMEWORK_START) ?: return NoteMarkdownLoad.Unreadable
     return try {
         val parsed = parseJson(markdown.substring(block.jsonStart, block.jsonEnd)) as? JsonValue.Obj
@@ -128,7 +161,7 @@ fun loadHomeworkMarkdown(markdown: String): NoteMarkdownLoad<HomeworkDocument> {
             val deletedAt = entry.string("deletedAt") ?: return@mapNotNull null
             HomeworkTombstone(id, deletedAt)
         }
-        NoteMarkdownLoad.Ready(HomeworkDocument(tasks, published, sanitizeHomeworkTombstones(tombstones)))
+        NoteMarkdownLoad.Ready(HomeworkDocument(tasks, published, sanitizeHomeworkTombstones(tombstones), managedAround(markdown, block, HOMEWORK_HEADING)))
     } catch (_: Exception) {
         NoteMarkdownLoad.Unreadable
     }
@@ -214,29 +247,33 @@ fun serializeHomeworkMarkdown(document: HomeworkDocument): String {
     val published = if (document.publishedIds.isEmpty()) "" else ""","publishedIds":[${document.publishedIds.joinToString(",") { jsonSafe(it) }}]"""
     val tombstones = sanitizeHomeworkTombstones(document.deletedTasks)
     val deleted = if (tombstones.isEmpty()) "" else ""","deletedTasks":[${tombstones.joinToString(",") { """{"id":${jsonSafe(it.id)},"deletedAt":${jsonSafe(it.deletedAt)}}""" }}]"""
-    return """
-        |# Hausaufgaben
-        |
-        |Diese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.
-        |Trage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.
-        |
-        |$HOMEWORK_START
-        |{
-        |  "version": 1,
-        |  "tasks": [
-        |$tasks
-        |  ]$published$deleted
-        |}
-        |$MARKER_END
-        |
-    """.trimMargin()
+    val block = "$HOMEWORK_START\n{\n  \"version\": 1,\n  \"tasks\": [\n$tasks\n  ]$published$deleted\n}\n$MARKER_END"
+    return managedNoteText(document.around, HOMEWORK_HEADING, block)
 }
 
 /** Calendar note shared with the desktop client (`Kalender.md`). */
 const val CALENDAR_NOTE_PATH = "Kalender.md"
-private const val CALENDAR_START = "<!-- fanotes-calendar-v1"
+internal const val CALENDAR_START = "<!-- fanotes-calendar-v1"
 
-data class CalendarDef(val id: String, val name: String, val color: String, val visible: Boolean = true)
+/** [extra]: fields only a newer app knows, as in [HomeworkTask.extra]. */
+data class CalendarDef(val id: String, val name: String, val color: String, val visible: Boolean = true, val extra: Map<String, String> = emptyMap())
+
+private val CALENDAR_KNOWN_FIELDS = setOf("id", "name", "color", "visible")
+private val EVENT_KNOWN_FIELDS = setOf(
+    "id", "calendarId", "title", "start", "end", "allDay", "location", "notes", "notePath", "recurrence", "recurrenceUntil",
+    "exceptionDates", "recurrenceInterval", "recurrenceDays", "recurrenceMonthDays", "recurrenceNthWeekdays",
+)
+
+/** The fields of [obj] not in [known], as key to canonical JSON. */
+private fun unknownFields(obj: JsonValue.Obj, known: Set<String>): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    for ((key, value) in obj.fields) if (key !in known && key != "__proto__") out[key] = jsStringify(value)
+    return out
+}
+
+private fun unknownFieldsJson(extra: Map<String, String>): String = buildString {
+    for ((key, raw) in extra) append(",${json(key)}:$raw")
+}
 data class CalendarEvent(
     val id: String,
     val calendarId: String,
@@ -258,6 +295,8 @@ data class CalendarEvent(
     val recurrenceMonthDays: List<Int> = emptyList(),
     /** Monthly series: the nth weekday of the month (2nd Monday, last Friday). Wins over [recurrenceMonthDays]. */
     val recurrenceNthWeekdays: List<NthWeekday> = emptyList(),
+    /** Fields only a newer app knows, key to canonical JSON, written back after the known ones ([HomeworkTask.extra]). */
+    val extra: Map<String, String> = emptyMap(),
 )
 
 /** [n] is 1..5 or -5..-1 (-1 = last); [weekday] is 0 = Sunday .. 6 = Saturday. A month without that many clamps. */
@@ -284,7 +323,8 @@ fun cleanNthWeekdays(entries: List<NthWeekday>): List<NthWeekday> = entries
     .distinct()
     .sortedWith(compareBy({ it.weekday }, { it.n }))
 
-data class CalendarDocument(val calendars: List<CalendarDef>, val events: List<CalendarEvent>)
+/** [around]: what the note holds around the calendar block, as in [HomeworkDocument.around]. Change a read document with `copy`. */
+data class CalendarDocument(val calendars: List<CalendarDef>, val events: List<CalendarEvent>, val around: ManagedAround? = null)
 
 fun emptyCalendar(): CalendarDocument = CalendarDocument(
     listOf(
@@ -297,7 +337,7 @@ fun emptyCalendar(): CalendarDocument = CalendarDocument(
 
 fun loadCalendarMarkdown(markdown: String): NoteMarkdownLoad<CalendarDocument> {
     if (markdown == UNREADABLE_MANAGED_NOTE_TEXT) return NoteMarkdownLoad.Unreadable
-    if (markdown.indexOf(CALENDAR_START) < 0) return NoteMarkdownLoad.Ready(emptyCalendar())
+    if (markdown.indexOf(CALENDAR_START) < 0) return NoteMarkdownLoad.Ready(emptyCalendar().copy(around = managedAround(markdown, null, CALENDAR_HEADING)))
     val block = locateEmbeddedJsonComment(markdown, CALENDAR_START) ?: return NoteMarkdownLoad.Unreadable
     return try {
         val parsed = parseJson(markdown.substring(block.jsonStart, block.jsonEnd)) as? JsonValue.Obj
@@ -306,7 +346,7 @@ fun loadCalendarMarkdown(markdown: String): NoteMarkdownLoad<CalendarDocument> {
             val obj = item as? JsonValue.Obj ?: return@mapNotNull null
             val name = obj.string("name")?.trim().orEmpty()
             if (name.isEmpty()) return@mapNotNull null
-            CalendarDef(obj.string("id") ?: name, name, obj.string("color") ?: "#2a6f97", obj.bool("visible") != false)
+            CalendarDef(obj.string("id") ?: name, name, obj.string("color") ?: "#2a6f97", obj.bool("visible") != false, unknownFields(obj, CALENDAR_KNOWN_FIELDS))
         }.ifEmpty { emptyCalendar().calendars }
         val ids = calendars.map { it.id }.toSet()
         val events = parsed.array("events")?.items.orEmpty().mapNotNull { item ->
@@ -338,9 +378,10 @@ fun loadCalendarMarkdown(markdown: String): NoteMarkdownLoad<CalendarDocument> {
                     val weekday = entry.double("weekday")?.takeIf { it == Math.floor(it) }?.toInt() ?: return@mapNotNull null
                     NthWeekday(n, weekday)
                 }),
+                extra = unknownFields(obj, EVENT_KNOWN_FIELDS),
             )
         }
-        NoteMarkdownLoad.Ready(CalendarDocument(calendars, events))
+        NoteMarkdownLoad.Ready(CalendarDocument(calendars, events, managedAround(markdown, block, CALENDAR_HEADING)))
     } catch (_: Exception) {
         NoteMarkdownLoad.Unreadable
     }
@@ -369,33 +410,16 @@ fun parseCalendarMarkdown(markdown: String): CalendarDocument = when (val loaded
 
 fun serializeCalendarMarkdown(document: CalendarDocument): String {
     val calendars = document.calendars.joinToString(",\n") {
-        """{"id":${json(it.id)},"name":${json(it.name)},"color":${json(it.color)},"visible":${it.visible}}"""
+        """{"id":${json(it.id)},"name":${json(it.name)},"color":${json(it.color)},"visible":${it.visible}${unknownFieldsJson(it.extra)}}"""
     }
     val events = document.events.joinToString(",\n") {
-        """{"id":${json(it.id)},"calendarId":${json(it.calendarId)},"title":${json(it.title)},"start":${json(it.start)},"end":${json(it.end)},"allDay":${it.allDay},"location":${json(it.location)},"notes":${json(it.notes)},"notePath":${json(it.notePath)},"recurrence":${json(it.recurrence)},"recurrenceUntil":${it.recurrenceUntil?.let(::json) ?: "null"},"exceptionDates":[${it.exceptionDates.joinToString(",") { date -> json(date) }}]${recurrenceFieldsJson(it)}}"""
+        """{"id":${json(it.id)},"calendarId":${json(it.calendarId)},"title":${json(it.title)},"start":${json(it.start)},"end":${json(it.end)},"allDay":${it.allDay},"location":${json(it.location)},"notes":${json(it.notes)},"notePath":${json(it.notePath)},"recurrence":${json(it.recurrence)},"recurrenceUntil":${it.recurrenceUntil?.let(::json) ?: "null"},"exceptionDates":[${it.exceptionDates.joinToString(",") { date -> json(date) }}]${recurrenceFieldsJson(it)}${unknownFieldsJson(it.extra)}}"""
     }
     // ">" only occurs inside JSON strings here: written as \u003e, a "-->" in a title or note never ends the comment.
     val calendarsJson = calendars.replace(">", "\\u003e")
     val eventsJson = events.replace(">", "\\u003e")
-    return """
-        |# Kalender
-        |
-        |Diese Notiz wird von der **Kalender-Ansicht** in FaNotes verwaltet.
-        |Termine bleiben lokal in deinem Vault. Ziehe sie im Kalender — nicht in dieser Datei.
-        |
-        |$CALENDAR_START
-        |{
-        |  "version": 1,
-        |  "calendars": [
-        |$calendarsJson
-        |  ],
-        |  "events": [
-        |$eventsJson
-        |  ]
-        |}
-        |$MARKER_END
-        |
-    """.trimMargin()
+    val block = "$CALENDAR_START\n{\n  \"version\": 1,\n  \"calendars\": [\n$calendarsJson\n  ],\n  \"events\": [\n$eventsJson\n  ]\n}\n$MARKER_END"
+    return managedNoteText(document.around, CALENDAR_HEADING, block)
 }
 
 data class FlashCard(

@@ -1507,7 +1507,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, (tree, touch: { path: string; modifiedAt: string }) => touchTreeEntry(tree, touch.path, touch.modifiedAt))
   const vaultSwitchInProgressRef = useRef(false)
   const searchRequestRef = useRef(0)
-  const openingNotesRef = useRef(new Set<string>())
+  /** Notes being read right now, each with the last click that asked for it. */
+  const openingNotesRef = useRef(new Map<string, { sequence: number; done: Promise<boolean> }>())
   const toastCounter = useRef(0)
   const trashUndoCounter = useRef(0)
   const updateStatusRef = useRef<UpdateState['status']>('idle')
@@ -2983,8 +2984,16 @@ export default function App({ startupBootstrap }: AppProps) {
       return true
     }
     const requestKey = `${session}:${structureRevision}:${path}`
-    if (openingNotesRef.current.has(requestKey)) return false
-    openingNotesRef.current.add(requestKey)
+    // Asked for again while it is still being read (a double click, a click on the note the start is opening): that read
+    // goes on and counts as the latest wish. Otherwise the second click would cancel the first and open nothing itself.
+    const underWay = openingNotesRef.current.get(requestKey)
+    if (underWay) {
+      underWay.sequence = sequence
+      return underWay.done
+    }
+    let settle: (shown: boolean) => void = () => undefined
+    const opening = { sequence, done: new Promise<boolean>((resolve) => { settle = resolve }) }
+    openingNotesRef.current.set(requestKey, opening)
     try {
       const tab = await readNoteTab(path)
       if (
@@ -2997,7 +3006,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
-        sequence !== openSequenceRef.current
+        opening.sequence !== openSequenceRef.current
       ) return false
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
       setTabs((current) => current.some((item) => item.path === path) ? current : [...current, tab])
@@ -3029,6 +3038,7 @@ export default function App({ startupBootstrap }: AppProps) {
       return false
     } finally {
       openingNotesRef.current.delete(requestKey)
+      settle(activePathRef.current === path)
     }
   }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
   const openNote = useCallback((path: string) => {
@@ -4410,7 +4420,8 @@ export default function App({ startupBootstrap }: AppProps) {
             }
           } catch { /* notifications are optional */ }
         },
-        onGone: (share, why) => syncDepsRef.current.toast(why === 'revoked' && share.vault === 'here' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
+        onGone: (share, why, kept) => kept.length ? syncDepsRef.current.toast(uiFormat('Die Freigabe „{p1}“ von {p2} ist beendet. Was du geändert hast und noch nicht gesendet war, bleibt auf diesem Gerät: {p3}', 'The share “{p1}” from {p2} has ended. What you changed and was not sent yet stays on this device: {p3}', { p1: share.name, p2: share.peer, p3: kept.length > 3 ? `${kept.slice(0, 3).join(', ')} … (${kept.length})` : kept.join(', ') }), 'info')
+          : syncDepsRef.current.toast(why === 'revoked' && share.vault === 'here' ? `${share.peer} hat die Freigabe „${share.name}“ beendet. Die Kopie wurde entfernt.` : `Die Freigabe „${share.name}“ von ${share.peer} ist beendet.`, 'info'),
         onDeclined: (share) => syncDepsRef.current.toast(uiFormat('{p1} hat deine Freigabe „{p2}“ abgelehnt.', '{p1} declined your share “{p2}”.', { p1: share.peer, p2: share.name }), 'info'),
       })
       userShares.start()
