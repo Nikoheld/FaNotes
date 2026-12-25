@@ -625,6 +625,12 @@ appears only in archives from a platform that has never been able to render one.
   after packing and closing its session. The tree lists archives under their logical names with `archivePath` set.
   Every write into a working copy runs under the session lock and is announced to the renderer as a changed
   logical path, as the watcher does for plain files.
+- **Another note at an open path.** When the archive on the disk was made later (`created`) than the one the working copy came
+  from, the two are never merged (the task list and the calendar are exempt). While the note is in a tab of the window, its
+  working copy stays the old note and the window is told (`fanotes:note-replaced`): it locks the tab, saves what it still has
+  through the usual saves, and then asks for the new note. Only that packs the old one as a conflict copy (when it was edited)
+  and unpacks the new one. If a step fails nothing is replaced. Saves that set out before the window shows the new note are
+  refused (`NOTE_STALE`). Without the window (quit, start after a crash) the pack makes the same conflict copy.
 - **Packing** writes the archive with the core library and replaces the file atomically (7.4). Then the renderer is
   told (`fanotes:fanote-archive-written`) and calls `syncEngine.notifyLocalChange()`, as a save does today. A watcher
   event for an archive first reloads (clean) or marks for merge (dirty) its open session, then reaches the renderer

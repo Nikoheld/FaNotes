@@ -620,6 +620,7 @@
     "check:conflict-busy-flush-app": "node scripts/check-conflict-busy-flush-app.mjs",
     "check:two-apps-tasks": "node scripts/check-two-apps-tasks-electron.mjs",
     "check:list-arrival-electron": "node scripts/check-list-arrival-electron.mjs",
+    "check:replaced-note": "node --test scripts/check-replaced-note.mjs && node scripts/check-replaced-note-electron.mjs",
     "check:first-ink": "node scripts/check-first-ink.mjs",
     "check:managed-notes": "node scripts/check-managed-notes.mjs",
     "check:sync-item-merge": "node scripts/check-sync-item-merge.mjs",

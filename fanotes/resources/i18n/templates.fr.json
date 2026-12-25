@@ -280,5 +280,7 @@
   "{n1} von {n2} Zeilen bis zur Anpassung": "{n1} lignes sur {n2} avant l’adaptation",
   "Gelernte Zeichen: {n1}": "Caractères appris : {n1}",
   "{n1} durchgestrichene Wörter ausgelassen": "{n1} mots barrés laissés de côté",
-  "{n1} durchgestrichene Wörter mitgelesen": "{n1} mots barrés lus aussi"
+  "{n1} durchgestrichene Wörter mitgelesen": "{n1} mots barrés lus aussi",
+  "Eine andere Notiz heisst jetzt „{p1}“. Deine Änderungen an der bisherigen liessen sich noch nicht als Kopie sichern. Sie bleiben hier offen.": "Une autre note s’appelle maintenant « {p1} ». Tes modifications de la précédente n’ont pas encore pu être enregistrées dans une copie. Elles restent ouvertes ici.",
+  "Eine andere Notiz heisst jetzt „{p1}“. Deine bisherige mit deinen Änderungen heisst „{p2}“.": "Une autre note s’appelle maintenant « {p1} ». Ta note précédente avec tes modifications s’appelle « {p2} »."
 }

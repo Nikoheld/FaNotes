@@ -159,6 +159,8 @@ import { useLiveTextFields } from './components/useLiveTextFields'
 import { readSharedNotePage, writeSharedNotePage } from './lib/collab/sharedNotePage'
 import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
+import { takeReplacedNote } from './lib/replacedNote'
+import { forgetHistoryState } from './lib/editorHistoryCache'
 import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
@@ -333,7 +335,7 @@ import {
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { remapSavedNoteCarets } from './lib/noteCaretMemory'
-import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
+import { expectTextEditor, traceHandoff, forgetTyping } from './lib/editorHandoff'
 import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
@@ -6231,6 +6233,98 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [])
 
+  // Another note took the place of an open one (lib/replacedNote.ts).
+  const openPaths = JSON.stringify([tabs.map((tab) => tab.path), [...new Set([activePath, splitPath, ...tabs.filter((tab) => tab.popout).map((tab) => tab.path)].filter(Boolean))]])
+  useEffect(() => {
+    const [open, shown] = JSON.parse(openPaths) as [string[], string[]]
+    void window.fanotes.reportWindowNotes?.({ open, shown }).catch(() => undefined)
+  }, [openPaths, bootstrap?.vaultPath])
+  const keepBesideRef = useRef<(path: string, text: string) => Promise<string | null>>(async () => null)
+  /** The tab of `path` starts anew with the note that is there now (`notePath`); returns the copy of the old one, if there is one. */
+  const loadReplacedNote = useCallback(async (path: string, notePath: string | null, copyPath?: string): Promise<string | undefined> => {
+    const old = tabsRef.current.find((tab) => tab.path === path)
+    if (!old) return copyPath
+    const [wasActive, wasSplit] = [activePathRef.current === path, splitPathRef.current === path]
+    if (wasActive) { activePathRef.current = null; setActivePath(null) }
+    if (wasSplit) { splitPathRef.current = null; setSplitPath(null) }
+    // The editor and the board that go still remember their state while they unmount: let that happen first.
+    await new Promise<void>((resolve) => {
+      const timeout = window.setTimeout(resolve, CONFLICT_FRAME_WAIT_MS)
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => { window.clearTimeout(timeout); resolve() }))
+    })
+    const timer = saveTimers.current.get(path)
+    if (timer) window.clearTimeout(timer)
+    saveTimers.current.delete(path)
+    // Keys pressed while the tab was locked waited in its editor and came out as it closed: they belong to the old note too.
+    const late = pendingWrites.current.get(path)
+    if (late !== undefined && !isPdfNotePath(path) && !sameNoteText(late, old.savedContent)) {
+      try {
+        if (copyPath) await window.fanotes.writeFile(copyPath, late)
+        else copyPath = await keepBesideRef.current(path, late) ?? undefined
+        if (!copyPath) throw new Error('no copy')
+      } catch (error) {
+        // The tab keeps them on hold: nothing is saved, and the hint above the text offers the copy again.
+        setTabHold(path, { kind: 'conflict', at: Date.now() })
+        if (wasActive) await openNote(path)
+        throw error
+      }
+    }
+    pendingWrites.current.delete(path)
+    tabOwnWritesRef.current.delete(path)
+    conflictBoardsRef.current.delete(path)
+    preparedInkRef.current = null
+    preparedCompanionRef.current = null
+    forgetPageStats(path)
+    forgetHistoryState(path)
+    if (isPdfNotePath(path)) (await import('./lib/pdfPrepare')).discardPreparedPdfDocument()
+    const fresh = notePath ? await readNoteTab(notePath).catch(() => null) : null
+    const there = tabsRef.current.some((tab) => tab.path !== path && tab.path === notePath)
+    const next = (current: NoteTab[]) => current.flatMap((tab) => (tab.path !== path ? [tab] : fresh && !there ? [{ ...fresh, pinned: tab.pinned, popout: tab.popout, hidden: tab.hidden }] : []))
+    tabsRef.current = next(tabsRef.current)
+    showTabsNow(next)
+    setTabHold(path, null)
+    await refreshTree().catch(() => undefined)
+    if (!fresh) return copyPath
+    // Who goes on typing would type into a note they have not seen: the new one waits for a click.
+    forgetTyping()
+    if (wasActive && !activePathRef.current) await openNote(fresh.path)
+    if (wasSplit && !splitPathRef.current && activePathRef.current !== fresh.path) { splitPathRef.current = fresh.path; setSplitPath(fresh.path) }
+    return copyPath
+  }, [forgetPageStats, openNote, readNoteTab, refreshTree, setTabHold, showTabsNow])
+  const replacedNotesRef = useRef({ busy: new Set<string>(), told: new Set<string>() })
+  const noteReplaced = useCallback(async ({ archivePath, notePath: path }: { archivePath: string; notePath: string }) => {
+    const { busy, told } = replacedNotesRef.current
+    const api = window.fanotes
+    if (busy.has(path) || !api.takeReplacedNote || !api.showsReplacedNote) return
+    busy.add(path)
+    try {
+      // The deleted file that this tab waited for is another note now: what the tab has belongs into the old one's copy.
+      if (tabHoldsRef.current[path]?.kind === 'deleted') setTabHold(path, null)
+      const result = await takeReplacedNote({
+        saveAndLock: async () => { await prepareConflictFiles([path], { lock: true }) },
+        unsaved: () => conflictBusyReason(path) !== null,
+        unlock: () => releaseConflictFiles([path]),
+        take: () => api.takeReplacedNote!(archivePath),
+        load: (notePath, copyPath) => loadReplacedNote(path, notePath, copyPath),
+        loaded: () => api.showsReplacedNote!(archivePath),
+      })
+      const name = stripExtension(fileName(path))
+      if (!result.taken) {
+        if (!told.has(path)) toast(uiFormat('Eine andere Notiz heisst jetzt „{p1}“. Deine Änderungen an der bisherigen liessen sich noch nicht als Kopie sichern. Sie bleiben hier offen.', 'Another note is now called “{p1}”. Your changes to the previous one could not be saved as a copy yet. They stay open here.', { p1: name }), 'error')
+        told.add(path)
+        return
+      }
+      told.delete(path)
+      const { copyPath } = result
+      if (copyPath) toast(uiFormat('Eine andere Notiz heisst jetzt „{p1}“. Deine bisherige mit deinen Änderungen heisst „{p2}“.', 'Another note is now called “{p1}”. Your previous one with your changes is called “{p2}”.', { p1: name, p2: stripExtension(fileName(copyPath)) }), 'info', { label: uiText('Öffnen', 'Open'), run: () => { void openNote(copyPath) } }, 'notice')
+    } finally {
+      busy.delete(path)
+    }
+  }, [conflictBusyReason, loadReplacedNote, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
+  const noteReplacedRef = useRef(noteReplaced)
+  noteReplacedRef.current = noteReplaced
+  useEffect(() => window.fanotes.onNoteReplaced?.((note) => { void noteReplacedRef.current(note) }), [])
+
   /** The split, the history and the closed-tab stack follow a renamed or moved entry. */
   const remapWorkspacePaths = useCallback((from: string, to: string) => {
     movedPathsRef.current.delete(to)
@@ -6437,6 +6531,7 @@ export default function App({ startupBootstrap }: AppProps) {
     deviceName: () => settingsRef.current.syncDeviceName ?? '',
   })
   parkHeldTabRef.current = externalTabs.parkHeldTab
+  keepBesideRef.current = externalTabs.writeConflictCopy
   checkTabPathRef.current = externalTabs.checkPath
   settleTabPathRef.current = externalTabs.settlePath
   useExternalFilePolling(tabsRef, externalTabs.checkPath)
