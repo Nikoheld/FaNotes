@@ -20,7 +20,7 @@ const MCP_RUNTIME_FILES = [
   // .fanote archives are read (never written) by the MCP vault.
   'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs',
   // append_to_note keeps the version before the change; linked folders are found like in the app.
-  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-locations.cjs', 'entry-names.cjs',
+  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-guard.cjs', 'entry-presence.cjs', 'folder-locations.cjs', 'entry-names.cjs',
 ]
 
 /** Copies the stdio server files to `<userData>/mcp`; returns the entry path, or '' when that failed. */
