@@ -395,7 +395,8 @@ import {
   type RemoteSupportCommand,
   type RemoteSupportSession,
 } from './lib/remoteSupport'
-import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
+import { rewriteManagedNote } from './lib/managedNoteStore'
+import { HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, loadHomeworkMarkdown, mergeHomeworkFromRemote, rememberPublishedHomeworkIds, serializeHomeworkMarkdown, type HomeworkDocument } from './lib/homeworkStore'
 import { scrollTopForNormalizedY } from './lib/searchInkAnchor'
 import { headingLineForSection } from './lib/inkSectionMarkdown'
 import { keepGesture, type CarriedInk, type KeptGesture } from './lib/carriedInk'
@@ -410,7 +411,7 @@ import { earlierLessonNotes, examNoteMarkdown, examNoteTitle, lessonNoteMarkdown
 import { useSchoolSync } from './lib/schulnetz/useSchoolSync'
 import { schoolStore } from './lib/schulnetz/schoolStore'
 import type { KantiFocus, KantiSection } from './components/KantiView'
-import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocument, isMissingNoteError, loadCalendarMarkdown, CALENDAR_NOTE_PATH } from './lib/calendarModel'
+import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocument, isMissingNoteError, loadCalendarMarkdown, CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE } from './lib/calendarModel'
 import { templatesToSeed, localizeTemplate, startNoteAfterOnboarding, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
 import { backlinksFor } from './lib/backlinks'
 import { highlightPdfImportantMarks } from './lib/pdfImportantMarks'
@@ -1509,7 +1510,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, (tree, touch: { path: string; modifiedAt: string }) => touchTreeEntry(tree, touch.path, touch.modifiedAt))
   const vaultSwitchInProgressRef = useRef(false)
   const searchRequestRef = useRef(0)
-  const openingNotesRef = useRef(new Set<string>())
+  /** Notes being read right now, each with the last click that asked for it. */
+  const openingNotesRef = useRef(new Map<string, { sequence: number; done: Promise<boolean> }>())
   const toastCounter = useRef(0)
   const trashUndoCounter = useRef(0)
   const updateStatusRef = useRef<UpdateState['status']>('idle')
@@ -2590,7 +2592,9 @@ export default function App({ startupBootstrap }: AppProps) {
       // Existing-file changes and ordinary autosaves never set it; a first creation can set it once.
       fanoteMigration.noteApplied({ written: change.added, importHint: change.importHint })
       // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
-      if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
+      const rewritten = (path: string) => change.truncated || [...change.added, ...change.changed].includes(path)
+      if (rewritten(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
+      if (rewritten(HOMEWORK_NOTE_PATH)) setHomeworkReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
       const known = new Set(collectTreePaths(treeRef.current))
       const ownRecently = Date.now() - lastOwnTreeRefreshRef.current < 4000
@@ -2988,8 +2992,16 @@ export default function App({ startupBootstrap }: AppProps) {
       return true
     }
     const requestKey = `${session}:${structureRevision}:${path}`
-    if (openingNotesRef.current.has(requestKey)) return false
-    openingNotesRef.current.add(requestKey)
+    // Asked for again while it is still being read (a double click, a click on the note the start is opening): that read
+    // goes on and counts as the latest wish. Otherwise the second click would cancel the first and open nothing itself.
+    const underWay = openingNotesRef.current.get(requestKey)
+    if (underWay) {
+      underWay.sequence = sequence
+      return underWay.done
+    }
+    let settle: (shown: boolean) => void = () => undefined
+    const opening = { sequence, done: new Promise<boolean>((resolve) => { settle = resolve }) }
+    openingNotesRef.current.set(requestKey, opening)
     try {
       const tab = await readNoteTab(path)
       if (
@@ -3002,7 +3014,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
-        sequence !== openSequenceRef.current
+        opening.sequence !== openSequenceRef.current
       ) return false
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
       setTabs((current) => current.some((item) => item.path === path) ? current : [...current, tab])
@@ -3034,6 +3046,7 @@ export default function App({ startupBootstrap }: AppProps) {
       return false
     } finally {
       openingNotesRef.current.delete(requestKey)
+      settle(activePathRef.current === path)
     }
   }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
   const openNote = useCallback((path: string) => {
@@ -6678,6 +6691,19 @@ export default function App({ startupBootstrap }: AppProps) {
     if (items.length && change.here()) showTrashUndo(items)
   }, [showTrashUndo, trashEntry])
 
+  /** Changes the task list as the file holds it now (never a copy read earlier). Undefined: damaged, nothing was written. */
+  const rewriteHomework = useCallback(async (change: (held: HomeworkDocument) => HomeworkDocument): Promise<HomeworkDocument | undefined> => {
+    let result: HomeworkDocument | undefined
+    await rewriteManagedNote(HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, (text) => {
+      result = undefined
+      const loaded = loadHomeworkMarkdown(text ?? '')
+      if (!loaded.ok) return null
+      result = change(loaded.document)
+      return JSON.stringify(result) === JSON.stringify(loaded.document) ? null : serializeHomeworkMarkdown(result, text)
+    })
+    return result
+  }, [])
+
   const syncPublishedHomework = useCallback(async (current: AppSettings, document?: HomeworkDocument) => {
     const channelId = current.homeworkApiChannelId
     if (!HOMEWORK_CHANNEL_ID_PATTERN.test(channelId)) return
@@ -6719,16 +6745,10 @@ export default function App({ startupBootstrap }: AppProps) {
     // or a secret that is being replaced), and publishing is how that gets fixed.
     if (!remote.ok && (remote.status === 0 || remote.status === 429 || remote.status >= 500)) return
     if (remote.ok && remote.payload) {
-      const merged = mergeHomeworkFromRemote(nextDocument, remote.payload.tasks)
-      if (JSON.stringify(merged.tasks) !== JSON.stringify(nextDocument.tasks)) {
-        try {
-          await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(merged))
-          setHomeworkReloadToken((value) => value + 1)
-        } catch {
-          /* keep the merged copy in memory for the following publish */
-        }
-      }
-      nextDocument = merged
+      const listed = remote.payload.tasks
+      const merged = await rewriteHomework((held) => mergeHomeworkFromRemote(held, listed)).catch(() => undefined)
+      // Damaged or not writable: what is published is still the merge with the list.
+      nextDocument = merged ?? mergeHomeworkFromRemote(nextDocument, listed)
     }
     const result = await publishHomeworkList({
       enabled: true,
@@ -6740,13 +6760,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }).catch(() => undefined)
     if (result?.ok) {
       lastHomeworkSecretRef.current = current.homeworkApiSecret
-      const remembered = rememberPublishedHomeworkIds(nextDocument, nextDocument.tasks.map((task) => task.id))
-      // The publish replaced the server list, so pending local-delete tombstones are confirmed and can go.
-      if (JSON.stringify(remembered.publishedIds ?? []) !== JSON.stringify(nextDocument.publishedIds ?? []) || nextDocument.deletedTasks?.length) {
-        try {
-          await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(remembered))
-        } catch { /* ids are best-effort */ }
-      }
+      const publishedIds = nextDocument.tasks.map((task) => task.id)
+      await rewriteHomework((held) => rememberPublishedHomeworkIds(held, publishedIds)).catch(() => undefined) // best effort
     }
   }, [])
 
@@ -9928,7 +9943,7 @@ export default function App({ startupBootstrap }: AppProps) {
     },
     writeCalendar: async (document) => {
       const clean = sanitizeCalendarDocument(document)
-      await window.fanotes.writeFile(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(clean))
+      await rewriteManagedNote(CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, (text) => serializeCalendarMarkdown(clean, text))
       setCalendarReloadToken((value) => value + 1)
       return true
     },
@@ -9944,8 +9959,7 @@ export default function App({ startupBootstrap }: AppProps) {
     },
     writeHomework: async (document) => {
       if (!document || typeof document !== 'object') return false
-      const markdown = serializeHomeworkMarkdown(document as HomeworkDocument)
-      await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, markdown)
+      await rewriteManagedNote(HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, (text) => serializeHomeworkMarkdown(document as HomeworkDocument, text))
       return true
     },
     pageStats: (path) => {

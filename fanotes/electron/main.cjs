@@ -43,6 +43,7 @@ const {
   readStartupResourceLimits,
 } = require('./startup-preflight.cjs')
 const displayMode = require('./display-mode.cjs')
+const { relaunchSelf } = require('./self-relaunch.cjs')
 
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, session, shell } = require('electron')
 // QA only (never in a packaged build): lets an e2e run pretend to be another version, e.g. to test the "Was ist neu" card after an upgrade.
@@ -77,6 +78,7 @@ const { ocrKeepAliveMs, ocrThreadCount } = require('./ocr-limits.cjs')
 const { singleFlight } = require('./single-flight.cjs')
 const fanoteLayout = require('./fanote-layout.cjs')
 const fanoteStore = require('./fanote-store.cjs')
+const fanoteZipPool = require('./fanote-zip-pool.cjs')
 const { lookUpShareSource, savingSeenFile } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
 const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
@@ -354,8 +356,7 @@ function failWaylandTrial(reason) {
   }
   displayMode.markWaylandFailed(linuxDisplay.dir, process.versions.electron)
   process.env.FANOTES_DISPLAY_APPLIED = '1'
-  const appImage = typeof process.env.APPIMAGE === 'string' && path.isAbsolute(process.env.APPIMAGE) ? process.env.APPIMAGE : null
-  app.relaunch(appImage ? { execPath: appImage, args: relaunchArgsFor('x11') } : { args: relaunchArgsFor('x11') })
+  relaunchSelf(app, { args: relaunchArgsFor('x11') })
   leaveForCertain(0)
 }
 /**
@@ -663,6 +664,7 @@ const IPC = Object.freeze({
   worksheetJournal: 'fanotes:worksheet-journal',
   listNoteHistory: 'fanotes:list-note-history',
   readNoteHistory: 'fanotes:read-note-history',
+  managedNoteVersions: 'fanotes:managed-note-versions',
   keepNoteHistoryPoint: 'fanotes:keep-note-history-point',
   exportNotePdf: 'fanotes:export-note-pdf',
   renderNoteHtmlPdf: 'fanotes:render-note-html-pdf',
@@ -3408,7 +3410,7 @@ async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalized
     const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
     const now = new Date().toISOString()
     const entries = new Map([[fanoteLayout.ENTRY.documentPdf, new Uint8Array(source)], [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
-    const { bytes } = await fanoteStore.core.writeFanote({
+    const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
       kind: 'pdf',
       title,
       created: now,
@@ -5960,13 +5962,21 @@ async function coordinateWithBackgroundUpdater() {
       result = null
     }
     if (result?.ok !== true || typeof result.version !== 'string' || result.version === app.getVersion()) return
-    const appImage = process.platform === 'linux' && typeof process.env.APPIMAGE === 'string' && path.isAbsolute(process.env.APPIMAGE) ? process.env.APPIMAGE : null
     locks.clearAppRunning()
-    app.relaunch(appImage ? { execPath: appImage, args: require('./updater.cjs').collectRelaunchArgs(process.argv) } : undefined)
+    // With the files this start was asked to open: nothing has opened them yet.
+    relaunchSelf(app, { keepFiles: true })
     app.exit(0)
+    // The exit is not immediate: no window may open meanwhile.
+    await new Promise(() => {})
   } catch (error) {
     console.warn('FaNotes konnte sich nicht mit dem Hintergrund-Updater abstimmen:', error?.message ?? error)
   }
+}
+
+/** Tells the install helper, which still watches this start, that the window is there. */
+function noteStartAfterUpdate() {
+  if (process.platform !== 'linux' || !require('./update-lock.cjs').startedByUpdate()) return
+  try { desktopUpdateLocks().markStartedAfterUpdate({ version: app.getVersion() }) } catch { /* the helper then judges by the running time alone */ }
 }
 
 async function reportAnonymousDesktopAppOpen() {
@@ -6952,7 +6962,7 @@ function registerIpcHandlers() {
             await copyTree(source, copy)
           } else if (item.isFile()) {
             if (++files > 20000) throw new Error('Der Ordner ist zu groß zum Duplizieren.')
-            if (fanoteLayout.isFanotePath(item.name)) await fanoteStore.copyFanoteAsNewNote(source, copy, new Date(copiedAt + files).toISOString())
+            if (fanoteLayout.isFanotePath(item.name)) await fanoteStore.copyFanoteAsNewNote(source, copy, new Date(copiedAt + files).toISOString(), (input) => fanoteZipPool.writeFanote(fanoteStore.core, input))
             else await fsp.copyFile(source, copy, fs.constants.COPYFILE_EXCL)
           }
         }
@@ -8625,6 +8635,12 @@ function registerIpcHandlers() {
     return listNoteHistory(await assertCurrentVaultRoot(), normalized)
   })
 
+  // The task list and the calendar are restored from here when their file is damaged.
+  handle(IPC.managedNoteVersions, async (_event, relativePath) => {
+    await ensureBootstrap()
+    return require('./managed-note-versions.cjs').managedNoteVersions(await assertCurrentVaultRoot(), relativePath)
+  })
+
   handle(IPC.readNoteHistory, async (_event, relativePath, snapshotId) => {
     await ensureBootstrap()
     const normalized = normalizeRelativePath(relativePath).split(path.sep).join('/')
@@ -9376,7 +9392,7 @@ function registerIpcHandlers() {
         allowWindowClose = true
         invalidateCloseWarningState()
         auditAccess.quit()
-        app.relaunch()
+        relaunchSelf(app)
         app.exit(0)
       }, 100)
       return { restarting: true }
@@ -9511,6 +9527,7 @@ function registerIpcHandlers() {
     }),
     host: {
       renderPreview: conversionHooks.renderPreview,
+      writeFanote: (input) => fanoteZipPool.writeFanote(fanoteStore.core, input),
       isBusy: conversionHooks.isBusy,
       isStatisticsSave: (relativePath, mtimeMs) => statisticsSaves.get(relativePath) === mtimeMs,
       vaultRoot: () => assertCurrentVaultRoot(),
@@ -9648,7 +9665,9 @@ function registerIpcHandlers() {
     const image = await event.sender.capturePage({ x, y, width, height })
     const size = image.getSize()
     if (!size.width || !size.height) return null
-    return { png: image.toPNG(), width: size.width, height: size.height }
+    // Compressed in the worker: this runs 1.2 s after every stroke, and the main thread must be free for the next one.
+    const png = await fanoteZipPool.pngOf(image.toBitmap(), size.width, size.height).catch(() => image.toPNG())
+    return { png, width: size.width, height: size.height }
   })
   handle(IPC.fanotePreviewAck, async (_event, requestId) => {
     const waiter = fanotePreviewWaiters.get(requestId)
@@ -9996,6 +10015,7 @@ async function createWindow() {
   mainWindow.once('ready-to-show', () => { markStartPhase('paint'); confirmWaylandStart() })
   // ready-to-show waits for a mapped window; a page that loaded fine is just as good a sign (hidden workspace, locked session).
   mainWindow.webContents.once('did-finish-load', () => confirmWaylandStart('page loaded'))
+  mainWindow.webContents.once('did-finish-load', noteStartAfterUpdate)
   mainWindow.setMenuBarVisibility(false)
   forwardLockedSheetZoom(mainWindow.webContents)
   trackWindowState(mainWindow, savedWindow)
@@ -10573,7 +10593,18 @@ const deliverShareOpen = () => {
   mainWindow.webContents.send(IPC.shareOpen, id)
 }
 
-if (!app.requestSingleInstanceLock()) {
+/** One FaNotes per profile. A start by an update helper has more patience: see takeOverAfterUpdate. */
+function becomeTheInstance() {
+  if (app.requestSingleInstanceLock()) return true
+  try {
+    return require('./update-lock.cjs').takeOverAfterUpdate(path.join(app.getPath('userData'), 'updates'), {
+      version: app.getVersion(),
+      request: () => app.requestSingleInstanceLock(),
+    })
+  } catch { return false }
+}
+
+if (!becomeTheInstance()) {
   app.quit()
 } else {
   startWaylandTrial()

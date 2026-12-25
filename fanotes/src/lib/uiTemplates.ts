@@ -128,6 +128,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['{p1}: manifest.json konnte nicht gelesen werden ({c2}).', '{p1}: manifest.json could not be read ({c2}).'],
   ['Diese Adresse ist für Add-ons nicht erlaubt: {p1}', 'This address is not allowed for add-ons: {p1}'],
   ['{p1} enthält mehr als {p2} Datensätze.', '{p1} contains more than {p2} records.'],
+  ['Letzte gute Fassung wiederherstellen ({p1}, Einträge: {n2})', 'Restore last good version ({p1}, entries: {n2})'],
   ['Die ZIP enthält mehr als {p1} Einträge.', 'The ZIP contains more than {p1} entries.'],
   ['Für „{p1}“ fehlt eine verlässliche Größenangabe.', '“{p1}” has no reliable size information.'],
   ['„{p1}“ hat ein verdächtiges Kompressionsverhältnis.', '“{p1}” has a suspicious compression ratio.'],

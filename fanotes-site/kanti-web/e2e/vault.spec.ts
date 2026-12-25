@@ -278,3 +278,26 @@ test('notes: library, sanitised markdown, handwriting, PDF, image, audio, story,
   await expect(page.locator('.md h1')).toHaveText('Fassung vom Handy')
   expect(problems).toEqual([])
 })
+
+test('own data: tasks and calendar kept as .fanote archives are not shown as empty and nothing is written beside them', async ({ page }) => {
+  const { email, client } = await vaultAccount(base())
+  await signIn(page, email)
+  await expect(page.getByText(TASK_TITLE).first()).toBeVisible()
+  const read = async (path: string) => { await client.sync(); return new TextDecoder().decode((await client.read(path)).bytes ?? new Uint8Array()) }
+  const before = await read('Hausaufgaben.md')
+  // Another device makes the archives while this tab is open: the next save is refused with a sentence.
+  for (const path of ['Hausaufgaben.fanote', 'Kalender.fanote']) await client.update(path, () => new TextEncoder().encode('PK made-up archive'))
+  await page.getByRole('button', { name: /Neue Aufgabe/ }).click()
+  await page.getByLabel('Was ist zu tun?').fill('E2E Aufgabe Ny')
+  await page.getByRole('button', { name: 'Aufgabe speichern' }).click()
+  await expect(page.getByRole('dialog').getByText('Die Aufgabendatei lässt sich nicht lesen.', { exact: false })).toBeVisible()
+  expect(await read('Hausaufgaben.md')).toBe(before)
+  // Loaded afresh, both pages say so and offer no form.
+  await page.reload()
+  await skipTour(page)
+  await expect(page.getByText('Die Aufgabendatei lässt sich nicht lesen.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Neue Aufgabe/ })).toHaveCount(0)
+  await page.goto('/termine')
+  await expect(page.getByText('Der Kalender lässt sich nicht lesen.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Neuer Termin' })).toHaveCount(0)
+})

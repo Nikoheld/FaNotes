@@ -4,7 +4,7 @@ import { activeCourses, countsPoints, courseSummaries, latestGrades, overallAver
 import { useEntries } from '../vault/entries'
 import { useProvisional } from '../vault/planned'
 import { useVault } from '../vault/store'
-import { TasksCard } from '../vault/ui'
+import { TasksCard, useVaultDown } from '../vault/ui'
 import { dateLabel, markLabel, pointsLabel } from '../lib/i18n'
 import { pickMensaDay } from '../lib/mensa'
 import { useMensa } from '../lib/useMensa'
@@ -25,6 +25,8 @@ export const Today = () => {
   const snapshot = data.snapshot
   const entries = useEntries()
   const { own } = useVault()
+  // Without the own data, an empty list only speaks for the school.
+  const down = useVaultDown()
   const days = useMemo(() => byDay(onEveryDay(entries)), [entries])
   const next = nextCommitment(entries, clock)
   const [selected, setSelected] = useState<Entry | null>(null)
@@ -88,7 +90,7 @@ export const Today = () => {
           <Card className="hero hero-clear dash-hero">
             <Icon name="today" size={28} />
             <h2>{t.roomToBreathe}</h2>
-            <p>{t.nothingAhead}</p>
+            <p>{down ? t.noSchoolEntries : t.nothingAhead}</p>
           </Card>
         )}
 
@@ -155,7 +157,7 @@ export const Today = () => {
             {exams.length || appointments.length || homework.length ? [
               ...[...exams, ...appointments].map((entry) => ({ day: entry.day, node: <EntryRow key={entry.key} entry={entry} t={t} language={language} today={clock.today} showDay onOpen={() => setSelected(entry)} /> })),
               ...homework.map((item) => ({ day: item.day, node: <HomeworkRow key={`hw:${item.id}`} item={item} t={t} language={language} today={clock.today} onOpen={() => setHomeworkOpen(item)} /> })),
-            ].sort((a, b) => a.day.localeCompare(b.day)).map((row) => row.node) : <Empty icon="agenda">{t.noExams}</Empty>}
+            ].sort((a, b) => a.day.localeCompare(b.day)).map((row) => row.node) : <Empty icon="agenda">{down ? t.noSchoolEntries : t.noExams}</Empty>}
           </Card>
 
           {(snapshot?.messages?.length || snapshot?.startMessages?.length) ? (
@@ -184,7 +186,7 @@ export const Today = () => {
                 <span className="grade-main"><span className="grade-title">{grade.title || grade.subject}</span><small>{grade.subject || grade.course} · {dateLabel(grade.date, language)}</small></span>
                 <MarkBadge mark={grade.mark} hidden={grade.hidden} t={t} />
               </button>
-            )) : <Empty icon="grades">{t.noGrades}</Empty>}
+            )) : <Empty icon="grades">{down ? t.noSchoolGrades : t.noGrades}</Empty>}
           </Card>
         </div>
       </div>
