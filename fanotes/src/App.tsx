@@ -256,6 +256,8 @@ import {
   splitRatioFromPointer,
   stepNoteHistory,
   tabIndexForDigit,
+  addTab,
+  keepTab,
   tabsToClose,
   togglePinnedTab,
   visitNote,
@@ -330,7 +332,8 @@ import {
   type NoteOverlaySession,
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
-import { remapSavedNoteCarets } from './lib/noteCaretMemory'
+import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
+import { fileNameFromHeading } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
 import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
@@ -587,6 +590,7 @@ type NoteTabButtonProps = {
   inSplit: boolean
   dirty: boolean
   pinned: boolean
+  preview: boolean
   /** Paused because the file was deleted or edited outside FaNotes. */
   hold?: 'deleted' | 'conflict'
   path: string
@@ -594,6 +598,7 @@ type NoteTabButtonProps = {
   index: number
   dropSide: 'before' | 'after' | null
   onOpen: (path: string) => unknown
+  onKeep: (path: string) => void
   onSplit: (path: string) => unknown
   onClose: (path: string) => void | Promise<void>
   onContextMenu: (path: string, x: number, y: number) => void
@@ -606,8 +611,8 @@ type NoteTabButtonProps = {
 const NOTE_TAB_DRAG_TYPE = 'application/x-fanotes-tab'
 
 const NoteTabButton = memo(function NoteTabButton({
-  active, inSplit, dirty, pinned, hold, path, title, index, dropSide,
-  onOpen, onSplit, onClose, onContextMenu, onDragStart, onDragOver, onDrop, onDragEnd,
+  active, inSplit, dirty, pinned, preview, hold, path, title, index, dropSide,
+  onOpen, onKeep, onSplit, onClose, onContextMenu, onDragStart, onDragOver, onDrop, onDragEnd,
 }: NoteTabButtonProps) {
   const tabRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -624,7 +629,7 @@ const NoteTabButton = memo(function NoteTabButton({
   return (
     <div
       ref={tabRef}
-      className={`note-tab ${active ? 'active' : ''} ${inSplit ? 'in-split' : ''} ${pinned ? 'is-pinned' : ''} ${hold ? `is-${hold}` : ''} ${dropSide ? `drop-${dropSide}` : ''} ${isExternalNotePath(path) ? 'is-outside' : ''}`}
+      className={`note-tab ${active ? 'active' : ''} ${inSplit ? 'in-split' : ''} ${pinned ? 'is-pinned' : ''} ${preview ? 'is-preview' : ''} ${hold ? `is-${hold}` : ''} ${dropSide ? `drop-${dropSide}` : ''} ${isExternalNotePath(path) ? 'is-outside' : ''}`}
       title={isExternalNotePath(path) ? (externalNoteTooltip(path) || title) : path}
       role="presentation"
       draggable
@@ -655,8 +660,9 @@ const NoteTabButton = memo(function NoteTabButton({
         className="note-tab-main"
         aria-current={active ? 'true' : undefined}
         aria-keyshortcuts={shortcut ?? undefined}
-        aria-label={`${title}${pinned ? uiText(', angeheftet', ', pinned') : ''}${inSplit ? uiText(', in der zweiten Spalte', ', in the second pane') : ''}${dirty ? uiText(', nicht gespeicherte Änderungen', ', unsaved changes') : ''}${hold === 'deleted' ? uiText(', Datei wurde ausserhalb von FaNotes gelöscht', ', file was deleted outside FaNotes') : hold === 'conflict' ? uiText(', Datei wurde ausserhalb von FaNotes geändert', ', file was changed outside FaNotes') : ''}`}
+        aria-label={`${title}${pinned ? uiText(', angeheftet', ', pinned') : ''}${preview ? uiText(', Vorschau', ', preview') : ''}${inSplit ? uiText(', in der zweiten Spalte', ', in the second pane') : ''}${dirty ? uiText(', nicht gespeicherte Änderungen', ', unsaved changes') : ''}${hold === 'deleted' ? uiText(', Datei wurde ausserhalb von FaNotes gelöscht', ', file was deleted outside FaNotes') : hold === 'conflict' ? uiText(', Datei wurde ausserhalb von FaNotes geändert', ', file was changed outside FaNotes') : ''}`}
         onClick={(event) => { if (event.shiftKey) void onSplit(path); else { markNoteOpenOrigin('tab', path); void onOpen(path) } }}
+        onDoubleClick={() => onKeep(path)}
         onAuxClick={(event) => { if (event.button === 1 && !pinned) void onClose(path) }}
       >
         {pinned ? <Pin aria-hidden="true" size={12} /> : isPdfNotePath(path) ? <File aria-hidden="true" size={13} /> : isExternalNotePath(path) ? <HardDrive aria-hidden="true" size={13} className="tab-outside-mark" /> : <Files aria-hidden="true" size={13} />}
@@ -1468,6 +1474,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const previousActivePathRef = useRef<string | null>(null)
   const settingsRef = useRef(settings)
   const applySettingsRef = useRef<(next: AppSettings) => void>(() => undefined)
+  /** The note made last, until it has a name of its own. */
+  const freshNoteRef = useRef<{ path: string; stem: string } | null>(null)
+  /** true = pen. A note that was never left in a mode starts with the keyboard; a new one keeps the mode in use. */
+  const inputModeOfNote = (path: string) => readDocInputMode(path) ?? (path === modePathRef.current || freshNoteRef.current?.path === path ? drawingOpenRef.current : false)
   const settingsRevisionRef = useRef(0)
   const settingsPersistedRevisionRef = useRef(0)
   const lastHomeworkSecretRef = useRef('')
@@ -1586,6 +1596,7 @@ export default function App({ startupBootstrap }: AppProps) {
         popouts: tabs.filter((tab) => tab.popout).map((tab) => tab.path),
         active: activePath,
         split: splitPath,
+        ...(tabs.some((tab) => tab.preview && !tab.hidden) ? { preview: tabs.find((tab) => tab.preview && !tab.hidden)!.path } : {}),
       })
     }
     const timer = window.setTimeout(write, 250)
@@ -2026,15 +2037,16 @@ export default function App({ startupBootstrap }: AppProps) {
       setInkReadPath(null)
       return
     }
-    // Each document returns to the input mode it was last left in; a document
-    // without a record keeps the mode carried over from the previous one.
+    // Each document returns to the input mode it was last left in. One without a record opens for the keyboard:
+    // the pen chosen in another note is not its mode (FN-53). Only a note made just now goes on with the mode in use.
     const previousModePath = modePathRef.current
     if (previousModePath && previousModePath !== path) writeDocInputMode(previousModePath, drawingOpenRef.current)
+    // Read before the note counts as the open one: that one has the mode in use.
+    const notePen = inputModeOfNote(path)
     modePathRef.current = path
-    const rememberedPen = readDocInputMode(path)
     const switched = overlayAfterNoteSwitch({
       session: { key: 0, document: null },
-      drawingOpen: rememberedPen ?? drawingOpenRef.current,
+      drawingOpen: notePen,
       host: null,
     }, requestId)
     drawingOpenRef.current = switched.drawingOpen
@@ -2972,7 +2984,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session !== vaultSessionGenerationRef.current) return false
       // A note with handwriting returns as its last settled picture, in this frame, while the live board is prepared.
       const snapshotShown = path !== previousActive && !swapIntoSplit && !splitPathRef.current
-        && showTabSnapshot(path, existing.content, readDocInputMode(path) ?? drawingOpenRef.current)
+        && showTabSnapshot(path, existing.content, inputModeOfNote(path))
       if (!isPdfNotePath(path)) await loadMarkdownEditor()
       if (path !== previousActive) await prepareDocumentOpen(path, existing.content)
       if (session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) {
@@ -3014,8 +3026,14 @@ export default function App({ startupBootstrap }: AppProps) {
         opening.sequence !== openSequenceRef.current
       ) return false
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
-      setTabs((current) => current.some((item) => item.path === path) ? current : [...current, tab])
+      // A note clicked in the sidebar takes the place of the preview tab; that one is closed the normal way, so nothing in it is lost.
+      const fromSidebar = previewClickRef.current === path
+      // Double-clicked meanwhile: a tab that stays, at the same place.
+      const asPreview = !keepOnOpenRef.current.delete(path) && fromSidebar
+      const replaced = fromSidebar ? tabsRef.current.filter((item) => item.preview && !item.popout && item.path !== splitPathRef.current && item.path !== path).map((item) => item.path) : []
+      setTabs((current) => addTab(current, asPreview ? { ...tab, preview: true } : tab, replaced[0] ?? null))
       revealOpenedNote(path, content, swapIntoSplit ? previousActive : null)
+      for (const earlier of replaced) void closePreviewRef.current(earlier)
       return true
     } catch (error) {
       if (
@@ -3046,6 +3064,28 @@ export default function App({ startupBootstrap }: AppProps) {
       settle(activePathRef.current === path)
     }
   }, [closeMainViews, flushLayersNow, prepareDocumentOpen, readNoteTab, refreshTree, revealOpenedNote, toast])
+  /** The note of the last click in the sidebar: it opens in the preview tab. */
+  const previewClickRef = useRef<string | null>(null)
+  const sidebarOpenRef = useRef<{ path: string; open: Promise<boolean> } | null>(null)
+  /** Double-clicked before its tab was there. */
+  const keepOnOpenRef = useRef(new Set<string>())
+  const closePreviewRef = useRef<(path: string) => Promise<void>>(async () => undefined)
+  const keepTabOpen = useCallback((path: string) => {
+    if (tabsRef.current.some((tab) => tab.path === path)) setTabs((current) => keepTab(current, path))
+    else keepOnOpenRef.current.add(path)
+  }, [])
+  const openNoteFromSidebar = useCallback((path: string) => {
+    // The second click of a double click, while the note is still being read, belongs to the first one.
+    const running = sidebarOpenRef.current
+    if (running?.path === path) return running.open
+    previewClickRef.current = path
+    const open = openNoteRef.current(path).finally(() => {
+      if (previewClickRef.current === path) previewClickRef.current = null
+      if (sidebarOpenRef.current?.open === open) sidebarOpenRef.current = null
+    })
+    sidebarOpenRef.current = { path, open }
+    return open
+  }, [])
   const openNote = useCallback((path: string) => {
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
     return insertStepDone().then((done) => {
@@ -3222,7 +3262,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const ordered: NoteTab[] = []
       for (const path of remembered.tabs) {
         const tab = byPath.get(path) ?? loadedByPath.get(path)
-        if (tab) ordered.push({ ...tab, pinned: remembered.pinned.includes(path) })
+        if (tab) ordered.push({ ...tab, pinned: remembered.pinned.includes(path), ...(remembered.preview === path ? { preview: true } : {}) })
       }
       for (const tab of current) if (!remembered.tabs.includes(tab.path)) ordered.push(tab)
       return ordered
@@ -3632,6 +3672,16 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [flushPageStats, persistPageStatsQuietly])
 
+  // A new note whose title was typed over takes that title as its name when it is left (a rename under the typing hands would
+  // take the editor away). A name given by hand, or a title that is still the first one, changes nothing.
+  const nameFreshNoteRef = useRef<(path: string, stem: string) => Promise<void>>(async () => undefined)
+  useEffect(() => {
+    const fresh = freshNoteRef.current
+    if (!fresh || fresh.path === activePath || modePathRef.current === fresh.path) return
+    freshNoteRef.current = null
+    void nameFreshNoteRef.current(fresh.path, fresh.stem)
+  }, [activePath])
+
   // Leaving a note writes its statistics once the text is settled.
   useEffect(() => {
     const previous = previousActivePathRef.current
@@ -3877,7 +3927,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if ([...mutatingEntryPathsRef.current].some((entry) => path === entry || path.startsWith(`${entry}/`))) return
     const session = pageStatsRef.current.get(path)
     if (session) pageStatsRef.current.set(path, touchPageModified(session, now))
-    setTabs((current) => current.map((tab) => tab.path === path ? { ...tab, content } : tab))
+    setTabs((current) => current.map((tab) => tab.path === path ? { ...tab, content, preview: undefined } : tab))
     scheduleTagIndex(path, content)
     // First keystroke after a save: the file may have changed outside FaNotes since; check before autosave can win.
     const firstKeystroke = !pendingWrites.current.has(path) && !tabHoldsRef.current[path]
@@ -3986,6 +4036,16 @@ export default function App({ startupBootstrap }: AppProps) {
       setSplitPath((current) => current === path ? null : current)
     }
   }, [flushLayersNow, prepareDocumentOpen, saveContent, tabHoldsRef])
+  closePreviewRef.current = async (path) => {
+    // Edited, pinned, double-clicked or put into the split view meanwhile: it is no preview any more and stays.
+    const still = () => tabsRef.current.some((tab) => tab.path === path && tab.preview && !tab.pinned && !tab.popout && tab.content === tab.savedContent)
+      && !pendingWrites.current.has(path) && !tabHoldsRef.current[path] && activePathRef.current !== path && splitPathRef.current !== path
+    if (!still()) { keepTabOpen(path); return }
+    const reopenable = closedTabsRef.current
+    await closeTabNow(path)
+    // "Reopen closed tab" is for tabs the person closed.
+    if (!tabsRef.current.some((tab) => tab.path === path)) closedTabsRef.current = reopenable
+  }
   const closeTab = useCallback(async (path: string) => {
     if (await insertStepDone()) return closeTabNow(path)
     toast('Handschrift konnte nicht gespeichert werden.', 'error')
@@ -4647,6 +4707,9 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (session !== vaultSessionGenerationRef.current) return
     try {
+      freshNoteRef.current = { path: result.relativePath, stem: stripExtension(fileName(result.relativePath)) }
+      // The title is selected: what is typed first replaces it (it stood before the "#" and broke the heading).
+      if (!startRename) rememberNoteCaret(result.relativePath, { anchor: 2, head: 2 + freshNoteRef.current.stem.length })
       await openNote(result.relativePath)
       if (startRename) setRenameRequest({ path: result.relativePath, token: Date.now() })
       toast('Neue Markdown-Notiz erstellt.', 'success')
@@ -5105,6 +5168,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [refreshNoteTextFields])
 
   const queueNoteTextFields = useCallback((path: string) => {
+    setTabs((current) => keepTab(current, path))
     textFieldSavePathRef.current = path
     textFieldDirtyRef.current = true
     const now = Date.now()
@@ -5128,6 +5192,7 @@ export default function App({ startupBootstrap }: AppProps) {
     setNoteTextFields(next)
     if (commit) {
       textFieldDirtyRef.current = true
+      setTabs((current) => keepTab(current, path))
       textFieldSavePathRef.current = path
       void flushNoteTextFields()
       return
@@ -6352,6 +6417,18 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     return nextPath
   }, [flushDocumentLayers, followRenamedPath, toast, updateContentFor])
+
+  nameFreshNoteRef.current = async (path, stem) => {
+    const text = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content
+      ?? await window.fanotes.readFile(path).catch(() => null)
+    const name = text === null ? null : fileNameFromHeading(text, stem)
+    if (!name || tabHoldsRef.current[path]) return
+    const folder = path.slice(0, path.length - fileName(path).length)
+    const wanted = `${folder}${name}.md`
+    // Taken already: the note keeps its first name.
+    if (collectNotePaths(treeRef.current).some((entry) => entry.toLocaleLowerCase() === wanted.toLocaleLowerCase())) return
+    await renameEntry(path, `${name}.md`).catch((error) => console.warn('FaNotes: a new note could not take its title as its name:', error))
+  }
 
   /** After an import of old notes: open notes and the sidebar first, then the notice, so it never speaks of a state the sidebar does not show. */
   showOldNotesImportRef.current = async (result) => {
@@ -7882,9 +7959,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const handleInkActivity = useCallback((activity: InkActivity) => {
     const path = activePathRef.current
     if (!path) return
+    keepTabOpen(path)
     if (activity.kind === 'stroke') recordInkStrokeFor(path, activity.stroke)
     else recordInkErasedFor(path, activity.removed)
-  }, [recordInkErasedFor, recordInkStrokeFor])
+  }, [keepTabOpen, recordInkErasedFor, recordInkStrokeFor])
 
   const closeDrawing = useCallback(() => {
     drawingOpenRef.current = false
@@ -8633,9 +8711,11 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [])
 
   const handleWorksheetDirtyChange = useCallback((id: string, dirty: boolean) => {
-    if (dirty) worksheetDirtyIdsRef.current.add(id)
-    else worksheetDirtyIdsRef.current.delete(id)
-  }, [])
+    if (dirty) {
+      worksheetDirtyIdsRef.current.add(id)
+      if (activePathRef.current) keepTabOpen(activePathRef.current)
+    } else worksheetDirtyIdsRef.current.delete(id)
+  }, [keepTabOpen])
 
   const worksheetLayerRefFor = useCallback((id: string) => {
     let callback = worksheetLayerRefCallbacks.current.get(id)
@@ -8929,6 +9009,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     await prepareSplitInk(path)
+    setTabs((current) => keepTab(current, path))
     setSplitPath(path)
   }, [prepareSplitInk, readNoteTab, toast])
 
@@ -10578,7 +10659,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const treePinnedPaths = useMemo(() => new Set(pinnedNotes), [pinnedNotes])
   const treeHandlers = useStableHandlers({
     onToolbarForFolder: toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined,
-    onOpen: openNote,
+    onOpen: openNoteFromSidebar,
+    onKeepOpen: keepTabOpen,
     onOpenInSplit: openInSplit,
     onPopOut: popouts.available ? popouts.popOut : undefined,
     onCreateNote: (parent) => createNote(parent, true),
@@ -10747,7 +10829,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 exists={(path) => quickAccess.existing.has(path)}
                 trashed={(path) => [...trashedPathsRef.current].some((gone) => path === gone || path.startsWith(`${gone}/`))}
                 storageKey={`fanotes.quickAccessFolded.v1:${bootstrap?.vaultPath || 'default'}`}
-                onOpen={(path) => { markNoteOpenOrigin('sidebar', path); void openNote(path) }}
+                onOpen={(path) => { markNoteOpenOrigin('sidebar', path); void openNoteFromSidebar(path) }}
                 onUnpin={togglePinnedNote}
               />
             )}
@@ -10838,12 +10920,14 @@ export default function App({ startupBootstrap }: AppProps) {
                   inSplit={tab.path === splitPath}
                   dirty={tab.content !== tab.savedContent}
                   pinned={Boolean(tab.pinned)}
+                  preview={Boolean(tab.preview)}
                   hold={(() => { const kind = tabHolds[tab.path]?.kind; return kind === 'archive' || kind === 'resolving' ? undefined : kind })()}
                   path={tab.path}
                   title={tab.title}
                   index={index}
                   dropSide={tabDrag && tabDrag.over === tab.path && tabDrag.path !== tab.path ? tabDrag.side : null}
                   onOpen={openNote}
+                  onKeep={keepTabOpen}
                   onSplit={openInSplit}
                   onClose={closeTab}
                   onContextMenu={(path, x, y) => setTabMenu({ path, x, y })}

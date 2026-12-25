@@ -337,7 +337,7 @@ try {
     summarize(label, report, budget)
     noteWrites(label)
   }
-  const fromTree = (name) => () => page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().click()
+  const fromTree = (name) => () => page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().dblclick()
   const fromTab = (name) => () => page.locator('.note-tab', { hasText: name }).first().click()
   const startup = async (label, name, budget, { record = true } = {}) => {
     await page.reload()

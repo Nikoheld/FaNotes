@@ -108,6 +108,8 @@ export type FileTreeProps = {
   onEditFolderPath?: (relativePath: string) => MaybePromise
   /** Opens the toolbar profile choice of a folder (desktop). */
   onToolbarForFolder?: (relativePath: string) => void
+  /** Double click: the note stays open in a tab of its own (a single click shows it in the preview tab). */
+  onKeepOpen?: (relativePath: string) => void
   /** Resolves to the entry's new path when it was renamed. */
   onRename: (relativePath: string, nextName: string) => MaybePromise<string | void>
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
@@ -325,6 +327,7 @@ function parseDragSource(event: DragEvent): { path: string; kind: VaultEntry['ki
 
 type TreeRowApi = {
   click: (event: MouseEvent<HTMLButtonElement>, path: string) => void
+  doubleClick: (path: string) => void
   mouseDown: (event: MouseEvent<HTMLButtonElement>) => void
   dragStart: (event: DragEvent, path: string) => void
   dragEnd: () => void
@@ -393,6 +396,7 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
             draggable={!moveBusy}
             onMouseDown={(event) => { if (isFolder) api.mouseDown(event) }}
             onClick={(event) => api.click(event, entry.relativePath)}
+            onDoubleClick={() => { if (!isFolder) api.doubleClick(entry.relativePath) }}
             onDragStart={(event) => api.dragStart(event, entry.relativePath)}
             onDragEnd={api.dragEnd}
             onKeyDown={(event) => api.keyDown(event, entry.relativePath)}
@@ -502,6 +506,7 @@ export const FileTree = memo(function FileTree({
   onSetFileColor,
   onEditFolderPath,
   onToolbarForFolder,
+  onKeepOpen,
   onRename,
   onMove,
   onMoveMany,
@@ -1242,6 +1247,7 @@ export const FileTree = memo(function FileTree({
       } else if ((event.shiftKey || event.altKey) && onOpenInSplit) void Promise.resolve(onOpenInSplit(path))
       else { markNoteOpenOrigin('sidebar', path); void Promise.resolve(onOpen(path)) }
     },
+    doubleClick: (path) => onKeepOpen?.(path),
     mouseDown: (event) => rememberTreeScroll(event),
     dragStart: (event, path) => { const entry = entryOf(path); if (entry) beginDrag(entry, event) },
     dragEnd: () => endDrag(),
@@ -1266,6 +1272,7 @@ export const FileTree = memo(function FileTree({
   }
   const rowApi = useMemo<TreeRowApi>(() => ({
     click: (event, path) => latestRowApi.current.click(event, path),
+    doubleClick: (path) => latestRowApi.current.doubleClick(path),
     mouseDown: (event) => latestRowApi.current.mouseDown(event),
     dragStart: (event, path) => latestRowApi.current.dragStart(event, path),
     dragEnd: () => latestRowApi.current.dragEnd(),
