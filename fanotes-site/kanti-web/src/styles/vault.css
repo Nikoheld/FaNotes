@@ -6,6 +6,7 @@
 .vault-unlock { margin-top: var(--s3); max-width: 420px; }
 .task-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: 9px 10px; border-radius: var(--radius-m); }
 .task-row + .task-row { border-top: 1px solid var(--hairline); }
+.task-second-file { padding: 4px 10px; }
 .task-main { display: flex; flex-direction: column; min-width: 0; }
 .task-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .task-row.important .task-title::before { content: ''; display: inline-block; width: 3px; height: 14px; margin-right: 6px; border-radius: 2px; background: var(--warning); vertical-align: -2px; }

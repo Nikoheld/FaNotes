@@ -4,6 +4,7 @@
 // whether the change was saved; a failure is reported through `onFailure` and the page keeps its old data.
 import type { VaultBackend } from './backend'
 import { VaultError } from './client'
+import { editManaged } from './managed'
 import {
   CALENDAR_NOTE_PATH, GRADE_BOOK_PATH, HIDDEN_PATH, HOMEWORK_NOTE_PATH, HYPOTHETICAL_PATH, PLANNED_PATH,
   bytesOf, cleanAdjustment, isUnreadableJsonObject, loadCalendar, loadHomework, newId, parseGradeBook, parseHiddenLessons, parseHypothetical, parsePlannedAbsences,
@@ -51,6 +52,16 @@ export interface OwnActions {
 
 const UNREADABLE = 'unreadable'
 
+type Apply = (backend: VaultBackend, path: string, change: (text: string | null) => string | null) => Promise<string | null>
+
+const plain: Apply = async (backend, path, change) => {
+  const result = await backend.update(path, (current) => {
+    const next = change(textOf(current))
+    return next === null ? null : bytesOf(next)
+  })
+  return result && textOf(result.bytes)
+}
+
 export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: (own: OwnData) => void, getOwn: () => OwnData, context: ActionContext = { slot: null }): OwnActions => {
   const fail = (problem: unknown) => { context.onFailure?.(problem) }
   const need = (): VaultBackend => {
@@ -68,18 +79,18 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
 
   /**
    * Reads `path`, applies `op` to the parsed fresh content, writes it, and shows what was written. `write` gets the
-   * file's fresh text too. An `op` that returns null writes nothing and shows the fresh content.
+   * file's fresh text too. An `op` that returns null writes nothing and shows the fresh content. `apply` is how the
+   * text is read and written: a plain file, or the task list and calendar wherever they live (managed.ts).
    */
-  const edit = async <T>(path: string, read: (text: string | null) => T, write: (value: T, previous: string | null) => string, op: (value: T) => T | null, show: (own: OwnData, value: T) => OwnData) => {
+  const edit = async <T>(path: string, read: (text: string | null) => T, write: (value: T, previous: string | null) => string, op: (value: T) => T | null, show: (own: OwnData, value: T) => OwnData, apply = plain) => {
     let unchanged = null as T | null
-    const result = await need().update(path, (current) => {
-      const text = textOf(current)
+    const written = await apply(need(), path, (text) => {
       const value = read(text)
       const next = op(value)
       unchanged = next === null ? value : null
-      return next === null ? null : bytesOf(write(next, text))
+      return next === null ? null : write(next, text)
     })
-    if (result) setOwn(show(getOwn(), read(textOf(result.bytes))))
+    if (written !== null) setOwn(show(getOwn(), read(written)))
     else if (unchanged !== null) setOwn(show(getOwn(), unchanged))
   }
   /** A school file that exists but does not parse is never rewritten from an empty default (as for homework and calendar). */
@@ -96,6 +107,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
       serializeHomework,
       (document) => { const next = op(document); skipped = next === null; return next },
       (own, document) => ({ ...own, tasks: document.tasks, tasksReadable: true }),
+      editManaged,
     ).then(() => skipped)
   }
   const editCalendar = (op: (document: CalendarDocument) => CalendarDocument) => edit(
@@ -104,6 +116,7 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     serializeCalendar,
     op,
     (own, calendar) => ({ ...own, calendar, calendarReadable: true }),
+    editManaged,
   )
   const now = () => new Date().toISOString()
 

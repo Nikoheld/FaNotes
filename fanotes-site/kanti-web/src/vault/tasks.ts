@@ -46,11 +46,22 @@ export const prepareTask = (input: { title: string; notes?: string; subject?: st
 
 export type TaskInput = NonNullable<ReturnType<typeof prepareTask>>
 
+/**
+ * The stamp of a change: now, but at least 1 ms after every stamp the task already has (its own and a deletion mark of
+ * its id), so that the change made last also wins when another device's clock is ahead (desktop `nowAfter`,
+ * fanotes/docs/MANAGED_NOTES_MERGE.md). A stamp that does not parse counts as none.
+ */
+const stampAfter = (now: string, document: HomeworkDocument, id: string): string => {
+  const known = [document.tasks.find((task) => task.id === id)?.updatedAt, ...(document.deletedTasks ?? []).filter((mark) => mark.id === id).map((mark) => mark.deletedAt)]
+  const latest = Math.max(0, ...known.map((time) => Date.parse(time ?? '')).filter(Number.isFinite))
+  return latest < Date.parse(now) ? now : new Date(latest + 1).toISOString()
+}
+
 /** Adds a task or replaces the one with the same id (Kotlin saveHomeworkTask). */
 export const upsertTask = (document: HomeworkDocument, input: TaskInput, id: string | null, now: string): HomeworkDocument => {
   const existing = id ? document.tasks.find((task) => task.id === id) : undefined
-  if (existing) return { ...document, tasks: document.tasks.map((task) => (task.id === existing.id ? { ...existing, ...input, updatedAt: now, createdAt: existing.createdAt || now } : task)) }
-  const task = { id: id || newId(), ...input, done: false, createdAt: now, updatedAt: now }
+  if (existing) return { ...document, tasks: document.tasks.map((task) => (task.id === existing.id ? { ...existing, ...input, updatedAt: stampAfter(now, document, existing.id), createdAt: existing.createdAt || now } : task)) }
+  const task = { id: id || newId(), ...input, done: false, createdAt: now, updatedAt: id ? stampAfter(now, document, id) : now }
   return { ...document, tasks: [...document.tasks, task] }
 }
 
@@ -63,12 +74,12 @@ export const deleteTask = (document: HomeworkDocument, id: string, now: string):
   return {
     ...document,
     tasks: document.tasks.filter((task) => task.id !== id),
-    deletedTasks: sanitizeTombstones([...(document.deletedTasks ?? []), { id, deletedAt: now }]),
+    deletedTasks: sanitizeTombstones([...(document.deletedTasks ?? []), { id, deletedAt: stampAfter(now, document, id) }]),
   }
 }
 
 export const setTaskDone = (document: HomeworkDocument, id: string, done: boolean, now: string): HomeworkDocument => ({
-  ...document, tasks: document.tasks.map((task) => (task.id === id ? { ...task, done, updatedAt: now } : task)),
+  ...document, tasks: document.tasks.map((task) => (task.id === id ? { ...task, done, updatedAt: stampAfter(now, document, id) } : task)),
 })
 
 /** A local copy of one school assignment; null when that title, subject and due date are already there (Kotlin appendSchoolAssignment). */

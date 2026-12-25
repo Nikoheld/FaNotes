@@ -9,7 +9,9 @@ import { Banner, Button, Card, Empty, Icon, IconButton } from '../components/ui'
 import type { VaultBackend } from '../vault/backend'
 import type { VaultEntry } from '../vault/client'
 import { VaultError } from '../vault/client'
-import { bytesOf, textOf } from '../vault/files'
+import { openArchiveView, type ArchivePictures, type ArchiveView } from '../vault/archiveView'
+import { textOf } from '../vault/files'
+import { saveNoteText } from '../vault/noteSave'
 import {
   buildTextIndex, bytesToDataUrl, countIn, folderContents, libraryNotes, mimeOf, readTrash, resolveVaultPath, resolveWikiLink, searchNotes, sortNotes,
   type LibNote, type NoteSort, type TrashItem,
@@ -70,20 +72,21 @@ const InkPages = ({ source }: { source: string }) => {
   )
 }
 
-const StoryView = ({ backend, path }: { backend: VaultBackend; path: string }) => {
+/** `read` gives a file of the project by its path inside it; it must be stable between renders. */
+const StoryView = ({ name, read }: { name: string; read: (file: string) => Promise<string | null> }) => {
   const { t } = useKanti()
   const [story, setStory] = useState<StoryText | null | undefined>(undefined)
   useEffect(() => {
     let live = true
-    readStoryText(async (file) => textOf((await backend.read(`${path}/${file}`)).bytes)).then((value) => { if (live) setStory(value) }, () => { if (live) setStory(null) })
+    readStoryText(read).then((value) => { if (live) setStory(value) }, () => { if (live) setStory(null) })
     return () => { live = false }
-  }, [backend, path])
+  }, [read])
   if (story === undefined) return <span className="spinner" aria-hidden="true" />
   if (!story) return <Banner tone="warning" icon="warning">{t.noteFailed}</Banner>
   return (
     <article className="md story">
       <p className="muted small">{t.storyReadOnly}</p>
-      <h1>{story.title || path}</h1>
+      <h1>{story.title || name}</h1>
       {story.subtitle ? <p className="muted">{story.subtitle}</p> : null}
       {story.author ? <p className="muted">{story.author}</p> : null}
       {story.blocks.map((block, index) => (block.kind === 'part' ? <h2 key={index}>{block.text}</h2> : block.kind === 'chapter' ? <h3 key={index}>{block.text}</h3> : block.kind === 'scene' ? <h4 key={index}>{block.text}</h4> : <p key={index} className={`story-${block.style}`}>{block.text}</p>))}
@@ -121,20 +124,17 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backe
   const save = async () => {
     setStatus('saving')
     try {
-      // The change is "replace the text I started from". If the file is no longer what I started from, nothing is written.
-      await backend.update(note.path, (current) => {
-        if ((textOf(current) ?? '') !== base) throw new VaultError('conflict', t.noteChangedElsewhere)
-        return bytesOf(draft)
-      })
+      await saveNoteText(backend, note.path, base, draft)
       setStatus('saved')
       setEditing(false)
       setReloadKey((value) => value + 1)
     } catch (problem) {
       const code = problem instanceof VaultError ? problem.code : ''
-      setStatus(code === 'conflict' ? 'conflict' : 'failed')
-      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'refused' ? t.vaultRefusedSave : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
-      // The page learns of the refusal; it switches once the editor is closed.
-      if (code === 'refused') void reload()
+      setStatus(code === 'conflict' || code === 'gone' ? 'conflict' : 'failed')
+      setMessage(code === 'conflict' ? t.noteChangedElsewhere : code === 'gone' ? t.noteGone : code === 'refused' ? t.vaultRefusedSave : code === 'converting' ? t.vaultConvertingSave
+        : t.vaultSaveFailed(problem instanceof Error ? problem.message : String(problem)))
+      // The page learns of it; it switches once the editor is closed.
+      if (code === 'refused' || code === 'converting') void reload()
     }
   }
   if (file.loading) return <span className="spinner" aria-hidden="true" />
@@ -159,11 +159,99 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable }: { backe
   )
 }
 
+const ArchivePicture = ({ pictures, entry, alt }: { pictures: ArchivePictures; entry: string; alt: string }) => {
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    pictures.read(entry).then((bytes) => { if (live) setUrl(bytesToDataUrl(bytes, mimeOf(entry))) }, () => { if (live) setUrl('') })
+    return () => { live = false }
+  }, [pictures, entry])
+  if (url === null) return <span className="spinner spinner-small" aria-hidden="true" />
+  return url ? <img className="md-image" src={url} alt={alt} /> : <span className="muted">{alt}</span>
+}
+
+/** The text of a markdown note in an archive, its handwriting and the pictures the text does not show itself. */
+const ArchiveMarkdown = ({ view, backend, note, notes, paths, onOpen }: { view: Extract<ArchiveView, { kind: 'markdown' }>; backend: VaultBackend; note: LibNote; notes: LibNote[]; paths: Set<string>; onOpen: (path: string) => void }) => {
+  const { pictures, text, famd } = view
+  const shown = useMemo(() => {
+    const used = new Set<string>()
+    const body = renderMarkdown(text, {
+      image: (src, alt) => {
+        const entry = pictures.find(src)
+        if (entry) { used.add(entry); return <ArchivePicture pictures={pictures} entry={entry} alt={alt} /> }
+        if (/^[a-z][a-z0-9+.-]*:/iu.test(src)) return <span className="muted">{alt || src}</span>
+        const path = resolveVaultPath(src, note.path, paths)
+        return path ? <VaultImage backend={backend} path={path} alt={alt} /> : <span className="muted">{alt || src}</span>
+      },
+      openNote: (target) => {
+        const found = resolveWikiLink(target, notes) || notes.find((item) => item.path === resolveVaultPath(target, note.path, paths))
+        if (found) onOpen(found.path)
+      },
+      noteExists: (target) => resolveWikiLink(target, notes) !== null,
+    })
+    return { body, rest: pictures.names.filter((entry) => !used.has(entry)) }
+  }, [text, pictures, backend, note.path, notes, paths, onOpen])
+  return (
+    <>
+      <article className="md">{shown.body}</article>
+      {famd ? <InkPages source={famd} /> : null}
+      {shown.rest.map((entry) => <ArchivePicture key={entry} pictures={pictures} entry={entry} alt={entry.slice(entry.indexOf('/') + 1)} />)}
+    </>
+  )
+}
+
+/** A `.fanote` note: shown, never written. */
+const ArchiveNote = ({ backend, note, notes, paths, onOpen }: { backend: VaultBackend; note: LibNote; notes: LibNote[]; paths: Set<string>; onOpen: (path: string) => void }) => {
+  const { t } = useKanti()
+  const file = useBytes(backend, note.path)
+  const [view, setView] = useState<ArchiveView | null>(null)
+  useEffect(() => {
+    if (!file.bytes) return undefined
+    let live = true
+    setView(null)
+    void openArchiveView(file.bytes).then((value) => { if (live) setView(value) })
+    return () => { live = false }
+  }, [file.bytes])
+  const ink = useMemo(() => pdfInkOf(view?.kind === 'pdf' ? view.famd : null), [view])
+  if (file.error) return <Banner tone="warning" icon="warning">{t.noteFailed}</Banner>
+  if (!view) return <span className="spinner" aria-hidden="true" />
+  const pdf = (bytes: Uint8Array) => <Suspense fallback={<span className="spinner" aria-hidden="true" />}><PdfViewer bytes={bytes} ink={ink.ink} payload={ink.payload} /></Suspense>
+  if (view.kind === 'damaged') return <Banner tone="warning" icon="warning">{t.archiveNoteDamaged}</Banner>
+  if (view.kind === 'newer') return <><Banner tone="warning" icon="warning">{t.archiveNoteNewer}</Banner>{view.preview ? pdf(view.preview) : null}</>
+  return (
+    <>
+      <p className="muted small">{t.archiveNoteReadOnly}</p>
+      {view.kind === 'markdown' ? <ArchiveMarkdown view={view} backend={backend} note={note} notes={notes} paths={paths} onOpen={onOpen} /> : null}
+      {view.kind === 'famd' ? <InkPages source={view.source} /> : null}
+      {view.kind === 'famd' ? view.pictures.names.map((entry) => <ArchivePicture key={entry} pictures={view.pictures} entry={entry} alt={entry.slice(entry.indexOf('/') + 1)} />) : null}
+      {view.kind === 'pdf' ? pdf(view.pdf) : null}
+      {view.kind === 'story' ? <StoryView name={note.name} read={view.read} /> : null}
+    </>
+  )
+}
+
+/** A writing project of plain files. */
+const FolderStory = ({ backend, note }: { backend: VaultBackend; note: LibNote }) => {
+  const read = useCallback(async (file: string) => textOf((await backend.read(`${note.path}/${file}`)).bytes), [backend, note.path])
+  return <StoryView name={note.path} read={read} />
+}
+
 const NoteBody = ({ backend, note, notes, paths, onOpen, writable }: { backend: VaultBackend; note: LibNote; notes: LibNote[]; paths: Set<string>; onOpen: (path: string) => void; writable: boolean }) => {
   const { t } = useKanti()
   if (note.kind === 'markdown') return <MarkdownNote backend={backend} note={note} notes={notes} paths={paths} onOpen={onOpen} writable={writable} />
-  if (note.kind === 'story') return <StoryView backend={backend} path={note.path} />
+  if (note.kind === 'story') return <FolderStory backend={backend} note={note} />
+  if (note.kind === 'fanote') return <ArchiveNote backend={backend} note={note} notes={notes} paths={paths} onOpen={onOpen} />
   return <BinaryNote backend={backend} note={note} paths={paths} fallback={t.fileOpenFailed} />
+}
+
+/** The drawing of a PDF's `.famd` and the payload that decides its frame; side pages are no drawing over the PDF. */
+const pdfInkOf = (source: string | null): { ink: InkDoc | null; payload: Record<string, unknown> | null } => {
+  if (!source) return { ink: null, payload: null }
+  try {
+    const payload = readFamd(source).payload
+    if ((payload?.ink as { kind?: unknown } | undefined)?.kind === 'fanotes-pdf-side-pages') return { ink: null, payload }
+    return { ink: collectPages(payload)[0]?.doc ?? null, payload }
+  } catch { return { ink: null, payload: null } }
 }
 
 /**
@@ -174,14 +262,7 @@ const usePdfInk = (backend: VaultBackend, note: LibNote, paths: Set<string>): { 
   const companion = note.kind === 'pdf' ? note.path.replace(/\.pdf$/iu, '.famd') : ''
   // An empty path reads nothing (no companion in the vault).
   const file = useBytes(backend, companion && paths.has(companion) ? companion : '')
-  return useMemo(() => {
-    if (!companion || !file.bytes) return { ink: null, payload: null }
-    try {
-      const payload = readFamd(textOf(file.bytes) ?? '').payload
-      if ((payload?.ink as { kind?: unknown } | undefined)?.kind === 'fanotes-pdf-side-pages') return { ink: null, payload }
-      return { ink: collectPages(payload)[0]?.doc ?? null, payload }
-    } catch { return { ink: null, payload: null } }
-  }, [companion, file.bytes])
+  return useMemo(() => pdfInkOf(companion ? textOf(file.bytes) : null), [companion, file.bytes])
 }
 
 const BinaryNote = ({ backend, note, paths, fallback }: { backend: VaultBackend; note: LibNote; paths: Set<string>; fallback: string }) => {
@@ -216,7 +297,7 @@ const downloadBytes = (bytes: Uint8Array, name: string, type: string) => {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
-const kindIcon = (kind: LibNote['kind']) => (kind === 'story' || kind === 'markdown' || kind === 'famd' ? 'note' : 'open')
+const kindIcon = (kind: LibNote['kind']) => (kind === 'story' || kind === 'markdown' || kind === 'famd' || kind === 'fanote' ? 'note' : 'open')
 
 /** The note library of the account's vault: folders, recently edited, search, and a reader for every kind of file. */
 export const Notes = () => {
@@ -255,9 +336,11 @@ export const Notes = () => {
       const existing = (await backend.list()).map((entry) => entry.path)
       const summary = await uploadFiles(backend, picked, target, existing, (done, total) => setUpload({ busy: t.uploadBusy(done, total), message: '' }))
       setUpload({ busy: '', message: uploadMessage(summary, t) })
+      // A failed upload may mean the account is being converted: the vault finds out.
+      if (summary.failed.length) void reload()
     } catch { setUpload({ busy: '', message: t.vaultUnavailable }) }
     await load()
-  }, [backend, load, t])
+  }, [backend, load, reload, t])
 
   const notes = useMemo(() => libraryNotes(entries || []), [entries])
   const paths = useMemo(() => new Set((entries || []).map((entry) => entry.path)), [entries])
@@ -286,7 +369,7 @@ export const Notes = () => {
   const row = (note: LibNote) => (
     <button type="button" key={note.path} className={`note-row${note.path === selectedPath ? ' selected' : ''}`} onClick={() => go({ notiz: note.path }, false)}>
       <Icon name={kindIcon(note.kind)} size={18} />
-      <span className="note-row-main"><span className="note-row-title">{note.name}</span><small className="muted">{[note.folder, note.kind === 'markdown' ? '' : kindName(note.kind, t), note.mtimeMs ? dateLabel(new Date(note.mtimeMs).toISOString().slice(0, 10), language, { day: 'numeric', month: 'short', year: 'numeric' }) : ''].filter(Boolean).join(' · ')}</small></span>
+      <span className="note-row-main"><span className="note-row-title">{note.name}</span><small className="muted">{[note.folder, note.kind === 'markdown' || note.kind === 'fanote' ? '' : kindName(note.kind, t), note.mtimeMs ? dateLabel(new Date(note.mtimeMs).toISOString().slice(0, 10), language, { day: 'numeric', month: 'short', year: 'numeric' }) : ''].filter(Boolean).join(' · ')}</small></span>
     </button>
   )
   const searching = query.trim().length >= 2
@@ -365,4 +448,4 @@ export const Notes = () => {
 }
 
 const kindName = (kind: LibNote['kind'], t: ReturnType<typeof useKanti>['t']): ReactNode =>
-  ({ markdown: t.kindNote, famd: t.noteHandwriting, pdf: t.kindPdf, image: t.kindImage, audio: t.kindAudio, video: t.kindVideo, story: t.kindStory, other: t.kindFile })[kind]
+  ({ markdown: t.kindNote, famd: t.noteHandwriting, pdf: t.kindPdf, fanote: t.kindNote, image: t.kindImage, audio: t.kindAudio, video: t.kindVideo, story: t.kindStory, other: t.kindFile })[kind]

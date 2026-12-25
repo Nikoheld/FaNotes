@@ -2,14 +2,14 @@
 // data read from it, and the changes the forms make. Mounted inside KantiProvider.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { deriveFromPassword, type SyncKdf } from '@sync/crypto'
-import { SyncApi } from '@sync/api'
 import { useKanti } from '../state'
-import { ArchivedNoteError, guardArchivedNotes } from './archiveGuard'
 import { MemoryBackend, type VaultBackend } from './backend'
-import { VaultClient, VaultError } from './client'
+import { VaultClient, VaultError, createSyncApi } from './client'
 import { pickKeyStore, type KeyStore } from './keystore'
+import { ManagedArchiveError } from './managedArchive'
+import { guardWrites } from './writeGuard'
 import { emptyOwn, loadOwn, type OwnData } from './own'
-import { HOMEWORK_NOTE_PATH, isSlot, slotsInVault } from './files'
+import { isSlot, slotsInVault } from './files'
 import { demoVaultFiles } from './demo'
 import { createOwnActions, type OwnActions } from './actions'
 
@@ -17,19 +17,20 @@ import { createOwnActions, type OwnActions } from './actions'
  * off: demo or signed out; pair: signed in by a pairing code (no password, so no vault);
  * starting: looking for stored access or reading the own data for the first time; locked: the account is signed in
  * but the vault needs the password; ready: open; unavailable: the own data could not be loaded (yet);
- * refused: the server does not let this page sync the account's files (the new note format).
+ * refused: the server does not let this page sync the account's files (the new note format);
+ * converting: another device is moving the files to or from that format right now.
  */
-export type VaultMode = 'off' | 'pair' | 'starting' | 'locked' | 'ready' | 'unavailable' | 'refused'
+export type VaultMode = 'off' | 'pair' | 'starting' | 'locked' | 'ready' | 'unavailable' | 'refused' | 'converting'
 
 /** Why the own data is not there or not current. */
-export type VaultProblem = '' | 'failed' | 'refused'
+export type VaultProblem = '' | 'failed' | 'refused' | 'converting'
 
 /**
- * The mode of a signed-in account whose vault access exists. A refusal that arrives while a form is open
- * (`held`) waits until the form is closed, so nothing typed is lost.
+ * The mode of a signed-in account whose vault access exists. A refusal or a conversion that arrives while a form is
+ * open (`held`) waits until the form is closed, so nothing typed is lost.
  */
 export const openMode = ({ problem, loaded, held }: { problem: VaultProblem; loaded: boolean; held: boolean }): VaultMode => {
-  if (problem === 'refused' && !(held && loaded)) return 'refused'
+  if ((problem === 'refused' || problem === 'converting') && !(held && loaded)) return problem
   if (loaded) return 'ready'
   return problem ? 'unavailable' : 'starting'
 }
@@ -117,7 +118,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   ownRef.current = own
   const demoBackend = useMemo(() => (demo ? new MemoryBackend(demoVaultFiles()) : null), [demo])
   const raw: VaultBackend | null = injected || demoBackend || client
-  const backend = useMemo(() => (raw ? guardArchivedNotes(raw) : null), [raw])
+  const backend = useMemo(() => (raw ? guardWrites(raw) : null), [raw])
   const fanotesAccount = session?.account === 'fanotes'
 
   const keyStore = useCallback(async () => {
@@ -179,9 +180,9 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
       setProblem('')
       return
     }
-    if (failure instanceof VaultError && failure.code === 'refused') setProblem('refused')
-    // A later network error does not replace what is known about a refusal.
-    else setProblem((held) => (held === 'refused' ? held : 'failed'))
+    if (failure instanceof VaultError && (failure.code === 'refused' || failure.code === 'converting')) setProblem(failure.code)
+    // A later network error does not replace what is known about a refusal or a conversion.
+    else setProblem((held) => (held === 'refused' || held === 'converting' ? held : 'failed'))
     setError(failure instanceof Error ? failure.message : String(failure))
   }, [])
 
@@ -223,7 +224,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
 
   const unlock = useCallback<Vault['unlock']>(async (email, password) => {
     const options = await clientOptions()
-    const api = new SyncApi(options.origin)
+    const api = createSyncApi(options.origin)
     const { kdf } = await api.prelogin(email.trim())
     const { authKey, wrappingKey } = await deriveFromPassword(password, kdf as SyncKdf)
     const signedIn = await VaultClient.login({ email: email.trim(), authKey, wrappingKey, deviceName: deviceName() }, options)
@@ -236,7 +237,8 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const onWriteFailure = useCallback((problem: unknown) => {
     if (problem instanceof VaultError && problem.code === 'unauthorized') { fail(problem); return }
     if (problem instanceof VaultError && problem.code === 'refused') { fail(problem); setWriteError(kanti.t.vaultRefusedSave); return }
-    if (problem instanceof ArchivedNoteError) { setWriteError(problem.path === HOMEWORK_NOTE_PATH ? kanti.t.taskUnreadable : kanti.t.calendarUnreadable); return }
+    if (problem instanceof VaultError && problem.code === 'converting') { fail(problem); setWriteError(kanti.t.vaultConvertingSave); return }
+    if (problem instanceof ManagedArchiveError) { setWriteError(kanti.t.archiveNotSaved(problem.problem)); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
   }, [fail, kanti.t])
   const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn(next); setWriteError('') }, () => ownRef.current, { slot, onFailure: onWriteFailure }), [backend, slot, onWriteFailure])
@@ -252,10 +254,10 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     return () => setHolds((count) => count - 1)
   }, [])
 
-  // A refused account shows no own data, also not what an earlier load read.
+  // A refused or converting account shows no own data, also not what an earlier load read.
   const nothing = useMemo(() => emptyOwn(), [])
   const value = useMemo<Vault>(() => ({
-    mode, own: mode === 'refused' ? nothing : own, loaded, error, persistent: demo ? false : (client?.persistent ?? false), backendDemo: demo, slot, slots, setSlot, backend: mode === 'ready' ? backend : null,
+    mode, own: mode === 'refused' || mode === 'converting' ? nothing : own, loaded, error, persistent: demo ? false : (client?.persistent ?? false), backendDemo: demo, slot, slots, setSlot, backend: mode === 'ready' ? backend : null,
     // Nothing offers a change while the own data is not there.
     actions: mode === 'ready' ? actions : { ...actions, writable: false, schoolWritable: false },
     open, unlock, reload, hold, lastWriteError, clearWriteError: () => setWriteError(''),

@@ -142,6 +142,7 @@ export const commuteBackBoard = (routeId: string) => {
 // ---- The vault: an account whose files are encrypted exactly like the apps do it ----
 
 import { deriveFromPassword, newKdf, newVaultSecret, wrapVaultSecret } from '../../../fanotes/src/lib/sync/crypto'
+import { writeFanote } from '../../../fanotes/src/lib/fanote/archive'
 import { VaultClient } from '../src/vault/client'
 import { createMemoryStore } from '../src/vault/keystore'
 import {
@@ -203,6 +204,38 @@ export const refusedAccount = async (base: string) => {
   } finally { globalThis.fetch = original }
 }
 
+/**
+ * `vaultAccount` converted to the new note format by a second device: every `.md` given in `archives` is replaced
+ * by the `.fanote` archive, as the desktop app does it.
+ */
+export const convertedAccount = async (base: string, extra: Record<string, string | Uint8Array> = {}, archives: Record<string, [string, Uint8Array]> = {}) => {
+  const original = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const headers = new Headers(init?.headers)
+    headers.set('X-FaNotes-Client', 'desktop/1.0.0 (linux); formats=fanote1')
+    return original(input, { ...init, headers })
+  }
+  try {
+    const account = await vaultAccount(base, extra)
+    const session = (account.client as unknown as { session: { token: string; accountId: string } }).session
+    const step = (name: string, body: object = {}) => request(base, { Authorization: `Bearer ${session.token}`, 'X-FaNotes-Account': session.accountId }, 'POST', `/api/v1/sync/formats/fanote/${name}`, body)
+    await step('claim')
+    await step('progress', { done: 0, total: 1 })
+    for (const [legacy, [path, bytes]] of Object.entries(archives)) {
+      await account.client.create(path, bytes)
+      await account.client.remove(legacy)
+    }
+    await step('done')
+    return account
+  } finally { globalThis.fetch = original }
+}
+
+/** A `.fanote` archive as a device without a preview renderer writes it. */
+export const archive = async (kind: 'markdown' | 'pdf', title: string, entries: Record<string, string | Uint8Array>): Promise<Uint8Array> => (await writeFanote({
+  kind, title, created: '2026-03-02T07:00:00.000Z', modified: '2026-03-02T07:00:00.000Z', generator: { app: 'FaNotes', version: '1.0.0', platform: 'linux' }, preview: null,
+  entries: Object.fromEntries(Object.entries(entries).map(([name, value]) => [name, typeof value === 'string' ? enc(value) : value])),
+})).bytes
+
 // ---- Synthetic notes of every kind for the notes view ----
 
 export const PDF_TEXT = 'E2E PDF Omikron'
@@ -214,7 +247,7 @@ export const STORY_PATH = 'E2E Geschichte.story'
 export const STORY_TEXT = 'E2E Absatz Rho'
 
 /** A valid one-page PDF with a line of text, built with real xref offsets. */
-const pdf = (text: string) => {
+export const pdf = (text: string) => {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
@@ -253,7 +286,7 @@ const wav = () => {
   return data
 }
 
-const PNG = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8DwnwEJMDIwMAAAKQkCAm8SDVEAAAAASUVORK5CYII=', 'base64'))
+export const PNG = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8DwnwEJMDIwMAAAKQkCAm8SDVEAAAAASUVORK5CYII=', 'base64'))
 
 export const noteFiles = (): Record<string, string | Uint8Array> => ({
   [PDF_PATH]: pdf(PDF_TEXT),

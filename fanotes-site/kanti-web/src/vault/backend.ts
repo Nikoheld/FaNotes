@@ -1,6 +1,7 @@
 // What the page needs from a vault: read, change (with the conflict rule), list. The encrypted client
 // implements it; the demo and the unit tests use the in-memory one.
 import type { Mutation, VaultEntry, VaultRead } from './client'
+import type { FormatState } from './format'
 
 export interface VaultBackend {
   read(path: string): Promise<VaultRead>
@@ -10,6 +11,8 @@ export interface VaultBackend {
   list(): Promise<VaultEntry[]>
   /** Brings the list of existing files up to date before a batch of reads (the encrypted client). */
   sync?(): Promise<void>
+  /** Where the account stands on the way to `.fanote`; a vault without it keeps plain files. */
+  formatState?(): Promise<FormatState>
 }
 
 /** A vault in memory. `beforeWrite` lets a test change the file between the read and the write of an update. */
@@ -17,6 +20,7 @@ export class MemoryBackend implements VaultBackend {
   readonly files = new Map<string, { bytes: Uint8Array; revision: number; mtimeMs: number }>()
   beforeWrite: ((path: string) => void) | null = null
   writes = 0
+  state: FormatState = 'none'
 
   constructor(initial: Record<string, string | Uint8Array> = {}) {
     for (const [path, value] of Object.entries(initial)) this.put(path, typeof value === 'string' ? new TextEncoder().encode(value) : value)
@@ -26,6 +30,8 @@ export class MemoryBackend implements VaultBackend {
     const previous = this.files.get(path)
     this.files.set(path, { bytes, revision: (previous?.revision ?? 0) + 1, mtimeMs: Date.now() })
   }
+
+  async formatState() { return this.state }
 
   async read(path: string): Promise<VaultRead> {
     const file = this.files.get(path)

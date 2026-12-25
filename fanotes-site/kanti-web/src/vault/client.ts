@@ -6,6 +6,7 @@ import {
   randomBytes, sha256Hex, toBase64, unwrapVaultSecret, type SyncKdf, type SyncKeys,
 } from '@sync/crypto'
 import { SyncApi, SyncApiError, type SyncRemoteEntry, type SyncSession } from '@sync/api'
+import { CLIENT_HEADER, type FormatState } from './format'
 import type { KeyStore, StoredVault } from './keystore'
 
 const encoder = new TextEncoder()
@@ -15,7 +16,7 @@ const decoder = new TextDecoder()
 export const MAX_WRITE_ATTEMPTS = 3
 
 export class VaultError extends Error {
-  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'failed', message: string) {
+  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'converting' | 'gone' | 'failed', message: string) {
     super(message)
     this.name = 'VaultError'
   }
@@ -35,6 +36,13 @@ const fromApiError = (error: unknown): VaultError => {
     return new VaultError('failed', error.message)
   }
   return new VaultError('failed', error instanceof Error ? error.message : String(error))
+}
+
+/** Every request says which formats this build reads (see format.ts). */
+export const createSyncApi = (origin: string, fetchImpl?: typeof fetch): SyncApi => {
+  const api = new SyncApi(origin, fetchImpl)
+  api.clientHeader = () => CLIENT_HEADER
+  return api
 }
 
 export interface VaultFile { bytes: Uint8Array; revision: number; mtimeMs: number }
@@ -77,7 +85,7 @@ export class VaultClient {
 
   /** Signs in at the sync API, opens the vault secret with the wrapping key and keeps access (see keystore.ts). */
   static async login(input: LoginInput, options: ClientOptions): Promise<VaultClient> {
-    const api = new SyncApi(options.origin, options.fetchImpl)
+    const api = createSyncApi(options.origin, options.fetchImpl)
     let answer
     try {
       answer = await api.login({ email: input.email, authKey: input.authKey, device: { name: input.deviceName, platform: 'web' } })
@@ -110,7 +118,7 @@ export class VaultClient {
     try {
       const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: stored.token.iv as BufferSource, additionalData: encoder.encode(stored.accountId) }, stored.tokenKey, stored.token.data as BufferSource)
       const session: SyncSession = { accountId: stored.accountId, deviceId: stored.deviceId, token: decoder.decode(plain), expiresAt: stored.expiresAt, email: stored.email }
-      return new VaultClient(new SyncApi(options.origin, options.fetchImpl), options.store, session, stored.keys, options, { tokenKey: stored.tokenKey, sealed: stored.token })
+      return new VaultClient(createSyncApi(options.origin, options.fetchImpl), options.store, session, stored.keys, options, { tokenKey: stored.tokenKey, sealed: stored.token })
     } catch {
       await options.store.wipe()
       return null
@@ -147,6 +155,14 @@ export class VaultClient {
       if (!answer.more || !advanced) break
     }
     this.indexed = true
+  }
+
+  /** Where the account stands on the way to `.fanote`. A server from before that format knows no such question. */
+  async formatState(): Promise<FormatState> {
+    try { return (await this.api.fanoteFormatState(this.session)).state } catch (error) {
+      if (error instanceof SyncApiError && error.status === 404) return 'none'
+      throw fromApiError(error)
+    }
   }
 
   async read(path: string): Promise<VaultRead> {

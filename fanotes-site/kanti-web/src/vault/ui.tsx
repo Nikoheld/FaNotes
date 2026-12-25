@@ -61,7 +61,7 @@ export const UnlockForm = () => {
 /** The own data should be there and is not: VaultNotice says so, and no page shows an empty list in its place. */
 export const useVaultDown = () => {
   const { mode } = useVault()
-  return mode === 'refused' || mode === 'unavailable'
+  return mode === 'refused' || mode === 'converting' || mode === 'unavailable'
 }
 
 const NOTICE_VIEWS = new Set<View>(['today', 'timetable', 'grades', 'agenda', 'absences', 'notes', 'settings'])
@@ -72,11 +72,14 @@ export const VaultNotice = ({ view }: { view: View }) => {
   const vault = useVault()
   if (!useVaultDown() || !NOTICE_VIEWS.has(view)) return null
   const refused = vault.mode === 'refused'
+  const converting = vault.mode === 'converting'
+  const title = refused ? t.vaultRefusedTitle : converting ? t.vaultConvertingTitle : t.vaultUnavailable
+  const body = refused ? t.vaultRefusedBody : converting ? t.vaultConvertingBody : ''
   const missing = view === 'grades' || view === 'today' ? t.vaultMarksMissing : view === 'absences' ? t.vaultAbsencesMissing : ''
   return (
     <Banner tone="warning" icon="warning" action={refused ? undefined : <Button tone="outline" onClick={() => void vault.reload()}>{t.vaultRetry}</Button>}>
-      <strong>{refused ? t.vaultRefusedTitle : t.vaultUnavailable}</strong>
-      {refused ? <span>{t.vaultRefusedBody}</span> : null}
+      <strong>{title}</strong>
+      {body ? <span>{body}</span> : null}
       {missing ? <span>{missing}</span> : null}
     </Banner>
   )
@@ -136,7 +139,8 @@ export const TasksCard = () => {
     <>
       <SectionLabel action={writable ? <button type="button" className="link" onClick={() => setEditing('new')}>{t.newTask} <Icon name="plus" size={16} /></button> : undefined}>{t.tasks}</SectionLabel>
       <Card className="list vault-tasks">
-        {!vault.own.tasksReadable ? <Banner tone="warning" icon="warning">{t.taskUnreadable}</Banner> : null}
+        {!vault.own.tasksReadable ? <Banner tone="warning" icon="warning">{vault.own.tasksProblem ? t.taskArchiveProblem(vault.own.tasksProblem) : t.taskUnreadable}</Banner> : null}
+        {vault.own.tasksSecondFile ? <p className="muted small task-second-file">{t.taskSecondFile}</p> : null}
         {open.length ? open.slice(0, 8).map((task) => {
           const bucket = classifyTask(task, clock.today)
           return (
