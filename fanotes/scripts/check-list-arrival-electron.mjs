@@ -80,6 +80,10 @@ try {
     await shows(`${page_}: a list deleted on another device leaves the page`, entry, [], ['Erster Eintrag', 'Zweiter Eintrag'])
   }
 
+  // The calendar first: saving a task writes it as well.
+  await page.getByRole('button', { name: 'Kalender öffnen' }).click()
+  await page.waitForSelector('.cal-file', { timeout: 20_000 })
+  await run('Kalender', events, '.cal-chip, .cal-event, .cal-agenda-item', 'Calendar')
   await page.getByRole('button', { name: /Aufgaben: Hausaufgaben/u }).click()
   await page.waitForSelector('.homework-composer', { timeout: 20_000 })
   await run('Hausaufgaben', tasks, '.homework-card', 'Tasks page')
@@ -104,10 +108,6 @@ try {
   await shows('both are saved with what arrived', '.homework-card', all)
   const saved = await page.evaluate(() => window.fanotes.readFile('Hausaufgaben.md'))
   ok('and are in the file', all.every((title) => saved.includes(title)) && saved.includes('mit Notiz'))
-
-  await page.getByRole('button', { name: 'Kalender öffnen' }).click()
-  await page.waitForSelector('.cal-file', { timeout: 20_000 })
-  await run('Kalender', events, '.cal-chip, .cal-event, .cal-agenda-item', 'Calendar')
 } catch (error) {
   broken = true
   console.error(`list arrival: ${error?.stack ?? error}`)
