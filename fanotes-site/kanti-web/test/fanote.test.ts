@@ -125,7 +125,8 @@ describe('a save in a task list kept as an archive', () => {
     const before = fixture(name)
     const after = await changeArchiveNote(before, (text) => `${text}\nNoch eine Zeile.\n`, new Date())
     await expectOnlyNoteChanged(before, after!)
-  })
+    // The archive without a preview loads the placeholder code on the way: about 1 s on an idle machine, over 5 s on a loaded one.
+  }, 30_000)
 
   it('an archive without a preview gets the placeholder with its next save, and the desktop takes a rendered one over it', async () => {
     const before = await newArchiveNote('Hausaufgaben', TASKS, new Date())

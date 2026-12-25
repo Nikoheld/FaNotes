@@ -56,6 +56,10 @@ export interface Vault {
   /** The "Entsperren" form: derives the keys from the password again. Throws on a wrong password. */
   unlock: (email: string, password: string) => Promise<void>
   reload: () => Promise<void>
+  /** A change was written, also by a page that writes itself (a note, an upload). */
+  saved: () => void
+  /** State and conversion run of the account at the last load (see format.ts): what was listed under another is old. */
+  stamp: string
   /** Keeps what is on screen while something is typed (see openMode); returns the release. */
   hold: () => () => void
   /** Error text of a failed change (it was not saved). */
@@ -67,7 +71,7 @@ const noActions = createOwnActions(() => null, () => {}, () => emptyOwn())
 
 const OFF: Vault = {
   mode: 'off', own: emptyOwn(), loaded: false, error: '', persistent: false, backendDemo: false, slot: null, slots: [], setSlot: () => {}, backend: null, actions: noActions,
-  open: async () => {}, unlock: async () => {}, reload: async () => {}, hold: () => () => {}, lastWriteError: '', clearWriteError: () => {},
+  open: async () => {}, unlock: async () => {}, reload: async () => {}, saved: () => {}, stamp: '', hold: () => () => {}, lastWriteError: '', clearWriteError: () => {},
 }
 
 /** Exported so tests can render the views in any state. */
@@ -105,6 +109,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const [client, setClient] = useState<VaultClient | null>(null)
   const [starting, setStarting] = useState(true)
   const [problem, setProblem] = useState<VaultProblem>('')
+  const [stamp, setStamp] = useState('')
   const [holds, setHolds] = useState(0)
   const [own, setOwn] = useState<OwnData>(() => emptyOwn())
   const [loaded, setLoaded] = useState(false)
@@ -190,6 +195,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     if (!backend) return
     try {
       const next = await loadOwn(backend, slot)
+      setStamp(await backend.formatStamp?.() ?? '')
       setOwn(next)
       setLoaded(true)
       setError('')
@@ -234,6 +240,15 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     try { window.sessionStorage.setItem(EMAIL_KEY, email.trim()) } catch { /* ignore */ }
   }, [clientOptions])
 
+  // A write that went through shows that no conversion is running: the notice goes, and the page reads anew.
+  const problemRef = useRef(problem)
+  problemRef.current = problem
+  const saved = useCallback(() => {
+    if (problemRef.current !== 'converting') return
+    setProblem('')
+    void reload()
+  }, [reload])
+
   const onWriteFailure = useCallback((problem: unknown) => {
     if (problem instanceof VaultError && problem.code === 'unauthorized') { fail(problem); return }
     if (problem instanceof VaultError && problem.code === 'refused') { fail(problem); setWriteError(kanti.t.vaultRefusedSave); return }
@@ -246,7 +261,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     if (problem instanceof VaultError && problem.code === 'calendar') { setWriteError(kanti.t.vaultCalendarGone); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
   }, [fail, reload, kanti.t])
-  const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn({ ...next, savingBlocked: false }); setWriteError('') }, () => ownRef.current, { slot, onFailure: onWriteFailure }), [backend, slot, onWriteFailure])
+  const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn({ ...next, savingBlocked: false }); setWriteError(''); saved() }, () => ownRef.current, { slot, onFailure: onWriteFailure }), [backend, slot, saved, onWriteFailure])
 
   const mode: VaultMode = demo || injected ? 'ready'
     : phase !== 'ready' ? 'off'
@@ -265,8 +280,8 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     mode, own: mode === 'refused' || mode === 'converting' ? nothing : own, loaded, error, persistent: demo ? false : (client?.persistent ?? false), backendDemo: demo, slot, slots, setSlot, backend: mode === 'ready' ? backend : null,
     // Nothing offers a change while the own data is not there.
     actions: mode === 'ready' && !own.savingBlocked ? actions : { ...actions, writable: false, schoolWritable: false },
-    open, unlock, reload, hold, lastWriteError, clearWriteError: () => setWriteError(''),
-  }), [mode, nothing, own, loaded, error, demo, client, slot, slots, setSlot, backend, actions, open, unlock, reload, hold, lastWriteError])
+    open, unlock, reload, saved, stamp, hold, lastWriteError, clearWriteError: () => setWriteError(''),
+  }), [mode, nothing, own, loaded, error, demo, client, slot, slots, setSlot, backend, actions, open, unlock, reload, saved, stamp, hold, lastWriteError])
   return <VaultContext.Provider value={value}>{children}</VaultContext.Provider>
 }
 

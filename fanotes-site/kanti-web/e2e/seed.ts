@@ -185,23 +185,34 @@ export const vaultAccount = async (base: string, extra: Record<string, string | 
   return { email, client }
 }
 
-/**
- * `vaultAccount` whose conversion to the new note format has started: the server refuses this page's file
- * sync from then on (426). Every device must know the format for that, so the seeding says it does.
- */
-export const refusedAccount = async (base: string) => {
+/** Every request of this process names the note format from here on, as a current desktop app does. Returns the undo. */
+export const capable = () => {
   const original = globalThis.fetch
   globalThis.fetch = (input, init) => {
     const headers = new Headers(init?.headers)
     headers.set('X-FaNotes-Client', 'desktop/1.0.0 (linux); formats=fanote1')
     return original(input, { ...init, headers })
   }
+  return () => { globalThis.fetch = original }
+}
+
+/** One step of the conversion, as the device that does it takes it. Needs `capable()` around the seeding. */
+export const conversionStep = (base: string, client: VaultClient, name: 'claim' | 'progress' | 'done', body: object = {}) => {
+  const session = (client as unknown as { session: { token: string; accountId: string } }).session
+  return request(base, { Authorization: `Bearer ${session.token}`, 'X-FaNotes-Account': session.accountId }, 'POST', `/api/v1/sync/formats/fanote/${name}`, body)
+}
+
+/**
+ * `vaultAccount` whose conversion to the new note format has started: the server refuses this page's file
+ * sync from then on (426). Every device must know the format for that, so the seeding says it does.
+ */
+export const refusedAccount = async (base: string) => {
+  const undo = capable()
   try {
     const account = await vaultAccount(base)
-    const session = (account.client as unknown as { session: { token: string; accountId: string } }).session
-    await request(base, { Authorization: `Bearer ${session.token}`, 'X-FaNotes-Account': session.accountId }, 'POST', '/api/v1/sync/formats/fanote/claim', {})
+    await conversionStep(base, account.client, 'claim')
     return { email: account.email }
-  } finally { globalThis.fetch = original }
+  } finally { undo() }
 }
 
 /**
@@ -209,25 +220,18 @@ export const refusedAccount = async (base: string) => {
  * by the `.fanote` archive, as the desktop app does it.
  */
 export const convertedAccount = async (base: string, extra: Record<string, string | Uint8Array> = {}, archives: Record<string, [string, Uint8Array]> = {}) => {
-  const original = globalThis.fetch
-  globalThis.fetch = (input, init) => {
-    const headers = new Headers(init?.headers)
-    headers.set('X-FaNotes-Client', 'desktop/1.0.0 (linux); formats=fanote1')
-    return original(input, { ...init, headers })
-  }
+  const undo = capable()
   try {
     const account = await vaultAccount(base, extra)
-    const session = (account.client as unknown as { session: { token: string; accountId: string } }).session
-    const step = (name: string, body: object = {}) => request(base, { Authorization: `Bearer ${session.token}`, 'X-FaNotes-Account': session.accountId }, 'POST', `/api/v1/sync/formats/fanote/${name}`, body)
-    await step('claim')
-    await step('progress', { done: 0, total: 1 })
+    await conversionStep(base, account.client, 'claim')
+    await conversionStep(base, account.client, 'progress', { done: 0, total: 1 })
     for (const [legacy, [path, bytes]] of Object.entries(archives)) {
       await account.client.create(path, bytes)
       await account.client.remove(legacy)
     }
-    await step('done')
+    await conversionStep(base, account.client, 'done')
     return account
-  } finally { globalThis.fetch = original }
+  } finally { undo() }
 }
 
 /** A `.fanote` archive as a device without a preview renderer writes it. */

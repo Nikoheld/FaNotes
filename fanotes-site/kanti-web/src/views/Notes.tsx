@@ -111,16 +111,22 @@ const StoryView = ({ name, read }: { name: string; read: (file: string) => Promi
 
 /** Unsaved text per note: it outlives the editor, which a reload of the list or of the vault can take away. */
 type Drafts = Map<string, { draft: string; base: string }>
-interface NoteProps { backend: VaultBackend; note: LibNote; notes: LibNote[]; paths: Set<string>; onOpen: (path: string) => void; writable: boolean; drafts: Drafts; onDiscarded: () => void }
+interface NoteProps { backend: VaultBackend; note: LibNote; notes: LibNote[]; paths: Set<string>; onOpen: (path: string) => void; writable: boolean; drafts: Drafts; editorFor: { current: string }; onDiscarded: () => void }
 
-const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, onDiscarded }: NoteProps) => {
+const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, editorFor, onDiscarded }: NoteProps) => {
   const { t } = useKanti()
   const [reloadKey, setReloadKey] = useState(0)
   const file = useBytes(backend, note.path, reloadKey)
   const [kept] = useState(() => drafts.get(note.path))
   const [editing, setEditing] = useState(Boolean(kept))
   useVaultHold(editing)
-  const { reload, own } = useVault()
+  const { reload, own, saved } = useVault()
+  // While the editor is open the note stays, also when a new list no longer has it.
+  useEffect(() => {
+    if (!editing) return undefined
+    editorFor.current = note.path
+    return () => { editorFor.current = ''; onDiscarded() }
+  }, [editing, editorFor, note.path, onDiscarded])
   const [draft, setDraft] = useState(kept?.draft ?? '')
   const [base, setBase] = useState(kept?.base ?? '')
   useEffect(() => {
@@ -151,6 +157,7 @@ const MarkdownNote = ({ backend, note, notes, paths, onOpen, writable, drafts, o
       await saveNoteText(backend, note.path, base, draft)
       setStatus('saved')
       setEditing(false)
+      saved()
       // It saves again: the warning goes.
       if (own.savingBlocked) void reload()
       setReloadKey((value) => value + 1)
@@ -339,6 +346,7 @@ export const Notes = () => {
   const down = useVaultDown()
   const backend = vault.backend
   const reload = vault.reload
+  const saved = vault.saved
   const [entries, setEntries] = useState<VaultEntry[] | null>(null)
   const [failed, setFailed] = useState(false)
   const [sort, setSort] = useState<NoteSort>('recent')
@@ -354,16 +362,39 @@ export const Notes = () => {
   const shown = useRef<LibNote | null>(null)
   const [, setDiscarded] = useState(0)
   const onDiscarded = useCallback(() => setDiscarded((count) => count + 1), [])
+  const editorFor = useRef('')
   if (vault.mode === 'off') drafts.current.clear()
   const folder = route.params.get('ordner') || ''
   const selectedPath = route.params.get('notiz') || ''
 
+  /** The conversion stamp the shown list was taken under, and which load is the latest. */
+  const listedUnder = useRef('')
+  const loads = useRef(0)
   const load = useCallback(async () => {
     if (!backend) return
+    const turn = ++loads.current
     // A list that cannot be loaded may mean the account was converted meanwhile: the vault finds out.
-    try { setEntries(await backend.list()); setFailed(false) } catch { setFailed(true); void reload() }
+    try {
+      const listed = await backend.list()
+      const stamp = await backend.formatStamp?.() ?? ''
+      if (turn !== loads.current) return
+      // Converted or converted back: the same name may stand for another file now.
+      if (stamp !== listedUnder.current) texts.current.clear()
+      listedUnder.current = stamp
+      setEntries(listed)
+      setFailed(false)
+    } catch { if (turn === loads.current) { setFailed(true); void reload() } }
   }, [backend, reload])
   useEffect(() => { void load() }, [load])
+  // The vault learned that the account was converted, or converted back, since the list was taken.
+  useEffect(() => { if (vault.stamp && vault.stamp !== listedUnder.current) void load() }, [vault.stamp, load])
+  // The tab comes back: another device may have changed what is there.
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') void load() }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('focus', back)
+    return () => { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back) }
+  }, [load])
 
   const upIn = useCallback(async (picked: File[], target: string) => {
     if (!backend || !picked.length) return
@@ -373,11 +404,12 @@ export const Notes = () => {
       const existing = (await backend.list()).map((entry) => entry.path)
       const summary = await uploadFiles(backend, picked, target, existing, (done, total) => setUpload({ busy: t.uploadBusy(done, total), message: '' }))
       setUpload({ busy: '', message: uploadMessage(summary, t) })
+      if (summary.uploaded > 0) saved()
       // A failed upload may mean the account is being converted: the vault finds out.
       if (summary.failed.length) void reload()
     } catch { setUpload({ busy: '', message: t.vaultUnavailable }) }
     await load()
-  }, [backend, load, reload, t])
+  }, [backend, load, reload, saved, t])
 
   const { tasksProblem, calendarProblem } = vault.own
   // A note of another kind under the name of the task list or calendar is opened here, as its own pages cannot.
@@ -386,7 +418,7 @@ export const Notes = () => {
   const found = notes.find((note) => note.path === selectedPath) || null
   if (found) shown.current = found
   // A note with unsaved text stays open when a new list no longer has it.
-  const gone = !found && entries !== null && drafts.current.has(selectedPath) && shown.current?.path === selectedPath
+  const gone = !found && entries !== null && (drafts.current.has(selectedPath) || editorFor.current === selectedPath) && shown.current?.path === selectedPath
   const selected = found ?? (gone ? shown.current : null)
   const go = useCallback((patch: { ordner?: string; notiz?: string }, replace = false) => kanti.navigate('notes', { ordner: patch.ordner ?? folder, notiz: patch.notiz ?? '' }, replace), [kanti, folder])
   const openNote = useCallback((path: string) => kanti.navigate('notes', { ordner: path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '', notiz: path }), [kanti])
@@ -482,7 +514,7 @@ export const Notes = () => {
                 <IconButton icon="close" label={t.close} onClick={() => go({ notiz: '' }, true)} />
               </header>
               {gone ? <Banner tone="warning" icon="warning">{t.noteGoneTextKept}</Banner> : null}
-              <NoteBody key={selected.path} backend={backend} note={selected} notes={notes} paths={paths} onOpen={openNote} writable={vault.actions.writable} drafts={drafts.current} onDiscarded={onDiscarded} />
+              <NoteBody key={selected.path} backend={backend} note={selected} notes={notes} paths={paths} onOpen={openNote} writable={vault.actions.writable} drafts={drafts.current} editorFor={editorFor} onDiscarded={onDiscarded} />
             </>
           ) : <Empty icon="note">{t.pickNote}</Empty>}
         </Card>
