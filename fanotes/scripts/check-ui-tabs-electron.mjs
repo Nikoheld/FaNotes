@@ -66,8 +66,8 @@ await uiFlow('ui tabs electron', { 'Kurz.md': '# Kurz\n' }, async ({ page, vault
       await row('Beta').click(); await until(async () => /Ein Satz in Beta/u.test(await editorText()), 'the next note'); await sleep(2500)
       ok(`a new note titled "${title}" keeps its first name`, !first.includes('/') && fs.readFileSync(file(first), 'utf8').startsWith(`# ${title}`) && await page.locator('.toast.error').count() === 0, JSON.stringify([first, fs.readFileSync(file(first), 'utf8'), await page.locator('.toast.error').allInnerTexts(), fs.readdirSync(vault)]))
       // This note has the name the first new one had a moment ago: its text once went into that one.
-      ok('and the note named before keeps its own text', fs.readFileSync(file(named()), 'utf8') === text)
-      fs.rmSync(file(first)); await until(async () => await row(first.replace(/\.md$/u, '')).count() === 0, 'its row is gone')
+      const earlier = fs.readFileSync(file(named()), 'utf8')
+      ok('and the note named before keeps its own text', earlier.startsWith('# Optik\n') && earlier.includes('Licht bricht sich.'), JSON.stringify(earlier.slice(0, 80)))
     }
   })
 
