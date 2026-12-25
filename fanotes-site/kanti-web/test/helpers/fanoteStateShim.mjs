@@ -13,14 +13,11 @@ const ask = async (request, path) => {
 
 /** The revision the file has now, also when it is deleted; 0 for a file that never was. */
 const revisionOf = async (request, id) => {
-  for (let since = 0; ;) {
-    const page = await ask(request, `/changes?since=${since}`)
-    if (!page) return null
-    const entry = page.entries.find((item) => item.id === id)
-    if (entry) return entry.revision
-    if (!page.more || page.nextSince <= since) return 0
-    since = page.nextSince
-  }
+  const headers = Object.fromEntries(['authorization', 'x-fanotes-account', 'x-fanotes-client'].flatMap((name) => (request.headers[name] ? [[name, request.headers[name]]] : [])))
+  const answer = await fetch(`http://127.0.0.1:${request.socket.localPort}/api/v1/sync/files/${id}`, { headers })
+  await answer.arrayBuffer()
+  if (answer.status === 404) return 0
+  return answer.ok ? Number(answer.headers.get('X-FaNotes-Revision')) : null
 }
 
 export const withFanoteState = (handleSyncRequest) => async (request, response, url) => {

@@ -2,7 +2,7 @@
 // never a second file, never a write over something that was not read. Made-up data.
 import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { openFanote } from '@fanote/archive'
+import { openFanote, writeFanote } from '@fanote/archive'
 import { sha256Hex } from '@fanote/sha256'
 import { canonicalJson } from '@fanote/canonicalJson'
 import { FANOTE_MIME_TYPE, type FanoteGenerator } from '@fanote/manifest'
@@ -13,7 +13,7 @@ import { VaultClient } from '../src/vault/client'
 import { CLIENT_HEADER } from '../src/vault/format'
 import { createMemoryStore } from '../src/vault/keystore'
 import { ManagedArchiveError, changeArchiveNote, newArchiveNote, readArchiveNote } from '../src/vault/managedArchive'
-import { libraryNotes } from '../src/vault/notes'
+import { buildTextIndex, libraryNotes, searchLimits } from '../src/vault/notes'
 import { openArchiveView } from '../src/vault/archiveView'
 import { saveNoteText } from '../src/vault/noteSave'
 import { emptyOwn, loadOwn, type OwnData } from '../src/vault/own'
@@ -241,7 +241,7 @@ describe('an archive that must not be written', () => {
     ] as ZipWriteEntry[]))
   }
 
-  const refused = async (bytes: Uint8Array, problem: 'damaged' | 'newer') => {
+  const refused = async (bytes: Uint8Array, problem: 'damaged' | 'newer' | 'other') => {
     const memory = converted({ 'Hausaufgaben.fanote': bytes })
     const own = await loadOwn(guardWrites(memory), '')
     expect(own).toMatchObject({ tasks: [], tasksReadable: false, tasksProblem: problem })
@@ -260,14 +260,24 @@ describe('an archive that must not be written', () => {
     await refused(build({ kind: 'spreadsheet' }), 'newer')
   })
 
-  it('damaged: not a ZIP, a broken entry, a lost entry, another kind of note', async () => {
+  it('damaged: not a ZIP, a broken entry, a lost entry', async () => {
     await refused(utf8('PK made-up'), 'damaged')
     await refused(fixture('bad-crc'), 'damaged')
     await refused(fixture('bad-manifest-json'), 'damaged')
-    await refused(fixture('famd-sheet'), 'damaged')
     const build = await newer()
     const whole = openFanote(build({}))
     await refused(build({ entries: { ...whole.manifest.entries, 'pictures/gone.png': { sha256: '0'.repeat(64), size: 3 } } }), 'damaged')
+  })
+
+  it('another kind of note under the name of the list: said as that, listed with the notes, never written', async () => {
+    await refused(fixture('famd-sheet'), 'other')
+    const { bytes } = await writeFanote({ kind: 'pdf', title: 'Kalender', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z', generator: { app: 'FaNotes', version: '1', platform: 'linux' }, entries: { 'document.pdf': utf8('%PDF-1.4 x') } })
+    const memory = converted({ 'Kalender.fanote': bytes })
+    expect(await loadOwn(guardWrites(memory), '')).toMatchObject({ calendarReadable: false, calendarProblem: 'other' })
+    expect(await actionsOn(guardWrites(memory)).addExam({ id: '1', title: 'P', start: '2027-01-01T08:00', end: '2027-01-01T09:00', room: '', comment: '' })).toBe('failed')
+    expect(memory.writes).toBe(0)
+    expect(libraryNotes(await memory.list())).toEqual([])
+    expect(libraryNotes(await memory.list(), ['Kalender.fanote']).map((note) => note.path)).toEqual(['Kalender.fanote'])
   })
 
   it('too large for a browser', async () => {
@@ -494,6 +504,176 @@ describe('against the real sync server', () => {
     expect((await desktop.list()).map((entry) => entry.path)).toEqual(['Hausaufgaben.fanote'])
   }, 90_000)
 
+  const paths = async (client: VaultClient) => (await client.list()).map((entry) => entry.path).sort()
+  const convertedState = async (desktop: VaultClient) => { await step(desktop, 'claim'); await step(desktop, 'progress', { done: 0, total: 0 }); await step(desktop, 'done') }
+  /** Converts the account as a desktop would: the archive appears, the plain file goes. */
+  const convert = async (desktop: VaultClient, name: string, text: string) => {
+    await step(desktop, 'claim')
+    await step(desktop, 'progress', { done: 0, total: 1 })
+    await desktop.create(`${name}.fanote`, await desktopArchive(name.slice(name.lastIndexOf('/') + 1), text))
+    await desktop.remove(`${name}.md`)
+    await step(desktop, 'done')
+  }
+  /** `hook` runs once, between everything the page asked before an upload and the upload itself. */
+  const beforeUpload = (hook: () => Promise<void>): typeof fetch => {
+    let done = false
+    return async (input, init) => {
+      if (init?.method === 'PUT' && !done) { done = true; await hook() }
+      return original(input, init)
+    }
+  }
+  const event = { id: 'e1', calendarId: 'personal', title: 'Training', start: '2027-01-05T18:00', end: '2027-01-05T19:00', allDay: false, location: '', notes: '', notePath: '', recurrence: 'none' as const, recurrenceUntil: null, exceptionDates: [] }
+  const titles = (bytes: Uint8Array | null) => block(textFrom(bytes)).tasks.map((task) => task.title)
+  const listIn = async (client: VaultClient) => (await readArchiveNote((await client.read('Hausaufgaben.fanote')).bytes!))
+
+  it('a note saved while the account converts: nothing is written, the note does not come back', async () => {
+    const { login, desktop } = await account('cross-note')
+    await desktop.create('Optik.md', utf8('alt'))
+    const page = await login(beforeUpload(() => convert(desktop, 'Optik', 'alt')))
+    await expect(saveNoteText(guardWrites(page), 'Optik.md', 'alt', 'neu')).rejects.toMatchObject({ code: 'gone' })
+    expect(await paths(desktop)).toEqual(['Optik.fanote'])
+  }, 90_000)
+
+  it('a note deleted elsewhere while it is saved stays deleted', async () => {
+    const { login, desktop } = await account('cross-deleted')
+    await desktop.create('Weg.md', utf8('alt'))
+    const page = await login(beforeUpload(() => desktop.remove('Weg.md')))
+    await expect(saveNoteText(guardWrites(page), 'Weg.md', 'alt', 'neu')).rejects.toMatchObject({ code: 'gone' })
+    expect(await paths(desktop)).toEqual([])
+  }, 90_000)
+
+  it('a task saved while the account converts goes into the archive, no .md comes back', async () => {
+    const { login, desktop } = await account('cross-list')
+    await desktop.create('Hausaufgaben.md', utf8(TASKS))
+    const page = guardWrites(await login(beforeUpload(() => convert(desktop, 'Hausaufgaben', TASKS))))
+    expect(await actionsOn(page).saveTask({ title: 'Neu' })).toBe(true)
+    await desktop.sync()
+    expect(await paths(desktop)).toEqual(['Hausaufgaben.fanote'])
+    expect(block(await listIn(desktop)).tasks.map((task) => task.title)).toEqual(['Alt', 'Neu'])
+  }, 90_000)
+
+  it('the calendar likewise', async () => {
+    const { login, desktop } = await account('cross-calendar')
+    const calendar = '<!-- fanotes-calendar-v1\n{"version":1,"calendars":[{"id":"personal","name":"P","color":"#000000","visible":true}],"events":[]}\n-->\n'
+    await desktop.create('Kalender.md', utf8(calendar))
+    const page = guardWrites(await login(beforeUpload(() => convert(desktop, 'Kalender', calendar))))
+    expect(await actionsOn(page).saveEvent(event, null)).toBe(true)
+    await desktop.sync()
+    expect(await paths(desktop)).toEqual(['Kalender.fanote'])
+    expect(await readArchiveNote((await desktop.read('Kalender.fanote')).bytes!)).toContain('Training')
+  }, 90_000)
+
+  it('a task saved while the conversion is undone goes into the .md, the archive does not come back', async () => {
+    const { login, desktop } = await account('cross-undo')
+    await convertedState(desktop)
+    await desktop.create('Hausaufgaben.fanote', await desktopArchive('Hausaufgaben', TASKS))
+    const page = guardWrites(await login(beforeUpload(async () => {
+      await step(desktop, 'revert')
+      await desktop.create('Hausaufgaben.md', utf8(TASKS))
+      await desktop.remove('Hausaufgaben.fanote')
+      await step(desktop, 'done')
+    })))
+    expect(await actionsOn(page).saveTask({ title: 'Neu' })).toBe(true)
+    await desktop.sync()
+    expect(await paths(desktop)).toEqual(['Hausaufgaben.md'])
+    expect(titles((await desktop.read('Hausaufgaben.md')).bytes)).toEqual(['Alt', 'Neu'])
+  }, 90_000)
+
+  it('a late file converted in an already converted account, under an open save: no second file', async () => {
+    const { login, desktop } = await account('cross-straggler')
+    await convertedState(desktop)
+    await desktop.create('Optik.md', utf8('alt'))
+    // Converted while the save asks the server, before the upload is built.
+    let armed = false
+    const page = await login(async (input, init) => {
+      if (armed && String(input).includes('/changes')) {
+        armed = false
+        await desktop.create('Optik.fanote', await desktopArchive('Optik', 'alt'))
+        await desktop.remove('Optik.md')
+      }
+      return original(input, init)
+    })
+    await page.sync()
+    armed = true
+    await expect(saveNoteText(guardWrites(page), 'Optik.md', 'alt', 'neu')).rejects.toMatchObject({ code: 'gone' })
+    expect(await paths(desktop)).toEqual(['Optik.fanote'])
+  }, 90_000)
+
+  it('a list deleted elsewhere can be started again, also when it was much larger (archive and .md)', async () => {
+    const { login, desktop } = await account('again-archive')
+    await convertedState(desktop)
+    await desktop.create('Hausaufgaben.fanote', await desktopArchive('Hausaufgaben', TASKS, { 'pictures/a.png': crypto.getRandomValues(new Uint8Array(30_000)) }))
+    await desktop.remove('Hausaufgaben.fanote')
+    expect(await actionsOn(guardWrites(await login(original))).saveTask({ title: 'Neu' })).toBe(true)
+    await desktop.sync()
+    expect(block(await listIn(desktop)).tasks.map((task) => task.title)).toEqual(['Neu'])
+
+    const plain = await account('again-md')
+    await plain.desktop.create('Hausaufgaben.md', utf8(`${TASKS}${'Viel Text. '.repeat(3000)}`))
+    await plain.desktop.remove('Hausaufgaben.md')
+    expect(await actionsOn(guardWrites(await plain.login(original))).saveTask({ title: 'Neu' })).toBe(true)
+    await plain.desktop.sync()
+    expect(titles((await plain.desktop.read('Hausaufgaben.md')).bytes)).toEqual(['Neu'])
+  }, 90_000)
+
+  it('an upload whose answer was lost: sent again it meets itself and counts as saved, pressed again it changes nothing twice', async () => {
+    const { login, desktop } = await account('lost')
+    await desktop.create('Hausaufgaben.md', utf8(TASKS))
+    await desktop.create('Optik.md', utf8('alt'))
+    let mode: 'fine' | 'resent' | 'lost' = 'fine'
+    let puts = 0
+    const page = guardWrites(await login(async (input, init) => {
+      if (init?.method !== 'PUT') return original(input, init)
+      puts += 1
+      const how = mode
+      mode = 'fine'
+      if (how === 'fine') return original(input, init)
+      await original(input, init)
+      // A browser may send an upload again by itself; or the page only learns that the network failed.
+      if (how === 'resent') return original(input, init)
+      throw new TypeError('network')
+    }))
+    mode = 'resent'
+    const failures: unknown[] = []
+    expect(await actionsOn(page, failures).saveTask({ title: 'Einmal' }, 'form-1')).toBe(true)
+    mode = 'lost'
+    expect(await actionsOn(page, failures).saveTask({ title: 'Zweimal' }, 'form-2')).toBe(false)
+    expect(await actionsOn(page).saveTask({ title: 'Zweimal' }, 'form-2')).toBe(true)
+    await desktop.sync()
+    expect(titles((await desktop.read('Hausaufgaben.md')).bytes)).toEqual(['Alt', 'Einmal', 'Zweimal'])
+
+    mode = 'lost'
+    await expect(saveNoteText(page, 'Optik.md', 'alt', 'neu')).rejects.toMatchObject({ code: 'offline' })
+    const sent = puts
+    await saveNoteText(page, 'Optik.md', 'alt', 'neu')
+    expect(puts).toBe(sent)
+
+    // A tick that is there already is not written again.
+    expect(await actionsOn(page).setTaskDone('a', true)).toBe(true)
+    const ticked = puts
+    expect(await actionsOn(page).setTaskDone('a', true)).toBe(true)
+    expect(puts).toBe(ticked)
+  }, 90_000)
+
+  it('a server that does not say it takes exact uploads: the data is read, nothing is written', async () => {
+    const { login, desktop } = await account('inexact')
+    await desktop.create('Hausaufgaben.md', utf8(TASKS))
+    const net = watched((answer) => { delete (answer as { exactBase?: boolean }).exactBase })
+    const page = guardWrites(await login(net.run))
+    expect(await loadOwn(page, '')).toMatchObject({ savingBlocked: true, tasks: [{ title: 'Alt' }] })
+    expect(await actionsOn(page).saveTask({ title: 'Neu' })).toBe(false)
+    expect(net.puts()).toEqual([])
+  }, 90_000)
+
+  it('every upload asks for the exact base', async () => {
+    const { login } = await account('header')
+    const seen: (string | null)[] = []
+    const page = await login((input, init) => { if (init?.method === 'PUT') seen.push(new Headers(init.headers).get('X-FaNotes-Exact-Base')); return original(input, init) })
+    await page.create('a.md', utf8('1'))
+    await saveNoteText(page, 'a.md', '1', '2')
+    expect(seen).toEqual(['1', '1'])
+  }, 90_000)
+
   it('reads the changes again when the state differs between two pages, and gives up rather than guess', async () => {
     const { login, desktop } = await account('pages')
     await desktop.create('Hausaufgaben.md', utf8(TASKS))
@@ -516,4 +696,45 @@ describe('against the real sync server', () => {
     await expect(page.sync()).rejects.toMatchObject({ code: 'unavailable' })
     expect(await page.formatState()).toBe('unknown')
   }, 90_000)
+})
+
+describe('what else a long-lived tab meets', () => {
+  it('both lists missing at the first look, because a file was converted in between: looked at once more', async () => {
+    const memory = new MemoryBackend({ 'Hausaufgaben.md': TASKS })
+    memory.state = 'converted'
+    const archive = await desktopArchive('Hausaufgaben', TASKS)
+    const read = memory.read.bind(memory)
+    memory.read = async (path) => {
+      const found = await read(path)
+      if (path === 'Hausaufgaben.fanote' && found.bytes === null && memory.files.has('Hausaufgaben.md')) { memory.put(path, archive); await memory.remove('Hausaufgaben.md') }
+      return found
+    }
+    expect(await loadOwn(guardWrites(memory), '')).toMatchObject({ tasksReadable: true, tasks: [{ title: 'Alt' }] })
+  })
+
+  it('a stamp at the far end of what a date holds does not make a tick fail', async () => {
+    const memory = new MemoryBackend({ 'Hausaufgaben.md': markdown([{ ...TASK, updatedAt: '+275760-09-13T00:00:00.000Z' }]) })
+    expect(await actionsOn(memory).setTaskDone('a', true)).toBe(true)
+    expect(await actionsOn(memory).deleteTask('a')).toBe(true)
+  })
+
+  it('search unpacks only the main entry, and not one that is too large', async () => {
+    const build = async (text: string, extra: Record<string, Uint8Array> = {}) => (await writeFanote({ kind: 'markdown', title: 'x', created: 'a', modified: 'a', generator: { app: 'F', version: '1', platform: 'l' }, entries: { 'note.md': utf8(text), ...extra } })).bytes
+    const limits = { archive: 1_000_000, unpacked: 1000, atOnce: 1 }
+    const memory = new MemoryBackend({ 'klein.fanote': await build('Optik', { 'note.famd': new Uint8Array(5_000_000).fill(97) }), 'gross.fanote': await build('Optik '.repeat(1000)) })
+    const texts = new Map<string, string>()
+    await buildTextIndex(memory, libraryNotes(await memory.list()), texts, () => false, limits)
+    expect(Object.fromEntries(texts)).toEqual({ 'klein.fanote': 'Optik', 'gross.fanote': '' })
+    expect(searchLimits(true).unpacked).toBeLessThan(searchLimits(false).unpacked)
+  })
+
+  it('knows when an archive holds more than is shown', async () => {
+    const generator = { app: 'F', version: '1', platform: 'l' }
+    const more = async (kind: 'markdown' | 'pdf', entries: Record<string, Uint8Array>) => (await openArchiveView((await writeFanote({ kind, title: 'x', created: 'a', modified: 'a', generator, entries })).bytes)).more
+    expect(await more('markdown', { 'note.md': utf8('x'), 'pictures/a.png': utf8('p') })).toBe(false)
+    expect(await more('markdown', { 'note.md': utf8('x'), 'pictures/a.svg': utf8('<svg/>') })).toBe(true)
+    expect(await more('markdown', { 'note.md': utf8('x'), 'files/blatt.docx': utf8('d') })).toBe(true)
+    expect(await more('pdf', { 'document.pdf': utf8('%PDF'), 'side-pages.famd': utf8('ink') })).toBe(true)
+    expect(await more('pdf', { 'document.pdf': utf8('%PDF') })).toBe(false)
+  })
 })
