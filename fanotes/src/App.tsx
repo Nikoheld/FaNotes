@@ -5510,6 +5510,8 @@ export default function App({ startupBootstrap }: AppProps) {
       const hasInk = isPdfNotePath(path) || /\.famd$/iu.test(path) || Boolean(noteInkId(disk))
       if (window.fanotes.keepNoteHistoryPoint) {
         try {
+          // Strokes that are only on the page yet are written first, so the entry holds them.
+          if (way === 'alone' && drawingSessionRef.current.path === path) await drawingBoardRef.current?.flush()
           await window.fanotes.keepNoteHistoryPoint(historyPathFor(path))
         } catch {
           throw new Error('Der aktuelle Stand konnte nicht im Verlauf gesichert werden. Es wurde nichts überschrieben.')
@@ -5518,6 +5520,7 @@ export default function App({ startupBootstrap }: AppProps) {
         throw new Error('Handschrift lässt sich hier nicht aus dem Verlauf wiederherstellen, weil der aktuelle Stand nicht gesichert werden kann. Es wurde nichts überschrieben.')
       }
     }
+    if (kind === 'version') await window.fanotes.restoreNoteHistoryFiles?.(historyPathFor(path), id)
     await sameWay()
     // The states being replaced are stored first; if that fails nothing is replaced.
     let { list } = createNoteBackup(stored, { notePath: path, content: disk, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
@@ -5589,6 +5592,19 @@ export default function App({ startupBootstrap }: AppProps) {
     toast('Als neue Notiz gespeichert.', 'success')
     setBackupBrowser(null)
     await openNote(created.relativePath)
+  }, [openNote, refreshTree, toast])
+
+  /** A kept version as a new note, whole: with its handwriting, pictures and PDF. */
+  const copyVersionAsNote = useCallback(async (path: string, id: string, createdAt: string) => {
+    if (!window.fanotes.copyNoteHistory) throw new Error('Der Verlauf ist hier nicht verfügbar.')
+    vaultStructureRevisionRef.current += 1
+    const created = await window.fanotes.copyNoteHistory(path && isPdfNotePath(path) ? historyPathFor(path) : path, id, createdAt)
+    vaultStructureRevisionRef.current += 1
+    await refreshTree().catch(() => undefined)
+    toast('Als neue Notiz gespeichert.', 'success')
+    setBackupBrowser(null)
+    if (/\.story$/iu.test(created.relativePath)) setWritingPath(created.relativePath)
+    else await openNote(created.relativePath)
   }, [openNote, refreshTree, toast])
 
   const openBackupBrowser = useCallback((filter: TimelineFilter = 'all') => {
@@ -11588,6 +11604,7 @@ export default function App({ startupBootstrap }: AppProps) {
               onRestore={restoreBackupEntry}
               onDeleteBackup={deleteBackupEntry}
               onCopyAsNote={copyBackupAsNote}
+              onCopyVersion={window.fanotes.copyNoteHistory ? copyVersionAsNote : undefined}
             />
           </SafeBoundary>
         </Suspense>

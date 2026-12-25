@@ -16,13 +16,7 @@ const { staleNoteError } = require('./note-save-guard.cjs')
 const { FanoteSessions, canonicalPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, writeDurable, writeJsonAtomic } = require('./fanote-sessions.cjs')
 
 const { core } = store
-const zipPool = require('./fanote-zip-pool.cjs')
-
-const HISTORY_KEEP = 30
-// A thin snapshot is cut at most this often per archive. Every pack of a note being typed into replaces the archive
-// (idle pack, sync pack), which used to cut a snapshot each time: one every few seconds, all 30 kept ones from the last
-// minutes of one editing run, and a zip of the whole archive on the main thread for each.
-const HISTORY_MIN_INTERVAL_MS = 10 * 60 * 1000
+const { HISTORY_KEEP, recordSnapshot } = require('./fanote-history.cjs')
 
 /** The work folder name of a vault: its path, case-folded on a case-insensitive file system. */
 const vaultKey = (root, caseInsensitive = false) => crypto.createHash('sha1').update(canonicalPath(root, caseInsensitive)).digest('hex').slice(0, 16)
@@ -102,7 +96,7 @@ class FanoteVault {
     // Worksheets (pictures/<id>.json) seen in archive notes: vault key -> id -> archive path. A worksheet stays
     // reachable after its note's clean working copy was closed for being idle.
     this.worksheetOwners = new Map()
-    // History folder -> time of its newest thin snapshot (see HISTORY_MIN_INTERVAL_MS).
+    // History folder -> time of its newest thin snapshot (see fanote-history.cjs).
     this.lastSnapshotAt = new Map()
   }
 
@@ -568,82 +562,8 @@ class FanoteVault {
     // An archive in a linked folder is kept under its vault path (`identityOf`), like a note inside the vault.
     const relative = (this.options.identityOf ? this.options.identityOf(root, archivePath) : null) ?? path.relative(root, archivePath).split(path.sep).join('/')
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return
-    const directory = path.join(root, '.fanotes', 'history', crypto.createHash('sha1').update(relative).digest('hex'))
-    // The pace is checked before anything is read or zipped: most packs of a note being edited cut no snapshot.
-    const lastAt = this.lastSnapshotAt.get(directory)
-    if (!force && lastAt !== undefined && Date.now() - lastAt < HISTORY_MIN_INTERVAL_MS) return { paced: true }
-    await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
-    const indexPath = path.join(directory, 'fanote-index.json')
-    let index = { v: 1, path: relative, snapshots: [] }
-    try {
-      const parsed = JSON.parse(await fsp.readFile(indexPath, 'utf8'))
-      if (parsed?.v === 1 && Array.isArray(parsed.snapshots)) index = parsed
-    } catch { /* first snapshot */ }
-    const newest = index.snapshots.at(-1)
-    const newestAt = newest ? Date.parse(newest.at) : NaN
-    if (Number.isFinite(newestAt)) this.lastSnapshotAt.set(directory, newestAt)
-    if (!force && Number.isFinite(newestAt) && Date.now() - newestAt < HISTORY_MIN_INTERVAL_MS) return { paced: true }
-    if (newest && newest.contentHash === manifest.contentHash && newest.documentSha256 === (manifest.entries['document.pdf']?.sha256 ?? null)) return
-    const archive = core.openFanote(bytes)
-    const documentSha = manifest.entries['document.pdf']?.sha256 ?? null
-    const previousDocument = index.snapshots.find((item) => item.documentIncluded && item.documentSha256 === documentSha)
-    const zipEntries = [{ name: 'manifest.json', data: new TextEncoder().encode(core.canonicalJson(manifest)), method: core.METHOD_DEFLATED }]
-    let documentIncluded = false
-    for (const name of archive.names) {
-      if (name === 'preview.pdf') continue
-      if (name === 'document.pdf') {
-        if (previousDocument) continue
-        documentIncluded = true
-      }
-      zipEntries.push({ name, data: await archive.read(name), method: core.isStoredByName(name) ? core.METHOD_STORED : core.METHOD_DEFLATED })
-    }
-    zipEntries.sort((a, b) => (a.name === 'manifest.json' ? -1 : b.name === 'manifest.json' ? 1 : core.compareEntryNames(a.name, b.name)))
-    const id = `${new Date().toISOString().replace(/[:.]/gu, '-')}-${crypto.randomBytes(3).toString('hex')}`
-    await fsp.writeFile(path.join(directory, `${id}.fanote-snapshot`), await zipPool.writeZip(core, zipEntries), { mode: 0o600 })
-    this.lastSnapshotAt.set(directory, Date.now())
-    index.snapshots.push({ id, at: new Date().toISOString(), contentHash: manifest.contentHash, documentSha256: documentSha, documentIncluded })
-    while (index.snapshots.length > HISTORY_KEEP) {
-      const dropped = index.snapshots.shift()
-      // A dropped snapshot that carries the PDF hands it on to the oldest later snapshot that needs it, so the history
-      // keeps shrinking to HISTORY_KEEP while the PDF stays unchanged (the PDF is stored once, never duplicated).
-      if (dropped.documentIncluded) {
-        const dependent = index.snapshots.find((item) => item.documentSha256 === dropped.documentSha256 && !item.documentIncluded)
-        if (dependent) {
-          try {
-            await handOnDocument(directory, dropped, dependent)
-            dependent.documentIncluded = true
-          } catch (error) {
-            // The holder is unreadable: the next snapshot of this PDF simply carries it again.
-            this.options.log?.('fanote: handing on a history PDF failed', { error: String(error?.message || error) })
-          }
-        }
-      }
-      await fsp.rm(path.join(directory, `${dropped.id}.fanote-snapshot`), { force: true })
-    }
-    const temporary = `${indexPath}.${crypto.randomBytes(4).toString('hex')}.tmp`
-    await fsp.writeFile(temporary, `${JSON.stringify(index, null, 2)}\n`, { mode: 0o600 })
-    await fsp.rename(temporary, indexPath)
+    return recordSnapshot({ root, relative, bytes, manifest, force, pace: this.lastSnapshotAt, log: this.options.log })
   }
-}
-
-/** Moves document.pdf from a thin snapshot about to be dropped into the snapshot that still depends on it. */
-const handOnDocument = async (directory, holder, dependent) => {
-  const holderBytes = new Uint8Array(await fsp.readFile(path.join(directory, `${holder.id}.fanote-snapshot`)))
-  const holderZip = core.readZipDirectory(holderBytes)
-  const pdf = holderZip.byName.get('document.pdf')
-  if (!pdf) throw new Error('the holder snapshot has no document.pdf')
-  const document = core.extractZipEntry(holderBytes, pdf)
-  const target = path.join(directory, `${dependent.id}.fanote-snapshot`)
-  const targetBytes = new Uint8Array(await fsp.readFile(target))
-  const targetZip = core.readZipDirectory(targetBytes)
-  if (targetZip.byName.has('document.pdf')) return
-  const entries = targetZip.entries.filter((entry) => !entry.directory)
-    .map((entry) => ({ name: entry.name, data: core.extractZipEntry(targetBytes, entry), method: core.isStoredByName(entry.name) ? core.METHOD_STORED : core.METHOD_DEFLATED }))
-  entries.push({ name: 'document.pdf', data: document, method: core.isStoredByName('document.pdf') ? core.METHOD_STORED : core.METHOD_DEFLATED })
-  entries.sort((a, b) => (a.name === 'manifest.json' ? -1 : b.name === 'manifest.json' ? 1 : core.compareEntryNames(a.name, b.name)))
-  const temporary = `${target}.${crypto.randomBytes(4).toString('hex')}.tmp`
-  await fsp.writeFile(temporary, await zipPool.writeZip(core, entries), { mode: 0o600 })
-  await fsp.rename(temporary, target)
 }
 
 /** The vault root of a working copy: the ancestor of its archive path whose key (either spelling) names the folder. */
