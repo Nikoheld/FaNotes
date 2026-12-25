@@ -1,6 +1,7 @@
-// A note deleted outside FaNotes in the seconds after its own save (real Electron under Xvfb, synthetic vault). The app's
-// refresh after the save became what the folder watcher compares with, so the watcher never reported the deletion; the tab
-// went on as if its file were there, and the next stroke or key wrote the deleted note's files anew. Now the tab says so.
+// A note edited or deleted outside FaNotes in the seconds after its own save (real Electron under Xvfb, synthetic vault). On
+// Linux the folder watch lost every file that was replaced, and each save replaces one: nothing that happened to the note
+// afterwards was reported (electron/folder-watch.cjs). The tab went on as if its file were there, and the next stroke or key
+// wrote the deleted note's files anew. The app's own saves, which are reported now too, must not pass for someone else's.
 // DELETED_DELAYS=1500,1800 sets the times between save and deletion. Needs `vite build`, xvfb-run and playwright-core
 // (PLAYWRIGHT_CORE).
 import fs from 'node:fs'
@@ -12,14 +13,52 @@ const { ok, failed, count } = createReporter()
 const profile = createProfile('deleted-')
 // Every round takes its note away, so the last one leaves an empty folder.
 const rounds = ['text', 'pen'].flatMap((how) => delays.map((delay) => ({ delay, how }))).map((round, index) => ({ ...round, name: `Notiz ${String.fromCharCode(65 + index)}` }))
+const EDITED = 'Bearbeitet'
 const file = (name) => path.join(profile.vault, name)
 for (const { name } of rounds) fs.writeFileSync(file(`${name}.md`), `# ${name}\n\nText von ${name}.\n`)
+fs.writeFileSync(file(`${EDITED}.md`), `# ${EDITED}\n\nText von ${EDITED}.\n`)
 const app = launch(profile)
 let browser
 try {
   let page
   ({ browser, page } = await connect(app))
   const banner = page.locator('.external-banner.is-deleted')
+  const notice = page.locator('.external-banner')
+  const shown = () => page.locator('.cm-content').first().innerText()
+
+  // Own saves only: every one is on disk before the next, and long enough apart for the watcher to look at each.
+  await openFile(page, EDITED)
+  await page.locator('.cm-content', { hasText: `Text von ${EDITED}.` }).first().waitFor({ timeout: 20_000 })
+  await page.evaluate(() => {
+    window.said = []
+    new MutationObserver((records) => { for (const { addedNodes } of records) for (const node of addedNodes) if (node.nodeType === 1 && (node.matches('.toast, .external-banner') || node.querySelector('.toast, .external-banner'))) window.said.push(node.textContent) }).observe(document.body, { childList: true, subtree: true })
+  })
+  await page.locator('.cm-content').first().click()
+  await page.keyboard.press('Control+End')
+  for (let turn = 1; turn <= 4; turn += 1) {
+    await page.keyboard.type(` Satz ${turn}.`)
+    await until(() => fs.readFileSync(file(`${EDITED}.md`), 'utf8').includes(`Satz ${turn}.`), 'the text is saved', 20_000)
+    await sleep(turn % 2 ? 1500 : 300)
+  }
+  await sleep(2500)
+  const said = await page.evaluate(() => window.said)
+  ok('own saves are not taken for outside changes', said.length === 0 && await notice.count() === 0, said.join(' | '))
+  ok('the typed text is whole and has no copy beside it', (await shown()).includes('Satz 1. Satz 2. Satz 3. Satz 4.') && fs.readdirSync(profile.vault).filter((entry) => entry.startsWith(EDITED)).every((entry) => /^Bearbeitet\.(?:md|famd)$/u.test(entry)), fs.readdirSync(profile.vault).join(', '))
+
+  // Another program writes the note shortly after the app's save, in place or by putting a new file there.
+  for (const [index, delay] of [100, 1500, 3000].entries()) {
+    await page.locator('.cm-content').first().click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.type(` Hier ${index}.`)
+    await until(() => fs.readFileSync(file(`${EDITED}.md`), 'utf8').includes(`Hier ${index}.`), 'the text is saved', 20_000)
+    await sleep(delay)
+    const outside = `${fs.readFileSync(file(`${EDITED}.md`), 'utf8').trimEnd()} Von aussen ${index}.\n`
+    if (index % 2) { fs.writeFileSync(file('.neu.tmp'), outside); fs.renameSync(file('.neu.tmp'), file(`${EDITED}.md`)) } else fs.writeFileSync(file(`${EDITED}.md`), outside)
+    ok(`an outside edit ${delay} ms after the save appears in the tab`, await until(async () => (await shown()).includes(`Hier ${index}. Von aussen ${index}.`), 'the edit', 12_000).then(() => true, () => false))
+    // The next save must keep it whether or not the tab showed it.
+    if (await notice.count()) break
+  }
+
   for (const { name, delay, how } of rounds) {
     const label = `${how}, deleted ${delay} ms after the save`
     await openFile(page, name)
