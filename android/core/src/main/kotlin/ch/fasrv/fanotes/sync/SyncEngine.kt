@@ -949,12 +949,15 @@ class SyncEngine(
      * Finds what stands at a path under an open mark of the user ([EngineState.replaced]). The mark itself is gone after this
      * cycle, the new file may still be open in an editor or have failed to go up, so it is remembered until it is uploaded.
      * A file that is the known one (never gone, or put back unchanged) is none. The marks of a conversion do not count.
+     * The task list and the calendar, loose or as an archive, are never one: the app writes them anew by itself, and a short or
+     * empty list must not go up over the full one. They keep the rules they have.
      */
     private fun noteReplaced(table: EngineState, entries: List<SyncScanEntry>) {
-        if (table.replaced.isNotEmpty()) entries.mapTo(HashSet()) { it.path }.let { present -> table.replaced.removeAll { it !in present || it !in table.files } }
+        if (table.replaced.isNotEmpty()) entries.mapTo(HashSet()) { it.path }.let { present -> table.replaced.removeAll { it !in present || it !in table.files || managedKindOfPath(it) != null } }
         if (table.pendingDeletes.isEmpty()) return
         for (entry in entries) {
             val base = table.files[entry.path] ?: continue
+            if (managedKindOfPath(entry.path) != null) continue
             if ((base.size != entry.size || base.mtimeMs != entry.mtimeMs) && isPendingDelete(table, entry.path)) table.replaced += entry.path
         }
     }
@@ -1949,7 +1952,7 @@ class SyncEngine(
             }
             // The delete means the note both devices had. One the user wrote in its place since stays, also while it is still the
             // same template: known from the mark of the rename or trash here, or from its later date.
-            if (isPendingDelete(table, knownPath)) table.replaced += knownPath
+            if (isPendingDelete(table, knownPath) && managedKindOfPath(knownPath) == null) table.replaced += knownPath
             val another = knownPath in table.replaced || isLaterArchive(knownPath, base, local.bytes, syncKeys, currentHost)
             // Unchanged here, apart from what never counts as an edit (a new timestamp, a re-rendered preview): the delete applies.
             if (!another && local.kind != NoteSyncKind.UNREADABLE && (local.sha256 == base.sha256 || local.rawSha256 == base.sha256 ||
@@ -3295,10 +3298,10 @@ class SyncEngine(
             return "unchanged"
         }
         // A new note at a path the user freed is empty for its first moments. What was there before has left by the user's own hand.
-        val clearing = entry.path in cleared || (kind == NoteSyncKind.BLANK && entry.path in table.replaced && !isListArchivePath(entry.path))
+        val clearing = entry.path in cleared || (kind == NoteSyncKind.BLANK && entry.path in table.replaced)
         // The user cut the note down in the editor, or wrote a new one where another had been: meant, not a file that lost its
-        // content. A list archive has a rule of its own below.
-        val cutHere = kind == NoteSyncKind.PRESENT && (entry.path in table.edited || (entry.path in table.replaced && !isListArchivePath(entry.path)))
+        // content. The lists are never among the replaced ones ([noteReplaced]).
+        val cutHere = kind == NoteSyncKind.PRESENT && (entry.path in table.edited || entry.path in table.replaced)
         var severeShrink = base != null && !base.blank && base.size >= SHRINK_GUARD_BYTES && (raw.size <= 1024 || raw.size * 4 < base.size)
         // The list that got its name back from a PDF (or another note) which is kept under a name of its own.
         var movedAside = if ((severeShrink || kind == NoteSyncKind.BLANK) && base != null && !base.blank && !clearing && !cutHere && isListArchivePath(entry.path)) {

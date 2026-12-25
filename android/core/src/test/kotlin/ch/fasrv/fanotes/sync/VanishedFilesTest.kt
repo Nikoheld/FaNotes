@@ -762,6 +762,37 @@ class VanishedFilesTest {
         }
     }
 
+    /** The user trashed the task list and the app writes a new, empty one: the account's tasks are not cleared by it. */
+    private fun trashedList(path: String, empty: String) {
+        val w = World()
+        if (path.endsWith(".fanote")) w.a.sync.convertAccount()
+        val tasks = (1..300).map { ch.fasrv.fanotes.desk.HomeworkTask("t$it", "Task $it ${UUID.randomUUID()} ${UUID.randomUUID()}", updatedAt = "2026-12-01T10:00:00Z") }
+        val full = ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(ch.fasrv.fanotes.desk.HomeworkDocument(tasks))
+        assertEquals(true, full.length > 30_000)
+        w.a.sync.put(path, bytesFor(path, full))
+        w.share()
+        w.a.trash(path)
+        w.a.sync.put(path, bytesFor(path, empty))
+        w.a.told()
+        w.exchange()
+        w.exchange()
+        for (device in listOf(w.a, w.b, w.fresh())) {
+            val kept = ch.fasrv.fanotes.desk.parseHomeworkMarkdown(textOf(device, path)).tasks.map { it.id }.toSet()
+            assertEquals(tasks.map { it.id }.toSet(), kept, "${device.name}: the tasks of the account")
+        }
+    }
+
+    private val noTasks get() = ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(ch.fasrv.fanotes.desk.HomeworkDocument(emptyList()))
+
+    @Test
+    fun anEmptyLooseListAfterTheTrashDoesNotClearTheAccountsTasks() = trashedList("Hausaufgaben.md", noTasks)
+
+    @Test
+    fun aBlankLooseListAfterTheTrashDoesNotClearTheAccountsTasks() = trashedList("Hausaufgaben.md", "")
+
+    @Test
+    fun anEmptyListArchiveAfterTheTrashDoesNotClearTheAccountsTasks() = trashedList("Hausaufgaben.fanote", noTasks)
+
     /** The other device trashes the old note while this one has a new note of that name. [marked]: this device renamed the old one itself. */
     private fun deletedElsewhere(path: String, written: String, marked: Boolean = true) {
         val w = World()
