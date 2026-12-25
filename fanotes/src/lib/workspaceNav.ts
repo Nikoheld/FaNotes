@@ -465,7 +465,12 @@ export const fuzzyScore = (query: string, text: string): number => (
   fuzzyScoreNormalized(normalizeForMatch(query).replace(/\s+/g, ''), normalizeForMatch(text))
 )
 
-type SwitcherEntry = { note: SwitcherNote; titleKey: string; pathKey: string }
+/** What a match in one piece is worth at least (see `fuzzyScoreNormalized`); several words that match scattered stay below. */
+const PIECE_SCORE = 800
+/** Same name in every language the app gave a conflict copy: "Name (Konflikt Gerät 2026-12-25 10-30)". */
+const CONFLICT_COPY = / \((?:Konflikt|Conflict|Conflit|Conflitto)\b[^()]*\)$/iu
+
+type SwitcherEntry = { note: SwitcherNote; titleKey: string; pathKey: string; titleTight: string; pathTight: string; copy: boolean }
 /** Folded title and path of every note seen, so a keystroke does not normalize the whole vault again. */
 const SWITCHER_CACHE_LIMIT = 50_000
 const switcherEntries = new Map<string, SwitcherEntry>()
@@ -474,7 +479,9 @@ const switcherEntryFor = (path: string): SwitcherEntry => {
   if (!entry) {
     if (switcherEntries.size >= SWITCHER_CACHE_LIMIT) switcherEntries.clear()
     const note = switcherNoteFor(path)
-    entry = { note, titleKey: normalizeForMatch(note.title), pathKey: normalizeForMatch(path) }
+    const titleKey = normalizeForMatch(note.title).replace(/\s+/g, ' ')
+    const pathKey = normalizeForMatch(path).replace(/\s+/g, ' ')
+    entry = { note, titleKey, pathKey, titleTight: titleKey.replace(/ /g, ''), pathTight: pathKey.replace(/ /g, ''), copy: CONFLICT_COPY.test(note.title) }
     switcherEntries.set(path, entry)
   }
   return entry
@@ -508,14 +515,26 @@ export const rankSwitcherNotes = (
       })
       .slice(0, limit)
   }
-  const needle = normalizeForMatch(trimmed).replace(/\s+/g, '')
-  const scored: Array<{ note: SwitcherNote; score: number }> = []
+  // Spaces count on both sides or on neither: "topic 21" is part of "Topic 21", and "topic21" finds it as well.
+  const words = normalizeForMatch(trimmed).replace(/\s+/g, ' ')
+  const needle = words.replace(/ /g, '')
+  const wantsCopies = /konflikt|conflict/iu.test(trimmed)
+  const scoreOf = (key: string, tight: string) => {
+    const whole = fuzzyScoreNormalized(words, key)
+    // Found as typed, spaces included. In one piece only without the spaces, it ranks right below that.
+    if (whole >= PIECE_SCORE || words === needle) return whole
+    return tight.includes(needle) ? PIECE_SCORE : Math.min(PIECE_SCORE - 1, fuzzyScoreNormalized(needle, key))
+  }
+  const scored: Array<{ note: SwitcherNote; copy: boolean; exact: boolean; score: number }> = []
   for (const entry of entries) {
-    const score = Math.max(fuzzyScoreNormalized(needle, entry.titleKey) * 2, fuzzyScoreNormalized(needle, entry.pathKey))
-    if (score > 0) scored.push({ note: entry.note, score })
+    const score = Math.max(scoreOf(entry.titleKey, entry.titleTight) * 2, scoreOf(entry.pathKey, entry.pathTight))
+    // A conflict copy has the words of its note in its name: it never stands before a real note, unless it is asked for.
+    if (score > 0) scored.push({ note: entry.note, copy: entry.copy && !wantsCopies, exact: entry.titleTight === needle, score })
   }
   return scored
     .sort((left, right) => {
+      if (left.copy !== right.copy) return left.copy ? 1 : -1
+      if (left.exact !== right.exact) return left.exact ? -1 : 1
       if (left.score !== right.score) return right.score - left.score
       const leftRecent = recency.get(left.note.path) ?? Number.POSITIVE_INFINITY
       const rightRecent = recency.get(right.note.path) ?? Number.POSITIVE_INFINITY

@@ -735,6 +735,24 @@ export function translateUiText(value: string): string {
   return preserveOuterWhitespace(value, translateCore(core))
 }
 
+let searchCatalog: EnglishCatalog | null = null
+/** Loads the English names for `uiTextVariants`; true when they came just now. */
+export async function loadUiTextVariants(): Promise<boolean> {
+  if (searchCatalog) return false
+  try { searchCatalog = (await CATALOG_LOADERS.en()).default as EnglishCatalog } catch { return false }
+  return true
+}
+
+/**
+ * A fixed text of the app in every language that is loaded: the one shown first, then the German source and the English
+ * text. For searches over names the app itself gives (commands), so that they are found by the name on the screen.
+ */
+export function uiTextVariants(german: string): string[] {
+  const shown = translateUiText(german)
+  const english = searchCatalog?.[german]
+  return [...new Set([shown, german, ...(english ? [english] : [])])]
+}
+
 function ignored(element: Element | null): boolean {
   return Boolean(element?.closest(USER_CONTENT_SELECTOR))
 }

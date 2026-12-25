@@ -1,8 +1,9 @@
 import { FilePenLine, FileText, LoaderCircle, Search, X } from 'lucide-react'
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { SearchHit } from '../types'
 import { DocSearchStatus, hitLabel, useDocIndexHits } from './DocSearchStatus'
 import { getUiLanguage } from '../i18n'
+import { searchRows } from '../lib/searchGroups'
 import './docSearch.css'
 
 /** Rows rendered at first; more are added while the list is scrolled (snippets are only marked up for visible rows). */
@@ -56,20 +57,23 @@ export function SearchPanel({
   const deferredQuery = useDeferredValue(query)
   const indexHits = useDocIndexHits(deferredQuery, indexVersion)
   const hits = useMemo(() => [...indexHits, ...props_hits(hostHitsInput, indexHits)], [indexHits, hostHitsInput])
+  /** Notes whose further places were asked for. */
+  const [openedNotes, setOpenedNotes] = useState<ReadonlySet<string>>(() => new Set())
+  const rows = useMemo(() => searchRows(hits, openedNotes), [hits, openedNotes])
   useEffect(() => { inputRef.current?.focus() }, [])
   const [rowLimit, setRowLimit] = useState(FIRST_ROWS)
   const pendingFocus = useRef<number | null>(null)
-  useEffect(() => { setRowLimit(FIRST_ROWS) }, [query])
-  useEffect(() => { resultRefs.current.length = hits.length }, [hits.length])
+  useEffect(() => { setRowLimit(FIRST_ROWS); setOpenedNotes(new Set()) }, [query])
+  useEffect(() => { resultRefs.current.length = rows.length }, [rows.length])
   useEffect(() => {
     if (pendingFocus.current === null) return
     resultRefs.current[pendingFocus.current]?.focus()
     pendingFocus.current = null
-  }, [rowLimit])
-  const visibleHits = hits.length > rowLimit ? hits.slice(0, rowLimit) : hits
+  }, [openedNotes, rowLimit])
+  const visibleRows = rows.length > rowLimit ? rows.slice(0, rowLimit) : rows
   const focusResult = (index: number) => {
-    if (!hits.length) return
-    const target = (index + hits.length) % hits.length
+    if (!rows.length) return
+    const target = (index + rows.length) % rows.length
     if (target >= rowLimit) {
       pendingFocus.current = target
       setRowLimit(target + MORE_ROWS)
@@ -78,7 +82,7 @@ export function SearchPanel({
     resultRefs.current[target]?.focus()
   }
   const growRows = (list: HTMLElement) => {
-    if (rowLimit < hits.length && list.scrollTop + list.clientHeight > list.scrollHeight - 600) setRowLimit((value) => value + MORE_ROWS)
+    if (rowLimit < rows.length && list.scrollTop + list.clientHeight > list.scrollHeight - 600) setRowLimit((value) => value + MORE_ROWS)
   }
   return (
     <aside className="search-panel" aria-label="Vault-Suche">
@@ -90,17 +94,26 @@ export function SearchPanel({
         {query.trim().length < 2 && <div className="empty-mini"><Search size={22} /><strong>Finde alles wieder</strong><p>Tippe mindestens zwei Zeichen. Auch noch nicht konvertierte Handschrift wird durchsucht.</p><p>Pfeil nach unten springt zu den Treffern, Esc schließt die Suche.</p></div>}
         {query.trim().length >= 2 && !loading && failed && <div className="empty-mini"><p>Die Suche ist fehlgeschlagen.</p></div>}
         {query.trim().length >= 2 && !loading && !failed && !hits.length && <div className="empty-mini"><strong>Keine Treffer für „{query}“</strong><p>Prüfe die Schreibweise oder suche nach einem kürzeren Begriff. Frisch geschriebene Handschrift wird im Hintergrund indexiert.</p><button type="button" className="empty-mini-action" onClick={() => { onQueryChange(''); inputRef.current?.focus() }}>Suche leeren</button></div>}
-        {visibleHits.map((hit, index) => (
-          <button ref={(element) => { resultRefs.current[index] = element }} type="button" key={`${hit.kind ?? 'note'}:${hit.relativePath}:${hit.unit ?? ''}:${hit.page ?? ''}:${index}`} onClick={() => onOpen(hit)} onKeyDown={(event) => {
+        {visibleRows.map((row, index) => {
+          const onArrows = (event: KeyboardEvent) => {
             if (event.key === 'ArrowDown') { event.preventDefault(); focusResult(index + 1) }
             if (event.key === 'ArrowUp') { event.preventDefault(); if (index === 0) inputRef.current?.focus(); else focusResult(index - 1) }
-          }}>
+          }
+          if (row.kind === 'more') return (
+            <button ref={(element) => { resultRefs.current[index] = element }} type="button" className="search-more" key={`more:${row.path}`} title={row.path} onClick={() => { pendingFocus.current = index; setOpenedNotes((current) => new Set(current).add(row.path)) }} onKeyDown={onArrows}>
+              <b>+{row.hidden}</b> <span>weitere Stellen in dieser Notiz</span>
+            </button>
+          )
+          const { hit } = row
+          return (
+          <button ref={(element) => { resultRefs.current[index] = element }} type="button" key={`${hit.kind ?? 'note'}:${hit.relativePath}:${hit.unit ?? ''}:${hit.page ?? ''}:${index}`} onClick={() => onOpen(hit)} onKeyDown={onArrows}>
             <span className="search-result-title">{hit.kind === 'drawing' ? <FilePenLine size={14} /> : <FileText size={14} />}<strong>{hit.title}</strong><b>{hit.matches}</b></span>
             <small>{hit.kind === 'drawing' ? 'Handschrift-Seite · unsichtbar transkribiert' : hit.unit ? <><span className="doc-hit-where">{hitLabel(hit)}</span> · {hit.relativePath}</> : hit.relativePath}</small>
             <p>{hit.highlights?.length ? markExcerpt(hit.excerpt, hit.highlights) : hit.excerpt}</p>
             {hit.alsoIn ? <small className="doc-hit-also">{getUiLanguage() === 'en' ? `Same text in ${hit.alsoIn} other ${hit.alsoIn === 1 ? 'file' : 'files'}` : `Gleicher Text auch in ${hit.alsoIn} ${hit.alsoIn === 1 ? 'weiteren Datei' : 'weiteren Dateien'}`}</small> : null}
           </button>
-        ))}
+          )
+        })}
       </div>
       <footer><kbd>↑</kbd><kbd>↓</kbd><span>Ergebnis wählen</span><kbd>Esc</kbd><span>Schließen</span></footer>
     </aside>

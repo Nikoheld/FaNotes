@@ -1114,7 +1114,8 @@ export type FaNotesApi = {
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
-  search: (query: string, options?: { supersede?: string }) => Promise<SearchHit[]>
+  /** `quick`: from the index as it was saved, without looking for changed files first (the first search after a start). */
+  search: (query: string, options?: { supersede?: string; quick?: boolean }) => Promise<SearchHit[]>
   /** `inkBase`: the version of the page the strokes come from ('' for none), so strokes that reached the file since are kept. */
   saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; inkBase?: string; noteRelativePath?: string }) => Promise<DrawingAsset>
   listDrawings: () => Promise<DrawingLibraryItem[]>
