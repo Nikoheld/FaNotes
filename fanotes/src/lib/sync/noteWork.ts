@@ -7,7 +7,7 @@ import type { MergeWhy } from './conflictInfo'
 import { mergeManagedWithoutBase, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
-import { mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, type FanoteBaseParts } from './fanoteMerge'
+import { mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
 import type { FanoteGenerator } from '../fanote'
 import { canonicalMetaBytes, mergeMetaJson, type MetaMergeTie } from './metaMerge'
 
@@ -53,7 +53,7 @@ export const equalBytes = (left: Uint8Array, right: Uint8Array) => {
 }
 
 /** What a three-way merge came to, and the fixed word for why it gave up. */
-type Merged = { result: { kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null; reason: string | undefined }
+type Merged = { result: { kind: 'merged'; bytes: Uint8Array; inkRecord?: InkRecord } | { kind: 'remote' } | null; reason: string | undefined }
 type BaseRecord = { id: string; revision: number; sha256: string }
 
 export const noteWork = {
@@ -105,12 +105,17 @@ export const noteWork = {
    * `base` is the stored base of the archive with the hash `baseSha256`; null when it is not that. `managed`: the task
    * list or the calendar, which can also be merged without a base (managedMerge.ts).
    */
-  async mergeFanote({ base, baseSha256, managed = false, local, remote, generator, now }: { base: Uint8Array | null; managed?: boolean; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number }): Promise<Merged> {
+  async mergeFanote({ base, baseSha256, managed = false, local, remote, generator, now, maxBytes }: { base: Uint8Array | null; managed?: boolean; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number; maxBytes?: number }): Promise<Merged> {
     const record = base && parseFanoteBase(base, baseSha256)
     if (!record && !managed) return { result: null, reason: 'base-unusable' }
     const why: MergeWhy = {}
-    const result = await mergeFanote({ base: record, local, remote, generator, now: new Date(now) }, why)
+    const result = await mergeFanote({ base: record, local, remote, generator, now: new Date(now), maxBytes }, why)
     return { result, reason: why.reason }
+  },
+
+  /** This device's archive with the rendered preview of the server's; null when it has one, or there is none. */
+  async keepPreview({ local, remote, generator, maxBytes }: { local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; maxBytes: number }): Promise<Uint8Array | null> {
+    return withPreviewOf(local, remote, generator, maxBytes)
   },
 
   fanoteBase({ parts }: { parts: FanoteBaseParts }): Uint8Array | null {

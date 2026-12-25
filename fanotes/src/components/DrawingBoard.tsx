@@ -6364,6 +6364,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (inline && !inputActive) {
+      // The pen can be put away while it is still on the sheet (the note's file is gone): what is drawn so far stays.
+      if (activePointerRef.current !== null || activeStrokeRef.current) forceEndActivePointerRef.current('watchdog')
       // Leaving pen mode: keep shared paper zoom (text mode uses it too).
       if (!paperView) resetView()
       releaseStuckInputFocus()

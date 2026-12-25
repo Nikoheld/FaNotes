@@ -162,7 +162,7 @@ const { toLf, stripBom } = require('./line-endings.cjs')
 const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError, unchangedFile } = require('./note-save-guard.cjs')
 const { composeInkSave } = require('./ink-arrival.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
-const { companionInkNeedsRecord, isUnexplainedEmptyPage, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
+const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecord, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { listLmStudioModels, transformWithLmStudio } = require('./lm-studio.cjs')
 const {
@@ -3777,13 +3777,47 @@ async function recordInkForEmptyCompanion(loaded, markerId) {
   const record = await readExistingDrawingRecord(id)
   const document = record ? recordDocumentForEmptyCompanion(loaded, record.drawingJson) : null
   if (!document) return null
+  console.warn('FaNotes: a note companion held an empty handwriting page; opened its drawing record instead.')
+  return openedRecord(document, id, record)
+}
+
+/**
+ * The handwriting of a note whose own file has no page (`companion`: its text, null without a file): the drawing record its
+ * ink line names, as the board opens it. Null without such a line or record. One that is there and cannot be read rejects,
+ * so whoever adds strokes to the note (an add-on, a shared page) never starts an empty page over the ones it has.
+ */
+async function recordInkWithoutPage(notePath, companion) {
+  const markdownPath = noteMarkdownSourcePath(notePath)
+  const markdown = companion ?? await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))
+  const markerId = noteInkMarkerId(markdown)
+  if (!markerId) return null
+  const id = assertDrawingId(markerId)
+  const root = await assertCurrentVaultRoot()
+  const there = await fsp.lstat(path.join(root, INTERNAL_VAULT_DIRECTORY, 'assets', `${id}.json`)).catch((error) => {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    throw error
+  })
+  if (!there) return null
+  const record = await readExistingDrawingRecord(id)
+  let document = null
+  try {
+    if (!record) throw new Error('unreadable')
+    document = pageOnlyInRecord(null, record.drawingJson)
+    if (!document) return null
+    const opened = openedRecord(document, id, record)
+    if (opened) return opened
+  } catch { /* the message below */ }
+  throw new Error('Die gespeicherte Handschrift der Notiz ist beschädigt oder kann nicht sicher gelesen werden.')
+}
+
+/** A drawing record in the open shape of a companion's ink. Null when it has no valid title or time. */
+function openedRecord(document, id, record) {
   let metadata
   try {
     metadata = drawingLibraryMetadata(document, id, record.modifiedAt)
   } catch {
     return null
   }
-  console.warn('FaNotes: a note companion held an empty handwriting page; opened its drawing record instead.')
   // The same open shape as a companion: a heavy page keeps its samples in columns.
   const packed = packDrawingInk(document)
   return {
@@ -7629,7 +7663,7 @@ function registerIpcHandlers() {
     assertNotePath(notePath)
     const famdRelative = companionNotePath(notePath, '.famd')
     const { loaded, inkVersion } = await loadCompanionVersion(notePath)
-    if (!loaded?.ink) return null
+    if (!loaded?.ink) return recordInkWithoutPage(notePath, loaded?.markdown)
     // The embedded ink is the note's own page. Report it under the library id
     // the note's ink marker points at, so the renderer's next save updates
     // that record instead of a `famd-ink` record shared by every note.

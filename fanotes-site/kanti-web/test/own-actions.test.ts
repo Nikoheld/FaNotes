@@ -66,6 +66,19 @@ describe('grade changes', () => {
     expect(parseHypothetical(text(HYPOTHETICAL_PATH))).toEqual([])
   })
 
+  it('saving one form twice (the first answer was lost) adds a what-if mark and a detached day once', async () => {
+    const { actions, text } = setup()
+    await actions.addHypothetical('math', 'Probe', 6, 1, 'form-1')
+    await actions.addHypothetical('math', 'Probe', 5, 1, 'form-1')
+    expect(parseHypothetical(text(HYPOTHETICAL_PATH))).toEqual([{ id: 'form-1', courseId: 'math', title: 'Probe', mark: 5, weight: 1 }])
+    const series = { id: 'ev1', calendarId: 'personal', title: 'Training', start: '2026-11-12T18:00', end: '2026-11-12T19:00', allDay: false, location: '', notes: '', notePath: '', recurrence: 'weekly' as const, recurrenceUntil: null, exceptionDates: [] as string[] }
+    await actions.saveEvent(series, null)
+    const day = { ...series, title: 'Einmal anders', start: '2026-11-19T19:00', end: '2026-11-19T20:00', recurrence: 'none' as const }
+    await actions.saveEvent(day, 'ev1@2026-11-19', 'form-2')
+    await actions.saveEvent(day, 'ev1@2026-11-19', 'form-2')
+    expect(loadCalendar(text(CALENDAR_NOTE_PATH))!.events.map((event) => event.title)).toEqual(['Training', 'Einmal anders'])
+  })
+
   it('on a stale rejection the change is re-applied to what the other device wrote meanwhile', async () => {
     const other = parseGradeBook(null)
     const { actions, backend, text } = setup({ [GRADE_BOOK_PATH]: serializeGradeBook(other) })
