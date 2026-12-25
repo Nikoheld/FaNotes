@@ -1,6 +1,7 @@
 // Every way to a new note in the real app, with the .fanote format on: a note, its copy (a point in the name is no ending), a
 // story, an import from OneNote, a picture opened as a PDF note (asked the first time). Then a default folder that is
-// gone, and what Settings -> storage offers. Electron under Xvfb, temp profile, synthetic vault.
+// gone, and what Settings -> storage offers. Last, with an account on a local server: "Umwandeln" under Konto & Sync
+// starts the conversion that failed before. Electron under Xvfb, temp profile, synthetic vault.
 // Needs `npx vite build` first. FANOTES_SHOTS=<folder> keeps pictures.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -9,7 +10,8 @@ import { deflateSync } from 'node:zlib'
 
 const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')
-const { connect, createProfile, createReporter, describeApp, dismissNotices, launch, openFile, quit, root, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
+const { NO_REAL_SYNC_HOST, SYNC_HOST, connect, createProfile, createReporter, describeApp, dismissNotices, launch, makePdf, openFile, quit, root, sleep, startSite, stop, until } = await import('./lib/desktop-flow.mjs')
+const { account, openPanel, routeBent } = await import('./lib/account-panel.mjs')
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_000, previewIdleMs: 600_000 })
 const { ok, failed } = createReporter()
@@ -84,6 +86,13 @@ try {
   ok('FN-30: OneNote pages become .fanote notes', imported.pages > 0 && imported.imported === imported.pages && pages.length === imported.pages && pages.every((name) => name.endsWith('.fanote')), `${JSON.stringify(imported)} ${pages.join()}`)
   ok('and are not imported a second time', imported.again === 0, imported.again)
 
+  const book = path.join(profile.temporary, 'Lehrbuch.pdf')
+  fs.writeFileSync(book, makePdf())
+  profile.answerDialogs({ open: [book] })
+  await page.evaluate(() => window.fanotes.importSubjectBook('Fach'))
+  ok('FN-30: the book of a subject becomes a .fanote with its PDF', files('Fach').includes('Fach/Lehrbuch.fanote') && await kindOf('Fach/Lehrbuch.fanote') === 'pdf'
+    && Buffer.from(await (await store.readFanoteFile(file('Fach/Lehrbuch.fanote'))).archive.read('document.pdf')).equals(makePdf()), files('Fach').join())
+
   await openFile(page, 'Bild.png', 'Fach')
   const question = page.locator('.confirm-dialog')
   await question.waitFor({ state: 'visible', timeout: 15_000 })
@@ -124,6 +133,56 @@ try {
 } finally {
   if (app) await stop(app, browser).catch(() => undefined)
   profile.dispose()
+}
+
+// The account is not converted because the server failed once. The app does not try again by itself for ten minutes.
+process.env.FANOTES_FANOTE_MIGRATION = '1'
+const synced = createProfile('fanotes-newnotes-sync-', { experimentalFanoteFormat: true, syncDeviceName: 'Laptop' })
+fs.writeFileSync(path.join(synced.vault, 'Alt.md'), '# Alt\n\nText\n')
+let site
+app = browser = page = undefined
+try {
+  site = await startSite(synced.temporary)
+  app = launch(synced, [NO_REAL_SYNC_HOST])
+  ;({ browser, page } = await connect(app))
+  await routeBent(page, site, {})
+  const steps = []
+  let down = true
+  await page.context().route((url) => url.hostname === SYNC_HOST && url.pathname.includes('/formats/fanote/'), async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const step = new URL(route.request().url()).pathname.split('/').at(-1)
+    steps.push(`${step}${down ? ' (down)' : ''}`)
+    return down ? route.fulfill({ status: 500, headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, body: '{"error":"Testfehler"}' }) : route.fallback()
+  })
+  await dismissNotices(page)
+  await until(() => fs.existsSync(path.join(synced.vault, 'Alt.fanote')), 'the note to be converted before there is an account', 40_000)
+  await openPanel(page)
+  await account(page, 'register', 'anna.f')
+  const cloud = page.locator('button[aria-label="Notizen in der Cloud synchronisieren"]')
+  if (await cloud.getAttribute('aria-checked') !== 'true') await cloud.click()
+  const line = page.locator('.sync-problem', { has: page.locator('button', { hasText: 'Umwandeln' }) })
+  await line.waitFor({ state: 'visible', timeout: 60_000 })
+  await until(() => steps.length > 0, 'the attempt that fails', 60_000)
+  await sleep(3_000)
+  down = false
+  const before = steps.length
+  await sleep(6_000)
+  ok('FN-33: the app does not try again by itself', steps.length === before, steps.join())
+  if (shots) await page.screenshot({ path: path.join(shots, 'convert-line.png') })
+  await line.locator('button').click()
+  await until(() => steps.slice(before).includes('done'), 'the conversion of the account', 60_000)
+  ok('FN-33: a click on "Umwandeln" converts the account', steps[before] === 'claim', steps.join())
+  await openPanel(page)
+  ok('and the line is gone', await until(async () => await line.count() === 0, 'the line to go', 40_000).then(() => true, () => false))
+  await quit(app, page)
+} catch (error) {
+  ok('the part with an account ran through', false, String(error?.stack || error))
+  if (app) console.log(describeApp(app))
+  if (shots) await page?.screenshot({ path: path.join(shots, 'failed-sync.png') }).catch(() => undefined)
+} finally {
+  if (app) await stop(app, browser).catch(() => undefined)
+  await site?.stop()
+  synced.dispose()
 }
 if (failed()) process.exit(1)
 console.log('new notes app ok')
