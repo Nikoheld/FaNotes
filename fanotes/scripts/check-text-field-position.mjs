@@ -19,6 +19,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { showSheetMiddle } from './lib/desktop-flow.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -343,6 +344,7 @@ try {
 
   // A note whose sheet is as tall as its text: typing changes the sheet's height (and adds room under the text), the boxes keep their place on the page, also after a restart.
   await openNote('Lang')
+  await showSheetMiddle(page)
   const lang = await snapshot()
   await page.locator('.cm-line', { hasText: 'Absatz 20:' }).first().click({ position: { x: 4, y: 6 } })
   await page.keyboard.press('Control+Home')

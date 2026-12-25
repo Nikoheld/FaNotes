@@ -679,6 +679,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         pageWidth,
         pageHeight,
         room,
+        fromTop: !paper?.classList.contains('is-pdf-note'),
       })
       if (!camera) return false
       scrollTo({ scrollLeft: camera.x, scrollTop: camera.y })
