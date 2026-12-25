@@ -2,7 +2,6 @@ package ch.fasrv.fanotes
 
 import ch.fasrv.fanotes.desk.WorkRequestsTransport
 import ch.fasrv.fanotes.desk.WorkStreamResult
-import ch.fasrv.fanotes.sync.OkHttpSyncTransport
 import ch.fasrv.fanotes.sync.SyncHttpRequest
 import ch.fasrv.fanotes.sync.SyncHttpResponse
 import ch.fasrv.fanotes.sync.SyncTransport
@@ -18,7 +17,7 @@ import kotlin.coroutines.coroutineContext
 
 /** Plain calls reuse the sync transport; the event stream is read with OkHttp streaming (no read timeout). */
 class OkHttpWorkRequestsTransport(
-    private val calls: SyncTransport = OkHttpSyncTransport(),
+    private val calls: SyncTransport,
     private val streaming: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)

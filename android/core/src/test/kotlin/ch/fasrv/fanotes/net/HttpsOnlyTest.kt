@@ -43,7 +43,7 @@ class HttpsOnlyTest {
 
     @Test
     fun syncTransportRefusesHttp() {
-        val transport = OkHttpSyncTransport()
+        val transport = OkHttpSyncTransport(defaultHeaders = { emptyMap() })
         assertFailsWith<CleartextRefusedException> {
             runBlocking { transport.execute(SyncHttpRequest("GET", "http://sync.example.org/", emptyMap(), null)) }
         }
