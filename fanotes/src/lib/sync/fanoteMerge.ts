@@ -5,6 +5,7 @@
 // Entries are compared by their CRC-32 and size from the zip directory, so a large `document.pdf` is never
 // inflated to find out that it did not change. Only the entry that wins is extracted.
 import {
+  ENTRY_DOCUMENT_PDF,
   ENTRY_MANIFEST,
   ENTRY_MIMETYPE,
   ENTRY_NOTE_FAMD,
@@ -267,6 +268,40 @@ export const lostOnlyItsPreview = (now: Uint8Array, before: Uint8Array): boolean
   }
 }
 
+/** The kind of note an archive holds, null when it does not open or this version cannot edit it. */
+export const fanoteKindOf = (bytes: Uint8Array): string | null => {
+  try {
+    const archive = openFanote(bytes)
+    return archive.readOnly ? null : archive.kind
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether `other` is a note of another kind that was there before the list `list` was made: only such a note can have made
+ * room for it. False when either does not open or has no usable date.
+ */
+export const isOlderOtherKind = (other: Uint8Array, list: Uint8Array): boolean => {
+  try {
+    const [left, right] = [openFanote(other), openFanote(list)]
+    return !left.readOnly && !right.readOnly && Boolean(left.kind) && left.kind !== right.kind && Date.parse(left.manifest.created) < Date.parse(right.manifest.created)
+  } catch {
+    return false
+  }
+}
+
+/** Whether `kept` is the note of `before` under another name, with everything it held (it may have been edited since). */
+export const isNoteKept = (kept: Uint8Array, before: Uint8Array): boolean => {
+  try {
+    const [left, right] = [openFanote(kept), openFanote(before)]
+    if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.manifest.created !== right.manifest.created) return false
+    return fingerprintsOf(left).get(ENTRY_DOCUMENT_PDF) === fingerprintsOf(right).get(ENTRY_DOCUMENT_PDF) && holdsContent(contentSizes(left), contentSizes(right))
+  } catch {
+    return false
+  }
+}
+
 /**
  * The side whose preview is kept: a rendered one before a placeholder. A note that can be a wiped one (`whole` false)
  * keeps its own: with the other side's it would be large enough to pass the size guards.
@@ -295,6 +330,36 @@ export const withPreviewOf = async (local: Uint8Array, remote: Uint8Array, gener
       unknownKeys: left.unknownKeys,
     })
     return bytes.byteLength > maxBytes ? null : bytes
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The archive of a text note with `text` in place of its text, also in the copy of the text its handwriting file starts
+ * with. For a merge only, so its preview is that of the old text. Null when the archive cannot be edited.
+ */
+export const withNoteText = async (bytes: Uint8Array, text: string, generator: FanoteGenerator): Promise<Uint8Array | null> => {
+  try {
+    const archive = openFanote(bytes)
+    if (archive.readOnly || archive.kind !== 'markdown') return null
+    const { title, created, modified, legacyExtension, preview } = archive.manifest
+    const entries = new Map([...fingerprintsOf(archive).keys()].map((name) => [name, extract(bytes, archive, name)] as const))
+    const before = decoder.decode(entries.get(ENTRY_NOTE_MD))
+    entries.set(ENTRY_NOTE_MD, encoder.encode(text))
+    const famd = entries.get(ENTRY_NOTE_FAMD)
+    if (famd) {
+      const source = decoder.decode(famd)
+      const { markdown, payload } = parseFamd(source)
+      if (payload && markdown.trim() === before.replace(/\r\n?/gu, '\n').trim()) entries.set(ENTRY_NOTE_FAMD, encoder.encode(serializeFamd(text, payload, famdEncodingForSave(source))))
+    }
+    if (hasPreview(archive)) entries.set(ENTRY_PREVIEW_PDF, extract(bytes, archive, ENTRY_PREVIEW_PDF))
+    return (await writeFanote({
+      kind: 'markdown', title, created, modified, generator, entries,
+      preview: preview && hasPreview(archive) ? { source: preview.source } : null,
+      ...(typeof legacyExtension === 'string' ? { legacyExtension } : {}),
+      unknownKeys: archive.unknownKeys,
+    })).bytes
   } catch {
     return null
   }
