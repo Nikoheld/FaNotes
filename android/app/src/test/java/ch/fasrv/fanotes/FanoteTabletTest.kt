@@ -372,6 +372,15 @@ class FanoteTabletTest {
         val model = FaNotesViewModel(app)
         settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
         assertArrayEquals("reading changes nothing", pdf, file("Kalender.fanote").readBytes())
+        // The look for another note in the calendar's place reads the vault: on shared storage it must not hold the screen up.
+        val real = graph.vault
+        val looks = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+        graph.vault = object : ch.fasrv.fanotes.vault.VaultIo by real {
+            override fun list(directory: String): List<ch.fasrv.fanotes.vault.VaultEntry> {
+                if (directory.isEmpty()) looks += android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+                return real.list(directory)
+            }
+        }
         model.addCalendarEvent("Prüfung", "2026-12-28", "school")
         settle("the event is saved", 30_000) {
             val text = readManagedNote(DirectoryVault(graph.defaultRoot.toPath()), "Kalender.md")
@@ -379,6 +388,8 @@ class FanoteTabletTest {
         }
         assertEquals("document.pdf is whole", "%PDF-1.4\n%%EOF\n", openFanote(file("Kalender (PDF).fanote").readBytes()).read(ENTRY_DOCUMENT_PDF).decodeToString())
         assertFalse(file("Kalender 2.fanote").exists() || file("Kalender 2.md").exists())
+        assertTrue("looked for", looks.isNotEmpty())
+        assertFalse("on the main thread", looks.any { it })
     }
 
     /** An archive nobody can read is not known to be another note: nothing is saved and nothing is moved. */

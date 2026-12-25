@@ -205,6 +205,7 @@ private class SessionTreeIo(
     override fun mkdir(path: String) = if (history("$path/")) vault.mkdir(path) else tree.mkdir(path)
     override fun readHead(path: String, maxBytes: Int) = if (history(path)) vault.readHead(path, maxBytes) else tree.readHead(path, maxBytes)
     override fun freeBytes(): Long = vault.freeBytes()
+    override val historyMoves get() = vault.historyMoves
 }
 
 /** session.json: what the working copy was opened from. Written atomically after every change. */

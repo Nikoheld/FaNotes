@@ -110,6 +110,9 @@ interface VaultIo {
     fun walkFiles(): List<VaultEntry>
     fun mkdir(path: String)
 
+    /** The histories of renamed folders that are still to be moved in this vault; null: they are moved with the folder. */
+    val historyMoves: HistoryMoves? get() = null
+
     /** Bytes free for the vault, or -1 when unknown. Large history snapshots are only kept with room to spare. */
     fun freeBytes(): Long = -1L
 
@@ -427,6 +430,8 @@ class NoteStore(
     private val pendingInserts: PendingInserts? = null,
     /** Told around what this device does with the user's own files (see [NoteChanges]). */
     private val changes: NoteChanges = object : NoteChanges {},
+    /** Runs the work a renamed or moved folder leaves behind ([HistoryMoves.finish]); at once, or later in the background. */
+    private val afterMove: (work: () -> Unit) -> Unit = { it() },
     /** The vault around the working copy this store edits: its drawing records belong to the note as well ([InkCopies]). */
     vaultAround: VaultIo? = null,
 ) {
@@ -1380,10 +1385,30 @@ class NoteStore(
 
     /** The older versions of a note follow it; those of an archive under its own path, and under the names its files have when it is open. */
     private fun relocateHistory(from: String, to: String, folder: Boolean) {
-        if (folder) return relocateNoteHistory(io, from, to, nested = true)
-        val names = if (extensionOf(from) == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) listOf(from) + listOf(".md", ".markdown", FAMD_EXTENSION).map { fanoteStem(from) + it }
-        else listOf(from) + companionFiles(from)
-        for (name in names) relocateNoteHistory(io, name, companionPath(fanoteStem(to), extensionOf(name)))
+        val moves = io.historyMoves
+        if (folder) {
+            val work = moves ?: HistoryMoves(io)
+            work.moved(from, to)
+            if (moves == null) work.finish() else afterMove(work::finish)
+            return
+        }
+        for (name in historyNames(from)) {
+            val next = companionPath(fanoteStem(to), extensionOf(name))
+            moves?.settle(name)
+            moves?.settle(next)
+            relocateNoteHistory(io, name, next)
+        }
+    }
+
+    private fun historyNames(path: String): List<String> =
+        if (extensionOf(path) == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) listOf(path) + listOf(".md", ".markdown", FAMD_EXTENSION).map { fanoteStem(path) + it }
+        else listOf(path) + companionFiles(path)
+
+    /** Before a note or folder is trashed or deleted: its histories have to be under its path, where they are found when it comes back. */
+    private fun settleHistory(path: String, folder: Boolean) {
+        val moves = io.historyMoves ?: return
+        if (!moves.touches(path)) return
+        if (folder) moves.finish() else historyNames(path).forEach(moves::settle)
     }
 
     /**
@@ -1459,6 +1484,7 @@ class NoteStore(
     fun delete(path: String) {
         fanote?.closeUnder(normalize(path))
         val folder = isDirectory(path)
+        settleHistory(path, folder)
         changes.moving(normalize(path), null) {
             io.delete(path)
             for (companion in companionFiles(path)) if (io.exists(companion)) io.delete(companion)
@@ -1483,6 +1509,7 @@ class NoteStore(
             throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
         }
         val folder = isDirectory(normalized)
+        settleHistory(normalized, folder)
         val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
         val all = if (folder) io.walkFiles().map { it.path } else emptyList()
         val files = if (folder) all.filter { it == normalized || it.startsWith("$normalized/") } else noteFiles(normalized)
@@ -1942,6 +1969,8 @@ fun VaultIo.holdsSameDataFile(path: String, bytes: ByteArray): Boolean {
 
 /** Real directory vault. Writes are temp-file plus move, and `*.tmp` is skipped by sync. */
 class DirectoryVault(val root: Path) : VaultIo {
+    override val historyMoves = HistoryMoves(this)
+
     override fun read(path: String): ByteArray? {
         val target = resolve(path)
         if (!Files.isRegularFile(target)) return null

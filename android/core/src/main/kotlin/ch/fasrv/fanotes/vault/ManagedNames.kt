@@ -101,9 +101,13 @@ fun noteInPlaceOfList(io: VaultIo, legacyPath: String): Pair<String, String>? {
  * Call before the list [legacyPath] is saved: another note in its place is renamed with [move] (path, new name), the
  * app's ordinary rename. Throws [ManagedNameTakenException] when that does not work; then nothing may be saved.
  */
-inline fun clearListName(io: VaultIo, legacyPath: String, move: (path: String, name: String) -> Unit) {
+inline fun clearListName(io: VaultIo, legacyPath: String, move: (path: String, name: String) -> Unit) =
+    clearListName(legacyPath, { noteInPlaceOfList(io, legacyPath) }, move)
+
+/** The same with the caller's own [look] ([noteInPlaceOfList]), for a caller that has to read the vault on another thread. */
+inline fun clearListName(legacyPath: String, look: () -> Pair<String, String>?, move: (path: String, name: String) -> Unit) {
     repeat(4) {
-        val (path, name) = noteInPlaceOfList(io, legacyPath) ?: return
+        val (path, name) = look() ?: return
         try {
             move(path, name)
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -112,5 +116,5 @@ inline fun clearListName(io: VaultIo, legacyPath: String, move: (path: String, n
             throw ManagedNameTakenException(legacyPath)
         }
     }
-    if (noteInPlaceOfList(io, legacyPath) != null) throw ManagedNameTakenException(legacyPath)
+    if (look() != null) throw ManagedNameTakenException(legacyPath)
 }

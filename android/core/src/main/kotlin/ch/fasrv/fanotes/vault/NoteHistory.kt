@@ -39,7 +39,7 @@ const val HISTORY_MAX_BYTES = 16 * 1024 * 1024
 const val HISTORY_LARGE_MAX_BYTES = 128L * 1024 * 1024
 const val HISTORY_LARGE_KEEP = 2
 const val HISTORY_LARGE_FREE_MARGIN = 512L * 1024 * 1024
-private const val HISTORY_ROOT = ".fanotes/history"
+internal const val HISTORY_ROOT = ".fanotes/history"
 
 /** The list of the kept versions of an archive, which the desktop writes (FANOTE_FORMAT.md 7.4). Here it only moves along. */
 private const val ARCHIVE_HISTORY_INDEX = "fanote-index.json"
@@ -97,6 +97,7 @@ fun recordNoteHistoryBytes(
 ) {
     val companionBytes = companion?.takeIf { !blankBytes(it) } ?: ByteArray(0)
     val nowMs = snapshotMillis(createdAt) ?: return
+    io.historyMoves?.settle(notePath)
     val directory = historyDirectory(notePath)
     val index = readHistoryIndex(io, directory)
     if (blankBytes(content) && companionBytes.isEmpty()) {
@@ -159,28 +160,17 @@ fun recordNoteHistoryBytes(
 
 /**
  * The snapshots of a renamed or moved note go with it, as the desktop's `relocateNoteHistory`: they lie in a folder named
- * after the note's path. So do the versions of an archive, under the archive's own path. [nested]: [from] is a folder, and those of every note in it follow. A history already at the new
- * path is left alone; one that cannot be moved stays, the move of the note itself stands.
+ * after the note's path. So do the versions of an archive, under the archive's own path. A history already at the new
+ * path is left alone; one that cannot be moved stays, the move of the note itself stands. For a folder see [HistoryMoves].
  */
-fun relocateNoteHistory(io: VaultIo, from: String, to: String, nested: Boolean = false) {
-    val source = from.replace('\\', '/').trim('/')
-    val target = to.replace('\\', '/').trim('/')
-    if (source == target) return
-    val moves = LinkedHashMap<String, String>()
-    if (io.exists(historyDirectory(source))) moves[source] = target
-    if (nested) {
-        for (entry in runCatching { io.list(HISTORY_ROOT) }.getOrDefault(emptyList())) {
-            if (!entry.directory) continue
-            val directory = "$HISTORY_ROOT/${entry.path.trim('/').substringAfterLast('/')}"
-            val note = listOf("index.json", ARCHIVE_HISTORY_INDEX).firstNotNullOfOrNull { historyIndexPath(io, "$directory/$it") } ?: continue
-            // Only a folder whose name is the hash of its recorded path is ours to move.
-            if (note.startsWith("$source/") && historyDirectory(note) == directory) moves[note] = target + note.removePrefix(source)
-        }
-    }
-    for ((old, new) in moves) runCatching {
-        val directory = historyDirectory(new)
-        if (io.exists(directory)) return@runCatching
-        io.move(historyDirectory(old), directory)
+fun relocateNoteHistory(io: VaultIo, from: String, to: String) {
+    val source = historyDirectory(from.replace('\\', '/').trim('/'))
+    val new = to.replace('\\', '/').trim('/')
+    val directory = historyDirectory(new)
+    if (source == directory) return
+    runCatching {
+        if (!io.exists(source) || io.exists(directory)) return
+        io.move(source, directory)
         for (name in listOf("index.json", ARCHIVE_HISTORY_INDEX)) runCatching {
             // Everything but the path stays as it is, also what a newer app wrote. A damaged list is not touched.
             val index = historyIndexJson(io, "$directory/$name") ?: return@runCatching
@@ -193,10 +183,8 @@ fun relocateNoteHistory(io: VaultIo, from: String, to: String, nested: Boolean =
 private fun historyIndexJson(io: VaultIo, file: String): JsonValue.Obj? =
     runCatching { io.read(file)?.let { parseJson(it.decodeToString()) as? JsonValue.Obj } }.getOrNull()
 
-private fun historyIndexPath(io: VaultIo, file: String): String? =
-    historyIndexJson(io, file)?.string("path")?.replace('\\', '/')?.takeIf { it.isNotEmpty() }
-
 fun listNoteHistory(io: VaultIo, notePath: String, nowMs: Long = System.currentTimeMillis()): List<HistorySnapshot> {
+    io.historyMoves?.settle(notePath)
     val directory = historyDirectory(notePath)
     val index = readHistoryIndex(io, directory)
     val retained = retainHistory(index.snapshots, nowMs)
@@ -212,6 +200,7 @@ fun noteHistoryStamps(io: VaultIo, notePath: String): List<String> =
 
 fun readNoteHistory(io: VaultIo, notePath: String, snapshotId: String): HistorySnapshotFile {
     if (!SNAPSHOT_ID.matches(snapshotId)) throw IllegalArgumentException("Ungültiger Verlaufseintrag.")
+    io.historyMoves?.settle(notePath)
     val directory = historyDirectory(notePath)
     val entry = readHistoryIndex(io, directory).snapshots.find { it.id == snapshotId }
         ?: throw IllegalArgumentException("Dieser Verlaufseintrag existiert nicht mehr.")

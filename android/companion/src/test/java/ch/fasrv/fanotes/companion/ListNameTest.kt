@@ -8,6 +8,8 @@ import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.vault.CALENDAR_NAME_TAKEN
 import ch.fasrv.fanotes.vault.newPdfFanote
 import java.io.File
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -55,5 +57,32 @@ class ListNameTest {
         assertEquals("Another note is called “Kalender”. Rename it, then the entry can be saved.", shownText(error.message))
         assertEquals(listOf("Kalender.fanote"), names())
         assertArrayEquals(pdf, File(fixture.vault, "Kalender.fanote").readBytes())
+    }
+
+    /**
+     * The first event tells the sync that the PDF's old name is gone, while it holds the planner lock. The sync has one
+     * thread and may be about to write the calendar, which takes the same lock: it must not wait for it on that thread.
+     */
+    @Test
+    fun theSyncAnswersWhileItWaitsToWriteTheCalendar() {
+        val graph = fixture.model().graph
+        val engine = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            kotlinx.coroutines.runBlocking {
+                val write: kotlinx.coroutines.Deferred<ch.fasrv.fanotes.sync.SyncScanEntry?>
+                synchronized(graph.plannerLock) {
+                    val begun = java.util.concurrent.CountDownLatch(1)
+                    write = kotlinx.coroutines.CoroutineScope(engine.asCoroutineDispatcher()).async {
+                        begun.countDown()
+                        graph.host().writeIfUnchanged("Kalender.md", "x".encodeToByteArray(), 1L, null)
+                    }
+                    begun.await()
+                    engine.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                org.junit.Assert.assertNotNull(write.await())
+            }
+        } finally {
+            engine.shutdown()
+        }
     }
 }
