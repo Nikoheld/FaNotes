@@ -97,7 +97,7 @@ import { insertNoteText, type InsertedNoteText } from './lib/insertedText'
 import { ExternalChangeBanner } from './components/ExternalChangeBanner'
 import { SharePausedBanner } from './components/SharePausedBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
-import { FANOTES_DRAG_TYPE, FileTree } from './components/FileTree'
+import { FANOTES_DRAG_TYPE, FileTree, type FileTreeProps } from './components/FileTree'
 import { EditorExportControls } from './components/EditorExportControls'
 import { ToolbarActionButton, ToolbarActionRow, type ToolbarAction } from './components/ToolbarAction'
 import { ToolbarLayoutProvider, type ToolbarLayoutValue } from './lib/toolbar/layout'
@@ -168,6 +168,7 @@ import { SharePresence, type SharePeople } from './components/SharePresence'
 import type { SettingsSection } from './components/SettingsModal'
 import { useDesktopTheme } from './lib/desktopTheme'
 import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
+import { useSameContent, useStableHandlers } from './lib/stableProps'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
@@ -7922,10 +7923,13 @@ export default function App({ startupBootstrap }: AppProps) {
     const notes: CloseFailure['notes'] = []
     for (const path of new Set([...pendingWrites.current.keys(), ...held, ...front])) {
       const tab = tabs.get(path)
-      const content = stripFamdPayload(pendingWrites.current.get(path) ?? tab?.content ?? '')
+      // Keys that wait for a locked editor are in no text yet.
+      const waiting = (path === activePathRef.current ? editorRef.current?.textWithHeldTyping() : null)
+        ?? (path === splitPathRef.current ? splitEditorRef.current?.textWithHeldTyping() : null) ?? null
+      const content = stripFamdPayload(waiting ?? pendingWrites.current.get(path) ?? tab?.content ?? '')
       const base = tab ? stripFamdPayload(tab.savedContent) : undefined
       // Page statistics alone also wait as a write; nobody typed anything then.
-      const unsaved = (pendingWrites.current.has(path) || held.includes(path)) && (base === undefined || !sameNoteText(content, base))
+      const unsaved = (waiting !== null || pendingWrites.current.has(path) || held.includes(path)) && (base === undefined || !sameNoteText(content, base))
       notes.push({ path, content, base, unsaved })
     }
     // Under the name of the copy: the shared note itself is not this text's place.
@@ -7940,11 +7944,23 @@ export default function App({ startupBootstrap }: AppProps) {
     const paused = Object.keys(tabHolds).length > 0
     if (!window.fanotes?.unsaved || (!paused && !pausedHandoverRef.current)) return
     const timer = window.setTimeout(() => {
-      pausedHandoverRef.current = paused
-      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving' }).catch(() => undefined)
+      const unsaved = unsavedNotes()
+      // Once more when what is still being written here is on disk: main must not keep it as unsaved.
+      pausedHandoverRef.current = paused || unsaved.notes.some((note) => note.unsaved)
+      void window.fanotes.unsaved?.report({ ...unsaved, stage: 'saving' }).catch(() => undefined)
     }, 1_000)
     return () => window.clearTimeout(timer)
   }, [tabHolds, tabs, unsavedNotes])
+  // The keys pressed while it is locked change no tab. Not put off by the next key: whoever goes on typing is covered too.
+  const heldKeysTimerRef = useRef<number | null>(null)
+  const typingHeld = useCallback(() => {
+    if (!window.fanotes?.unsaved || heldKeysTimerRef.current !== null) return
+    heldKeysTimerRef.current = window.setTimeout(() => {
+      heldKeysTimerRef.current = null
+      pausedHandoverRef.current = true
+      void window.fanotes.unsaved?.report({ ...unsavedNotes(), stage: 'saving' }).catch(() => undefined)
+    }, 1_000)
+  }, [unsavedNotes])
 
   /** Saves everything before the window closes. One part that fails never keeps the others from being written. */
   const flushForClose = useCallback(async (sessionEnding = false): Promise<CloseFailure | null> => {
@@ -10537,7 +10553,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const theme = effectiveTheme(settings, systemDark, desktopTheme)
   const desktopVars = theme === 'hyprland' ? desktopTheme?.vars ?? null : null
-  const cssVars = useMemo(() => appCssVars(settings, theme, desktopVars, sidebarVisible), [settings, sidebarVisible, theme, desktopVars])
+  // The settings object is a new one after every note switch (the last open note is part of it): the same colours keep
+  // the same object, so the effect below does not take every variable off <body> and set it again (FN-10).
+  const cssVars = useSameContent(useMemo(() => appCssVars(settings, theme, desktopVars, sidebarVisible), [settings, sidebarVisible, theme, desktopVars]))
 
   // Remembered for public/boot-theme.js so the next start paints the right background before React mounts.
   useEffect(() => {
@@ -10568,6 +10586,48 @@ export default function App({ startupBootstrap }: AppProps) {
       document.documentElement.style.colorScheme = ''
     }
   }, [theme, cssVars])
+
+  // The file tree is memoised: with the same functions and lists it is drawn again only when the tree itself changes.
+  const localOnlyPaths = useMemo(() => syncPrefixesFromSetting(settings.syncExcludedFolders), [settings.syncExcludedFolders])
+  const bookFolderPaths = useMemo(() => subjectBooks.map((book) => book.subjectPath), [subjectBooks])
+  const treePinnedPaths = useMemo(() => new Set(pinnedNotes), [pinnedNotes])
+  const treeHandlers = useStableHandlers({
+    onToolbarForFolder: toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined,
+    onOpen: openNote,
+    onOpenInSplit: openInSplit,
+    onPopOut: popouts.available ? popouts.popOut : undefined,
+    onCreateNote: (parent) => createNote(parent, true),
+    onCreateFolder: (parent) => createFolder(parent, true),
+    onImportPdf: importFiles,
+    onCreateStory: (parent) => void createStory(parent),
+    onImportStory: window.fanotes?.storyCreate ? (parent) => setStoryImportParent(parent ?? '') : undefined,
+    onAttachBook: attachBookToSubject,
+    onDetachBook: detachBookFromSubject,
+    onToggleLocalOnly: (folder) => applySettings({ ...settingsRef.current, syncExcludedFolders: toggleSyncPrefix(settingsRef.current.syncExcludedFolders, folder) }),
+    onSetFolderColor: setFolderColor,
+    onSetFileColor: window.fanotes?.setFileColor ? setFileColor : undefined,
+    onEditFolderPath: openFolderPath,
+    onRename: renameEntry,
+    onMove: moveEntry,
+    onMoveMany: moveEntries,
+    onTrash: trashEntry,
+    onTrashMany: trashEntries,
+    onTogglePin: isDesktopShell ? togglePinnedNote : undefined,
+    onDropFiles: window.fanotes?.importDroppedFile ? importDroppedFiles : undefined,
+    onOfficeReconvert: window.fanotes?.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined,
+    onOfficeShowPdf: window.fanotes?.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined,
+    onDuplicate: (path) => void duplicateNote(path),
+    onMoveTo: openMoveTo,
+    onExportLegacy: window.fanotes?.fanoteConvert ? (archivePath) => void exportNoteLegacy(archivePath).then((result) => { if (result.message) toast(result.message, 'error'); else if (!result.canceled) toast(`Alte Dateien exportiert: ${result.directory}`, 'success') }) : undefined,
+    onDuplicateFolder: window.fanotes?.duplicateFolder ? (path) => void duplicateFolder(path) : undefined,
+    onExportFolder: isWeb ? undefined : exportFolderZip,
+    onCopyWikiLink: copyWikiLink,
+    onCopyPath: (path) => { void copyPlainText(path, 'Pfad kopiert.') },
+    onShowContents: isWeb || !window.fanotes?.showFanoteContents ? undefined : (path) => { void window.fanotes.showFanoteContents?.(path).catch((error) => toast(error instanceof Error ? error.message : 'Der Inhalt der Notiz ließ sich nicht anzeigen.', 'error')) },
+    onShare: shareVaultEntry,
+    onShareWithUser: syncApi && window.fanotes?.platform !== 'web' && window.fanotes?.platform !== 'browser-preview' ? openShareWithUser : undefined,
+    confirmTrash: (message) => requestConfirm(message, { title: 'In den Papierkorb', confirmLabel: 'Verschieben' }),
+  } satisfies Partial<FileTreeProps>)
 
   if (fatalError) return <div className="fatal-screen"><section className="fatal-card" role="alert"><div className="startup-mark is-error"><CircleAlert size={22} /></div><h1>FaNotes konnte nicht starten</h1><p>Deine Daten wurden nicht verändert. Prüfe den Vault und versuche es erneut.</p><FatalDetails raw={fatalError} /><button className="primary-button" type="button" onClick={() => window.location.reload()}>Erneut versuchen</button></section></div>
   if (!bootstrap) return <div className="fatal-screen startup-screen"><section className="fatal-card startup-card" aria-live="polite"><div className="startup-mark"><PenLine size={22} /></div><h1>FaNotes öffnet deinen Schreibtisch</h1><p>Deine letzte Notiz erscheint gleich. Handschrift und weitere Werkzeuge werden danach im Hintergrund bereitgestellt.</p><div className="startup-progress" aria-hidden="true"><span /></div><small><LoaderCircle className="spin" size={12} /> Lokal und privat</small></section></div>
@@ -10708,7 +10768,7 @@ export default function App({ startupBootstrap }: AppProps) {
             )}
             <div className="file-tree-wrap">
               <FileTree
-                onToolbarForFolder={toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined}
+                {...treeHandlers}
                 entries={visibleTree}
                 activePath={activePath}
                 splitPath={splitPath}
@@ -10718,46 +10778,12 @@ export default function App({ startupBootstrap }: AppProps) {
                 rootLabel="Notizen"
                 showHeader={false}
                 foldSlot={foldSlot}
-                onOpen={openNote}
-                onOpenInSplit={openInSplit}
-                onPopOut={popouts.available ? popouts.popOut : undefined}
-                onCreateNote={(parent) => createNote(parent, true)}
-                onCreateFolder={(parent) => createFolder(parent, true)}
                 renameRequest={renameRequest}
-                onImportPdf={importFiles}
                 importAnyFile={Boolean(window.fanotes.importFiles)}
-                onCreateStory={(parent) => void createStory(parent)}
-                onImportStory={window.fanotes?.storyCreate ? (parent) => setStoryImportParent(parent ?? '') : undefined}
-                onAttachBook={attachBookToSubject}
-                onDetachBook={detachBookFromSubject}
-                localOnlyPaths={syncPrefixesFromSetting(settings.syncExcludedFolders)}
-                onToggleLocalOnly={(folder) => applySettings({ ...settingsRef.current, syncExcludedFolders: toggleSyncPrefix(settingsRef.current.syncExcludedFolders, folder) })}
-                bookFolderPaths={subjectBooks.map((book) => book.subjectPath)}
-                onSetFolderColor={setFolderColor}
-                onSetFileColor={window.fanotes.setFileColor ? setFileColor : undefined}
-                onEditFolderPath={openFolderPath}
-                onRename={renameEntry}
-                onMove={moveEntry}
-                onMoveMany={moveEntries}
-                onTrash={trashEntry}
-                onTrashMany={trashEntries}
+                localOnlyPaths={localOnlyPaths}
+                bookFolderPaths={bookFolderPaths}
                 multiSelect={isDesktopShell}
-                pinnedPaths={quickAccess.pinnedSet}
-                onTogglePin={isDesktopShell ? togglePinnedNote : undefined}
-                onDropFiles={window.fanotes.importDroppedFile ? importDroppedFiles : undefined}
-                onOfficeReconvert={window.fanotes.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined}
-                onOfficeShowPdf={window.fanotes.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined}
-                onDuplicate={(path) => void duplicateNote(path)}
-                onMoveTo={openMoveTo}
-                onExportLegacy={window.fanotes.fanoteConvert ? (archivePath) => void exportNoteLegacy(archivePath).then((result) => { if (result.message) toast(result.message, 'error'); else if (!result.canceled) toast(`Alte Dateien exportiert: ${result.directory}`, 'success') }) : undefined}
-                onDuplicateFolder={window.fanotes.duplicateFolder ? (path) => void duplicateFolder(path) : undefined}
-                onExportFolder={isWeb ? undefined : exportFolderZip}
-                onCopyWikiLink={copyWikiLink}
-                onCopyPath={(path) => { void copyPlainText(path, 'Pfad kopiert.') }}
-                onShowContents={isWeb || !window.fanotes.showFanoteContents ? undefined : (path) => { void window.fanotes.showFanoteContents?.(path).catch((error) => toast(error instanceof Error ? error.message : 'Der Inhalt der Notiz ließ sich nicht anzeigen.', 'error')) }}
-                onShare={shareVaultEntry}
-                onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? openShareWithUser : undefined}
-                confirmTrash={(message) => requestConfirm(message, { title: 'In den Papierkorb', confirmLabel: 'Verschieben' })}
+                pinnedPaths={treePinnedPaths}
               />
             </div>
             <div className="sidebar-footer"><span>{counts.files} {counts.files === 1 ? 'Notiz' : 'Notizen'}</span></div>
@@ -11312,7 +11338,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -11521,6 +11547,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           settings={settings}
                           paperMode
                           readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}
+                          onTypingHeld={typingHeld}
                           joining={noteLockHoldsKeys(false, tabHolds[splitTab.path]) && !(drawingOpen && focusedPane === 'split')}
                         />
                       </SafeBoundary>
