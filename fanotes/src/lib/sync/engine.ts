@@ -635,6 +635,9 @@ const runLimited = async <T>(items: T[], limit: number, task: (item: T) => Promi
   if (failed) throw failure
 }
 
+/** A deleted file of the account whose earlier versions are still stored. `path` is null when its name cannot be read. */
+export type DeletedCloudFile = { id: string; revision: number; deletedAt: string; bytes: number; path: string | null }
+
 export class SyncEngine {
   /** Something happened (an upload, a download, a delete) that can change the account's storage numbers. */
   private accountStale = true
@@ -2099,6 +2102,41 @@ export class SyncEngine {
       if (error instanceof SyncApiError && error.unauthorized) await this.sessionRejected(session).catch(() => undefined)
       throw error
     }
+  }
+
+  /** Deleted files that still take space in the account, biggest first. Null: this server cannot say (an older one). */
+  async deletedInCloud(): Promise<DeletedCloudFile[] | null> {
+    const session = this.session
+    const keys = this.keys
+    if (!session || !keys) throw new Error('Nicht angemeldet.')
+    const answer = await this.api.deletedFiles(session).catch((error: unknown) => { if (error instanceof SyncApiError && error.notFound) return null; throw error })
+    if (!answer) return null
+    const files = await Promise.all(answer.deleted.map(async ({ id, revision, deletedAt, bytes, meta }) => ({
+      id, revision, deletedAt, bytes, path: meta ? await decryptMeta(keys, id, meta).then((read) => read.path, () => null) : null,
+    })))
+    return files.sort((left, right) => right.bytes - left.bytes)
+  }
+
+  /** "Delete permanently", for exactly the files the user was shown. One that was put back meanwhile stays. */
+  async deleteFromCloudForGood(files: DeletedCloudFile[]): Promise<{ freedBytes: number; kept: number }> {
+    const session = this.session
+    if (!session) throw new Error('Nicht angemeldet.')
+    let freedBytes = 0
+    let kept = 0
+    try {
+      for (const file of files) {
+        if (this.session !== session) break
+        try {
+          freedBytes += (await this.api.purgeDeleted(session, file.id, file.revision)).freedBytes
+        } catch (error) {
+          if (!(error instanceof SyncApiError && error.conflict)) throw error
+          kept += 1
+        }
+      }
+    } finally {
+      await this.refreshAccount().catch(() => undefined)
+    }
+    return { freedBytes, kept }
   }
 
   async removeDevice(deviceId: string) {

@@ -694,6 +694,18 @@ re-uploads of large archives (risk 0.2).
   hash changed. The index records the document hash so a restore can re-attach it; a pruned snapshot that is the
   only one carrying a document still needed is kept. History stays local (not synced, unless the existing "sync
   history" option is on), as today. Saves of the note text also keep recording the existing per-path text history.
+  Snapshots of one folder are written one at a time, the file before the index and the index before old files go; a
+  snapshot file the index does not name (or a damaged index, kept as `fanote-index.unreadable.json`) is found by the
+  files. Index entries also carry `created` and `kind` of the note. The limit of 30 counts the versions of this note
+  (`created`), not those of another one that had the path before.
+- **Whose version it is** (`electron/fanote-history.cjs`). A rename or move in the app takes the folder along. A folder
+  left under a former path (older versions, a rename on another device or in a file manager) is shown with the note that
+  has the same `created` and kind, when exactly one archive of the vault has it (conflict copies apart) and its own
+  versions do not alternate in time with those of the folder; it is read where it is, nothing is moved. When a folder of
+  the vault does not answer, nothing is proven. Every other history is listed as "versions without a note".
+- **Restore.** In place: text and handwriting, plus pictures the note no longer has; the current state is kept first,
+  whatever its size (up to 128 MB, else the restore stops). As a new note: every entry, each checked against the manifest,
+  with the PDF from the snapshot that holds it and a `created` of its own. Deleting a note leaves its snapshots.
 
 ### 7.5 Crash recovery and archive-level conflicts
 
