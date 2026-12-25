@@ -527,6 +527,8 @@ class SyncEngineTest {
                 b.loginAndSettle("ada@example.com", "correct horse")
                 b.syncNow()
                 val there = if (alsoEdited) text.replace("six", "SIX") else text
+                // A new preview alone is not uploaded by this app (the desktop does): another text in between brings it there.
+                if (!alsoEdited) { hostB.put(path, archive("$text\nmore\n", picture, "a".repeat(64)), 1_500); b.syncNow() }
                 hostB.put(path, archive(there, picture, "a".repeat(64)), 2_000)
                 b.syncNow()
                 hostA.put(path, archive(text.replace("two", "TWO"), placeholder, mark), 3_000)
@@ -612,6 +614,8 @@ class SyncEngineTest {
                 b.syncNow()
                 val there = if (alsoEdited) text.replace("six", "SIX") else text
                 val rendered = archive(there, picture, "a".repeat(64))
+                // A new preview alone is not uploaded by this app (the desktop does): another text in between brings it there.
+                if (!alsoEdited) { hostB.put(path, archive("$text\nmore\n", picture, "a".repeat(64)), 1_500); b.syncNow() }
                 hostB.put(path, rendered, 2_000)
                 b.syncNow()
                 // The other device's archive just fits, the longer text with that preview does not.

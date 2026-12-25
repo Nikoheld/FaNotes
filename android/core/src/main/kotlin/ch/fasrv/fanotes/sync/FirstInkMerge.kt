@@ -189,6 +189,8 @@ internal fun firstInkPayloads(base: JsonValue.Obj?, remote: JsonValue.Obj, local
     val theirs = remote.copyOf()
     val ours = local.copyOf()
     before.fields.remove("ink")
+    // An empty list and an absent one are the same: files that only one side has are no difference to decide.
+    for (side in listOf(before, theirs, ours)) if ((side.fields["worksheets"] ?: JsonValue.Null) == JsonValue.Null) side.fields["worksheets"] = JsonValue.Arr()
     if (local.obj("ink") != null && remote.obj("ink") != null) {
         val (empty, mine, other) = onePage(local, remote) ?: return null
         before.fields["ink"] = empty
