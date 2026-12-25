@@ -1893,7 +1893,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             prefs.edit().run { if (list.isEmpty()) remove(DISCONNECT_WAITING_PREF) else putString(DISCONNECT_WAITING_PREF, waitingDisconnectsJson(list)) }.commit()
         }
 
-        private fun userActionNow() = UserAction(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime())
+        private fun userActionNow() = UserAction(
+            System.currentTimeMillis(),
+            android.os.SystemClock.elapsedRealtime(),
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0),
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.AUTO_TIME, 1) == 1,
+        )
 
         /** The FaNotes account this connection belongs to, or blank. */
         private suspend fun ownAccount(): String = if (slot != PRIMARY_SLOT) "" else (accountAuthOverride?.accountId ?: engine.currentSession()?.accountId).orEmpty()
@@ -1973,7 +1978,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 } else {
                     // Marks hidden here stay hidden in what the account keeps. Only hiding is sent: it is safe for any school.
                     if (!auth.guest && waiting.hides && waiting.history == UnlinkHistory.KEEP && remote.linked) client.saveReveals(auth, unrevealedGradeIds(), emptySet())
-                    val newer = client.unlink(auth, waiting.history, hideGrades = waiting.hides, age = userActionAge(waiting.made, userActionNow()), deviceOnly = waiting.tam)
+                    val newer = client.unlink(auth, waiting.history, hideGrades = waiting.hides, age = disconnectAge(waiting.made, userActionNow()), deviceOnly = waiting.tam)
                     sent = if (newer) Sent.CONNECTED_AGAIN else if (remote.linked) Sent.DROPPED else Sent.NOTHING
                 }
             }
@@ -2238,6 +2243,18 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 }
                 // The user disconnected the school, or chose another one, after this sign-in: it is not sent again.
                 .onFailure { if ((it as? SchulnetzHttpException)?.status == 410) clearSignInPending() }
+        }
+
+        /**
+         * The server refused a sign-in sent by itself as older than what the user did since. Where that was a
+         * disconnect, this phone follows: it stops reading and offers the sign-in again. A server that holds another
+         * school instead is handled as any other school.
+         */
+        private fun followLaterDisconnect(auth: SchoolAuth) {
+            val remote = runCatching { client.status(auth) }.onFailure { schulnetzLog.error(it) }.getOrNull() ?: return
+            if (!remote.reachable || remote.linked) return
+            disconnectSchool(serverDropped = true)
+            schulnetzLog.info("disconnected reason=disconnected-since-sign-in")
         }
 
         /**
@@ -2953,7 +2970,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     prefs.edit().putBoolean(SERVER_NEEDS_REAUTH_PREF, false).apply()
                     schulnetzLog.info("server sign-in renewed reason=$reason serverNeedsReauth=${linked.needsReauth}")
                 }
-                .onFailure { schulnetzLog.error(it) }
+                .onFailure {
+                    schulnetzLog.error(it)
+                    if ((it as? SchulnetzHttpException)?.status == 410) followLaterDisconnect(auth)
+                }
         }
 
         /**

@@ -2,7 +2,7 @@
 // The real sync API and Schulnetz runtime over HTTP; synthetic accounts and grades only.
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -187,7 +187,7 @@ test('the released app links and disconnects as before', async () => {
 test('a time that cannot be read ends nothing', async () => {
   const who = await account()
   await link(who)
-  for (const age of ['', 'soon', '-5']) assert.equal((await school(who, 'DELETE', `/link?age=${age}`)).status, 400)
+  for (const age of ['', 'soon', '-5', '-0.5', 'NaN', 'Infinity', '1e400']) assert.equal((await school(who, 'DELETE', `/link?age=${age}`)).status, 400, age)
   assert.equal((await status(who)).linked, true)
 })
 
@@ -269,4 +269,142 @@ test('a new link after a disconnect counts on too', async () => {
   await disconnect(who)
   await link(who)
   assert.equal((await upload(who, [grade('p', 'Probe', 5.5)])).body.revision, 3)
+})
+
+// What a phone sends that never signed in visibly with an app that notes the time.
+const TEN_YEARS = 10 * 365 * 86_400
+const DAY = 86_400
+
+test('an old sign-in repairs the school another phone connected again after a disconnect', async () => {
+  for (const age of [30 * DAY, TEN_YEARS]) {
+    const who = await account()
+    assert.equal((await webSignIn(who, { signInAge: age })).status, 200)
+    // Another phone disconnects, and connects the same school again.
+    await disconnect(who)
+    assert.equal((await webSignIn(who, { signInAge: 0 })).status, 200)
+    const connected = (await jsonOf(who, 'link.json')).signedInAt
+    // The first phone renews the cookies by itself, with the age of its old sign-in.
+    assert.equal((await webSignIn(who, { signInAge: age })).status, 200, String(age))
+    assert.equal((await status(who)).linked, true)
+    // The newer sign-in stays the one that counts.
+    assert.equal((await jsonOf(who, 'link.json')).signedInAt, connected)
+    assert.equal((await disconnect(who, '?age=60')).superseded, true)
+  }
+})
+
+test('an old sign-in stays refused without a link since, for another school, and for a link older than the disconnect', async () => {
+  for (const age of [3 * HOUR, TEN_YEARS]) {
+    const gone = await account()
+    await link(gone, SCHOOL, { signInAge: age })
+    await disconnect(gone)
+    assert.equal((await signIn(gone, SCHOOL, { signInAge: age })).status, 410, 'no link since')
+    assert.equal((await status(gone)).linked, false)
+    await link(gone, OTHER, { signInAge: 0 })
+    assert.equal((await signIn(gone, SCHOOL, { signInAge: age })).status, 410, 'another school')
+    assert.equal((await status(gone)).baseUrl, OTHER)
+
+    const older = await account()
+    await link(older, SCHOOL, { signInAge: 2 * HOUR })
+    await mkdir(join(env.root, 'disconnects'), { recursive: true })
+    await writeFile(join(env.root, 'disconnects', `${older.accountId}.json`), JSON.stringify({ v: 1, at: new Date(Date.now() - HOUR * 1000).toISOString() }))
+    assert.equal((await signIn(older, SCHOOL, { signInAge: age })).status, 410, 'a link older than the disconnect')
+  }
+})
+
+test('a huge or fractional age never ends a newer sign-in', async () => {
+  const who = await account()
+  await link(who, SCHOOL, { signInAge: 600 })
+  for (const age of ['1e12', '99999999999999999999', String(TEN_YEARS + 1), '900.5']) {
+    assert.deepEqual(await disconnect(who, `?age=${age}`), { linked: true, superseded: true }, age)
+  }
+  assert.deepEqual(await disconnect(who, '?age=300.5'), { linked: false })
+})
+
+test('a disconnect without an age is one made now', async () => {
+  // Only a disconnect sent at once carries none; the app sends one that waited with its age (DisconnectWaitingTest).
+  const who = await account()
+  await link(who, SCHOOL, { signInAge: 0 })
+  assert.deepEqual(await disconnect(who), { linked: false })
+})
+
+test('a disconnect sent twice never ends what was signed in between', async () => {
+  const who = await account()
+  await link(who, SCHOOL, { signInAge: 2 * HOUR })
+  assert.deepEqual(await disconnect(who, `?age=${HOUR}`), { linked: false })
+  const first = Date.parse((await marker(who)).at)
+  assert.deepEqual(await disconnect(who, `?age=${HOUR}`), { linked: false })
+  assert.ok(Math.abs(Date.parse((await marker(who)).at) - first) < 5000)
+  for (const extra of [{ signInAge: 600 }, {}]) {
+    await link(who, SCHOOL, extra)
+    assert.equal((await disconnect(who, `?age=${HOUR}`)).superseded, true)
+    assert.equal((await status(who)).linked, true)
+  }
+})
+
+test('two phones in any order: the later action wins', async () => {
+  // Phone A disconnected an hour ago and sends it late. Phone B signed in before or after that and sends late too.
+  for (const made of [30 * 60, 2 * HOUR]) {
+    for (const disconnectFirst of [true, false]) {
+      const who = await account()
+      await link(who, SCHOOL, { signInAge: 5 * HOUR })
+      const phoneA = () => disconnect(who, `?age=${HOUR}`)
+      const phoneB = () => signIn(who, SCHOOL, { signInAge: made })
+      for (const act of disconnectFirst ? [phoneA, phoneB] : [phoneB, phoneA]) await act()
+      assert.equal((await status(who)).linked, made < HOUR, `made=${made} disconnectFirst=${disconnectFirst}`)
+    }
+  }
+})
+
+test('the disconnect note is written like the other account files and replaced whole', async () => {
+  const who = await account()
+  await link(who)
+  const account_ = await stat(join(dirOf(who), 'link.json'))
+  const folder = await stat(dirOf(who))
+  await disconnect(who)
+  const path = join(env.root, 'disconnects', `${who.accountId}.json`)
+  const note = await stat(path)
+  assert.equal(note.mode & 0o777, 0o600)
+  assert.equal(note.mode & 0o777, account_.mode & 0o777)
+  assert.deepEqual([note.uid, note.gid], [account_.uid, account_.gid])
+  const notes = await stat(join(env.root, 'disconnects'))
+  assert.equal(notes.mode & 0o077, 0)
+  assert.equal(notes.mode & 0o777 & ~folder.mode, 0, 'no more open than an account folder')
+  await link(who)
+  await disconnect(who)
+  // Renamed into place: a new file each time, and no temporary one left.
+  assert.notEqual((await stat(path)).ino, note.ino)
+  assert.deepEqual((await readdir(join(env.root, 'disconnects'))).filter((name) => !name.endsWith('.json')), [])
+})
+
+test('a missing, empty, damaged or unreadable note says nothing and fails no request', async () => {
+  const works = async (who, label) => {
+    // The oldest sign-in there is, so any disconnect taken from the note would refuse it.
+    assert.equal((await signIn(who, SCHOOL, { signInAge: TEN_YEARS })).status, 200, label)
+    assert.deepEqual(await disconnect(who, '?age=0'), { linked: false }, label)
+  }
+  await mkdir(join(env.root, 'disconnects'), { recursive: true })
+  const path = (who) => join(env.root, 'disconnects', `${who.accountId}.json`)
+  await works(await account(), 'missing')
+  for (const content of ['', '{', 'null', '"text"', '[]', '{}', '{"at":"soon"}', '{"at":7}', Buffer.from([0, 255, 1, 2])]) {
+    const who = await account()
+    await writeFile(path(who), content)
+    await works(who, String(content))
+    await env.runtime.forgetAccount(who.accountId)
+  }
+  // Unreadable as a file, and impossible to replace.
+  const blocked = await account()
+  await mkdir(path(blocked), { recursive: true })
+  await works(blocked, 'a folder in its place')
+  await env.runtime.forgetAccount(blocked.accountId)
+  assert.equal(await marker(blocked), null)
+  // The whole folder is not one.
+  const folder = join(env.root, 'disconnects')
+  await rename(folder, `${folder}.away`)
+  await writeFile(folder, 'not a folder')
+  try {
+    await works(await account(), 'no folder')
+  } finally {
+    await rm(folder, { force: true })
+    await rename(`${folder}.away`, folder)
+  }
 })

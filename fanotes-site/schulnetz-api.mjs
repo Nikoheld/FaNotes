@@ -442,7 +442,17 @@ export const createSchulnetzRuntime = (options = {}) => {
     accountDir(accountId) // refuses anything that is not an account id
     return resolve(root, 'disconnects', `${accountId}.json`)
   }
-  const disconnectedTime = async (accountId) => Date.parse((await readJson(disconnectPath(accountId)))?.at || '') || 0
+  /** A note that is missing, damaged or unreadable says nothing: no disconnect is known, and no request fails over it. */
+  const disconnectedTime = async (accountId) => {
+    const file = disconnectPath(accountId)
+    try {
+      const at = (await readJson(file))?.at
+      return typeof at === 'string' ? Date.parse(at) || 0 : 0
+    } catch (error) {
+      log('warn', `Trennzeitpunkt nicht lesbar (${error?.code || 'error'})`)
+      return 0
+    }
+  }
 
   /**
    * How far the change feed of a link that is gone had counted, from what the folder still knows: phones keep their
@@ -460,15 +470,19 @@ export const createSchulnetzRuntime = (options = {}) => {
   /**
    * The time of the user's sign-in that a PUT /link carries, to be kept with the link. The later action of the user
    * wins: an app that says how long ago the sign-in was (signInAge) is refused (410) when the school was
-   * disconnected since, or another school was signed in to since. An app that does not say may be the user signing
-   * in right now, and counts as that.
+   * disconnected since and not connected again, or another school was signed in to since. An app that does not say
+   * may be the user signing in right now, and counts as that.
    */
   const signInMoment = async (accountId, existing, school, age) => {
     const said = actionTime(age)
     const at = said ?? now().getTime()
     const last = signedInTime(existing)
     if (said !== null) {
-      if (await disconnectedTime(accountId) > at) fail(410, 'Die Schule wurde nach dieser Anmeldung getrennt.')
+      const gone = await disconnectedTime(accountId)
+      // The same school connected again after that disconnect, on any phone, is the later action: an older
+      // sign-in of another phone only repairs it.
+      const again = existing && sameSchool(existing.baseUrl, school) && last > gone
+      if (gone > at && !again) fail(410, 'Die Schule wurde nach dieser Anmeldung getrennt.')
       if (existing?.baseUrl && !sameSchool(existing.baseUrl, school) && last > at) fail(410, 'Nach dieser Anmeldung wurde eine andere Schule verbunden.')
     }
     return new Date(Math.max(at, last)).toISOString()
@@ -1023,7 +1037,7 @@ export const createSchulnetzRuntime = (options = {}) => {
       }
     }
     // Read before the folder goes. A TAM share that ends is no disconnect of a school.
-    const disconnected = deviceOnly || link?.mode === 'device' ? 0 : Math.max(said ?? now().getTime(), await disconnectedTime(accountId).catch(() => 0))
+    const disconnected = deviceOnly || link?.mode === 'device' ? 0 : Math.max(said ?? now().getTime(), await disconnectedTime(accountId))
     const counted = disconnected ? Math.max(Number(link?.revision) || 0, await keptRevision(accountId)) : 0
     const names = await fs.readdir(accountDir(accountId)).catch((error) => { if (error?.code === 'ENOENT') return []; throw error })
     await removeSchoolFiles(accountId, names.filter((name) => !(kept.length && name === 'grade-history.json')))
@@ -1036,7 +1050,7 @@ export const createSchulnetzRuntime = (options = {}) => {
 
   /** The FaNotes account was deleted: everything stored for it goes, a kept grade history too. */
   const forgetAccount = (accountId) => withAccount(accountId, () => withFiles(accountId, async () => {
-    await fs.rm(disconnectPath(accountId), { force: true })
+    await fs.rm(disconnectPath(accountId), { recursive: true, force: true })
     await fs.rm(accountDir(accountId), { recursive: true, force: true })
   }))
 

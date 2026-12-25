@@ -49,6 +49,8 @@ class DisconnectWaitingTest {
     @Volatile private var linked = true
     @Volatile private var superseded = false
     @Volatile private var linkCode = 200
+    /** The school the server's link is for. */
+    @Volatile private var serverSchool = school
 
     private val fake = Interceptor { chain ->
         val request = chain.request()
@@ -58,7 +60,7 @@ class DisconnectWaitingTest {
         request.body?.let { body -> bodies[path] = okio.Buffer().also { body.writeTo(it) }.readUtf8() }
         val text = when {
             request.method == "POST" && path == "/guest" -> """{"accountId":"$guestId","token":"$guestToken"}"""
-            path == "/status" -> """{"linked":$linked,"mode":"web","baseUrl":"$school"${if (lateDisconnect) ",\"lateDisconnect\":true" else ""}}"""
+            path == "/status" -> """{"linked":$linked,"mode":"web","baseUrl":"$serverSchool"${if (lateDisconnect) ",\"lateDisconnect\":true" else ""}}"""
             request.method == "DELETE" && path == "/link" -> if (superseded) """{"linked":true,"superseded":true}""" else """{"linked":false}"""
             request.method == "PUT" && path == "/link" -> """{"linked":true,"mode":"web","baseUrl":"$school"}"""
             else -> "{}"
@@ -263,10 +265,57 @@ class DisconnectWaitingTest {
         val age = Regex("\"signInAge\":(\\d+)").find(bodies["/link"].orEmpty())?.groupValues?.get(1)?.toLong()
         assertTrue("${bodies["/link"]}", age != null && age in 600..700)
         assertFalse(prefs().contains(CompanionGraph.LINK_PENDING_PREF))
+        // The server has no link: this phone follows the disconnect and offers the sign-in again, with no error shown.
+        assertTrue(model.graph.schoolDisconnected())
+        assertFalse(model.graph.current().schoolLinked())
+        assertFalse(model.graph.current().link.value.linked)
+        assertEquals("", model.graph.current().link.value.lastError)
+        prefs().edit().putLong(CompanionGraph.RELINK_AT, 0L).commit()
+        requests.clear()
+        await { model.graph.refreshSchulnetz("test") }
+        await { model.graph.pullChangeDelta() }
+        assertEquals("$requests", emptyList<String>(), requests.toList())
+    }
+
+    @Test fun aRefusalBecauseAnotherSchoolIsConnectedNeitherDisconnectsNorIsSentAgain() {
+        val model = model()
+        microsoftCookie()
+        serverSchool = "https://aaaa.schulnetz.ch"
+        prefs().edit().putString(CompanionGraph.LINK_PENDING_PREF, school).commit()
+        linkCode = 410
+        val remote = SchulnetzLinkState(linked = true, baseUrl = serverSchool)
+        val read = ch.fasrv.fanotes.schulnetz.SchulnetzSnapshot(fetchedAt = "2026-11-10T08:00:00Z")
+        fun ownRead() = await { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { model.graph.current().shareOwnRead(account, read, remote, statusOk = true) } }
+        ownRead()
+        assertEquals("$requests", 1, requests.count { it.startsWith("PUT /link") })
+        assertFalse(model.graph.schoolDisconnected())
+        assertFalse(prefs().contains(CompanionGraph.LINK_PENDING_PREF))
         prefs().edit().putLong(CompanionGraph.RELINK_AT, 0L).commit()
         requests.clear()
         ownRead()
         assertFalse("$requests", requests.any { it.startsWith("PUT /link") })
+    }
+
+    @Test fun aClockSetByHandAndARestartNeverMakeADisconnectLookNewer() {
+        val made = UserAction(at = 1_000_000_000_000, uptime = 10_000_000, boot = 4, autoClock = false)
+        val anHour = 3_600_000L
+        // Same start: the time the phone ran says it, whatever was done to the clock.
+        assertEquals(3600, disconnectAge(made, UserAction(made.at - 2 * anHour, made.uptime + anHour, 4, false)))
+        // Restarted with a clock set by hand: it may have been set back, so the disconnect passes for old.
+        assertEquals(UNKNOWN_ACTION_AGE_S, disconnectAge(made, UserAction(made.at + 60_000, 5_000, 5, false)))
+        assertEquals(UNKNOWN_ACTION_AGE_S, disconnectAge(made, UserAction(made.at + 60_000, 5_000, 5, true)))
+        assertEquals(UNKNOWN_ACTION_AGE_S, disconnectAge(made.copy(autoClock = true), UserAction(made.at + 60_000, 5_000, 5, false)))
+        // Restarted with the phone's own clock both times: the clock counts.
+        assertEquals(7200, disconnectAge(made.copy(autoClock = true), UserAction(made.at + 2 * anHour, 5_000, 5, true)))
+        // A clock that is simply wrong is wrong at both ends.
+        val wrong = made.copy(at = made.at + 400 * 86_400_000L)
+        assertEquals(600, disconnectAge(wrong, UserAction(wrong.at + 600_000, made.uptime + 600_000, 4, false)))
+        // Never negative, and set back by more than a few minutes it is unknown.
+        assertEquals(0, disconnectAge(made, UserAction(made.at - 60_000, made.uptime, 4, false)))
+        assertEquals(UNKNOWN_ACTION_AGE_S, disconnectAge(made, UserAction(made.at - anHour, made.uptime, 4, false)))
+        // The note keeps what the age is worked out from.
+        val note = WaitingDisconnect("a".repeat(32), made, UnlinkHistory.KEEP, false, false, false, "route")
+        assertEquals(listOf(note), parseWaitingDisconnects(waitingDisconnectsJson(listOf(note))))
     }
 
     @Test fun anActionIsNeverTakenForNewerThanItIs() {
