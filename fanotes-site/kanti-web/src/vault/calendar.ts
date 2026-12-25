@@ -1,5 +1,6 @@
 // The own calendar (Kalender.md): recurrence and series edits, ported from android/core desk/CalendarEdit.kt
 // so the browser and the app agree on which days an event covers and what "only this one" does.
+import { unchanged, withChanges, type FormSession, type SaveProblem } from './edits'
 import { newId, type CalendarDocument, type CalendarEvent } from './files'
 
 const DAY_MS = 86_400_000
@@ -183,29 +184,78 @@ export const skipOccurrence = (document: CalendarDocument, id: string, day: stri
   return event.exceptionDates.includes(day) ? document : patch((item) => ({ ...item, exceptionDates: [...item.exceptionDates, day] }))
 }
 
+/** The start and end of the series' event moved onto one of its later days (what the editor shows for that day). */
+export const shiftTo = (event: CalendarEvent, day: string): { start: string; end: string } => {
+  const first = dayMs(event.start.slice(0, 10))
+  const target = dayMs(day)
+  if (first === null || target === null) return { start: event.start, end: event.end }
+  const delta = target - first
+  const move = (value: string) => (event.allDay || !value.includes('T') ? dayText((dayMs(value.slice(0, 10)) ?? 0) + delta) : wallText((wallMs(value) ?? 0) + delta))
+  return { start: move(event.start), end: move(event.end) }
+}
+
+/** An open event form. `oneDay`: it was opened on a later day of a series and said it changes only that day. */
+export interface EventSession extends FormSession<CalendarEvent> { oneDay: boolean }
+
+const EVENT_GROUPS = [['calendarId'], ['title'], ['location'], ['notes'], ['start', 'end', 'allDay'], ['recurrence', 'recurrenceUntil']] as const
+const repeatFields = (extra: Record<string, unknown> | undefined, wanted: boolean) => Object.fromEntries(Object.entries(extra ?? {}).filter(([key]) => Object.hasOwn(REPEAT_FIELDS, key) === wanted))
+
+/**
+ * The person's changes on the event as the file holds it now. The repeat rule is one thing: when the form changed it,
+ * the fields it does not show come from the event the form was opened with (sanitizeEvent drops those that do not fit
+ * the chosen kind of repeat); otherwise the file's rule stays as a whole. Skipped days are always the file's.
+ */
+const changedEvent = (current: CalendarEvent, next: CalendarEvent, session?: EventSession): CalendarEvent => {
+  const result = withChanges<CalendarEvent>(current, next, EVENT_GROUPS, session)
+  if (!session?.touched.has('recurrence')) return result
+  return { ...result, extra: { ...repeatFields(current.extra, false), ...repeatFields(session.form.extra, true) } }
+}
+
 /**
  * Writes an editor save. `key` is `eventId@YYYY-MM-DD` (a series' occurrence) or null for a new event.
  * Editing a later repeat detaches it as its own event and the series skips that day; editing the series'
- * first day (or a single event) edits the event itself. A blank or unusable edit changes nothing.
+ * first day (or a single event) edits the event itself. Only what the form changed is written (`session`).
+ * A blank or unusable edit changes nothing. When the event was deleted elsewhere, or its calendar was,
+ * nothing is written and the reason is returned.
  */
-export const saveOccurrence = (document: CalendarDocument, key: string | null, next: CalendarEvent, detachedId: string = newId()): CalendarDocument => {
+export function saveOccurrence(document: CalendarDocument, key: string | null, next: CalendarEvent, detachedId: string | undefined, session: EventSession | undefined): CalendarDocument | SaveProblem
+export function saveOccurrence(document: CalendarDocument, key: string | null, next: CalendarEvent, detachedId?: string): CalendarDocument
+export function saveOccurrence(document: CalendarDocument, key: string | null, next: CalendarEvent, detachedId: string = newId(), session?: EventSession): CalendarDocument | SaveProblem {
   const ids = new Set(document.calendars.map((calendar) => calendar.id))
+  const find = (id: string) => document.events.find((event) => event.id === id)
   const eventId = key ? key.split('@')[0] : ''
   const day = key && key.includes('@') ? key.slice(key.indexOf('@') + 1) : ''
-  const master = document.events.find((event) => event.id === eventId)
-  // The form hands over only what it shows: the unknown fields come from the event as the file holds it now.
-  const edited = master ? { ...next, extra: master.extra } : next
-  if (!master || !DAY_KEY.test(day)) {
-    const cleaned = sanitizeEvent(edited, ids)
-    return cleaned ? upsert(document, cleaned) : document
+  const master = key ? find(eventId) : undefined
+  const mayAdd = !session?.existing || session.addBack
+  const write = (into: CalendarDocument, event: CalendarEvent, before?: CalendarEvent): CalendarDocument | SaveProblem => {
+    if (!ids.has(clean(event.calendarId, 80))) return session ? 'calendar' : document
+    if (session && before && unchanged(before, event)) return into
+    const cleaned = sanitizeEvent(event, ids)
+    return cleaned ? upsert(into, cleaned) : document
   }
-  if (!isRecurring(master.recurrence) || master.start.slice(0, 10) === day) {
-    const cleaned = sanitizeEvent({ ...edited, id: master.id, exceptionDates: isRecurring(master.recurrence) ? next.exceptionDates : [] }, ids)
-    return cleaned ? upsert(document, cleaned) : document
+  const change = (current: CalendarEvent) => write(document, changedEvent(current, next, session), current)
+  // As the form shows it: a new event, or one that comes back.
+  const whole: CalendarEvent = { ...next, extra: session ? session.form.extra : master?.extra }
+  const oneDay = DAY_KEY.test(day) && (session ? session.oneDay : Boolean(master && isRecurring(master.recurrence) && master.start.slice(0, 10) !== day))
+  if (oneDay) {
+    // A change of one day never changes a repeat rule.
+    const changeDay = (current: CalendarEvent) => write(document, { ...changedEvent(current, next, session), recurrence: current.recurrence, recurrenceUntil: current.recurrenceUntil, extra: current.extra }, current)
+    const copy = find(detachedId.slice(0, 80))
+    // The day was detached by an earlier save of this form whose answer was lost.
+    if (copy) return changeDay(copy)
+    // The series became a single event elsewhere: that is the entry now.
+    if (master && !isRecurring(master.recurrence)) return changeDay(master)
+    if ((!master || master.exceptionDates.includes(day)) && !mayAdd) return 'gone'
+    const single = { id: detachedId.slice(0, 80) || newId(), recurrence: 'none' as const, recurrenceUntil: null, exceptionDates: [] }
+    const detached = master ? { ...changedEvent({ ...master, ...shiftTo(master, day) }, next, session), ...single } : { ...whole, ...single }
+    // Nothing was changed: the day stays part of its series.
+    if (session && !session.touched.size && master && !master.exceptionDates.includes(day)) return document
+    const skipped: CalendarDocument = { ...document, events: document.events.map((item) => (item.id !== master?.id || item.exceptionDates.includes(day) ? item : { ...item, exceptionDates: [...item.exceptionDates, day] })) }
+    return write(skipped, detached)
   }
-  const skipped: CalendarDocument = { ...document, events: document.events.map((item) => (item.id !== master.id || item.exceptionDates.includes(day) ? item : { ...item, exceptionDates: [...item.exceptionDates, day] })) }
-  const detached = sanitizeEvent({ ...edited, id: detachedId.slice(0, 80) || newId(), recurrence: 'none', recurrenceUntil: null, exceptionDates: [] }, ids)
-  return detached ? upsert(skipped, detached) : document
+  const current = master ?? find(next.id)
+  if (current) return change(current)
+  return mayAdd ? write(document, whole) : 'gone'
 }
 
 /** Copies a school exam into the "Schule" calendar (Kotlin importExam); it is not added twice. */

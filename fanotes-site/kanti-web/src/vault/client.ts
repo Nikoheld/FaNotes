@@ -11,11 +11,18 @@ import type { KeyStore, StoredVault } from './keystore'
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
+/** nginx of schulnetz.fasrv.ch takes this much per upload (deploy/schulnetz-fasrv.conf, `client_max_body_size 16m`). */
+export const UPLOAD_BODY_MAX_BYTES = 16 * 1024 * 1024
+/** What encryption adds to a file (sync `encryptBytes`): the AES-GCM nonce in front and the tag behind. */
+const SEAL_BYTES = 12 + 16
+/** The largest file that reaches the server from the browser. */
+export const UPLOAD_MAX_BYTES = UPLOAD_BODY_MAX_BYTES - SEAL_BYTES
+
 /** How often one change is re-applied to a newer remote version before the page gives up. */
 export const MAX_WRITE_ATTEMPTS = 3
 
 export class VaultError extends Error {
-  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'failed', message: string) {
+  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'too-large' | 'gone' | 'calendar' | 'failed', message: string) {
     super(message)
     this.name = 'VaultError'
   }
@@ -31,6 +38,7 @@ const fromApiError = (error: unknown): VaultError => {
     if (error.status === 507) return new VaultError('quota', error.message)
     // The account keeps its files in the new note format and this page may not sync them (426).
     if (error.status === 426) return new VaultError('refused', error.message)
+    if (error.status === 413) return new VaultError('too-large', error.message)
     if (error.status === 404 || error.status === 502 || error.status === 503) return new VaultError('unavailable', error.message)
     return new VaultError('failed', error.message)
   }
@@ -183,7 +191,7 @@ export class VaultClient {
       throw fromApiError(error)
     }
     if ('deleted' in download) {
-      this.index.set(id, { ...known, revision: download.revision, deleted: true })
+      this.remember({ ...known, revision: download.revision, deleted: true })
       return { bytes: null, revision: download.revision, mtimeMs: 0 }
     }
     if (await sha256Hex(download.blob) !== download.sha256) throw new VaultError('corrupt', `The file “${path}” arrived damaged.`)
@@ -194,7 +202,7 @@ export class VaultClient {
       meta = await decryptMeta(this.keys, id, download.meta)
     } catch (error) { throw new VaultError('corrupt', error instanceof Error ? error.message : String(error)) }
     if (await sha256Hex(plain) !== meta.sha256) throw new VaultError('corrupt', `The checksum of “${path}” does not match.`)
-    this.index.set(id, { ...known, revision: download.revision })
+    this.remember({ ...known, revision: download.revision })
     return { bytes: plain, revision: download.revision, mtimeMs: meta.mtimeMs }
   }
 
@@ -227,12 +235,14 @@ export class VaultClient {
       const current = await this.readId(id, path)
       const next = await mutate(current.bytes)
       if (next === null) return null
+      // Said before the bytes are hashed, encrypted and sent for nothing.
+      if (next.byteLength > UPLOAD_MAX_BYTES) throw new VaultError('too-large', `The file “${path}” is too large for the browser.`)
       const sha256 = await sha256Hex(next)
       const meta = await encryptMeta(this.keys, id, { path, mtimeMs: (this.options.now ?? Date.now)(), size: next.byteLength, sha256 })
       const blob = await encryptBytes(this.keys, id, next)
       try {
         const revision = await this.api.upload(this.session, id, current.revision, meta, await sha256Hex(blob), blob, { blank: next.byteLength === 0 })
-        this.index.set(id, { id, revision, deleted: false, size: blob.byteLength, sha256: await sha256Hex(blob), meta, updatedAt: null, deviceId: this.session.deviceId })
+        this.remember({ id, revision, deleted: false, size: blob.byteLength, sha256: await sha256Hex(blob), meta, updatedAt: null, deviceId: this.session.deviceId })
         return { revision, bytes: next }
       } catch (error) {
         if (error instanceof SyncApiError && error.conflict && !error.guarded) {
@@ -262,7 +272,7 @@ export class VaultClient {
       if (current.bytes === null) return
       try {
         const revision = await this.api.remove(this.session, id, current.revision)
-        this.index.set(id, { id, revision, deleted: true, size: 0, sha256: null, meta: null, updatedAt: null, deviceId: this.session.deviceId })
+        this.remember({ id, revision, deleted: true, size: 0, sha256: null, meta: null, updatedAt: null, deviceId: this.session.deviceId })
         return
       } catch (error) {
         if (error instanceof SyncApiError && error.conflict && attempt < MAX_WRITE_ATTEMPTS) continue

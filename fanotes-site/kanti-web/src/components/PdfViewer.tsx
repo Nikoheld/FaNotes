@@ -1,5 +1,6 @@
 // A PDF of the vault, drawn page by page with pdf.js. The worker is a file of this site (same origin), so the
-// strict CSP (script-src and worker-src 'self') holds; the PDF's bytes never leave the page.
+// strict CSP (script-src and worker-src 'self') holds; the PDF's bytes never leave the page. Pages are drawn on the
+// main thread: pdf.js's separate renderer worker stays off as long as `rendererSrc` is not set.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as pdfjs from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
@@ -82,7 +83,8 @@ export const PdfViewer = ({ bytes, ink, payload }: { bytes: Uint8Array; ink?: In
   useEffect(() => {
     let live = true
     // pdf.js takes ownership of the buffer it is given: pass a copy.
-    const task = pdfjs.getDocument({ data: bytes.slice(), enableXfa: false })
+    // No WebAssembly: the site's CSP does not allow it, and pdf.js would only fail and report it.
+    const task = pdfjs.getDocument({ data: bytes.slice(), enableXfa: false, useWasm: false })
     task.promise.then((loaded) => { if (live) setDocument(loaded) }, () => { if (live) setError(true) })
     return () => { live = false; void task.destroy() }
   }, [bytes])
