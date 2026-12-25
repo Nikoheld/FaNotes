@@ -214,7 +214,7 @@ export const EntryActions = ({ entry, t, onDone }: { entry: Omit<Entry, 'event'>
       </div>
     )
   }
-  if (entry.kind === 'exam' && event) {
+  if (entry.kind === 'exam' && event && own.calendarReadable) {
     return (
       <div className="entry-actions">
         <Button tone="outline" icon="agenda" onClick={() => void actions.addExam({ id: event.id, title: entry.title, start: event.start.slice(0, 16), end: event.end.slice(0, 16), room: entry.room, comment: entry.comment }).then((result) => setNote(result === 'added' ? t.addedToCalendar : result === 'exists' ? t.alreadyInCalendar : ''))}>{t.addToMyCalendar}</Button>
