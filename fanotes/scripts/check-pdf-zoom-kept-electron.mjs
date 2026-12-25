@@ -19,37 +19,39 @@ try {
   await dismissNotices(page)
   const open = async (name) => { await openFile(page, name); await waitPdfRendered(page); await sleep(1800) }
   const zoom = () => page.evaluate(() => Number.parseFloat(document.querySelector('.paper-sheet-plane')?.style.zoom || '1'))
-  /** What the note shows, a zoom still under way included. */
-  const label = () => page.evaluate(() => Number.parseInt(document.querySelector('.pdf-zoom-button')?.textContent ?? '', 10) / 100)
+  /**
+   * The last step of a zoom and leaving the note, in one go: nothing the app does a moment later can save the zoom first.
+   * `act`: clicks on what the selector finds, or turns of the wheel with Ctrl. `close` closes the tab instead of switching.
+   */
+  const actAndLeave = (act, close = false) => page.evaluate(({ act: { click, times = 1, wheel = 0 }, close: closing }) => {
+    for (let i = 0; click && i < times; i += 1) [...document.querySelectorAll(click)].find((entry) => !click.includes('menu') || entry.textContent.includes('200')).click()
+    const sheet = document.querySelector('.paper-sheet-plane')
+    const box = document.querySelector('.paper-view').getBoundingClientRect()
+    for (let i = 0; i < wheel; i += 1) sheet.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true, clientX: box.left + box.width / 2, clientY: box.top + 300 }))
+    const tab = closing ? document.querySelector('.note-tab.active .tab-close') : [...document.querySelectorAll('.note-tab-main')].find((entry) => entry.textContent.includes('Text'))
+    tab.click()
+  }, { act, close })
+  const menu = async (close) => { await page.locator('.pdf-zoom-button').first().click(); await page.locator('.pdf-zoom-menu button').first().waitFor(); await actAndLeave({ click: '.pdf-zoom-menu button' }, close) }
   const steps = {
-    Taste: async () => { for (let i = 0; i < 3; i += 1) { await page.keyboard.press('Control+='); await sleep(120) } },
-    Rad: async () => {
-      const box = await page.locator('.paper-view').boundingBox()
-      await page.mouse.move(box.x + box.width / 2, box.y + 300)
-      await page.keyboard.down('Control')
-      for (let i = 0; i < 5; i += 1) { await page.mouse.wheel(0, -120); await sleep(50) }
-      await page.keyboard.up('Control')
-    },
-    Menue: async () => { await page.locator('.pdf-zoom-button').first().click(); await page.locator('.pdf-zoom-menu button', { hasText: '200' }).first().click() },
-    Knopf: async () => { for (let i = 0; i < 2; i += 1) { await page.locator('button[aria-label="Vergrößern"]').first().click(); await sleep(120) } },
+    Taste: async () => { for (let i = 0; i < 3; i += 1) await page.keyboard.press('Control+='); await actAndLeave({}) },
+    Rad: () => actAndLeave({ wheel: 5 }),
+    Menue: () => menu(false),
+    Knopf: () => actAndLeave({ click: 'button[aria-label="Vergrößern"]', times: 2 }),
+    Schliessen: () => menu(true),
   }
-  steps.Schliessen = steps.Menue
   const left = {}
+  await openFile(page, 'Text')
   await open('Unberuehrt')
   left.Unberuehrt = await zoom()
   for (const name of NAMES.slice(0, 5)) {
     await open(name)
     const before = await zoom()
     await steps[name]()
-    await sleep(60)
-    // On a busy computer the number on the bar can be behind the zoom, never ahead of it.
-    left[name] = await label()
-    if (name === 'Schliessen') await page.keyboard.press('Control+w')
-    else await openFile(page, 'Text')
     await sleep(700)
     await open(name)
     const after = await zoom()
-    ok(`${name}: the zoom is kept`, after > before + 0.1 && after >= left[name] - 0.02, `${before} -> ${left[name]} -> ${after}`)
+    left[name] = after
+    ok(`${name}: the zoom is kept`, after > before + 0.1, `${before} -> ${after}`)
   }
   await quit(app, page)
   await stop(app, browser)

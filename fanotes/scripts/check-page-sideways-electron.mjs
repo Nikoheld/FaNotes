@@ -1,8 +1,9 @@
 // The start of the lines is on the screen (FN-48).
 //   1. A sheet wider than the window opens at its left edge, not in its middle.
-//   2. Written in a narrow window (the caret scrolls sideways) and made wide again, the page is back where it was.
+//   2. Moved sideways in a narrow window (to the end of a line) and made wide again, the page is back where it was.
 //   3. A sideways place the user chose stays when the window becomes narrow and wide again.
-//   4. Ctrl+0 brings a wide sheet back to its start, and it opens there again.
+//   4. A note last seen in a wide window opens at its left edge in a narrow one.
+//   5. Ctrl+0 brings a wide sheet back to its start, and it opens there again.
 // Real Electron under Xvfb, temp profile. Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -18,7 +19,7 @@ const ink = (width) => ({
   schemaVersion: 1, title: 'Notiz', paperStyle: 'lines', sourceWidth: width, sourceHeight: 2400, createdAt: AT, updatedAt: AT,
   strokes: [{ id: 'a', color: '#1d3557', baseWidth: 3, pressureEnabled: true, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 40 }, (_, k) => ({ x: 0.3 + k * 0.01, y: 0.2, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) }],
 })
-for (const [name, width] of [['Schmal', 900], ['Breit', 1700], ['Breiter', 1800]]) fs.writeFileSync(path.join(profile.vault, `${name}.famd`), serializeFamd(text, { ...emptyFamdPayload(), updatedAt: AT, ink: ink(width), paperStyle: 'lines' }))
+for (const [name, width] of [['Schmal', 900], ['Breit', 1700], ['Breiter', 1800], ['Neu', 900]]) fs.writeFileSync(path.join(profile.vault, `${name}.famd`), serializeFamd(text, { ...emptyFamdPayload(), updatedAt: AT, ink: ink(width), paperStyle: 'lines' }))
 
 const app = launch(profile)
 let browser = null
@@ -63,8 +64,14 @@ try {
     ok(`${name}: wide again, the page is back where it was`, Math.abs(after.left - before.left) <= 2 && after.text > 0, `${show(before)} -> ${show(after)}`)
   }
 
+  await open('Neu')
+  const seen = await page.locator('.paper-view').boundingBox()
+  await page.mouse.move(seen.x + seen.width / 2, seen.y + 300)
+  await page.mouse.wheel(0, 200)
+  await sleep(700)
+  await open('Breit')
   await size(700)
-  await open('Schmal')
+  await open('Neu')
   const small = await at()
   ok('a note last seen in a wide window opens at its left edge in a narrow one', small.sheet > small.pane + 100 && Math.abs(small.left) <= 2, show(small))
   await size(1400)
