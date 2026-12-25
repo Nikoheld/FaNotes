@@ -48,6 +48,10 @@ vault secret ──HKDF-SHA256──▶ data key   AES-256-GCM for file contents
 - **Password change** re-derives, re-wraps the same vault secret under the new wrapping key
   and revokes every other device: they must sign in again. File blobs are not re-encrypted
   because the vault secret does not change.
+- **Key renewal.** After a password sign-in to an account with an older iteration count the app renews the derivation with
+  the same password by itself. It sends `"keepSessions": true`: the server then keeps the other devices signed in. A server
+  that does not know the field signs them out; the app sees that in the device list and says so. A real password change
+  never sends the field.
 - **Forgotten password** cannot be reset: without the password no key exists that unwraps
   the vault secret. The UI says so before an account is created.
 - Every file blob is `12-byte IV ‖ AES-GCM(data key, plaintext, additional data = file id)`.
@@ -59,6 +63,12 @@ Secrets on the device: the desktop stores the session token and the raw vault se
 Electron `safeStorage` (OS keychain / DPAPI / libsecret) in the user-data directory; the web
 build keeps them in the IndexedDB `meta` store of the vault database. Per-vault sync state
 (cursor, known files with revision and hash) is stored next to them.
+
+**A keyring that is locked** makes nothing look missing: only a file that is not there means "no sign-in" or "no device
+keys". At the start the app tries to read the sign-in again after 5, 15 and then every 60 seconds, and with "Erneut
+versuchen" in the settings. Device keys that cannot be read are never replaced or removed (no account without a password
+can be made meanwhile). A sign-in that cannot be read is copied to `account.secret.unreadable-<hash>` before a new one
+takes its place.
 
 ## What the server knows
 
@@ -170,7 +180,10 @@ archives and clashes always go through the normal cycle. The cursor does not mov
 `.markdown`, `.famd`, PDFs, writing projects (`*.story`) and everything under `.fanotes/` (companions,
 `pdf-side` pages, metadata, the per-device account statistics in `.fanotes/stats/`, see STATISTICS.md). Images and other files are attachments. Every
 synced file type stands in the desktop's file tree (`electron/tree-files.cjs`), also one FaNotes cannot open. Turned on again, the
-setting lists everything from the start, because the skip list holds only 1,000 entries. Linked folders (folder locations)
+setting lists everything from the start, because the skip list holds only 1,000 entries. Entries that did not fit
+(a linked folder that is offline for long) are remembered as a mark in the state: once there is room again, or that folder is
+back, everything is listed from the start. Marks for deleted and renamed files have no limit. The desktop lists the vault in a
+worker thread (`electron/sync-scan.cjs`), so a big vault does not hold up the pen. Linked folders (folder locations)
 take part: the desktop host walks their real folders and maps files back to the logical path; a file that
 is new on this device is written to the folder's first location. Local-only: other dot folders, history,
 trash, caches, temp and lock files.
@@ -178,7 +191,8 @@ trash, caches, temp and lock files.
 **Failures are never silent.** A file that cannot upload (above 100 MB, unreadable or damaged, refused by
 the server, account storage full) is listed in `failed` with its reason: the status line reads "3 Dateien
 nicht hochgeladen", Settings → Konto & Sync lists each file with a retry button. One refused file does not stop the
-files after it; sign-in, network and server-wide errors still end the cycle.
+files after it. Changes that wait (an open note, notes in the new format before the account is converted) are named as such,
+never "synced". A note with two versions is announced once on every device. Sign-in, network and server-wide errors still end the cycle.
 
 **Reconciliation.** On start, after sign-in and after a connection came back (offline error or the `online`
 event) the cycle first compares the local manifest with the server's file table (`/changes?since=0`,
@@ -192,8 +206,13 @@ Skipped: the local history (`.fanotes/history`), the tablet trash (`.fanotes/tra
 other than `.fanotes/`, editor lock files (`.~lock.*`, `~$*`, `*.tmp`), `.DS_Store`,
 `Thumbs.db`, `desktop.ini`, and anything above 100 MB (reported in the log).
 
-Conflict copies are named `<name> (Konflikt <device> <YYYY-MM-DD HH-MM>).<ext>` next to the
-original and are listed in Settings → Konto & Sync until dismissed.
+**A note that became much shorter** (under a quarter, from 4 KB) is uploaded only when the user cut it in the open editor,
+which had loaded the whole file (`markEdited`; kept in the state until the upload). Otherwise it may be half a file: it
+becomes a conflict copy and the note comes back.
+
+Conflict copies are named `<name> (Konflikt <device> <YYYY-MM-DD HH-MM>).<ext>` in every interface language, because
+installed versions find them by that word. Read are also `Conflict`, `Conflit` and `Conflitto`, for a later version that
+writes them. They stand next to the original and are listed in Settings → Konto & Sync until dismissed.
 
 ## Conflicts
 

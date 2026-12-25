@@ -1091,7 +1091,8 @@ export type FaNotesApi = {
   recognizeIndexLine?: (request: { pixels: Uint8ClampedArray; width: number; height: number }) => Promise<string>
   /** Desktop: how many lines the OCR host reads in parallel. */
   getOcrIndexInfo?: () => Promise<{ workers: number; onBattery?: boolean }>
-  createNote: (parentPath?: string, preferredName?: string) => Promise<CreateResult>
+  /** `exact`: fails when the name is taken instead of making `Name 2`. */
+  createNote: (parentPath?: string, preferredName?: string, options?: { exact?: boolean }) => Promise<CreateResult>
   convertFamdNotes?: () => Promise<{ converted: number; skipped: number; failed: number }>
   createFolder: (parentPath?: string, preferredName?: string) => Promise<CreateResult>
   setFolderColor: (relativePath: string, color: string | null) => Promise<{ color: string | null }>
@@ -1518,7 +1519,7 @@ export type FanoteBatchResult = {
   skipped?: Array<{ path: string; reason: string; bytes?: number }>
 }
 /** Shared roots to leave alone, the sync server's per-file limit, and whether the user started the run. */
-export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean }
+export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean; /** Old list files that cannot be united with their archive (looseLists.ts), path -> SHA-256: only these become a copy of their own. */ listCopies?: Record<string, string> }
 export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; /** Of `gone`: notes whose folder is not there. */ goneFolders?: number; failed: Array<{ path: string; error: string; /** The folder that is not there. Asked again, its notes count as gone. */ folder?: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
 export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
 /** `archives`: new notes may be .fanote (a local vault, or the account is converted); never under `excluded` roots or "Mit mir geteilt/". */
@@ -1530,6 +1531,8 @@ export type FanoteConvertHostApi = {
   stragglers: (options?: FanoteRunOptions) => Promise<{ converted: number; /** Of `converted`, legacy copies of notes whose archive existed already. */ duplicates?: number; skipped?: string; removedPaths?: string[] } | FanoteConvertError>
   /** Before the claim: what would be converted and whether there is room (throws no-space as an error result). */
   preflight?: (options?: FanoteRunOptions) => Promise<{ total: number; bytes: number; needed: number; free: number | null; tooLarge: Array<{ path: string; bytes: number }> } | FanoteConvertError>
+  /** Moves `Hausaufgaben.md` or `Kalender.md` beside its archive into the backup folder, when it still has these bytes. */
+  setAsideList?: (path: string, sha256: string) => Promise<{ moved: boolean } | FanoteConvertError>
   /** Of `paths`, the legacy files a conversion removed (still absent). */
   removed?: (paths: string[]) => Promise<{ paths: string[] } | FanoteConvertError>
   /** `allArchives`: the account-level undo also converts back archives no run of this device wrote (review 2, H2). */
@@ -1565,7 +1568,7 @@ type FanoteImportRefusal = { waiting: 'conversion-open' | 'other-vault' | 'disab
 export type FanoteImportHostApi = {
   /** `exclude`: the vault paths in a share. `vault`: the id the answer is for. Required: without them nothing is imported. */
   pending: (options: { exclude: string[]; vault: string }) => Promise<{ notes: number; stamp: string; unfinished: boolean } | FanoteImportRefusal>
-  run: (options: { exclude: string[]; vault: string; synced: boolean; maxArchiveBytes?: number; explicit?: boolean; limit?: number }) => Promise<FanoteImportResult | FanoteImportRefusal>
+  run: (options: { exclude: string[]; vault: string; synced: boolean; maxArchiveBytes?: number; explicit?: boolean; limit?: number; listCopies?: Record<string, string> }) => Promise<FanoteImportResult | FanoteImportRefusal>
   removed: (paths: string[], vault: string) => Promise<{ paths: string[] } | FanoteImportRefusal>
 }
 
