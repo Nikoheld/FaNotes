@@ -70,6 +70,8 @@ fun CompanionRoot(model: CompanionModel) {
         snackbar.showSnackbar(shownText(message))
         if (model.message == message) model.message = null
     }
+    // Over whichever page is open: a restored note opens in the editor, and what it lacks is said there.
+    RecoveryProblemDialog(model)
     if (model.onboardingActive && !model.onboardingReplay && sync.account == null && !model.accountChecked) {
         // First run only: a brief blank page until any saved account is known.
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
@@ -256,6 +258,7 @@ fun CompanionRoot(model: CompanionModel) {
                                 Page.Stats -> StatsScreen(model)
                                 Page.DocSearch -> if (model.notesAccount) DocSearchSettings(model) else TodayScreen(model)
                                 Page.Trash -> if (model.notesAccount) TrashScreen(model) else TodayScreen(model)
+                                Page.Recovery -> if (model.notesAccount) RecoveryScreen(model) else TodayScreen(model)
                                 else -> when (current.destination) {
                                     Destination.Today -> TodayScreen(model)
                                     Destination.Planner -> PlannerScreen(model)
