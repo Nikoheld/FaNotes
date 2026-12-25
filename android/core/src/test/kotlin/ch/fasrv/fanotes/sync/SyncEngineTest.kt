@@ -637,6 +637,49 @@ class SyncEngineTest {
         }
     }
 
+    /** A version that arrived while the note with the shorter preview was on its way is never replaced unseen. */
+    @Test
+    fun aShorterPreviewNeverReplacesAVersionThatCameMeanwhile() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val path = "Bio/Zelle.fanote"
+        val text = "# Zelle\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        val picture = "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(1).nextBytes(20_000)
+        fun archive(note: String, preview: ByteArray) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z", generator = generator,
+                entries = mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to note.encodeToByteArray(), ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source("a".repeat(64)),
+            ),
+        ).bytes
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Computer")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put(path, archive(text, picture), 1_000)
+            a.syncNow()
+            b.loginAndSettle("ada@example.com", "correct horse")
+            b.syncNow()
+            hostB.put(path, archive(text.replace("six", "SIX"), picture), 2_000)
+            hostA.put(path, archive(text.replace("two", "TWO"), ch.fasrv.fanotes.vault.placeholderPreviewPdf()), 3_000)
+            val pending = java.util.concurrent.atomic.AtomicBoolean(true)
+            server.beforeRequestWith = { request -> if (request.method == "PUT" && pending.compareAndSet(true, false)) b.syncNow() }
+            a.syncNow()
+            assertFalse(pending.get(), "the other version came in between")
+            repeat(3) { a.syncNow(); b.syncNow() }
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(setOf(path), host.files.keys.toSet())
+                assertEquals(text.replace("two", "TWO").replace("six", "SIX"), ch.fasrv.fanotes.fanote.openFanote(host.read(path)).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD))
+            }
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
     @Test
     fun aFanoteEditedOnTwoDevicesIsMergedEntryWise() = runBlocking {
         val server = MemorySyncServer()
