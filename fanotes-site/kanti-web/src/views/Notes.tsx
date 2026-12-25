@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { dateLabel } from '../lib/i18n'
 import { renderMarkdown, type MarkdownHooks } from '../lib/markdown'
 import { collectPages, readFamd, type InkDoc } from '../lib/famd'
+import { holdReload } from '../lib/update'
 import { renderPage } from '../lib/inkRender'
 import { readStoryText, type StoryText } from '../lib/story'
 import { useKanti } from '../state'
@@ -364,6 +365,8 @@ export const Notes = () => {
   const onDiscarded = useCallback(() => setDiscarded((count) => count + 1), [])
   const editorFor = useRef('')
   if (vault.mode === 'off') drafts.current.clear()
+  // Unsaved text of a note that is not on screen right now.
+  useEffect(() => holdReload(() => drafts.current.size > 0), [])
   const folder = route.params.get('ordner') || ''
   const selectedPath = route.params.get('notiz') || ''
 
@@ -399,6 +402,8 @@ export const Notes = () => {
   const upIn = useCallback(async (picked: File[], target: string) => {
     if (!backend || !picked.length) return
     setUpload({ busy: t.uploadBusy(0, picked.length), message: '' })
+    // Held for the whole upload, also when the notes page is left meanwhile.
+    const release = holdReload()
     try {
       // A fresh list, so a name another device just created is not overwritten or doubled.
       const existing = (await backend.list()).map((entry) => entry.path)
@@ -407,7 +412,7 @@ export const Notes = () => {
       if (summary.uploaded > 0) saved()
       // A failed upload may mean the account is being converted: the vault finds out.
       if (summary.failed.length) void reload()
-    } catch { setUpload({ busy: '', message: t.vaultUnavailable }) }
+    } catch { setUpload({ busy: '', message: t.vaultUnavailable }) } finally { release() }
     await load()
   }, [backend, load, reload, saved, t])
 
