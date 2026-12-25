@@ -1,5 +1,5 @@
 // Own tasks (Hausaufgaben.md): ordering and buckets as in android/core desk/HomeworkPlanner.kt.
-import { newId, type HomeworkDocument, type HomeworkTask } from './files'
+import { newId, sanitizeTombstones, type HomeworkDocument, type HomeworkTask } from './files'
 
 export type TaskBucket = 'overdue' | 'today' | 'upcoming' | 'undated' | 'done'
 
@@ -54,7 +54,18 @@ export const upsertTask = (document: HomeworkDocument, input: TaskInput, id: str
   return { ...document, tasks: [...document.tasks, task] }
 }
 
-export const deleteTask = (document: HomeworkDocument, id: string): HomeworkDocument => ({ ...document, tasks: document.tasks.filter((task) => task.id !== id) })
+/**
+ * Drops the task and records the deletion (desktop removeHomeworkTask, Kotlin deleteHomeworkTask). Null when there is
+ * no such task: nothing is to be written. A later save under the same id leaves the mark, as there.
+ */
+export const deleteTask = (document: HomeworkDocument, id: string, now: string): HomeworkDocument | null => {
+  if (!document.tasks.some((task) => task.id === id)) return null
+  return {
+    ...document,
+    tasks: document.tasks.filter((task) => task.id !== id),
+    deletedTasks: sanitizeTombstones([...(document.deletedTasks ?? []), { id, deletedAt: now }]),
+  }
+}
 
 export const setTaskDone = (document: HomeworkDocument, id: string, done: boolean, now: string): HomeworkDocument => ({
   ...document, tasks: document.tasks.map((task) => (task.id === id ? { ...task, done, updatedAt: now } : task)),
