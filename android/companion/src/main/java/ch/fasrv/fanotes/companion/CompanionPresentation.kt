@@ -18,7 +18,7 @@ enum class Page(val title: String) {
     Absences("Absences"), Updates("School updates"), Statement("School account"),
     Settings("Settings"), Connections("Account & sync"), Appearance("Appearance"), ArchivedSubjects("Archived subjects"),
     Navigation("Navigation bar"), Planning("Planning & grades"), Notifications("Notifications"),
-    Profile("Your activity"), Diagnostics("Diagnostics"), Auth("Connect FaNotes"), Trash("Recently deleted"), DocSearch("Document search"), WebAccess("Kanti+ in the browser"), GradeHistory("Grade history"),
+    Profile("Your activity"), Diagnostics("Diagnostics"), Auth("Connect FaNotes"), Trash("Recently deleted"), Recovery("Recovery copies"), DocSearch("Document search"), WebAccess("Kanti+ in the browser"), GradeHistory("Grade history"),
     Commute("Commute routes"), CommuteEdit("Commute route"), CommuteDetail("Commute"), CommuteTrip("Commute connection"), Mensa("Mensa"), Stats("Statistics")
 }
 data class CompanionRoute(val destination: Destination = Destination.Today, val page: Page? = null)
@@ -77,6 +77,7 @@ fun Page.uiTitle(): String = when (this) {
     Page.Diagnostics -> t(R.string.diagnostics)
     Page.Auth -> t(R.string.connect_fanotes)
     Page.Trash -> t(R.string.recently_deleted)
+    Page.Recovery -> t(R.string.recovery_copies)
     Page.DocSearch -> t(R.string.doc_search_title)
     Page.WebAccess -> t(R.string.web_access)
     Page.GradeHistory -> t(R.string.kept_grades_title)
