@@ -8688,11 +8688,9 @@ function registerIpcHandlers() {
     const mounted = await fanoteVault().resolve(normalized, resolveFanoteArchiveFile)
     for (const [name, data] of missing) {
       const target = path.join(path.dirname(mounted.target), ...name.split('/'))
-      await fanoteVault().guardWrite(target, async () => {
-        if (!await lstatMissing(target)) return
-        await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
-        await atomicWrite(target, Buffer.from(data), { mode: 0o600 })
-      })
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      // Takes the lock of the note itself; one that came back meanwhile stays.
+      await atomicWrite(target, Buffer.from(data), { mode: 0o600, exclusive: true }).catch((error) => { if (error?.code !== 'EEXIST') throw error })
     }
     return missing.length
   })
