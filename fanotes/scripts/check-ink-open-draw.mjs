@@ -116,7 +116,7 @@ try {
   await page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
   await sleep(1500)
 
-  // Pen mode on (Ctrl+D) with the plain note open, so it is still on when the heavy note opens.
+  // Pen mode on (Ctrl+D) in the plain note as well: leaving the heavy one goes back to a page with the pen out.
   await page.keyboard.press('Control+KeyD')
   await sleep(500)
   // The renderer runs slower than the driver, as on a busy machine: the restore and the first paint take longer.
