@@ -1,7 +1,7 @@
 // The own calendar (Kalender.md): recurrence and series edits, ported from android/core desk/CalendarEdit.kt
 // so the browser and the app agree on which days an event covers and what "only this one" does.
 import { unchanged, withChanges, type FormSession, type SaveProblem } from './edits'
-import { newId, type CalendarDocument, type CalendarEvent } from './files'
+import { newId, type CalendarDocument, type CalendarEvent, type Recurrence } from './files'
 
 const DAY_MS = 86_400_000
 const MINUTE_MS = 60_000
@@ -49,7 +49,7 @@ const isRecurring = (recurrence: string) => recurrence === 'daily' || recurrence
 // ── The rules of a series (Kotlin calendarSeriesFor, desktop seriesFor) ───────
 
 /** `n` is 1..5 or -5..-1 (-1 = last); `weekday` is 0 = Sunday … 6 = Saturday. */
-interface NthWeekday { n: number; weekday: number }
+export interface NthWeekday { n: number; weekday: number }
 
 const wholeNumbers = (value: unknown, min: number, max: number): number[] => (Array.isArray(value)
   ? [...new Set(value.filter((item): item is number => Number.isInteger(item) && item >= min && item <= max))].sort((a, b) => a - b)
@@ -76,6 +76,17 @@ const repeatRule = (event: CalendarEvent) => {
     monthDays: event.recurrence === 'monthly' ? wholeNumbers(event.extra?.recurrenceMonthDays, 1, 31) : [],
     nth: event.recurrence === 'monthly' ? nthWeekdays(event.extra?.recurrenceNthWeekdays) : [],
   }
+}
+
+/** What a note on the page names: the rule as the series is expanded. `unknown`: the file holds more than this page can name. */
+export interface RepeatParts { kind: Exclude<Recurrence, 'none'>; interval: number; days: number[]; monthDays: number[]; nth: NthWeekday[]; unknown: boolean }
+
+export const repeatParts = (event: CalendarEvent): RepeatParts | null => {
+  if (event.recurrence === 'none') return null
+  const { interval, days, monthDays, nth } = repeatRule(event)
+  const unknown = Object.keys(event.extra ?? {}).some((key) => key.startsWith('recurrence') && !Object.hasOwn(REPEAT_FIELDS, key))
+  // Weekdays of the month win over days of the month.
+  return { kind: event.recurrence, interval, days, monthDays: nth.length ? [] : monthDays, nth, unknown }
 }
 
 /** A series whose days come from a list of weekdays or month days: its start need not be one of them. */
@@ -439,6 +450,20 @@ export function saveOccurrence(document: CalendarDocument, key: string | null, n
   const current = master ?? find(next.id)
   if (current) return change(current)
   return mayAdd ? write(document, whole) : 'gone'
+}
+
+/**
+ * The series a save of the form would write the changed rule into (this one, or the second one it begins), worked out
+ * by the save itself. Writes nothing and leaves the form's session as it is.
+ */
+export const ruleAfterSave = (event: CalendarEvent, day: string, next: CalendarEvent, session: EventSession): CalendarEvent => {
+  const readable = (value: string) => (next.allDay ? dayMs(value) : wallMs(value)) !== null
+  // A field that still keeps the form from saving counts as not changed.
+  const filled = { ...next, title: next.title.trim() ? next.title : session.form.title, start: readable(next.start) ? next.start : session.form.start, end: readable(next.end) ? next.end : session.form.end }
+  const calendars = [{ id: filled.calendarId, name: '', color: '', visible: true }]
+  const result = saveOccurrence({ calendars, events: [event] }, `${event.id}@${day}`, filled, 'preview', { ...session, touched: new Set(session.touched), addBack: false })
+  if (typeof result === 'string') return event
+  return result.events.find((item) => item.id === 'preview') ?? result.events.find((item) => item.id === event.id) ?? event
 }
 
 /** Copies a school exam into the "Schule" calendar (Kotlin importExam); it is not added twice. */

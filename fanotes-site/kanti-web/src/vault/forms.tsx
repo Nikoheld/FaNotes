@@ -6,7 +6,7 @@ import { markLabel } from '../lib/i18n'
 import { collectiveValue, type CourseMark } from '../lib/grades'
 import { zurichToday } from '@shared/schulnetz-logic'
 import { newId, parseGradeDate, type CalendarEvent, type CollectiveGrade, type CollectivePart, type GradeAdjustment, type HomeworkTask, type OwnGrade, type Recurrence } from './files'
-import { dayMs, detachesOneDay, monthShift, shiftTo, wallMs, type EventSession } from './calendar'
+import { dayMs, detachesOneDay, monthShift, repeatParts, ruleAfterSave, shiftTo, wallMs, type EventSession } from './calendar'
 import { formSession } from './edits'
 import { useVault, useVaultHold } from './store'
 import { prepareTask, taskFields, type TaskSession } from './tasks'
@@ -265,6 +265,11 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
     id, calendarId, title, start, end, allDay, location, notes, notePath: event?.notePath || '', recurrence, recurrenceUntil: until || null, exceptionDates: event?.exceptionDates || [],
   }
   const [session] = useState((): EventSession => ({ ...formSession({ ...next, extra: event?.extra }, Boolean(event)), oneDay }))
+  // The repeat as the file holds it, or, once it was changed here, as a save would write it.
+  const written = event && ruleChanged && recurrence !== 'none' ? ruleAfterSave(event, occurrence || event.start.slice(0, 10), next, session) : event
+  const parts = written && recurrence !== 'none' ? repeatParts(written) : null
+  const scope = !oneDay ? t.repeatSeries : !ruleChanged ? t.repeatDetach : t.repeatFollowing
+  const note = oneDay && recurrence === 'none' ? t.repeatEnds : parts ? `${t.repeats(parts)} ${scope}` : ''
   return (
     <FormDialog
       title={event ? t.editEvent : t.newEvent}
@@ -299,8 +304,7 @@ export const EventDialog = ({ event, occurrence, day, onClose }: { event?: Calen
         {recurrence !== 'none' ? <Field label={t.repeatUntil}><input type="date" value={until} onChange={(event_) => setUntil(event_.target.value)} /></Field> : null}
       </div>
       {!untilOk ? <p className="field-error">{t.untilBeforeStart}</p> : null}
-      {event && recurrence !== 'none' && !oneDay ? <p className="muted small">{t.repeatNote(repeatLabel(recurrence, t))}</p> : null}
-      {oneDay ? <p className="muted small">{!ruleChanged ? t.repeatDetach : recurrence === 'none' ? t.repeatEnds : t.repeatFollowing}</p> : null}
+      {note ? <p className="muted small">{note}</p> : null}
       <Field label={t.taskNotes}><textarea rows={3} value={notes} maxLength={4000} onChange={(event_) => setNotes(event_.target.value)} /></Field>
     </FormDialog>
   )

@@ -1,6 +1,7 @@
 // A tab left open over a website update: it loads the new version by itself when nothing would be lost.
 import { expect, test, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
+import { PASSWORD, TASK_TITLE, vaultAccount } from './seed'
 
 const running = () => String(JSON.parse(readFileSync(new URL('../dist/version.json', import.meta.url), 'utf8')).commit)
 
@@ -31,6 +32,42 @@ const reloaded = async (page: Page) => {
   await skipTour(page)
 }
 const NOTICE = 'Kanti+ wurde aktualisiert.'
+
+/** Signed in with a FaNotes account: the vault is open. */
+const signIn = async (page: Page) => {
+  const { email } = await vaultAccount(`http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`)
+  await page.goto('/')
+  await skipTour(page)
+  await page.locator('input[autocomplete=username]').fill(email)
+  await page.locator('input[type=password]').fill(PASSWORD)
+  await page.locator('form:has(input[autocomplete=username]) button[type=submit]').click()
+  await expect(page.getByText(TASK_TITLE).first()).toBeVisible({ timeout: 20_000 })
+  await page.waitForLoadState('networkidle')
+}
+
+test('a browser that cannot keep the access is never reloaded by itself while the vault is open', async ({ page }) => {
+  // No IndexedDB, as where storage is blocked: the keys live in the page alone.
+  await page.addInitScript(() => { Object.defineProperty(window, 'indexedDB', { configurable: true, get: () => undefined }) })
+  const served = await server(page)
+  await signIn(page)
+  await mark(page)
+  served.commit = 'c'.repeat(40)
+  await laterOn(page)
+  await expect(page.getByText(NOTICE)).toBeVisible()
+  await page.waitForTimeout(500)
+  expect(await samePage(page)).toBe(true)
+  await expect(page.getByText(TASK_TITLE).first()).toBeVisible()
+})
+
+test('a browser that keeps the access is reloaded with the vault open, and it stays open', async ({ page }) => {
+  const served = await server(page)
+  await signIn(page)
+  await mark(page)
+  served.commit = 'd'.repeat(40)
+  await laterOn(page)
+  await reloaded(page)
+  await expect(page.getByText(TASK_TITLE).first()).toBeVisible({ timeout: 20_000 })
+})
 
 test('an open form is not reloaded away: a notice with a button, and no loop after the reload', async ({ page }) => {
   const served = await server(page)

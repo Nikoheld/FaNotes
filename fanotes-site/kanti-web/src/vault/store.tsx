@@ -126,6 +126,8 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const demoBackend = useMemo(() => (demo ? new MemoryBackend(demoVaultFiles()) : null), [demo])
   const raw: VaultBackend | null = injected || demoBackend || client
   const backend = useMemo(() => (raw ? guardWrites(raw) : null), [raw])
+  // Where the access cannot be kept, a reload would lock the own data until the password is typed again.
+  useReloadHold(Boolean(client && !client.persistent))
   const fanotesAccount = session?.account === 'fanotes'
 
   const keyStore = useCallback(async () => {

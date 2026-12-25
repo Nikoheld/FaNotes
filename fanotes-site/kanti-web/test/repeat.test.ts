@@ -2,7 +2,8 @@
 // (fanotes/src/lib/calendarModel.ts), whose own code reads the same file here. All data is made up.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { expandOccurrences, parseCalendarMarkdown, skipOccurrence as desktopSkip } from '../../../fanotes/src/lib/calendarModel'
-import { dayMs, detachesOneDay, occurrenceSpans, saveOccurrence, shiftTo, skipOccurrence, wallText, type EventSession } from '../src/vault/calendar'
+import { vaultDe, vaultEn } from '../src/lib/i18n-vault'
+import { dayMs, detachesOneDay, occurrenceSpans, repeatParts, ruleAfterSave, saveOccurrence, shiftTo, skipOccurrence, wallText, type EventSession } from '../src/vault/calendar'
 import { formSession } from '../src/vault/edits'
 import { emptyCalendar, serializeCalendar, type CalendarDocument, type CalendarEvent } from '../src/vault/files'
 
@@ -201,5 +202,65 @@ describe('a repeat rule changed on a later day of a series (this and following)'
     const series = event({ start: '2027-01-04T18:00', end: '2027-01-04T19:00', extra: { recurrenceDays: [1, 4] } })
     const result = save(doc(series), '2027-01-04', { title: 'Nur heute' })
     expect(shown(result, '2027-01-01', '2027-01-12').map((line) => line.slice(17))).toEqual(['Nur heute', 'Training', 'Training'])
+  })
+})
+
+// ── What the form says about a series ────────────────────────────────────────
+
+describe('the repeat rule in words', () => {
+  const words = (patch: Partial<CalendarEvent>) => {
+    const parts = repeatParts(event(patch))!
+    return [vaultDe.repeats(parts), vaultEn.repeats(parts)]
+  }
+  const monthly = (extra: Record<string, unknown>) => ({ recurrence: 'monthly' as const, extra })
+
+  it.each<[Partial<CalendarEvent>, string, string]>([
+    [{}, 'jede Woche', 'every week'],
+    [{ recurrence: 'daily' }, 'jeden Tag', 'every day'],
+    [{ recurrence: 'yearly' }, 'jedes Jahr', 'every year'],
+    [{ extra: { recurrenceInterval: 2 } }, 'alle 2 Wochen', 'every 2 weeks'],
+    [{ recurrence: 'daily', extra: { recurrenceInterval: 3 } }, 'alle 3 Tage', 'every 3 days'],
+    [{ extra: { recurrenceDays: [4, 1] } }, 'jede Woche am Mo und Do', 'every week on Mon and Thu'],
+    [{ extra: { recurrenceInterval: 2, recurrenceDays: [0, 2, 5] } }, 'alle 2 Wochen am Di, Fr und So', 'every 2 weeks on Tue, Fri and Sun'],
+    [monthly({ recurrenceMonthDays: [31] }), 'am 31. jedes Monats', 'on the 31st of every month'],
+    [monthly({ recurrenceMonthDays: [1, 2, 13] }), 'am 1., 2. und 13. jedes Monats', 'on the 1st, 2nd and 13th of every month'],
+    [monthly({ recurrenceInterval: 2, recurrenceMonthDays: [3] }), 'alle 2 Monate am 3. des Monats', 'every 2 months on the 3rd'],
+    [monthly({ recurrenceNthWeekdays: [{ n: -1, weekday: 5 }] }), 'am letzten Freitag des Monats', 'on the last Friday of the month'],
+    // Weekdays of the month win over days of the month, as the days themselves do.
+    [monthly({ recurrenceNthWeekdays: [{ n: 2, weekday: 1 }, { n: -2, weekday: 0 }], recurrenceMonthDays: [3] }), 'am vorletzten Sonntag und zweiten Montag des Monats', 'on the second to last Sunday and second Monday of the month'],
+    [monthly({ recurrenceInterval: 3, recurrenceNthWeekdays: [{ n: 1, weekday: 3 }] }), 'alle 3 Monate am ersten Mittwoch', 'every 3 months on the first Wednesday'],
+    // A field this page does not know: no guess.
+    [{ extra: { recurrenceInterval: 2, recurrenceSetPosition: 1 } }, 'nach einer eigenen Regel', 'by its own rule'],
+    // What the readers ignore is not named either.
+    [{ extra: { recurrenceInterval: 1, recurrenceMonthDays: [3], reminder: 5 } }, 'jede Woche', 'every week'],
+  ])('%j', (patch, de, en) => {
+    expect(words(patch)).toEqual([`Wiederholt sich ${de}.`, `Repeats ${en}.`])
+  })
+
+  it('has nothing to say about a single event', () => expect(repeatParts(event({ recurrence: 'none' }))).toBeNull())
+
+  /** The words of the form's note for a change of kind or end on `day`, beside what the save then writes. */
+  const compare = (stored: CalendarEvent, day: string, changed: Partial<CalendarEvent>) => {
+    const opened: CalendarEvent = { ...stored, ...shiftTo(stored, day) }
+    const session: EventSession = { ...formSession(opened, true), oneDay: detachesOneDay(stored, day) }
+    const { extra: _extra, ...fields } = opened
+    const foretold = repeatParts(ruleAfterSave(stored, day, { ...fields, ...changed, title: '' }, session))
+    expect(session.touched.size, 'a look is not a save').toBe(0)
+    const written = save(doc(stored), day, changed, stored).events
+    expect(foretold).toEqual(repeatParts(written.find((item) => item.id === 'copy') ?? written[0]))
+    return foretold && vaultDe.repeats(foretold)
+  }
+
+  it('foretells what a save writes when the kind of repeat or the day is changed', () => {
+    const days = event({ extra: { recurrenceInterval: 2, recurrenceDays: [2] } })
+    expect(compare(days, '2027-01-05', { recurrence: 'monthly' })).toBe('Wiederholt sich alle 2 Monate.')
+    expect(compare(days, '2027-01-19', { recurrence: 'daily' })).toBe('Wiederholt sich alle 2 Tage.')
+    // Moved to Friday together with a new end: the weekday moves along.
+    expect(compare(days, '2027-01-19', { start: '2027-01-22T18:00', end: '2027-01-22T19:00', recurrenceUntil: '2027-03-01' })).toBe('Wiederholt sich alle 2 Wochen am Fr.')
+    // A monthly series split on a shortened day keeps its 31st.
+    const last = event({ start: '2027-01-31T18:00', end: '2027-01-31T19:00', recurrence: 'monthly' })
+    expect(compare(last, '2027-04-30', { recurrenceUntil: '2027-07-31', location: 'Halle 2' })).toBe('Wiederholt sich am 31. jedes Monats.')
+    // Only the end date: the series itself stays as it is.
+    expect(compare(last, '2027-04-30', { recurrenceUntil: '2027-07-31' })).toBe('Wiederholt sich jeden Monat.')
   })
 })

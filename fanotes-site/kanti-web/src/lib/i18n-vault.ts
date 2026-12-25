@@ -1,5 +1,40 @@
 // Strings of the own-data features (the signed-in account's vault). German first, wording taken from the
 // app (android/companion values-de); merged into the page strings by i18n.ts.
+import type { RepeatParts } from '../vault/calendar'
+
+/** Weekdays as the file numbers them (0 = Sunday), in the order a week is read: Monday first. */
+const fromMonday = (days: number[]) => [...days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7))
+const listed = (items: string[], and: string) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} ${and} ${items[items.length - 1]}`)
+
+const repeatDe = ({ kind, interval, days, monthDays, nth, unknown }: RepeatParts): string => {
+  if (unknown) return 'nach einer eigenen Regel'
+  const every = interval > 1 ? `alle ${interval} ${{ daily: 'Tage', weekly: 'Wochen', monthly: 'Monate', yearly: 'Jahre' }[kind]}` : { daily: 'jeden Tag', weekly: 'jede Woche', monthly: 'jeden Monat', yearly: 'jedes Jahr' }[kind]
+  if (days.length) return `${every} am ${listed(fromMonday(days).map((day) => ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][day]), 'und')}`
+  if (nth.length) {
+    const which = (n: number) => (n > 0 ? ['ersten', 'zweiten', 'dritten', 'vierten', 'fünften'] : ['letzten', 'vorletzten', 'drittletzten', 'viertletzten', 'fünftletzten'])[Math.abs(n) - 1]
+    const named = listed(nth.map((entry) => `${which(entry.n)} ${['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'][entry.weekday]}`), 'und')
+    return interval > 1 ? `${every} am ${named}` : `am ${named} des Monats`
+  }
+  if (monthDays.length) {
+    const named = listed(monthDays.map((day) => `${day}.`), 'und')
+    return interval > 1 ? `${every} am ${named} des Monats` : `am ${named} jedes Monats`
+  }
+  return every
+}
+
+const repeatEn = ({ kind, interval, days, monthDays, nth, unknown }: RepeatParts): string => {
+  if (unknown) return 'by its own rule'
+  const unit = { daily: 'day', weekly: 'week', monthly: 'month', yearly: 'year' }[kind]
+  const every = interval > 1 ? `every ${interval} ${unit}s` : `every ${unit}`
+  if (days.length) return `${every} on ${listed(fromMonday(days).map((day) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day]), 'and')}`
+  const ordinal = (day: number) => `${day}${day % 10 === 1 && day !== 11 ? 'st' : day % 10 === 2 && day !== 12 ? 'nd' : day % 10 === 3 && day !== 13 ? 'rd' : 'th'}`
+  const which = (n: number) => (n > 0 ? ['first', 'second', 'third', 'fourth', 'fifth'] : ['last', 'second to last', 'third to last', 'fourth to last', 'fifth to last'])[Math.abs(n) - 1]
+  const named = nth.length
+    ? listed(nth.map((entry) => `${which(entry.n)} ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][entry.weekday]}`), 'and')
+    : listed(monthDays.map(ordinal), 'and')
+  if (!named) return every
+  return interval > 1 ? `${every} on the ${named}` : `on the ${named} of ${nth.length ? 'the' : 'every'} month`
+}
 
 export const vaultDe = {
   // the vault itself
@@ -176,7 +211,8 @@ export const vaultDe = {
   repeatMonthly: 'Monatlich',
   repeatYearly: 'Jährlich',
   repeatUntil: 'Bis',
-  repeatNote: (repeats: string) => `Wiederholt sich ${repeats}. Änderungen gelten für die ganze Serie.`,
+  repeats: (rule: RepeatParts) => `Wiederholt sich ${repeatDe(rule)}.`,
+  repeatSeries: 'Änderungen gelten für die ganze Serie.',
   repeatDetach: 'Dieser Termin wird aus der Serie gelöst.',
   repeatFollowing: 'Gilt für diesen und alle folgenden Termine.',
   repeatEnds: 'Dieser Termin bleibt, die folgenden fallen weg.',
@@ -434,7 +470,8 @@ export const vaultEn: VaultStrings = {
   repeatMonthly: 'Monthly',
   repeatYearly: 'Yearly',
   repeatUntil: 'Until',
-  repeatNote: (repeats: string) => `Repeats ${repeats}. Changes apply to the series.`,
+  repeats: (rule: RepeatParts) => `Repeats ${repeatEn(rule)}.`,
+  repeatSeries: 'Changes apply to the series.',
   repeatDetach: 'This event is detached from the series.',
   repeatFollowing: 'Applies to this event and all following ones.',
   repeatEnds: 'This event stays, the following ones are removed.',
