@@ -579,6 +579,8 @@ const IPC = Object.freeze({
   selectVault: 'fanotes:select-vault',
   getTree: 'fanotes:get-tree',
   readFile: 'fanotes:read-file',
+  readNoteTagSources: 'fanotes:read-note-tag-sources',
+  rememberNoteTags: 'fanotes:remember-note-tags',
   shareSource: 'fanotes:share-source',
   writeFile: 'fanotes:write-file',
   readRecognitionModel: 'fanotes:read-recognition-model',
@@ -4454,6 +4456,36 @@ function discardTreeCache(root, options) {
   try { fs.rmSync(cachePath, { force: true }) } catch { /* the cache is only a first-paint hint */ }
 }
 
+// The tags of the vault's notes for the tag filter (note-tags.cjs): derived data beside the tree cache.
+const noteTagsWriter = createCoalescedWriter({
+  minIntervalMs: 20_000,
+  write: async (file, text) => {
+    await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+    await atomicWrite(file, text, { encoding: 'utf8', mode: 0o600 })
+  },
+  remove: (file) => fsp.rm(file, { force: true }),
+  onError: (error) => console.warn('FaNotes: Tags konnten nicht gemerkt werden:', error?.message ?? error),
+})
+const noteText = (buffer) => toLf(stripFamdPayload(stripBom(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).toString('utf8'))))
+let noteTagsInstance = null
+const noteTags = () => (noteTagsInstance ??= require('./note-tags.cjs').createNoteTags({
+  appVersion: app.getVersion(),
+  fileFor: (root) => path.join(app.getPath('userData'), 'note-tags-v1', `${treeCacheIdentity(root)}.json`),
+  locate: async (relative) => {
+    assertMarkdownPath(relative)
+    const { target, fanote } = await resolveVaultEntry(relative, { expected: 'file' })
+    return { target, archive: Boolean(fanote), live: fanote ? fanoteVaultInstance?.openEntry(currentVaultPath, target, fanoteLayout.ENTRY.noteMd) ?? null : null }
+  },
+  readText: async (file) => noteText(await readRegularFileNoFollow(file, MAX_TEXT_BYTES)),
+  readArchiveText: async (file) => {
+    const { entries, info } = await fanoteStore.readFanoteEntries(file, [fanoteLayout.ENTRY.noteMd])
+    const text = entries.get(fanoteLayout.ENTRY.noteMd)
+    if (!text) throw new Error('no note.md')
+    return { text: noteText(text), info }
+  },
+  save: (file, produce) => noteTagsWriter.request(file, produce),
+}))
+
 /** `epoch`: treeCacheEpoch(root) from before the walk; a list from before a move or deletion is not stored. */
 const treeCacheEpoch = (root) => treeCacheWriter.epoch(treeCachePath(root))
 function writeTreeCache(root, entries, epoch) {
@@ -5278,7 +5310,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
+const READ_ONLY_IPC = /^fanotes:(audit-|remember-note-tags$|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -6342,6 +6374,16 @@ function registerIpcHandlers() {
       }
       throw error
     }
+  })
+
+  handle(IPC.readNoteTagSources, async (_event, paths) => {
+    await ensureBootstrap()
+    if (!currentVaultPath || !Array.isArray(paths) || paths.length > 64 || !paths.every((item) => typeof item === 'string')) return []
+    return noteTags().sources(currentVaultPath, paths)
+  })
+  handle(IPC.rememberNoteTags, async (_event, records) => {
+    if (!currentVaultPath || !Array.isArray(records) || records.length > 64) return
+    await noteTags().remember(currentVaultPath, records)
   })
 
   handle(IPC.writeFile, (_event, relativePath, content, guard) => {
@@ -9305,6 +9347,7 @@ function registerIpcHandlers() {
         ...pendingVaultFileWrites(),
         ...folderColorMutationQueues.pending(),
         treeCacheWriter.drop(),
+        noteTagsWriter.drop(),
       ]
       await Promise.allSettled(pendingVaultWrites)
       await configMutationQueue.catch(() => {})
@@ -10696,7 +10739,7 @@ app.on('before-quit', (event) => {
   if (!treeCacheFlushed) {
     treeCacheFlushed = true
     event.preventDefault()
-    void Promise.race([treeCacheWriter.flushAll(), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
+    void Promise.race([Promise.all([treeCacheWriter.flushAll(), noteTagsWriter.flushAll()]), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
     return
   }
   importWatcher?.stop()

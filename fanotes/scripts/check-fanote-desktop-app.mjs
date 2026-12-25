@@ -59,7 +59,28 @@ try {
   const skizze = await writeArchive('Kurs/Skizze.fanote', 'famd', { 'note.famd': text('# Skizze\n\nErste Zeile\n') })
   const story = await writeArchive('Geschichte.fanote', 'story', { 'story.json': text('{"title":"Geschichte"}\n'), 'scenes/abc123.json': text('{"text":"Es war einmal."}\n') })
 
+  await writeArchive('Kurs/Anhang.fanote', 'markdown', { 'note.md': text('# Anhang\n\n#gemerkt\n'), 'assets/anhang.bin': new Uint8Array(3_000_000).fill(5) })
+
   await relaunch()
+
+  // ---- the tags for the filter: only the text of a note nobody opened is read, and they are remembered ---------
+  const userData = profile.userData
+  const rememberedTags = () => {
+    const folder = path.join(userData, 'note-tags-v1')
+    const files = fs.existsSync(folder) ? fs.readdirSync(folder).filter((name) => name.endsWith('.json')) : []
+    return files.length ? JSON.parse(fs.readFileSync(path.join(folder, files[0]), 'utf8')).notes['Kurs/Anhang.md']?.[1] ?? null : null
+  }
+  const search = page.getByLabel('Im ganzen Vault suchen')
+  await search.fill('#gemerkt')
+  const filtered = await until(async () => {
+    const shown = await page.locator('.file-tree').first().innerText().catch(() => '')
+    return shown.includes('Kurs') && !shown.includes('Zuletzt') ? true : null
+  }, 'tag filter', 20_000, 200).catch(() => false)
+  ok('the tag filter finds a note nobody opened', filtered, describeApp(app))
+  await search.fill('')
+  const unpacked = fs.readdirSync(path.join(userData, 'fanote-work'), { recursive: true }).filter((name) => String(name).endsWith('anhang.bin'))
+  ok('its attachment was not unpacked for that', unpacked.length === 0, unpacked.join(', '))
+  ok('its tags are remembered', (await until(() => rememberedTags(), 'remembered tags', 30_000, 250).catch(() => null))?.join() === 'gemerkt')
 
   // ---- tree: logical names, archive path kept -----------------------------------------------------------------
   const tree = await page.evaluate(() => window.fanotes.getTree())

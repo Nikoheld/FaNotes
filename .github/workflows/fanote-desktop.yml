@@ -32,6 +32,8 @@ on:
       - 'fanotes/scripts/fanote-electron-*.ts'
       - 'fanotes/electron/famd*'
       - 'fanotes/electron/bitmap-png*'
+      - 'fanotes/electron/note-tags*'
+      - 'fanotes/src/lib/noteTag*'
       - 'fanotes/scripts/check-ink-during-save-electron.mjs'
       - 'fanotes/scripts/lib/x-strokes.py'
       - '.github/workflows/fanote-desktop.yml'
@@ -62,7 +64,7 @@ jobs:
       - name: Bundled format core is up to date
         run: node scripts/build-fanote-core.mjs --check
       - name: The main process's zlib accepts and refuses what the JavaScript reader does; the archive worker
-        run: node --test electron/fanote-native-codec.test.cjs electron/fanote-zip-pool.test.cjs electron/bitmap-png.test.cjs
+        run: node --test electron/fanote-native-codec.test.cjs electron/fanote-zip-pool.test.cjs electron/bitmap-png.test.cjs electron/note-tags.test.cjs
       # One retry: the runner itself can stand still for a moment.
       - name: Opening, saving and merging big handwriting does not block the main process
         run: npm run check:fanote-main-pauses || { echo "::warning::main pause check failed once; retrying"; npm run check:fanote-main-pauses; }

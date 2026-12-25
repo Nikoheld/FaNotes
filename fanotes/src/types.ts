@@ -983,6 +983,9 @@ export type FaNotesApi = {
   /** True only when the file is certainly gone: its folder (and every linked location above it) answers and does not list it. An unreachable drive or share is never "missing". */
   entryMissing: (relativePath: string) => Promise<boolean>
   readFile: (relativePath: string) => Promise<string>
+  /** Desktop: for each Markdown note its remembered tags, or its text to find them in; null when it cannot be read (electron/note-tags.cjs). */
+  readNoteTagSources?: (paths: readonly string[]) => Promise<Array<{ tags?: string[]; text?: string; key?: string | null } | null>>
+  rememberNoteTags?: (records: ReadonlyArray<{ path: string; key: string; tags: string[] }>) => Promise<void>
   /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
   shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[]) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
