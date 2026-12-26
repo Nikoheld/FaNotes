@@ -12,7 +12,7 @@
 .wm-export-options { display: grid; gap: 8px; }
 .wm-export-hint { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.4; }
 .wm-export-progress { height: 4px; overflow: hidden; border-radius: 2px; background: var(--border); }
-.wm-export-progress > span { display: block; height: 100%; background: var(--accent); transition: width .15s ease; }
+.wm-export-progress > span { display: block; height: 100%; background: var(--accent); transition: width var(--dur-2) ease; }
 .wm-import-drop { display: grid; place-items: center; gap: 4px; min-height: 96px; padding: 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-card, 10px); color: var(--text-soft); background: var(--panel-strong); font-size: 12.5px; text-align: center; cursor: pointer; }
 .wm-import-drop:focus-within { outline: var(--focus-ring); outline-offset: 1px; }
 .wm-import-drop.is-over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated)); }

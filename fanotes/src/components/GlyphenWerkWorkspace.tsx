@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { Database, LoaderCircle, ShieldCheck, Upload, X } from 'lucide-react'
 import { getUiLanguage } from '../i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -342,7 +343,7 @@ export function GlyphenWerkWorkspace({ activeView, recognitionLanguage, appearan
         .then(() => synchronize(message))
         .catch((reason: unknown) => {
           setState('error')
-          setError(reason instanceof Error ? reason.message : 'GlyphenWerk konnte nicht synchronisiert werden.')
+          setError(readableError(reason, 'GlyphenWerk konnte nicht synchronisiert werden.'))
         })
     }
     window.addEventListener('message', receive)

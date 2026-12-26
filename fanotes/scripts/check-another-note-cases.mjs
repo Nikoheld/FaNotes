@@ -1,6 +1,5 @@
 // Two notes under one name are never merged: a readable `created` that is none of the dates the common note is known by means
 // another note (docs/SYNC.md). The cases are in fixtures/fanote-note-dates-cases.json, for the desktop and the tablet.
-// fixtures/fanote-another-note-cases.json holds the earlier rule (only a later date) and is read by the Kotlin test alone: it goes when the tablet has this rule.
 // `--write` makes it anew. In a case:
 //   baseCreated     the date of the common version (`base`)
 //   localCreated    the date this device recorded for its own file at the last sync, when it is another one: the note was

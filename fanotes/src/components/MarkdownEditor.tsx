@@ -16,7 +16,7 @@ import {
   undo,
   undoDepth,
 } from '@codemirror/commands'
-import { markdown } from '@codemirror/lang-markdown'
+import { insertNewlineContinueMarkupCommand, markdown } from '@codemirror/lang-markdown'
 import { desktopThemeUsable, useDesktopTheme } from '../lib/desktopTheme'
 import { foldKeysForLines, linesForFoldKeys, recallHeadingFolds, recallKeptHeadingFolds, rememberHeadingFolds } from '../lib/headingFolds'
 import {
@@ -2404,6 +2404,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         highlightSelectionMatches(),
         // In a box the bar floats clear of it (lib/boxTableToolbar.ts).
         search({ top: true, createPanel: createEditorFindPanel }),
+        // Enter on an empty list item ends the list, like in a text box; the default of the language package adds a line first.
+        Prec.high(keymap.of([{ key: 'Enter', run: insertNewlineContinueMarkupCommand({ nonTightLists: false }) }])),
         markdown({ extensions: noteMarkdownExtensions }),
         compartments.marks.of(showMarksFacet.of(Boolean(settings.showFormattingMarks))),
         wordEditingState(),

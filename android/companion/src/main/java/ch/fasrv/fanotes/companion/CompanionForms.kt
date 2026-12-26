@@ -51,6 +51,11 @@ fun AccountScreen(model: CompanionModel, onboarding: Boolean = false, modifier: 
         if (register) Box(Modifier.padding(top = 14.dp)) {
             InfoBanner(t(R.string.end_to_end_title), t(R.string.your_notes_are_end_to_end_encrypted_keep_your_pa), tone = StateTone.Accent)
         }
+        model.unsavedPath?.let { path ->
+            Box(Modifier.padding(top = 14.dp)) {
+                InfoBanner(t(R.string.sign_in_unsaved_title), t(R.string.sign_in_unsaved, path.substringAfterLast('/')), t(R.string.sign_in_open_unsaved), error = true, onAction = model::openUnsaved)
+            }
+        }
         Button(onClick = { focus.clearFocus(); model.login(register) }, enabled = !model.busy && model.email.isNotBlank() && model.password.isNotBlank(), shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().padding(top = 24.dp).heightIn(min = Space.button)) {
             if (model.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
             else Text(if (register) t(R.string.create_account) else t(R.string.sign_in))

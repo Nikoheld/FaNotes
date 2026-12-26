@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react'
 import { flushSync } from 'react-dom'
 import { Camera, ClipboardPaste, FileImage, Lock, LockOpen, Redo2, Trash2, Undo2, X, Columns2 } from 'lucide-react'
@@ -467,7 +468,7 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
         URL.revokeObjectURL(url)
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Das Bild konnte nicht eingefügt werden.')
+      setStatus(readableError(error, 'Das Bild konnte nicht eingefügt werden.'))
     }
   }, [addImageFromSource])
 

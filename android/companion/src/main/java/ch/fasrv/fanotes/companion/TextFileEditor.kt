@@ -52,7 +52,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
     /** This editor's own entry in the busy paths: other owners never clear it. */
     private val busyOwner = "text:" + java.util.UUID.randomUUID()
 
-    init { load() }
+    init { graph.openTextFiles.add(this); load() }
 
     private fun load() {
         graph.busy.add(busyOwner, setOf(path))
@@ -105,11 +105,41 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
         finally { saving = false }
     }
 
+    /** What was saved before [leaveInRecovery] counted the kept text as saved. */
+    private var leftAt = 0L
+
     /** Stores the unsaved text in the app's own storage and tells the user; false when even that failed. */
     private suspend fun keepUnsaved(): Boolean {
         val kept = withContext(NonCancellable + Dispatchers.IO) { runCatching { graph.textRecovery.write(path, text) }.isSuccess }
         if (kept) graph.notices.tryEmit(t(R.string.text_file_unsaved_kept, path.substringAfterLast('/')))
         return kept
+    }
+
+    /**
+     * For a sign-in, after [save] failed: true once the text is kept in the app's own storage and this page writes no
+     * more. False when that failed too, or something was typed meanwhile.
+     */
+    suspend fun leaveInRecovery(): Boolean = withContext(NonCancellable) {
+        mutex.withLock {
+            val target = revision
+            if (!keepUnsaved() || revision != target) return@withLock false
+            leftAt = savedRevision
+            savedRevision = target
+            dirty = false
+            readOnly = true
+            graph.busy.clear(busyOwner)
+            graph.openTextFiles.remove(this@TextFileController)
+            true
+        }
+    }
+
+    /** Undoes [leaveInRecovery]: the sign-in it made way for did not happen, so the page writes again. */
+    fun takeBack() {
+        savedRevision = leftAt
+        dirty = true
+        readOnly = false
+        graph.busy.add(busyOwner, setOf(path))
+        graph.openTextFiles.add(this)
     }
 
     /** Saves what is left and lets sync touch the file again. */
@@ -122,6 +152,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
             // failed there is nothing left to protect, so the file is released to sync either way.
             if (!saved && dirty && !keepUnsaved()) graph.notices.tryEmit(t(R.string.text_file_unsaved_lost, path.substringAfterLast('/')))
             graph.busy.clear(busyOwner)
+            graph.openTextFiles.remove(this@TextFileController)
         }
     }
 }
@@ -129,7 +160,8 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
 /** The text-file page body: a monospace editor with a status line, a wrap switch and a save button. */
 @Composable
 fun TextFileEditorView(model: CompanionModel, path: String, name: String) {
-    val controller = remember(path) { TextFileController(model.graph, model.viewModelScope, path) }
+    // One that could not be saved is shown again as it is, with what was typed.
+    val controller = remember(path) { model.takeUnsaved(path) ?: TextFileController(model.graph, model.viewModelScope, path) }
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current
     DisposableEffect(owner, controller) {

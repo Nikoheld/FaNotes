@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { DialogFrame } from './DialogFrame'
 import { Eye, LoaderCircle, Pencil, Share2, TriangleAlert } from 'lucide-react'
 import { uiText, uiFormat } from '../i18n'
@@ -80,7 +81,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
       toast(`„${target.name}“ wurde mit ${username} geteilt.`, 'success')
       return true
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Das Teilen hat nicht geklappt.')
+      setError(readableError(reason, 'Das Teilen hat nicht geklappt.'))
       return false
     } finally {
       setBusy(false)
@@ -101,7 +102,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
       await onClaimUsername(claimName)
       setClaimName('')
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : uiText('Der Benutzername konnte nicht festgelegt werden.', 'The username could not be set.'))
+      setError(readableError(reason, uiText('Der Benutzername konnte nicht festgelegt werden.', 'The username could not be set.')))
     } finally {
       setClaiming(false)
     }
@@ -174,10 +175,10 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
                         ? (
                           <>
                             <button type="button" className="secondary-button" disabled={busy} onClick={() => void shareWith(share.peer, share.permission, share.id)}>Erneut teilen</button>
-                            <button type="button" className="secondary-button" disabled={busy} onClick={() => void userShares.remove(share.id).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Das hat nicht geklappt.'))}>Entfernen</button>
+                            <button type="button" className="secondary-button" disabled={busy} onClick={() => void userShares.remove(share.id).catch((reason: unknown) => setError(readableError(reason, 'Das hat nicht geklappt.')))}>Entfernen</button>
                           </>
                         )
-                        : <button type="button" className="secondary-button" onClick={() => void userShares.remove(share.id).then((rotated) => { if (rotated) toast(uiFormat('Die Freigabe an {p1} wurde widerrufen.', 'The share with {p1} was revoked.', { p1: share.peer }), 'info'); else setError('Die Freigabe wurde widerrufen, aber der Raumschlüssel konnte nicht erneuert werden. Wer entfernt wurde, könnte den alten Live-Schlüssel noch besitzen.') }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Widerrufen hat nicht geklappt.'))}>Widerrufen</button>}
+                        : <button type="button" className="secondary-button" onClick={() => void userShares.remove(share.id).then((rotated) => { if (rotated) toast(uiFormat('Die Freigabe an {p1} wurde widerrufen.', 'The share with {p1} was revoked.', { p1: share.peer }), 'info'); else setError('Die Freigabe wurde widerrufen, aber der Raumschlüssel konnte nicht erneuert werden. Wer entfernt wurde, könnte den alten Live-Schlüssel noch besitzen.') }).catch((reason: unknown) => setError(readableError(reason, 'Widerrufen hat nicht geklappt.')))}>Widerrufen</button>}
                     </li>
                   ))}
                 </ul>

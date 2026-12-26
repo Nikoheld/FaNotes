@@ -49,6 +49,7 @@ import { PageView, caretPageRect, type Highlight, type PagePointer, type PageThe
 import { countBlocks, countRuns, countText, htmlToParagraphs, runsToHtml, textToParagraphs } from './text'
 import { journalAfterSave, snapshotsSucceeded } from '../saveGuards'
 import './writing.css'
+import { CLOSE_WRITING_EVENT } from '../../lib/closeWriting'
 import { windowIsInactive } from '../../lib/windowFocus'
 
 type Props = {
@@ -310,6 +311,12 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
     }
     onClose()
   }, [controller, onClose, path, save])
+  // A note opened from a dialog above the writing mode shows itself: the story is saved and closed first, as with "Back".
+  useEffect(() => {
+    const leave = () => { void close() }
+    window.addEventListener(CLOSE_WRITING_EVENT, leave)
+    return () => window.removeEventListener(CLOSE_WRITING_EVENT, leave)
+  }, [close])
 
   // A search hit opens the story at the scene and paragraph that matched.
   useEffect(() => {

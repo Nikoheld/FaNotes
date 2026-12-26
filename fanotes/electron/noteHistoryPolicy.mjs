@@ -22,15 +22,8 @@ const timeOf = (snapshot) => {
 
 const storedExtension = (snapshot) => (snapshot?.ext === '.famd' ? '.famd' : '.md')
 
-/**
- * Weekly snapshots stay. A 12-hour snapshot stays for two days.
- * Older files with no tier are folded into that same rule: one weekly
- * snapshot per seven days, and 12-hour snapshots only while they are
- * still inside the two-day window.
- */
-export const retainSnapshots = (snapshots, nowMs) => {
-  const sorted = [...(Array.isArray(snapshots) ? snapshots : [])]
-    .filter((snapshot) => snapshot && typeof snapshot.id === 'string')
+const thin = (snapshots, nowMs) => {
+  const sorted = [...snapshots]
     .sort((left, right) => (timeOf(left) ?? 0) - (timeOf(right) ?? 0))
   const kept = []
   let lastWeek = null
@@ -66,7 +59,41 @@ export const retainSnapshots = (snapshots, nowMs) => {
       lastAny = at
     }
   }
+  const newest = sorted.filter((snapshot) => timeOf(snapshot) != null).at(-1)
+  if (newest && !kept.some((snapshot) => snapshot.id === newest.id)) kept.push({ ...newest, tier: 'short', ext: storedExtension(newest) })
   return kept
+}
+
+/**
+ * Whose versions these are, for the clean-up. An entry of a `.fanote` note has `noteCreated`, the `created` of its note; the
+ * same path may have belonged to several notes. `note`: the one there now, as `{ created, madeAtAnotherTime }` (the rule of
+ * src/lib/fanote/noteDate.ts); nothing for a loose note. `own`: this note's. `unnamed`: without a readable date, of a loose
+ * note or an older app. `others`: of another note, or of one that cannot be told apart from it.
+ */
+const splitByNote = (snapshots, note) => {
+  const readable = (date) => typeof date === 'string' && ['1970-01-01T00:00:00Z', '1971-01-01T00:00:00Z'].some((other) => note.madeAtAnotherTime(date, other))
+  const groups = { own: [], unnamed: [], others: [] }
+  for (const snapshot of snapshots) {
+    if (!snapshot.noteCreated || (note && !readable(snapshot.noteCreated))) groups.unnamed.push(snapshot)
+    else if (note?.created && !note.madeAtAnotherTime(snapshot.noteCreated, note.created)) groups.own.push(snapshot)
+    else groups.others.push(snapshot)
+  }
+  return groups
+}
+
+/** The versions that count for how often this note keeps one: its own, for a loose note those without a date. */
+export const versionsOfNote = (snapshots, note = null) => splitByNote(snapshots, note)[note?.created ? 'own' : 'unnamed']
+
+/**
+ * Weekly snapshots stay. A 12-hour snapshot stays for two days, the newest one until there is a newer one.
+ * Older files with no tier are folded into that same rule: one weekly
+ * snapshot per seven days, and 12-hour snapshots only while they are
+ * still inside the two-day window. The versions of the note and those without a date are thinned each for themselves; those
+ * of another note stay (scripts/fixtures/text-version-cases.json, for the desktop and the tablet).
+ */
+export const retainSnapshots = (snapshots, nowMs, note = null) => {
+  const { own, unnamed, others } = splitByNote((Array.isArray(snapshots) ? snapshots : []).filter((snapshot) => snapshot && typeof snapshot.id === 'string'), note)
+  return [...others, ...thin(own, nowMs), ...thin(unnamed, nowMs)].sort((left, right) => (timeOf(left) ?? 0) - (timeOf(right) ?? 0))
 }
 
 /** `week` wins when both a weekly and a 12-hour snapshot are due. */

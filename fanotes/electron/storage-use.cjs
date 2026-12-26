@@ -3,7 +3,8 @@
 // How much space the stores beside the notes take, and what of them may be deleted by a click in the settings. Nothing here
 // runs by itself, and nothing is offered that may be the only copy of something:
 //   history   versions older than 90 days of .fanote notes that are there; the newest one of each always stays. Versions of
-//             another note that had the name before stay too, and all text versions: whose they are cannot be proven
+//             another note that had the name before stay too, and all text versions, also those of a note that
+//             is gone: they may be all that is left of it
 //   kept      working copies set aside after a crash (fanote-sessions.cjs, `kept/`): only those whose every file is, byte for
 //             byte, in a note of the vault
 //   onenote   the unpacked import tool; the next import unpacks it again

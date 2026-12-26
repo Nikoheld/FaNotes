@@ -611,6 +611,16 @@ export class PublicShareLive {
     }
   }
 
+  /**
+   * Another note is about to be shown at this path: its shares stand still until `recheck` has found their own note there again.
+   * Does not wait for the last edits of the old note to go out.
+   */
+  async leaveNote(path: string) {
+    await this.loaded
+    for (const binding of this.bindings.filter((item) => item.vaultPath === path && !item.stopped && !standsStill(item))) void this.pause(binding, 'unchecked', binding.source)
+    this.changed()
+  }
+
   // ── Sessions ────────────────────────────────────────────────────────────
 
   private ensureSession(binding: PublicShareBinding) {

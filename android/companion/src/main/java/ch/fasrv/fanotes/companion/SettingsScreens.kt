@@ -68,6 +68,8 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
             else -> UnlinkHistory.NONE
         }
     }
+    // The school a disconnect dialog was opened for, also if another one is shown when it is confirmed.
+    val unlinkSchool = remember(confirm) { model.graph.current().id }
     var connectionMenu by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<String?>(null) }
     var renameDraft by remember { mutableStateOf("") }
@@ -258,7 +260,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                             Modifier.fillMaxWidth().padding(top = 14.dp), enabled = !model.busy)
                         if (tam) {
                             // Appointments come from the user's own TAM calendar export, when they add it.
-                            var link by remember(model.tamCalendarLink) { mutableStateOf(model.tamCalendarLink) }
+                            var link by remember(model.tamCalendarLink, model.connections.active?.id) { mutableStateOf(model.tamCalendarLink) }
                             Text(t(R.string.tam_calendar_link_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 14.dp))
                             OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text(t(R.string.tam_calendar_link)) }, singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                             SecondaryButton(t(R.string.save), { model.saveTamCalendarLink(link) }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !model.busy)
@@ -603,7 +605,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                 deleteKanti -> model.deleteKantiData()
                 confirm == "logs-captures" -> model.shareLogs(context, includeCaptures = true)
                 confirm == "diagnostic-reset" -> model.resetDiagnostics(context)
-                else -> model.unlink(unlinkHistory)
+                else -> model.unlink(unlinkHistory, unlinkSchool)
             }
             confirm = ""
         }

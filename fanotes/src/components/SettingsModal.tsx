@@ -1,7 +1,8 @@
+import { readableError } from '../lib/fileErrors'
 import { penWidthShown, penWidthStored } from '../lib/penWidthScale'
 import { settingsSearchTargetAvailable } from '../lib/settingsSearch'
 import { FanoteFormatSettings } from './FanoteFormatSettings'
-import { FULL_RESET_KEEPS_TEXT, FULL_RESET_RESETS_TEXT, SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
+import { SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
 import { defaultSettingsForPlatform } from '../defaults'
 import {
   Accessibility,
@@ -49,6 +50,7 @@ import {
 } from 'lucide-react'
 import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
+import { BehaviourResetDialog } from './BehaviourResetDialog'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { getUiDateLocale, getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
 import { LinuxDisplaySettingsSection } from './LinuxDisplaySettingsSection'
@@ -212,6 +214,9 @@ type SettingsSearchItem = {
   keywords: string
 }
 
+/** The search entry that opens the dialog instead of a place on a page. */
+const BEHAVIOUR_RESET_TARGET = 'behaviour-reset'
+
 const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'MCP-Server', detail: 'Claude, Cursor und andere AI-Programme', section: 'mcp', target: 'settings-mcp-local', keywords: 'mcp ki ai claude cursor chatgpt grok server stdio http token lokal notizen aufgaben schreibzugriff' },
   { label: 'Statistik', detail: 'Statistik', section: 'statistics', target: 'settings-stat-activity', keywords: 'statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync' },
@@ -290,6 +295,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Datenschutz und Konto löschen', detail: 'Erweitert', section: 'advanced', target: 'settings-privacy', keywords: 'datenschutz datenschutzerklärung privacy konto löschen ohne anmeldung delete account' },
   { label: 'Eigenes CSS', detail: 'Erweitert', section: 'advanced', target: 'settings-css', keywords: 'custom style design code variablen' },
   { label: 'Fehler melden', detail: 'Erweitert', section: 'advanced', target: 'settings-bug-report', keywords: 'bug report fehler melden problem absturz protokoll' },
+  { label: 'Verhalten zurücksetzen', detail: 'Einstellungen', section: 'advanced', target: BEHAVIOUR_RESET_TARGET, keywords: 'reset standard wiederherstellen einstellungen verhalten' },
   { label: 'App-Daten zurücksetzen', detail: 'Erweitert', section: 'advanced', target: 'settings-reset', keywords: 'reset löschen cache ausgangszustand werkseinstellung' },
 ]
 
@@ -333,7 +339,7 @@ const THEMES: Array<{
 
 const BACKGROUNDS: Array<{ id: AppSettings['workspaceBackground']; label: string }> = [
   { id: 'clean', label: 'Klar' },
-  { id: 'gradient', label: 'Verlauf' },
+  { id: 'gradient', label: 'Farbverlauf' },
   { id: 'mesh', label: 'Aurora' },
   { id: 'paper', label: 'Papier' },
 ]
@@ -644,6 +650,11 @@ export function SettingsModal({
     setWantedSyncPage(syncPageForTarget(target))
   }
   const openSearchResult = (result: SettingsSearchItem) => {
+    if (result.target === BEHAVIOUR_RESET_TARGET) {
+      setSearchQuery('')
+      setFullResetOpen(true)
+      return
+    }
     openSection(result.section, result.target)
     setSearchQuery('')
     revealTarget(result.target)
@@ -656,12 +667,6 @@ export function SettingsModal({
   const headingNote = active === 'conflicts' ? `${syncState?.openConflicts ?? 0} offen` : active === 'statistics' ? 'Nur auf diesem Gerät berechnet' : ''
   const [pageResetArmed, setPageResetArmed] = useState(false)
   const [fullResetOpen, setFullResetOpen] = useState(false)
-  useEffect(() => {
-    if (!fullResetOpen) return
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); setFullResetOpen(false) } }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [fullResetOpen])
   useEffect(() => { setPageResetArmed(false) }, [active])
   useEffect(() => {
     if (!pageResetArmed) return
@@ -732,7 +737,7 @@ export function SettingsModal({
     if (!isWeb || !window.fanotes.getServerBackupState) return
     let activeRequest = true
     window.fanotes.getServerBackupState().then((state) => { if (activeRequest) setBackupState(state) }).catch((error) => {
-      if (activeRequest) setBackupNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Der Backup-Status konnte nicht gelesen werden.' })
+      if (activeRequest) setBackupNotice({ kind: 'error', text: readableError(error, 'Der Backup-Status konnte nicht gelesen werden.') })
     })
     return () => { activeRequest = false }
   }, [isWeb])
@@ -838,7 +843,7 @@ export function SettingsModal({
       setShareLink(published.record.link)
       setShareNotice(incomplete.length ? INCOMPLETE_NOTES_MESSAGE : 'Die Freigabe wurde erstellt.')
     } catch (error) {
-      setShareNotice(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.')
+      setShareNotice(readableError(error, 'Die Freigabe konnte nicht hochgeladen werden.'))
     } finally {
       setSharePublishing(false)
     }
@@ -856,7 +861,7 @@ export function SettingsModal({
         enhancedMathRecognition: true,
       })
     } catch (error) {
-      setEnhancedMathError(error instanceof Error ? error.message : 'Das Formelmodell konnte nicht installiert werden.')
+      setEnhancedMathError(readableError(error, 'Das Formelmodell konnte nicht installiert werden.'))
     } finally {
       setEnhancedMathBusy(false)
     }
@@ -879,7 +884,7 @@ export function SettingsModal({
         qwenVisionRecognition: true,
       })
     } catch (error) {
-      setQwenVisionError(error instanceof Error ? error.message : 'Qwen3-VL konnte nicht installiert werden.')
+      setQwenVisionError(readableError(error, 'Qwen3-VL konnte nicht installiert werden.'))
       try {
         const latest = await window.fanotes.getQwenVisionState?.()
         if (latest) setQwenVisionState(latest)
@@ -903,7 +908,7 @@ export function SettingsModal({
     } catch (error) {
       setTrainingImportStatus({
         kind: 'error',
-        text: error instanceof Error ? error.message : 'Training konnte nicht importiert werden.',
+        text: readableError(error, 'Training konnte nicht importiert werden.'),
       })
     } finally {
       setTrainingImportBusy(false)
@@ -917,7 +922,7 @@ export function SettingsModal({
     try {
       await onImportOneNote()
     } catch (error) {
-      setOneNoteImportStatus({ kind: 'error', text: error instanceof Error ? error.message : 'Das OneNote-Notizbuch konnte nicht geöffnet werden.' })
+      setOneNoteImportStatus({ kind: 'error', text: readableError(error, 'Das OneNote-Notizbuch konnte nicht geöffnet werden.') })
     } finally {
       setOneNoteImportBusy(false)
     }
@@ -928,7 +933,7 @@ export function SettingsModal({
     try {
       await onResetAppData()
     } catch (error) {
-      setResetError(error instanceof Error ? error.message : 'Die App-Daten konnten nicht zurückgesetzt werden.')
+      setResetError(readableError(error, 'Die App-Daten konnten nicht zurückgesetzt werden.'))
       setResetBusy(false)
     }
   }
@@ -941,7 +946,7 @@ export function SettingsModal({
       setBackupNotice({ kind: 'success', text: success })
       return next
     } catch (error) {
-      setBackupNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Der Backup-Vorgang ist fehlgeschlagen.' })
+      setBackupNotice({ kind: 'error', text: readableError(error, 'Der Backup-Vorgang ist fehlgeschlagen.') })
       const localState = await window.fanotes.getServerBackupState?.().catch(() => null)
       if (localState) setBackupState(localState)
       return null
@@ -1044,22 +1049,10 @@ export function SettingsModal({
           <button
             type="button"
             className="reset-settings"
+            aria-label="Verhalten zurücksetzen"
             title="Setzt nur Verhaltens- und Feinabstimmungs-Optionen auf ihren Standard. Farbschema, Sprache, Konto, Sync, Pfade, AI-Zugänge, Werkzeugleisten und Fensteraufteilung bleiben."
             onClick={() => setFullResetOpen(true)}
-          ><RotateCcw size={15} /> Verhalten zurücksetzen</button>
-                  {fullResetOpen && (
-            <div className="settings-reset-dialog-backdrop" role="presentation" onPointerDown={() => setFullResetOpen(false)}>
-              <div className="settings-reset-dialog" role="alertdialog" aria-modal="true" aria-labelledby="settings-reset-title" onPointerDown={(event) => event.stopPropagation()}>
-                <h3 id="settings-reset-title"><RotateCcw size={15} /> Verhalten auf Standard zurücksetzen?</h3>
-                <p><b>Wird zurückgesetzt:</b> {FULL_RESET_RESETS_TEXT}</p>
-                <p><b>Bleibt unverändert:</b> {FULL_RESET_KEEPS_TEXT}</p>
-                <div className="settings-reset-dialog-actions">
-                  <button type="button" className="secondary-button" autoFocus onClick={() => setFullResetOpen(false)}>Abbrechen</button>
-                  <button type="button" className="primary-button" onClick={() => { setFullResetOpen(false); onResetSettings() }}>Zurücksetzen</button>
-                </div>
-              </div>
-            </div>
-          )}
+          ><RotateCcw size={15} /> <span>Verhalten zurücksetzen</span></button>
         </aside>
 
         <div className="settings-content">
@@ -1366,7 +1359,7 @@ export function SettingsModal({
                           .catch((error: unknown) => {
                             setConvertStatus({
                               kind: 'error',
-                              text: error instanceof Error ? error.message : 'Die Notizen konnten nicht umgestellt werden.',
+                              text: readableError(error, 'Die Notizen konnten nicht umgestellt werden.'),
                             })
                           })
                           .finally(() => setConvertBusy(false))
@@ -1404,7 +1397,7 @@ export function SettingsModal({
                           .catch((error: unknown) => {
                             setFamdConvertStatus({
                               kind: 'error',
-                              text: error instanceof Error ? error.message : 'Die Notizen konnten nicht umgestellt werden.',
+                              text: readableError(error, 'Die Notizen konnten nicht umgestellt werden.'),
                             })
                           })
                           .finally(() => setFamdConvertBusy(false))
@@ -2139,6 +2132,7 @@ export function SettingsModal({
           <footer><span><Check size={14} /> Änderungen werden automatisch lokal gespeichert.</span><button type="button" className="primary-button" onClick={onClose}>Fertig</button></footer>
         </div>
       </section>
+      {fullResetOpen && <BehaviourResetDialog onClose={() => setFullResetOpen(false)} onReset={() => { setFullResetOpen(false); onResetSettings() }} />}
       </SettingsResetContext.Provider>
     </div>
   )

@@ -75,9 +75,9 @@ class AuditProvider : ContentProvider() {
     }
 
     /** The file has no name any more when it is handed over: nothing of it stays, however the reading ends. */
-    private fun handOver(app: Context, write: (File) -> Unit): ParcelFileDescriptor {
+    internal fun handOver(app: Context, write: (File) -> Unit): ParcelFileDescriptor {
         val folder = File(app.cacheDir, READ_FOLDER).apply { mkdirs() }
-        val file = File.createTempFile("read", null, folder)
+        val file = File.createTempFile(OWN, null, folder)
         try {
             write(file)
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -95,5 +95,13 @@ class AuditProvider : ContentProvider() {
         const val SHELL_UID = 2000
         const val ROOT_UID = 0
         internal const val READ_FOLDER = "audit-read"
+
+        /** Starts the names of this start of the app, so that no clock decides what is left from an earlier one. */
+        private val OWN = "read-${java.util.UUID.randomUUID()}-"
+
+        /** What a killed process left. It runs beside a reading, so the folder and the files of this start stay. */
+        internal fun clearEarlier(cacheDir: File) {
+            File(cacheDir, READ_FOLDER).listFiles()?.filterNot { it.name.startsWith(OWN) }?.forEach { it.deleteRecursively() }
+        }
     }
 }

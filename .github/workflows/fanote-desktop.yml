@@ -15,6 +15,7 @@ on:
       - 'fanotes/electron/note-versions*.cjs'
       - 'fanotes/src/components/BackupBrowser.tsx'
       - 'fanotes/scripts/check-note-versions-app.mjs'
+      - 'fanotes/scripts/fixtures/text-version-cases.json'
       - 'fanotes/scripts/check-new-notes-app.mjs'
       - 'fanotes/scripts/check-onenote-*.cjs'
       - 'fanotes/scripts/check-local-mcp.mjs'

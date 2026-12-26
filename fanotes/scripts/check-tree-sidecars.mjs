@@ -68,8 +68,9 @@ try {
   await note('Neu/y.md', 'y-old')
   await history.relocateNoteHistory(vault, 'Neu/y.md', 'Neu/x.md')
   const kept = await history.listNoteHistory(vault, 'Neu/x.md')
-  assert.equal((await history.readNoteHistory(vault, 'Neu/x.md', kept[0].id)).content, 'x-new')
-  assert.equal(await listed('Neu/y.md'), 1)
+  assert.equal((await history.readNoteHistory(vault, 'Neu/x.md', kept[0].id)).content, 'y-old', 'the versions follow their note')
+  assert.equal(await listed('Neu/y.md'), 0)
+  assert.equal((await history.listAllNoteHistories(vault)).filter((item) => item.path === 'Neu/x.md' && item.folder !== history.historyFolderName('Neu/x.md')).length, 1, 'those of the gone note lie in a folder of their own')
 
   // Trash snapshot keeps the history and the sidecars; removing them and undoing brings them back.
   const pdfRel = 'Neu/Sub/doc.pdf'
@@ -123,7 +124,7 @@ try {
   const token = await trashUndo.snapshot(undoDir, items, null)
   assert.ok(token, 'snapshot taken')
   // What the trash does to the live data.
-  await history.removeNoteHistory(vault, 'Neu', true)
+  for (const folder of await history.historyFoldersFor(vault, 'Neu', true)) fs.rmSync(folder.directory, { recursive: true })
   fs.rmSync(path.join(vault, pdfRel))
   fs.rmSync(path.join(ocrDir, pdfOcr.sidecarName(pdfRel)))
   fs.rmSync(path.join(textDir, pageText.sidecarName(pdfRel)))

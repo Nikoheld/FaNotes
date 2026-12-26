@@ -64,6 +64,20 @@ fun restoreRecoveredWork(store: NoteStore, io: VaultIo, work: RecoveredWork, suf
     }
 }
 
+/**
+ * Opens the version [file] of a note that had [path] before as a new note, as [restoreRecoveredWork] does: another note has
+ * the path now and is not touched, and the version stays in the history. The new note has a date of its own.
+ */
+fun restoreVersionAsNote(store: NoteStore, io: VaultIo, path: String, file: HistorySnapshotFile, suffix: String, untitled: String): RestoredCopy {
+    val inkOnly = path.endsWith(ch.fasrv.fanotes.famd.FAMD_EXTENSION, ignoreCase = true)
+    val ink = file.companion?.takeIf { it.isNotEmpty() } ?: file.content
+    val read = ch.fasrv.fanotes.famd.readFamdForEdit(ink.encodeToByteArray(), titleOf(path), null)
+    val markdown = if (inkOnly) read.markdown else ch.fasrv.fanotes.famd.stripFamdPayload(file.content)
+    // Beside a history of handwriting there was a PDF, or nothing: the note is looked for by its date.
+    val mark = NoteMark(file.noteCreated, if (inkOnly) "" else null)
+    return restoreRecoveredWork(store, io, RecoveredWork(path, file.createdAt, markdown, read.document, read.payload, true, mark), suffix, untitled)
+}
+
 /** Written by every save itself, or belonging to the old note only. */
 private val OWN_KEYS = setOf("schema", "updatedAt", "ink", "worksheets", "paperStyle", "pageStats", "noteBackups", "noteLinks")
 

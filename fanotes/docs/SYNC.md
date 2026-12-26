@@ -358,6 +358,41 @@ file. A version that is no longer known (after a restart, or many pages ago) cou
 The save only replaces the file it read, five attempts at most; on a drive that reports another time or inode at every look
 the bytes decide.
 
+### Two notes of one name, and one note with two dates (`.fanote`)
+
+An archive keeps the date in its manifest (`created`) for life, so a file whose readable date is another one, earlier or later, is
+another note: it is never merged with the one the devices had, a deletion of that one does not take it, and it is uploaded even when
+its content is the same (two notes of one template). A date that cannot be read proves nothing. The task list and the calendar are
+exempt: the apps write them anew.
+
+One note can have two dates: converted on two devices, each archive has its own. With equal content the file here is left as it is, and
+its date is recorded beside the common version (Android: `created` in the file's entry of the sync state; older versions
+ignore it and drop it when they write the state). Both dates are then that note. Such a file is uploaded with the common version's
+date, so the other devices never see a new one.
+
+A record of an older version has no such date. While the file is unchanged it is the same note whatever its date says, and
+the date is added, up to 64 MB of archives in a cycle. Unchanged means: the hash of the whole file is the recorded one (a new time does not
+matter), or, when the recorded hash is that of the other device's archive, the same content, size and time. The marks of the user's own rename or trash go before all of this.
+
+Accepted limits: another program that puts a note with the same content, size and time under the name before the date was
+added is not noticed. A note converted twice and edited before the first cycle after the update can end as a conflict copy,
+and so can one whose other device still runs an older version.
+
+### Files the app itself moves or deletes (Android)
+
+The store announces a rename, a move or a deletion before the first file leaves (`NoteChanges.going`: the note, its `.famd`,
+side pages and versions in one report) and says at the end what really went (`gone`) and what did not (`stayed`). In between the
+sync treats these paths as busy: it neither brings them back nor deletes them in the account. The open report is in the
+state as `leaving` (older versions ignore it). When an app ended in the middle, the next cycle drops the mark of every file that still
+lies there and deletes only what is really missing. A folder that lists nothing, or lacks other files nobody took away, may not
+really be there (a card, a storage provider): then nothing is decided and the report waits (`settleLeaving`). When files come back
+into it, it had been emptied, and what was announced comes back too. A file that is being brought back is looked at again right
+before and after it is written.
+
+Limit, as on the desktop: when a rename fails halfway and a sync ran in between, the file that had moved is put back, and the
+copy the sync had sent under the new name stays beside it. And when the folder had also lost other files after the app ended in the middle of a
+rename, the note can come back under its old name as well: a duplicate instead of a deletion on a guess.
+
 ### The first ink of a note, drawn on two devices
 
 Each device gives new ink its own id and its own page size, so two first drawings used to be two different pages and

@@ -179,6 +179,10 @@ const CHANNELS = Object.freeze({
   openOutside: 'fanotes:open-outside',
   showFanoteContents: 'fanotes:fanote-show-contents',
   fanoteFlushArchive: 'fanotes:fanote-flush-archive',
+  windowNotes: 'fanotes:read-window-notes',
+  noteReplaced: 'fanotes:note-replaced',
+  takeReplacedNote: 'fanotes:take-replaced-note',
+  showsReplacedNote: 'fanotes:read-replaced-note-shown',
   openExternal: 'fanotes:open-external',
   schoolFetch: 'fanotes:school-fetch',
   schoolNotify: 'fanotes:school-notify',
@@ -525,6 +529,15 @@ const api = Object.freeze({
   openOutside: (relativePath) => invoke(CHANNELS.openOutside, relativePath),
   showFanoteContents: (relativePath) => invoke(CHANNELS.showFanoteContents, relativePath),
   flushFanoteArchive: (archivePath) => invoke(CHANNELS.fanoteFlushArchive, archivePath),
+  reportWindowNotes: (notes) => invoke(CHANNELS.windowNotes, notes),
+  takeReplacedNote: (archivePath) => invoke(CHANNELS.takeReplacedNote, archivePath),
+  showsReplacedNote: (archivePath) => invoke(CHANNELS.showsReplacedNote, archivePath),
+  onNoteReplaced: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, note) => callback(note)
+    ipcRenderer.on(CHANNELS.noteReplaced, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.noteReplaced, listener)
+  },
   openExternal: (url) => invoke(CHANNELS.openExternal, url),
   schoolFetch: (route, headers) => invoke(CHANNELS.schoolFetch, route, headers),
   schoolNotify: (payload) => invoke(CHANNELS.schoolNotify, payload),

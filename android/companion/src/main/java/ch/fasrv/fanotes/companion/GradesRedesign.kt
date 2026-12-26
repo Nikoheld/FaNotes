@@ -482,12 +482,21 @@ fun CourseScreen(model: CompanionModel) {
         }
     }
     versions?.let { track -> GradeVersionSheet(track, decimals, track.targetIds().any { model.isUnrevealed(it) }) { versions = null } }
-    if (addingOwn) OwnGradeDialog(course.courseId, editingOwn, { addingOwn = false; editingOwn = null }) { grade -> model.saveOwnGrade(grade); addingOwn = false; editingOwn = null }
-    if (addingCollective) CollectiveGradeDialog(course.courseId, editingCollective, { addingCollective = false; editingCollective = null }) { grade -> model.saveCollectiveGrade(grade); addingCollective = false; editingCollective = null }
+    // Each dialog keeps the school it was opened for: another one may be chosen while it is open.
+    if (addingOwn) {
+        val school = remember { model.listView }
+        OwnGradeDialog(course.courseId, editingOwn, { addingOwn = false; editingOwn = null }) { grade -> model.saveOwnGrade(grade, school); addingOwn = false; editingOwn = null }
+    }
+    if (addingCollective) {
+        val school = remember { model.listView }
+        CollectiveGradeDialog(course.courseId, editingCollective, { addingCollective = false; editingCollective = null }) { grade -> model.saveCollectiveGrade(grade, school); addingCollective = false; editingCollective = null }
+    }
     adjusting?.let { mark ->
-        GradeAdjustmentDialog(mark, decimals, model.gradeBook.adjustments.firstOrNull { it.targetId == mark.targetId }, { adjusting = null }, { model.saveGradeAdjustment(it); adjusting = null }, { model.restoreGradeAdjustment(mark.targetId); adjusting = null })
+        val school = remember { model.listView }
+        GradeAdjustmentDialog(mark, decimals, model.gradeBook.adjustments.firstOrNull { it.targetId == mark.targetId }, { adjusting = null }, { model.saveGradeAdjustment(it, school); adjusting = null }, { model.restoreGradeAdjustment(mark.targetId, school); adjusting = null })
     }
     if (adding) {
+        val school = remember { model.listView }
         var title by rememberSaveable { mutableStateOf("") }; var mark by rememberSaveable { mutableStateOf("") }; var factor by rememberSaveable { mutableStateOf("1") }
         val number = parseMarkField(mark); val w = parseWeightField(factor)
         AlertDialog(onDismissRequest = { adding = false }, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(t(R.string.add_a_local_mark), style = MaterialTheme.typography.headlineSmall) }, text = {
@@ -497,19 +506,23 @@ fun CourseScreen(model: CompanionModel) {
                 OutlinedTextField(mark, { mark = it }, label = { Text(t(R.string.mark_1_to_6)) }, singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                 OutlinedTextField(factor, { factor = it }, label = { Text(t(R.string.weight_3)) }, singleLine = true, shape = MaterialTheme.shapes.small, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             }
-        }, confirmButton = { TextButton(onClick = { model.addHypothetical(course.courseId, title.ifBlank { t(R.string.local_mark) }, number!!, w!!); adding = false }, enabled = number != null && w != null) { Text(t(R.string.add)) } }, dismissButton = { TextButton(onClick = { adding = false }) { Text(t(R.string.cancel)) } })
+        }, confirmButton = { TextButton(onClick = { model.addHypothetical(course.courseId, title.ifBlank { t(R.string.local_mark) }, number!!, w!!, school); adding = false }, enabled = number != null && w != null) { Text(t(R.string.add)) } }, dismissButton = { TextButton(onClick = { adding = false }) { Text(t(R.string.cancel)) } })
     }
     if (customize) {
+        val school = remember { model.listView }
         var alias by rememberSaveable { mutableStateOf(courseAlias(course.label, model.desk.courseAliases)) }
         var chosen by rememberSaveable { mutableStateOf(subjectColor(course.label, overrides = model.colors)) }
         AlertDialog(onDismissRequest = { customize = false }, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(t(R.string.subject_appearance), style = MaterialTheme.typography.headlineSmall) }, text = {
             Column { OutlinedTextField(alias, { alias = it }, label = { Text(t(R.string.display_name)) }, shape = MaterialTheme.shapes.small); Spacer(Modifier.height(12.dp)); ColorChoices(SUBJECT_PALETTE.take(6), chosen) { chosen = it } }
-        }, confirmButton = { TextButton(onClick = { model.renameCourse(course.label, alias); model.paintSubject(course.label, chosen); customize = false }) { Text(t(R.string.save)) } }, dismissButton = { TextButton(onClick = { customize = false }) { Text(t(R.string.cancel)) } })
+        }, confirmButton = { TextButton(onClick = { model.renameCourse(course.label, alias); model.paintSubject(course.label, chosen, school); customize = false }) { Text(t(R.string.save)) } }, dismissButton = { TextButton(onClick = { customize = false }) { Text(t(R.string.cancel)) } })
     }
-    if (confirmArchive) ConfirmDialog(t(R.string.archive_this_subject), t(R.string.it_leaves_your_list_overall_average_and_promotio), t(R.string.archive), { confirmArchive = false }) {
-        model.archiveCourse(course.courseId)
-        confirmArchive = false
-        model.back()
+    if (confirmArchive) {
+        val school = remember { model.listView }
+        ConfirmDialog(t(R.string.archive_this_subject), t(R.string.it_leaves_your_list_overall_average_and_promotio), t(R.string.archive), { confirmArchive = false }) {
+            model.archiveCourse(course.courseId, school)
+            confirmArchive = false
+            model.back()
+        }
     }
 }
 

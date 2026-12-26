@@ -248,6 +248,11 @@ const runOnce = async () => {
   assert.equal(localizeText('Vault-Wurzel', 'en'), 'vault root')
   assert.equal(i18n.translateUiText('Finde alles wieder'), 'Find everything again')
   assert.equal(i18n.translateUiText('1 im Verlauf'), '1 in history')
+  // The background "gradient" and the history of versions are one word in German, not elsewhere.
+  assert.match(readFileSync(new URL('../src/components/SettingsModal.tsx', import.meta.url), 'utf8'), /id: 'gradient', label: 'Farbverlauf'/u)
+  assert.equal(i18n.translateUiText('Farbverlauf'), 'Gradient')
+  assert.equal(i18n.translateUiText('Verlauf'), 'History')
+  assert.equal(i18n.translateUiText('Öffne eine Notiz im Editor, um sie zu formatieren.'), 'Open a note in the editor to format it.')
   assert.equal(i18n.translateUiText('GlyphenWerk · Erkennung testen'), 'GlyphenWerk · Test recognition')
   assert.equal(i18n.translateUiText('Pinsel'), 'Brush')
   assert.equal(i18n.translateUiText('Zeilenabstand'), 'Line spacing')

@@ -564,6 +564,8 @@ private fun DetailLine(icon: androidx.compose.ui.graphics.vector.ImageVector, te
 @Composable
 fun AgendaDetails(model: CompanionModel, entry: AgendaEntry, onDismiss: () -> Unit) {
     var edit by remember { mutableStateOf(false) }
+    // The school the sheet was opened for, also if another one is chosen while it is open.
+    val school = remember(entry) { model.listView }
     if (entry.task != null) { TaskForm(model, entry.task, onDismiss); return }
     if (edit && entry.local != null) { EventForm(model, entry.local, onDismiss); return }
     val scheme = MaterialTheme.colorScheme
@@ -597,18 +599,18 @@ fun AgendaDetails(model: CompanionModel, entry: AgendaEntry, onDismiss: () -> Un
                     Modifier.fillMaxWidth().padding(top = 20.dp), enabled = !imported, icon = if (imported) Icons.Outlined.Check else Icons.Outlined.EventAvailable)
             }
             if (entry.school?.isLesson() == true && entry.kind == AgendaKind.Lesson && entry.school.isCancelled().not() && !entry.day.isBefore(schoolToday())) {
-                val marked = plannedFor(entry.school, model.plannedAbsences) != null
+                val marked = plannedFor(entry.school, model.plannedIn(school)) != null
                 SectionLabel(t(R.string.planned_absence))
                 Text(t(R.string.planned_absence_hint), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                SecondaryButton(if (marked) t(R.string.planned_absence_remove) else t(R.string.planned_absence_mark), { model.togglePlannedAbsence(entry.school); onDismiss() },
+                SecondaryButton(if (marked) t(R.string.planned_absence_remove) else t(R.string.planned_absence_mark), { model.togglePlannedAbsence(entry.school, school); onDismiss() },
                     Modifier.fillMaxWidth().padding(top = 12.dp), icon = Icons.Outlined.EventBusy)
             }
             if (entry.school?.isLesson() == true && entry.kind == AgendaKind.Lesson) {
                 SectionLabel(t(R.string.personal_timetable))
                 Text(t(R.string.hidden_lessons_can_be_restored_in_planning_setti), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton(t(R.string.hide_this_lesson), { model.hideLesson(entry.school, false); onDismiss() }, Modifier.fillMaxWidth(), icon = Icons.Outlined.VisibilityOff)
-                    SecondaryButton(t(R.string.hide_this_weekly_lesson), { model.hideLesson(entry.school, true); onDismiss() }, Modifier.fillMaxWidth(), icon = Icons.Outlined.EventRepeat)
+                    SecondaryButton(t(R.string.hide_this_lesson), { model.hideLesson(entry.school, false, school); onDismiss() }, Modifier.fillMaxWidth(), icon = Icons.Outlined.VisibilityOff)
+                    SecondaryButton(t(R.string.hide_this_weekly_lesson), { model.hideLesson(entry.school, true, school); onDismiss() }, Modifier.fillMaxWidth(), icon = Icons.Outlined.EventRepeat)
                 }
             }
         }

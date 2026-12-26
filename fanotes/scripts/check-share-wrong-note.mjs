@@ -4426,6 +4426,154 @@ try {
     ok('editable link, another archive of that name: nothing of it is sent', isSafe(await shown(id)), await shown(id))
     await app.quit()
   })
+  // An open note, live with another person, whose path becomes another note (lib/replacedNote.ts): the main process, the shares and the
+  // servers are the real ones, the window is `io` below, in the order of App.tsx. `lookup`: whether the shares get an answer about the
+  // new note before and while it is loaded; the older handwriting merge of App.tsx asks only whether the note stands still. Ben stays in the session the whole time and keeps every state he ever saw.
+  const { takeReplacedNote } = await vite.ssrLoadModule('/src/lib/replacedNote.ts')
+  const LIVE_PATH = 'Bio/X.md'
+  const noteBytes = async (text, title, created, inkId) => (await store.core.writeFanote({
+    kind: 'markdown', title, created, modified: created, generator: store.generatorFor('test'), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+    entries: new Map([['note.md', utf8(text)], ['preview.pdf', store.placeholderPreviewPdf()], ['note.famd', utf8(famd.serializeFamd('', {
+      updatedAt: created, ink: { schemaVersion: 1, title, sourceWidth: 900, sourceHeight: 1273, strokes: strokesOf(3).map((stroke, index) => ({ ...stroke, id: `${inkId}-${index}`, color: inkId === 'GEHEIM' ? '#c0ffee' : stroke.color })), createdAt: created, updatedAt: created },
+    }))]]),
+  })).bytes
+  for (const to of ['a link', 'a person']) for (const lookup of ['answers', 'gives no answer']) await scene(`replaced while it is open and live with ${to}, the lookup ${lookup}`, async () => {
+    if (!shareSource) return
+    const name = `replaced while live with ${to}, the lookup ${lookup}`
+    const people_ = to === 'a person' ? await pair() : null
+    const vault = people_ ? people_.anna.vault : new Vault()
+    const file = path.join(vault.root, 'Bio', 'X.fanote')
+    await fsp.mkdir(path.dirname(file), { recursive: true })
+    await fsp.writeFile(file, await noteBytes(SHARED, 'X', '2026-03-01T08:00:00.000Z', 'eigen'))
+    const app = people_ ? null : await editable(vault)
+    const shares = people_ ? people_.anna.shares : app.live
+    const id = people_ ? await people_.give(LIVE_PATH, 'Bio/X.fanote') : await app.give(LIVE_PATH)
+    // Everything that leaves this computer in clear text or as a live update: the new note's words, colour and title in it.
+    const wire = []
+    const online = globalThis.fetch
+    globalThis.fetch = (input, init) => {
+      if (typeof init?.body === 'string') {
+        wire.push(init.body)
+        try { const { d } = JSON.parse(init.body); if (typeof d === 'string') wire.push(Buffer.from(d, 'base64').toString('latin1')) } catch { /* not JSON */ }
+      }
+      return online(input, init)
+    }
+    const told = []
+    vault.mount.options.onReplaced = (event) => told.push(event)
+    const readFromFile = () => vault.readFile(LIVE_PATH)
+    const window_ = { text: await readFromFile(), note: null }
+    const readTab = () => window_.text
+    const join = async () => { window_.note = (await shares.openLive(LIVE_PATH, readTab)).note; return window_.note }
+    const letGo = async () => { const { note } = window_; window_.note = null; if (!note) return; if (app) app.live.release(note); else await note.close() }
+    const type = (words) => { window_.text += words; if (window_.note) window_.note.ytext.insert(window_.note.ytext.length, words) }
+    const saveTab = async () => { await vault.edit(LIVE_PATH, window_.text); app?.live.noteSaved(LIVE_PATH, window_.text) }
+    /** What runs by itself around a save or a change of the vault. */
+    const byItself = async () => {
+      if (app) { app.live.noteSaved(LIVE_PATH, window_.text); app.live.filesChanged([LIVE_PATH, 'Bio/X.famd']) } else { people_.anna.tree = await vault.tree(); await shares.syncShare(id) }
+    }
+    vault.mount.setWindowNotes(vault.root, [file])
+    const states = []
+    let ben = null
+    let benApp = null
+    try {
+      if (people_) {
+        people_.anna.tree = await vault.tree()
+        const benPath = `${people_.ben.shares.getState().shares.find((item) => item.id === id).localRoot}/X.md`
+        ben = (await people_.ben.shares.openLive(benPath, () => SHARED)).note
+      } else {
+        const benState = new Map()
+        benApp = new PublicShareLive()
+        await benApp.attach({ vaultId: async () => 'b'.repeat(32), readState: async () => null, writeState: async (key, json) => { benState.set(key, json) }, readFile: async () => SHARED, writeFile: async () => undefined, origin: () => origin })
+        const { token } = await benApp.join(id, { name: 'ben' })
+        const { shareSource: ask } = window.fanotes
+        // Ben's computer has another vault: his copy is not looked up in Anna's.
+        delete window.fanotes.shareSource
+        await benApp.bind({ shareId: id, sharePath: LIVE_PATH, vaultPath: LIVE_PATH, role: 'editor', name: 'ben', token, basis: SHARED })
+        await until(() => benApp._noteFor(LIVE_PATH))
+        window.fanotes.shareSource = ask
+        ben = benApp._noteFor(LIVE_PATH)
+      }
+      const benHas = () => JSON.stringify([ben.ytext.toString(), ben.channel.doc.getMap('strokes').toJSON(), ben.channel.doc.getMap('meta').toJSON()])
+      const watch = () => { if (!ben.closed) states.push(benHas()) }
+      ben.channel.doc.on('update', watch)
+      watch()
+      ok(`${name}: both are in the session`, Boolean(await join()) && Boolean(ben))
+      type('Ribosom\n')
+      ok(`${name}: what is typed arrives`, await until(() => ben.ytext.toString().includes('Ribosom')), ben.ytext.toString())
+      await saveTab()
+
+      // The old note was renamed elsewhere and the name used again. Nobody has looked at the shares yet.
+      await fsp.writeFile(file, await noteBytes(SECRET, 'GEHEIM Titel', '2026-05-01T08:00:00.000Z', 'GEHEIM'))
+      await vault.mount.archiveChanged(vault.root, file)
+      ok(`${name}: the window is told, the old note is still there`, told.length === 1 && (await readFromFile()).includes('Ribosom'), `${told.length}`)
+      type('Golgi\n')
+      const { shareSource: ask } = window.fanotes
+      // Without an answer the shares do not know of the new note until it is loaded, and not then either.
+      if (lookup === 'answers') await byItself()
+      else window.fanotes.shareSource = async () => { throw new Error('EIO') }
+      const inCopy = {}
+      let stood = null
+      let joinedNew = null
+      const recheck = () => (app ? app.live.recheck([LIVE_PATH]) : shares.recheck(LIVE_PATH))
+      const result = await takeReplacedNote({
+        saveAndLock: saveTab,
+        unsaved: () => false,
+        unlock: () => undefined,
+        leaveShares: async () => { await shares.leaveNote(LIVE_PATH) },
+        take: async () => {
+          const { taken, conflictPath } = await vault.mount.takeReplacement(vault.root, file)
+          inCopy.path = conflictPath
+          return { taken, notePath: LIVE_PATH, ...(conflictPath ? { copyPath: conflictPath } : {}) }
+        },
+        load: async () => {
+          // From here on the new note can be read under the path: what runs by itself may do so before anybody looked.
+          await byItself()
+          await letGo()
+          window_.text = await readFromFile()
+          stood = !shares.liveInfoFor(LIVE_PATH)
+          joinedNew = await join()
+          if (joinedNew) type('GEHEIM vor dem Nachsehen\n')
+          await letGo()
+          await recheck().catch(() => undefined)
+          stood &&= !shares.liveInfoFor(LIVE_PATH) && (!app || app.live.isPaused(LIVE_PATH))
+        },
+        loaded: async () => { vault.mount.showsReplacement(vault.root, file) },
+      })
+      ok(`${name}: the window has the new note, the old one is in its copy`, result.result === 'shown' && window_.text === SECRET && Boolean(inCopy.path) && (await (await store.readFanoteFile(inCopy.path)).archive.readText('note.md')).includes('Golgi'), JSON.stringify({ result, text: window_.text }))
+      ok(`${name}: no live session for the path while it is loaded, whatever the lookup says`, stood === true && !joinedNew, `${stood} ${Boolean(joinedNew)}`)
+      // The new note is worked on, before and after the shares can be looked up again.
+      for (const when of ['at first', 'later']) {
+        if (when === 'later') window.fanotes.shareSource = ask
+        if (when === 'later') await recheck()
+        await join()
+        type(`GEHEIM ${when}\n`)
+        await saveTab()
+        await byItself()
+        await letGo()
+        await sleep(700)
+      }
+      // Ben goes on in the old note: it does not get into the new one.
+      ok(`${name}: Ben is still in the session`, !ben.closed)
+      if (!ben.closed) ben.ytext.insert(0, 'von Ben\n')
+      await byItself()
+      await sleep(900)
+      watch()
+      const all = states.join('\n')
+      ok(`${name}: Ben never saw anything of the new note`, isSafe(all) && !all.includes('c0ffee') && all.includes('Ribosom'), all.slice(all.indexOf('GEHEIM') - 60))
+      // (A share with a person is encrypted: there Ben, who has the key, is the proof.)
+      if (app) ok(`${name}: and nothing of it was sent`, wire.length > 0 && wire.every((body) => isSafe(body) && !body.includes('c0ffee')), wire.find((body) => !isSafe(body) || body.includes('c0ffee')))
+      const others = people_ ? await people_.got(id) : JSON.stringify(await page(id))
+      ok(`${name}: nor is it in the files or on the page of the share`, isSafe(others) && !others.includes('c0ffee') && others.includes(app ? 'Ribosom' : 'Zellkern'), others)
+      ok(`${name}: nothing of the old note got into the new one`, await readFromFile() === `${SECRET}GEHEIM at first\nGEHEIM later\n`, await readFromFile())
+      ok(`${name}: the share says why it stands still`, people_ ? people_.problem(id).includes('andere Notiz') : app.live.pausedFor(id) === 'other', people_ ? people_.problem(id) : app.live.pausedFor(id))
+      window.fanotes.shareSource = ask
+    } finally {
+      globalThis.fetch = online
+      benApp?.detach()
+      await app?.quit()
+      if (people_) { if (ben && !ben.closed) await ben.close(); people_.end() }
+    }
+  })
 } finally {
   releaseShareLive?.()
   await vite.close()

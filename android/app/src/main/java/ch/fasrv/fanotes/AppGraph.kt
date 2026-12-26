@@ -62,7 +62,7 @@ open class FaNotesApplication : Application() {
                 cacheDir.listFiles()?.filter { ch.fasrv.fanotes.desk.isStaleImportTemp(it.name, now - it.lastModified()) }?.forEach { it.deleteRecursively() }
             }
             runCatching { File(cacheDir, AUDIT_REPORT_FOLDER).deleteRecursively() }
-            runCatching { File(cacheDir, AuditProvider.READ_FOLDER).deleteRecursively() }
+            runCatching { AuditProvider.clearEarlier(cacheDir) }
             graph.deviceJournal.ends()
         }
         graph.scope.launch {
@@ -299,6 +299,8 @@ class AppGraph(context: Context) {
     private val noteChanges = object : ch.fasrv.fanotes.vault.NoteChanges {
         override fun moving(from: String, to: String?, move: () -> Unit) = shares.noteChanges.moving(from, to, move)
         override fun gone(paths: List<String>) = engine.goneHere(paths)
+        override fun going(paths: List<String>) = engine.goingFrom(paths)
+        override fun stayed(paths: List<String>) = engine.stayedHere(paths)
     }
     /** A rename of a folder does not wait for the histories of its notes (see HistoryMoves). */
     private fun afterMove(work: () -> Unit) {

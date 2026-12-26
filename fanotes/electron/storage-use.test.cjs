@@ -10,7 +10,7 @@ const path = require('node:path')
 const test = require('node:test')
 const store = require('./fanote-store.cjs')
 const { catalog, readVersion, recordSnapshot, removeVersions } = require('./fanote-history.cjs')
-const { historyFolderName, listAllNoteHistories, recordNoteHistorySnapshot } = require('./note-history.cjs')
+const { historyFolderName, listAllNoteHistories, recordNoteHistorySnapshot, setLaterApart } = require('./note-history.cjs')
 const { createNoteVersions } = require('./note-versions.cjs')
 const { createStorageUse } = require('./storage-use.cjs')
 
@@ -181,4 +181,28 @@ test('the import tool goes whole; what belongs to notes is only shown', async (t
   assert.equal((await row('worksheets')).free, 0)
   await assert.rejects(storage.free('worksheets'))
   await assert.rejects(storage.free('backups'))
+})
+
+test('text versions are never offered and never go: of a gone note, of one that had the name before, of the note itself, set apart', async (t) => {
+  const { root, storage, version, row } = await setUp(t)
+  const early = '2025-01-01T08:00:00.000Z'
+  const text = (relative, days, noteCreated) => recordNoteHistorySnapshot(root, relative, `${relative} ${days} ${noteCreated}`, { now: Date.now() - days * DAY, force: true, noteCreated })
+  for (const [relative, created] of [['Weg.md', early], ['Weg.md', undefined], ['A.md', early], ['A.md', undefined], ['A.md', CREATED]]) for (const days of [300, 200]) await text(relative, days, created)
+  await setLaterApart(root, 'Weg.md', (await listAllNoteHistories(root)).find((item) => item.path === 'Weg.md').snapshots.slice(0, 2).map(({ id }) => id))
+  // Archive versions of the same two names: of these, only the older one of the note that is there may go.
+  await version('Weg.fanote', early, 'weg', 300)
+  await version('A.fanote', early, 'früher', 300)
+  await version('A.fanote', CREATED, 'eins', 200)
+  await fsp.writeFile(path.join(root, 'A.fanote'), await version('A.fanote', CREATED, 'zwei', 100))
+  const files = async () => {
+    const names = (await fsp.readdir(path.join(root, '.fanotes', 'history'), { recursive: true })).filter((name) => /\.(?:md|famd)$|(?:^|\/)index\.json$/u.test(name.split(path.sep).join('/'))).sort()
+    return Promise.all(names.map(async (name) => [name, await fsp.readFile(path.join(root, '.fanotes', 'history', name), 'utf8')]))
+  }
+  const before = await files()
+  assert.equal(before.filter(([name]) => name.endsWith('.md')).length, 10)
+  assert.equal((await row('history')).count, 1)
+  for (const id of ['history', 'kept', 'onenote']) await storage.free(id, Date.now())
+  assert.deepEqual(await files(), before)
+  assert.equal((await row('history')).count, 0)
+  assert.equal((await catalog(root)).flatMap((item) => item.entries).length, 3)
 })
