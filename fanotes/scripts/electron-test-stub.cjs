@@ -19,6 +19,7 @@
 // `.hold-call` (the name of a call to the main process, as `story-write`; a space and a part of its path may follow) and
 // `.held-call`: the next such call has been asked for and does not begin; with a second line `refuse` it fails in the end.
 // `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
+// `.hold-sheet` and `.held-sheet` do the same for the import of a worksheet.
 // With FANOTES_TEST_BATTERY=<file> the computer runs on battery for as long as that file is there.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
@@ -255,6 +256,7 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     ...Object.fromEntries(['rename-entry', 'move-entry', 'trash-entry'].map((channel) => [`fanotes:${channel}`, holdCall('move')])),
     'fanotes:write-file': holdCall('write'),
     'fanotes:save-drawing': holdAnswer('ink-save'), 'fanotes:files-gone-with': holdAnswer('gone'),
+    'fanotes:import-worksheet': holdAnswer('sheet'),
   }
   ipcMain.handle = (channel, listener) => register(channel, HELD_ANSWERS[channel] ? HELD_ANSWERS[channel](listener) : channel !== 'fanotes:recognize-ink-line' ? holdNamed(channel, listener) : async (...args) => {
     note('called')
