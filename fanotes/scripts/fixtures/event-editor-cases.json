@@ -1,0 +1,894 @@
+{
+ "about": "What the event editor saves when the event changed behind it. Read by CalendarEditorTest.kt (tablet) and check-components-fixes.mjs (desktop): both apps must save the same. All data is made up.",
+ "cases": [
+  {
+   "id": "1",
+   "title": "changed here: the title; there: place, notes and time",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T11:00",
+    "end": "2026-12-10T12:00",
+    "allDay": false,
+    "location": "Room 9",
+    "notes": "newer",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T11:00",
+    "end": "2026-12-10T12:00",
+    "allDay": false,
+    "location": "Room 9",
+    "notes": "newer",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   }
+  },
+  {
+   "id": "2",
+   "title": "the same field on both sides: the editor's",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Hall",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 9",
+    "notes": "newer",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Hall",
+    "notes": "newer",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   }
+  },
+  {
+   "id": "3",
+   "title": "a time changed here wins as a whole",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T09:30",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T11:00",
+    "end": "2026-12-10T12:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T09:30",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   }
+  },
+  {
+   "id": "4",
+   "title": "made all-day there, only renamed here",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10",
+    "end": "2026-12-10",
+    "allDay": true,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10",
+    "end": "2026-12-10",
+    "allDay": true,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   }
+  },
+  {
+   "id": "5",
+   "title": "nothing changed here: the event as it is now",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "exams",
+    "title": "There",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "exams",
+    "title": "There",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   }
+  },
+  {
+   "id": "6",
+   "title": "emptied here stays empty",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "There",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "There",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   }
+  },
+  {
+   "id": "7",
+   "title": "one repeat keeps the times of its day",
+   "recurring": true,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T11:00",
+    "end": "2026-12-10T12:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "newer",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "newer",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   }
+  },
+  {
+   "id": "8",
+   "title": "a day skipped there stays skipped",
+   "recurring": true,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17",
+     "2026-12-24"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17",
+     "2026-12-24"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   }
+  },
+  {
+   "id": "9",
+   "title": "the repeat rule changed there",
+   "recurring": true,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": "2027-02-01",
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     1,
+     4
+    ],
+    "recurrenceInterval": 2
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": "2027-02-01",
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     1,
+     4
+    ],
+    "recurrenceInterval": 2
+   }
+  },
+  {
+   "id": "10",
+   "title": "the repeat rule is one thing: the editor's, not half of each",
+   "recurring": true,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": "2027-01-31",
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     1,
+     4
+    ],
+    "recurrenceInterval": 2
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": "2027-01-31",
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   }
+  },
+  {
+   "id": "11",
+   "title": "a repeat rule taken away there stays away",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "weekly",
+    "recurrenceUntil": null,
+    "exceptionDates": [
+     "2026-12-17"
+    ],
+    "recurrenceDays": [
+     4
+    ]
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": []
+   }
+  },
+  {
+   "id": "12",
+   "title": "fields only a newer app knows: changed, new and removed there",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": [],
+    "color": "red",
+    "mood": "ok"
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": [],
+    "color": "red",
+    "mood": "ok"
+   },
+   "current": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": [],
+    "color": "blue",
+    "seat": 4
+   },
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": [],
+    "color": "blue",
+    "seat": 4
+   }
+  },
+  {
+   "id": "13",
+   "title": "deleted there meanwhile: written as edited",
+   "recurring": false,
+   "opened": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Test",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": [],
+    "color": "red"
+   },
+   "edited": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": [],
+    "color": "red"
+   },
+   "current": null,
+   "expected": {
+    "id": "e",
+    "calendarId": "school",
+    "title": "Renamed",
+    "start": "2026-12-10T09:00",
+    "end": "2026-12-10T10:00",
+    "allDay": false,
+    "location": "Room 1",
+    "notes": "old",
+    "notePath": "",
+    "recurrence": "none",
+    "recurrenceUntil": null,
+    "exceptionDates": [],
+    "color": "red"
+   }
+  }
+ ]
+}
