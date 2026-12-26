@@ -362,6 +362,33 @@ fun uniteManagedLists(kind: ManagedKind, old: ByteArray, current: ByteArray): By
     null
 }
 
+/**
+ * [server], the account's list at [path], with the entries of [local], a list written anew under the same name. An entry
+ * [local] lacks is not deleted. Returns [server] itself when it holds everything, also for an empty or blank [local]; null
+ * when it is not certain (a damaged list, another note, a drawing or picture only [local] has).
+ */
+fun takeListInto(kind: ManagedKind, path: String, local: ByteArray, server: ByteArray, nowMs: Long): ByteArray? = try {
+    if (local.isEmpty()) server
+    else if (!ch.fasrv.fanotes.vault.isFanotePath(path)) uniteManagedLists(kind, local, server)
+    else if (local.size > MAX_FANOTE_MERGE_BYTES || server.size > MAX_FANOTE_MERGE_BYTES) null
+    else {
+        val mine = openFanote(local)
+        val theirs = openFanote(server)
+        val held = fingerprintsOf(theirs)
+        if (mine.readOnly || theirs.readOnly || mine.kind != theirs.kind || fingerprintsOf(mine).any { (name, print) -> name != ENTRY_NOTE_MD && held[name] != print }) null
+        else {
+            val before = theirs.read(ENTRY_NOTE_MD)
+            val after = uniteManagedLists(kind, mine.read(ENTRY_NOTE_MD), before)
+            if (after == null || after === before) after?.let { server }
+            else replaceFanoteEntries(server, mapOf(ENTRY_NOTE_MD to after), theirs.manifest.generator, isoMillis(nowMs)) ?: server
+        }
+    }
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
 /** The events of [old] that [current] has beside its own version of them (id `ID-2`, ...), as a list; null without any. */
 private fun eventsTakenIn(old: ByteArray, current: ByteArray): String? {
     val mine = readSide(ManagedKind.CALENDAR, strictText(old) ?: return null)?.document as? CalendarDocument ?: return null

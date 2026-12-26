@@ -209,6 +209,27 @@ class ManagedMergeTest {
         assertNotNull(mergeNoteStrict(text("one\ntwo\nthree\nfour\n"), text("ONE\ntwo\nthree\nfour\n"), text("one\ntwo\nthree\nFOUR\n")), "an ordinary note is")
     }
 
+    /** A list written anew joins the account's list. What is not certain is null, and then both files stay. */
+    @Test
+    fun aNewListJoinsTheServersList() {
+        val generator = FanoteGenerator("FaNotes", "1", "test")
+        fun archive(text: String) = newMarkdownFanote("Kalender", text.toByteArray(), generator, "2026-12-01T10:00:00.000Z")
+        fun text(bytes: ByteArray?, path: String) = assertNotNull(bytes, path).let { if (path.endsWith("fanote")) openFanote(it).read(ENTRY_NOTE_MD).decodeToString() else it.decodeToString() }
+        for ((path, stored) in listOf<Pair<String, (String) -> ByteArray>>("Kalender.md" to { it.toByteArray() }, "Kalender.fanote" to ::archive)) {
+            val server = stored(note(event("x"), event("y")))
+            fun take(local: ByteArray) = takeListInto(ManagedKind.CALENDAR, path, local, server, 0L)
+            assertEquals(listOf("x", "y", "new"), ids(text(take(stored(note(event("new")))), path)), path)
+            for (nothing in listOf("", "# Kalender\n", note(), note(event("y")))) assertSame(server, take(stored(nothing)), "$path: $nothing")
+            assertSame(server, take(ByteArray(0)))
+            assertNull(take(stored("Mein Text ohne Kalender\n")), "$path: another note")
+            assertNull(take(stored(note(event("new")).dropLast(20))), "$path: cut off")
+        }
+        val picture = assertNotNull(replaceFanoteEntries(archive(note(event("new"))), mapOf("assets/bild.png" to byteArrayOf(1, 2, 3)), generator, "2026-12-01T10:00:00.000Z"))
+        assertNull(takeListInto(ManagedKind.CALENDAR, "Kalender.fanote", picture, archive(note(event("x"))), 0L), "a picture only the new list has")
+        val joined = assertNotNull(takeListInto(ManagedKind.CALENDAR, "Kalender.fanote", archive(note(event("new"))), picture, 0L))
+        assertTrue(openFanote(joined).has("assets/bild.png"), "the picture of the server's list stays")
+    }
+
     @Test
     fun aScreenSavesItsEventOverAChangedFile() {
         val base = note(event("x"), event("y"))

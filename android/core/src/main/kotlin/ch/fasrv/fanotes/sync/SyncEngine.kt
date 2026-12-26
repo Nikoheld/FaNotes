@@ -3366,7 +3366,7 @@ class SyncEngine(
             }
         } else if ((kind == NoteSyncKind.BLANK || (severeShrink && !cut)) && baseHoldsContent && !clearing) {
             log("warn", "“${entry.path}” is empty and was not uploaded over the copy already on the server.", "empty-not-uploaded", entry.path)
-            return restoreInstead(entry, base!!, raw, table, syncKeys, active, currentHost)
+            return restoreInstead(entry, base!!, raw, table, syncKeys, active, currentHost, depth = depth)
         }
         val id = base?.id ?: fileIdFor(syncKeys, entry.path)
         val meta = encryptMeta(syncKeys, id, SyncFileMeta(entry.path, entry.mtimeMs, bytes.size.toLong(), hash))
@@ -3441,7 +3441,7 @@ class SyncEngine(
                 when {
                     guard -> return keepBothOnFailure(entry.path) {
                         // Never send this body again. The local bytes become a conflict copy and the server copy returns.
-                        restoreInstead(entry, base ?: LocalBase(id, remote.revision, "", 0L, 0L), raw, table, syncKeys, active, currentHost, refused = true)
+                        restoreInstead(entry, base ?: LocalBase(id, remote.revision, "", 0L, 0L), raw, table, syncKeys, active, currentHost, refused = true, depth = depth)
                     }
                     remote.deleted && !blank && !recreating -> {
                         // A tombstone holds no content, so recreating on top of it overwrites nothing. Once per cycle.
@@ -3527,6 +3527,7 @@ class SyncEngine(
         active: SyncSession,
         currentHost: SyncHost,
         refused: Boolean = false,
+        depth: Int = 0,
     ): String {
         val download = when (val response = api.download(active, base.id, base.size)) {
             is DownloadResult.Deleted -> return "conflict"
@@ -3542,6 +3543,11 @@ class SyncEngine(
         if (pathBusy(entry.path)) return "skipped"
         // A save made during the download is newer than the bytes this restore decided on: the next scan looks again.
         if (changedSince(entry.path, localBytes, currentHost)) return "skipped"
+        // A task list or calendar the app wrote anew after the user trashed or renamed the old one: its entries join the
+        // server's. Only when that is not certain are both kept as files.
+        managedKindOfPath(entry.path)?.let { kind -> takeListInto(kind, entry.path, localBytes, plain, options.now()) }?.let { united ->
+            return restoreListWith(entry, base, localBytes, plain, united, download.revision, table, syncKeys, active, currentHost, depth)
+        }
         val at = java.time.Instant.ofEpochMilli(options.now())
         val copyPath = freeConflictCopyPath(entry.path, at, currentHost)
         currentHost.write(copyPath, localBytes, at.toEpochMilli())
@@ -3565,6 +3571,36 @@ class SyncEngine(
         table.files[entry.path] = base.copy(revision = download.revision, sha256 = sha256Hex(plain), size = stat.size, mtimeMs = stat.mtimeMs, contentSha256 = identity, blank = false)
         options.onApplied(listOf(entry.path), emptyList())
         return "conflict"
+    }
+
+    /** Puts [united] in place of the short list: [server], the version there, with the entries of the local one, which go up at once. */
+    private suspend fun restoreListWith(
+        entry: SyncScanEntry,
+        base: LocalBase,
+        localBytes: ByteArray,
+        server: ByteArray,
+        united: ByteArray,
+        revision: Long,
+        table: EngineState,
+        syncKeys: SyncKeys,
+        active: SyncSession,
+        currentHost: SyncHost,
+        depth: Int,
+    ): String {
+        val path = entry.path
+        val stat = currentHost.writeIfUnchanged(path, united, options.now(), sha256Hex(localBytes)) ?: return "skipped"
+        val sha = sha256Hex(server)
+        val identity = identitySyncBytes(path, server)?.let { sha256Hex(it) }.orEmpty()
+        val more = united !== server
+        // With entries of its own: the server's size and no mtime, so the push sees the list as changed.
+        table.files[path] = LocalBase(base.id, revision, sha, if (more) server.size.toLong() else stat.size, if (more) 0L else stat.mtimeMs, identity, false)
+        keepNoteBase(path, base.id, revision, sha, server, syncKeys, currentHost)
+        if (more) log("info", "The entries of the new list “$path” were added to the list on the server.", "merged", path)
+        else log("info", "“$path” was restored from the server; the short copy here held nothing else.", "restored", path)
+        options.onApplied(listOf(path), emptyList())
+        if (!more || depth > 0) return "written"
+        val fresh = currentHost.scan().firstOrNull { it.path == path } ?: return "written"
+        return uploadPath(fresh, table, syncKeys, active, currentHost, depth + 1)
     }
 
     private suspend fun deletePath(path: String, table: EngineState, active: SyncSession): String {
