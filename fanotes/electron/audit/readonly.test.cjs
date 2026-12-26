@@ -101,35 +101,152 @@ test('what was read of a note changed a moment ago is not kept, even if its time
   assert.ok(Object.values(await targets()).includes('Zwei'))
 })
 
-test('a file that is missing only while it is replaced is looked for again', (context) => {
+/** Windows on every system: `name` cannot be opened for `ms`, or until `free()`. `hidden`: nor is it in the list of its folder. */
+const heldBack = (context, area, name, { code = 'ENOENT', ms = Infinity, hidden = false } = {}) => {
+  const { parts } = require('./readonly.cjs')
+  const before = parts.swaps
+  parts.swaps = true
+  context.after(() => { parts.swaps = before })
+  const target = path.join(fs.realpathSync.native(area.profile), ...name.split('/'))
+  const [openSync, readdirSync] = [fs.openSync, fs.readdirSync]
+  const held = { until: 0, looks: 0, lists: 0, code, hidden, hold: (time = ms) => { held.until = performance.now() + time }, free: () => { held.until = 0 } }
+  const now = () => performance.now() < held.until
+  context.mock.method(fs, 'openSync', (file, ...rest) => { if (file === target) { held.looks += 1; if (now()) throw Object.assign(new Error(held.code), { code: held.code }) } return openSync(file, ...rest) })
+  context.mock.method(fs, 'readdirSync', (file, ...rest) => { const list = readdirSync(file, ...rest); if (file !== path.dirname(target)) return list; held.lists += 1; return held.hidden && now() ? list.filter((item) => (item.name ?? item) !== path.basename(target)) : list })
+  return held
+}
+
+test('a file that is missing only while it is replaced is looked for again, and "missing" is only said of one that is not there', (context) => {
   const { parts, readJson, rootOf } = require('./readonly.cjs')
   const area = space(context)
-  const before = parts.swaps
-  const open = fs.openSync
-  context.after(() => { parts.swaps = before; fs.openSync = open })
   const file = path.join(area.profile, 'swap.json')
   fs.writeFileSync(file, '{"a":1}')
   const place = rootOf(area.profile).at('swap.json')
-  const failing = (times, code) => { let left = times; fs.openSync = (name, ...rest) => { if (name === place.abs && left > 0) { left -= 1; throw Object.assign(new Error(code), { code }) } return open(name, ...rest) } }
-  parts.swaps = true
-  failing(1, 'ENOENT')
-  assert.deepEqual(readJson(place, 1000), { missing: true }, 'one that was never read is not waited for')
-  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
-  failing(2, 'ENOENT')
-  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
-  failing(2, 'EBUSY')
-  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
-  failing(9, 'ENOENT')
-  assert.deepEqual(readJson(place, 1000), { missing: true }, 'one that stays away is missing')
-  failing(0)
-  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
-  failing(9, 'EBUSY')
+  const value = { value: { a: 1 } }
+  const held = heldBack(context, area, 'swap.json')
+  const timed = (work) => { const from = performance.now(); const result = work(); return [result, performance.now() - from] }
+
+  // The first look of a program that has just been started: the folder shows the file.
+  held.hold(100)
+  assert.deepEqual(readJson(place, 1000), value, 'one that was never read')
+  for (const code of ['ENOENT', 'EBUSY']) { held.code = code; held.hold(300); assert.deepEqual(readJson(place, 1000), value, code) }
+  // Known from before, and not even in the list for a moment.
+  Object.assign(held, { code: 'ENOENT', hidden: true })
+  held.hold(300)
+  assert.deepEqual(readJson(place, 1000), value, 'not in the list')
+
+  // It stays away although the folder shows it, or a new version beside it: never "missing".
+  held.hidden = false
+  held.hold(Infinity)
+  let [result, ms] = timed(() => readJson(place, 1000))
+  assert.deepEqual(result, { error: 'in-use' })
+  assert.ok(ms > 550 && ms < 5000, `${ms}`)
+  held.hidden = true
+  for (const name of ['swap.json.77.abcdef.tmp', '.fanotes-77.abcdef.tmp']) {
+    const beside = path.join(area.profile, name)
+    fs.writeFileSync(beside, '{')
+    assert.deepEqual(readJson(place, 1000), { error: 'in-use' }, name)
+    fs.rmSync(beside)
+  }
+  // A lock is waited for once, not by every call that comes right after.
+  Object.assign(held, { code: 'EBUSY', hidden: false })
   assert.deepEqual(readJson(place, 1000), { error: 'in-use' })
-  parts.swaps = false
-  failing(0)
-  assert.deepEqual(readJson(place, 1000), { value: { a: 1 } })
-  failing(1, 'ENOENT')
+  ;[result, ms] = timed(() => readJson(place, 1000))
+  assert.deepEqual(result, { error: 'in-use' })
+  assert.ok(ms < 500, `${ms}`)
+  // After a lock it is still known: one moment without the file is no "missing".
+  Object.assign(held, { code: 'ENOENT', hidden: true })
+  held.hold(100)
+  assert.deepEqual(readJson(place, 1000), value, 'missing right after a lock')
+
+  // Really gone: said after a calm look, and at once from then on, also beside what a crash left long ago.
+  held.free()
+  fs.rmSync(file)
   assert.deepEqual(readJson(place, 1000), { missing: true })
+  const old = path.join(area.profile, 'swap.json.77.abcdef.tmp')
+  fs.writeFileSync(old, '{')
+  fs.utimesSync(old, new Date(Date.now() - DAY), new Date(Date.now() - DAY))
+  Object.assign(held, { looks: 0, lists: 0 })
+  assert.deepEqual(readJson(place, 1000), { missing: true })
+  assert.deepEqual([held.looks, held.lists], [1, 1], 'one look at the file, one at its folder, no wait')
+  // Where a file is replaced in one step nothing is looked for again.
+  parts.swaps = false
+  Object.assign(held, { looks: 0, lists: 0 })
+  assert.deepEqual(readJson(place, 1000), { missing: true })
+  assert.deepEqual([held.looks, held.lists], [1, 0])
+})
+
+test('a record of the sync that cannot be read just now is never "never synced"', { timeout: 60_000 }, async (context) => {
+  const area = space(context)
+  area.put('A.fanote', await archive({ text: '# A\n' }))
+  syncState(area, ['A.fanote'])
+  const state = fs.readdirSync(path.join(area.profile, 'sync')).find((name) => name.startsWith('state-'))
+  const held = heldBack(context, area, `sync/${state}`)
+  const fresh = () => createReader({ userData: area.profile })
+  const refusal = (reader, name) => reader.run(name, {}).then(() => assert.fail(`${name} answered`), ({ code, message }) => { assert.doesNotMatch(message, /never/u); return code })
+
+  for (const code of ['ENOENT', 'EBUSY']) {
+    held.code = code
+    // For a moment: the answer is there, only a little later.
+    held.hold(200)
+    assert.equal((await fresh().run('sync_files', {})).ok, true, code)
+    // For longer: "busy", and no tool says that there is no sync.
+    held.hold(Infinity)
+    const reader = fresh()
+    assert.equal(await refusal(reader, 'sync_files'), 'busy', code)
+    const status = (await reader.run('sync_status', {})).data
+    assert.deepEqual([status.synced, status.error], [true, 'in-use'], code)
+    const audit = (await reader.run('audit', {})).data
+    assert.deepEqual(audit.notChecked.filter((item) => ['sync', 'vault: sync-gap'].includes(item.area)).map((item) => item.why), ['in-use', 'in-use'], code)
+    assert.ok(!audit.ok.includes('sync') && !audit.findings.some((item) => item.id === 'sync-record-unreadable'), code)
+    assert.deepEqual((await reader.run('overview', {})).data.missing.filter((item) => item.what === 'sync'), [{ what: 'sync', why: 'in-use' }], code)
+    assert.deepEqual((await reader.run('note_info', { note: 'A.fanote' })).data.sync, { error: 'in-use' }, code)
+    assert.equal((await reader.run('conflicts', {})).data.recordError, 'in-use', code)
+    assert.deepEqual((await reader.run('timeline', {})).data.notChecked, [{ check: 'sync', why: 'in-use' }], code)
+    held.free()
+    assert.equal((await reader.run('sync_files', {})).ok, true, code)
+  }
+  // Really never synced: said as before.
+  fs.rmSync(path.join(area.profile, 'sync', state))
+  await assert.rejects(fresh().run('sync_files', {}), { code: 'not-found', message: 'This vault has never been synced on this device.' })
+})
+
+test('settings that cannot be read just now are not "no vault is chosen"', { timeout: 60_000 }, async (context) => {
+  const area = space(context)
+  area.put('A.fanote', await archive({ text: '# A\n' }))
+  const held = heldBack(context, area, 'config.json')
+  const reader = createReader({ userData: area.profile })
+  held.hold(200)
+  assert.equal((await reader.run('vault_list', {})).ok, true)
+  held.hold(Infinity)
+  await assert.rejects(reader.run('vault_list', {}), { code: 'busy' })
+  await assert.rejects(reader.run('settings', {}), { code: 'busy' })
+  assert.deepEqual((await reader.run('overview', {})).data.missing.filter((item) => item.what === 'vault'), [{ what: 'vault', why: 'in-use' }])
+})
+
+test('records in the vault that cannot be read just now are not "none"', { timeout: 60_000 }, async (context) => {
+  const area = space(context)
+  area.put('A.md', '# A\n')
+  area.put('.fanotes/fanote-migration.json', JSON.stringify({ v: 1, migrations: {}, items: [] }))
+  const history = path.join(area.vault, '.fanotes', 'history', crypto.createHash('sha1').update('A.md').digest('hex'))
+  const text = path.join(area.vault, '.fanotes', 'page-text', `${crypto.createHash('sha256').update('A.md').digest('hex').slice(0, 32)}.json`)
+  fs.mkdirSync(history, { recursive: true })
+  fs.mkdirSync(path.dirname(text), { recursive: true })
+  fs.writeFileSync(path.join(history, 'index.json'), JSON.stringify({ format: 'fanotes-history-v1', path: 'A.md', snapshots: [] }))
+  fs.writeFileSync(text, JSON.stringify({ pages: [{ page: 1, text: 'Seite' }] }))
+  const { openSync } = fs
+  let held = true
+  context.mock.method(fs, 'openSync', (file, ...rest) => { if (held && String(file).startsWith(path.join(fs.realpathSync.native(area.vault), '.fanotes'))) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); return openSync(file, ...rest) })
+  const reader = createReader({ userData: area.profile })
+  assert.deepEqual((await reader.run('note_info', { note: 'A.md' })).data.history, { points: null, error: 'in-use' })
+  await assert.rejects(reader.run('note_content', { note: 'A.md', part: 'recognised' }), { code: 'busy' })
+  await assert.rejects(reader.run('backups', { verify: true }), { code: 'busy' })
+  await assert.rejects(reader.run('check_import', {}), { code: 'busy' })
+  held = false
+  assert.equal((await reader.run('note_info', { note: 'A.md' })).data.history.points, 0)
+  assert.match((await reader.run('note_content', { note: 'A.md', part: 'recognised' })).data.userContent.text, /Seite/u)
+  assert.equal((await reader.run('backups', { verify: true })).data.recorded, 0)
+  assert.equal((await reader.run('check_import', {})).ok, true)
 })
 
 test('while the app writes every tool answers and nothing is called damaged', { timeout: 60_000 }, async (context) => {

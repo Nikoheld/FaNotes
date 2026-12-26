@@ -108,6 +108,8 @@ const wordOf = (error) => {
 }
 /** Whether an error is about this moment and not about the file. */
 const passing = (word) => PASSING.has(word)
+/** Something is there and it cannot be said what: never "there is none". A link is not followed, as in the app, and reported by itself. */
+const unknownNow = (word) => passing(word) && word !== 'gone' && word !== 'is-a-link'
 
 // ---------------------------------------------------------------- reading
 
@@ -224,21 +226,49 @@ const readEnds = (place, first, last) => {
 
 const readText = (place, max) => readBytes(place, max).bytes.toString('utf8')
 
+/** The looks after the first: together 620 ms, a third of the patience the app has when it replaces a file (fs-retry.cjs). */
+const LOOK_AGAIN_MS = [20, 40, 80, 160, 320]
+/** A file that stayed locked all that time is not waited for again so soon: a call has little time. */
+const LOCKED_MS = 5000
 const readBefore = new Set()
-/** `{ value }`, `{ missing: true }`, or `{ error: word }` for a file that is there and cannot be used. */
+const locked = new Map()
+/**
+ * Whether the folder shows that a file is only being replaced: its name is there, or a new version is waiting beside it
+ * (`<name>.….tmp`, or `.fanotes-….tmp`). One from long ago was left behind by a crash and says nothing.
+ */
+const beingReplaced = (place) => {
+  const name = place.parts.at(-1)
+  const folder = new Place(place.root, path.dirname(place.abs), place.parts.slice(0, -1))
+  return listDir(folder).some((item) => {
+    if (item.name === name) return true
+    if (!item.name.endsWith('.tmp') || !(item.name.startsWith(`${name}.`) || item.name.startsWith('.fanotes-'))) return false
+    const info = statOf(folder.at(item.name))
+    return !info || Math.abs(Date.now() - info.mtimeMs) < 10_000
+  })
+}
+/**
+ * `{ value }`, `{ missing: true }`, or `{ error: word }` for a file that is there and cannot be used. `missing` is only said
+ * of a file that is certainly not there. While the app puts a new version in place, Windows has no file of that name for a
+ * moment, or refuses to open it: then it is looked for again, and what still cannot be read is `in-use`. A file that was
+ * never there costs one look into its folder and no wait.
+ */
 const readJson = (place, max) => {
   let text
-  for (let look = 1; text === undefined; look += 1) {
+  let there = false
+  for (let look = 0; text === undefined; look += 1) {
     try {
       text = readText(place, max)
-      if (parts.swaps) readBefore.add(place.abs)
+      if (parts.swaps) { readBefore.add(place.abs); locked.delete(place.abs) }
     } catch (error) {
       const word = wordOf(error)
-      // While the app puts a new version in place, Windows has no file of that name for a moment, or refuses to open it.
-      // Only a file that was there before is waited for: most that are missing never existed, and a call has little time.
-      if (readBefore.has(place.abs) && look < TRIES && (word === 'gone' || word === 'in-use')) { pause(20); continue }
+      if (!parts.swaps || (word !== 'gone' && word !== 'in-use')) return word === 'gone' ? { missing: true } : { error: word }
+      if (word === 'in-use' || beingReplaced(place)) there = true
+      const waited = word === 'in-use' && performance.now() - (locked.get(place.abs) ?? -Infinity) < LOCKED_MS
+      if ((there || readBefore.has(place.abs)) && !waited && look < LOOK_AGAIN_MS.length) { pause(LOOK_AGAIN_MS[look]); continue }
+      if (word === 'in-use' && !waited) locked.set(place.abs, performance.now())
+      if (there) return { error: 'in-use' }
       readBefore.delete(place.abs)
-      return word === 'gone' ? { missing: true } : { error: word }
+      return { missing: true }
     }
   }
   try { return { value: JSON.parse(text.replace(/^\uFEFF/u, '')) } } catch { return { error: 'damaged' } }
@@ -267,4 +297,4 @@ const sizeOf = (place, late = () => false, limit = { left: 100_000 }) => {
   return total
 }
 
-module.exports = { entriesIn, identityOf, isObject, listDir, openHandle, parts, passing, problem, readBytes, readEnds, readJson, readText, rootOf, sizeOf, statOf, versionOf, wordOf }
+module.exports = { entriesIn, identityOf, isObject, listDir, openHandle, parts, passing, problem, readBytes, readEnds, readJson, readText, rootOf, sizeOf, statOf, unknownNow, versionOf, wordOf }
