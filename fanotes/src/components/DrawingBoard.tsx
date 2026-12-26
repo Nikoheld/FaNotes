@@ -4949,6 +4949,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const [scaleX, scaleY] = [box.w / w, box.h / h]
       if (Math.abs(scaleX - 1) < 1e-6 && Math.abs(scaleY - 1) < 1e-6) continue
       for (const point of stroke.points) { point.x *= scaleX; point.y *= scaleY }
+      // A held line that still follows the pen is drawn anew from its first point, which moved with it.
+      const follow = stroke === activeStrokeRef.current ? lineFollowRef.current : null
+      if (follow) for (const point of [follow.anchor, follow.anchorNorm, follow.end]) { point.x *= scaleX; point.y *= scaleY }
       Object.assign(box, { w, h })
       moved = true
     }
@@ -6508,6 +6511,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     shapeSnappedRef.current = true
     tidiedRawRef.current = snapped.kind === 'figure' ? stroke : null
     heldRawRef.current = { stroke, lastMoveAt: shapeLastMoveAtRef.current }
+    // The clean figure takes the stroke's place during a step of an inserted note, too: it stays where it was drawn
+    // (keepStepInk), and the step knows it as one that was drawn meanwhile.
+    const box = stepInkRef.current.get(stroke)
+    if (box) stepInkRef.current.set(activeStrokeRef.current, { ...box })
+    if (insertStep.drawn.has(stroke)) insertStep.drawn.add(activeStrokeRef.current)
     const lineEnd = snapped.kind === 'line' ? snapped.stroke.points.at(-1) : null
     const lineStart = snapped.kind === 'line' ? snapped.stroke.points[0] : null
     lineFollowRef.current = lineEnd && lineStart

@@ -12,6 +12,8 @@
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
 //   write-on, write-redo  24 strokes in a row right after Ctrl+Z (or its redo), the processor four times slower
 //                     (NOTE_INSERT_INK_CPU): each is in the file once, whole, and where the sheet was under it at the press
+//   rest-undo, rest-redo  (no PDF) a line drawn right after Ctrl+Z (or its redo) and held until it is straight; the sheet changes
+//                     its height under the resting pen; then lifted (small note), or pulled on first (full note)
 //   library           (no PDF) the own strokes are only in the drawing library, as the app shows them: an insertion, its undo and
 //                     redo and a second insertion keep them, and the note opened again too
 //   library-outside, library-newer  (small, .fanote) the same for an archive without any copy of them, and with an older one inside
@@ -70,7 +72,7 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
@@ -82,7 +84,7 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'rest-undo', 'rest-redo', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -440,6 +442,37 @@ const run = async (format, size) => {
           await until(() => page.evaluate(() => window.__early.length === 2), 'both presses', 20_000)
           await sleep(400)
           await compare(0, (line) => 60 + 60 * (line.x - x))
+          await pen()
+          continue
+        }
+        if (name === 'rest-undo' || name === 'rest-redo') {
+          const put = name === 'rest-undo' ? 0 : 2
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          if (put) { await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await sleep(1200) }
+          // The step's page is written late: the line is straight long before the sheet changes.
+          inkWrites({ delay: 3500 })
+          await watchLines()
+          const view = await page.locator('.unified-note-view').first().boundingBox()
+          const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
+          const high = async () => Math.round((await sheet()).height)
+          const before = await high()
+          await history(put ? 'Control+Shift+Z' : 'Control+z')
+          await page.mouse.move(x, y); await page.mouse.down()
+          for (let step = 1; step <= 16; step += 1) await page.mouse.move(x + step * 10, y + step % 3)
+          await sleep(900)
+          const rested = await high()
+          // A resting pen goes on reporting where it is; one that fell silent would count as lifted.
+          let under = rested
+          for (let n = 0; under === before && n < 90; n += 1) { await page.mouse.move(x + 160 + n % 2, y + 1); await sleep(100); under = await high() }
+          const long = size > 100 ? 220 : 160
+          for (let step = 170; step <= long; step += 10) await page.mouse.move(x + step, y)
+          await page.mouse.up()
+          inkWrites(null)
+          ok(say('the pen rested before the sheet changed its height'), rested === before && under !== before, `${before} -> ${rested} -> ${under}`)
+          await compare(put, () => long)
+          const line = (await inkFile(note)).strokes.find(({ color }) => color !== OWN && color !== PUT)
+          const ys = line?.points.map(({ y: down }) => down * under) ?? []
+          ok(say('the line was made straight while the pen rested'), ys.length > 1 && Math.max(...ys) - Math.min(...ys) < 0.5, `${ys.length} points, ${(Math.max(...ys) - Math.min(...ys)).toFixed(2)} px high`)
           await pen()
           continue
         }
