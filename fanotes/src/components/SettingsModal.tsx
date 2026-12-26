@@ -1206,7 +1206,7 @@ export function SettingsModal({
                   <SettingRow title="Zoom-Geschwindigkeit" keys={['viewZoomSpeed']} description="Wie stark Strg+Mausrad oder Pinch zoomt: 1 langsam, 5 normal, 10 schnell.">
                     <Range value={settings.viewZoomSpeed ?? 5} min={1} max={10} onChange={(value) => update('viewZoomSpeed', value)} />
                   </SettingRow>
-                  <SettingRow title="Zoom-Limit" keys={['viewZoomMax']} description="Wie nah du ans Blatt heranzoomen kannst. 325 % war bisher der Höchstwert, 800 % ist jetzt Standard, 1600 % ist sehr nah.">
+                  <SettingRow title="Zoom-Limit" keys={['viewZoomMax']} description="Wie nah du ans Blatt heranzoomen kannst. 800 % ist Standard, 1600 % ist sehr nah.">
                     <Range value={settings.viewZoomMax ?? 800} min={50} max={1600} step={5} suffix=" %" onChange={(value) => update('viewZoomMax', value)} />
                   </SettingRow>
                   <SettingRow title="Zeilennummern" keys={['showLineNumbers']} description="Nummeriert die Zeilen am linken Rand des Editors."><Toggle label="Zeilennummern" checked={settings.showLineNumbers} onChange={(value) => update('showLineNumbers', value)} /></SettingRow>

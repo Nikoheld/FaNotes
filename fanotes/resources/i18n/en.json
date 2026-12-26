@@ -8250,7 +8250,7 @@
   "Wie heißt das?": "What is this called?",
   "Wie nah der Drehgriff einer Lasso-Auswahl und der Zirkel an 0°, 15°, 45° … sein müssen, damit der Winkel dort stehen bleibt. Mit 1° zeigt der Winkel nur bis ±1° genau 0°. Umschalt dreht in 15°-Schritten, Alt immer frei.": "How close the rotate handle of a lasso selection and the compass must come to 0°, 15°, 45° … for the angle to stay there. With 1° the angle shows exactly 0° only within ±1°. Shift turns in 15° steps, Alt is always free.",
   "Wie nah der Stift an einer Kante sein muss, um daran zu zeichnen": "How close the pen must be to an edge to draw along it",
-  "Wie nah du ans Blatt heranzoomen kannst. 325 % war bisher der Höchstwert, 800 % ist jetzt Standard, 1600 % ist sehr nah.": "How close you can zoom in on the sheet. 325 % was the previous maximum, 800 % is now the default, 1600 % is very close.",
+  "Wie nah du ans Blatt heranzoomen kannst. 800 % ist Standard, 1600 % ist sehr nah.": "How close you can zoom in on the sheet. 800 % is the default, 1600 % is very close.",
   "Wie prüfe ich den Download?": "How do I check the download?",
   "Wie stark Strg+Mausrad oder Pinch zoomt: 1 langsam, 5 normal, 10 schnell.": "How strongly Ctrl+wheel or pinch zooms: 1 slow, 5 normal, 10 fast.",
   "Wie weit der Zwei-Finger-Zoom das Blatt verändert. 1 ist langsam, 5 normal, 10 schnell.": "How far two-finger zoom changes the sheet. 1 is slow, 5 normal, 10 fast.",

@@ -8250,7 +8250,7 @@
   "Wie heißt das?": "Comment ça s’appelle ?",
   "Wie nah der Drehgriff einer Lasso-Auswahl und der Zirkel an 0°, 15°, 45° … sein müssen, damit der Winkel dort stehen bleibt. Mit 1° zeigt der Winkel nur bis ±1° genau 0°. Umschalt dreht in 15°-Schritten, Alt immer frei.": "À quelle distance de 0°, 15°, 45° … la poignée de rotation d’une sélection au lasso et le compas doivent se trouver pour que l’angle y reste. Avec 1°, l’angle n’affiche exactement 0° qu’à ±1° près. Maj tourne par pas de 15°, Alt toujours librement.",
   "Wie nah der Stift an einer Kante sein muss, um daran zu zeichnen": "Distance à laquelle le stylet doit être d’un bord pour tracer le long de celui-ci",
-  "Wie nah du ans Blatt heranzoomen kannst. 325 % war bisher der Höchstwert, 800 % ist jetzt Standard, 1600 % ist sehr nah.": "Jusqu’où tu peux zoomer sur la feuille. 325 % était le maximum jusqu’ici, 800 % est désormais la valeur par défaut, 1600 % est très proche.",
+  "Wie nah du ans Blatt heranzoomen kannst. 800 % ist Standard, 1600 % ist sehr nah.": "Jusqu’où tu peux zoomer sur la feuille. 800 % est la valeur par défaut, 1600 % est très proche.",
   "Wie prüfe ich den Download?": "Comment vérifier le téléchargement ?",
   "Wie stark Strg+Mausrad oder Pinch zoomt: 1 langsam, 5 normal, 10 schnell.": "Intensité du zoom avec Ctrl+molette ou le pincement : 1 lent, 5 normal, 10 rapide.",
   "Wie weit der Zwei-Finger-Zoom das Blatt verändert. 1 ist langsam, 5 normal, 10 schnell.": "Ampleur du zoom à deux doigts sur la feuille. 1 est lent, 5 normal, 10 rapide.",

@@ -25,10 +25,12 @@ const toHit = (result: SearchResult, query: string): SearchHit => {
   // Text-derived fields are read from the result on first use: its snippet is built lazily (rows below the fold cost nothing).
   const derived = () => {
     const [first] = result.snippet.highlights
+    // A hit shows the words, not the "# " in front of a heading; the marked ranges move along.
+    const mark = /^#{1,6} /u.exec(result.snippet.text)?.[0].length ?? 0
     return {
-      excerpt: result.snippet.text || (result.titleOnly ? `${L('Dateiname', 'File name')} · ${result.path}` : ''),
+      excerpt: result.snippet.text.slice(mark) || (result.titleOnly ? `${L('Dateiname', 'File name')} · ${result.path}` : ''),
       matches: Math.max(1, result.matches),
-      highlights: result.snippet.highlights.length ? result.snippet.highlights : undefined,
+      highlights: result.snippet.highlights.length ? (mark ? result.snippet.highlights.map(([start, end]): [number, number] => [Math.max(0, start - mark), Math.max(0, end - mark)]) : result.snippet.highlights) : undefined,
       // The PDF view searches literally; give it the word as written on the page.
       query: first ? result.snippet.text.slice(first[0], first[1]) : query,
     }

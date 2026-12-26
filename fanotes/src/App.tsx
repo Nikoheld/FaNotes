@@ -10981,7 +10981,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const shortcutOverviewActions = useMemo<PaletteAction[]>(() => [
     ...paletteActions.filter((action) => action.shortcut),
-    ...EXTRA_SHORTCUTS.map((entry) => ({ id: `extra:${entry.shortcut}`, label: entry.label, shortcut: entry.shortcut, group: entry.group, keywords: entry.keywords, run: () => {} })),
+    ...EXTRA_SHORTCUTS.map((entry) => ({ id: `extra:${entry.shortcut}`, label: entry.label, shortcut: entry.shortcut, group: entry.group, keywords: entry.keywords, icon: <Keyboard size={15} />, run: () => {} })),
   ].sort((left, right) => left.group.localeCompare(right.group, 'de')), [paletteActions])
 
   const closePalette = useCallback(() => {

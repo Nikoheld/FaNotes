@@ -132,6 +132,7 @@ const COPY = {
     save: 'Speichern',
     cancel: 'Abbrechen',
     duplicate: 'Duplizieren',
+    deleteEvent: 'Löschen',
     deleteOne: 'Nur diesen löschen',
     deleteSeries: 'Serie löschen',
     scopeLabel: 'Änderung gilt für',
@@ -204,6 +205,7 @@ const COPY = {
     save: 'Save',
     cancel: 'Cancel',
     duplicate: 'Duplicate',
+    deleteEvent: 'Delete',
     deleteOne: 'Delete this one',
     deleteSeries: 'Delete series',
     scopeLabel: 'Change applies to',
@@ -751,7 +753,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
               <button key={id} type="button" role="tab" aria-selected={view === id} className={view === id ? 'is-active' : ''} onClick={() => setView(id)}>{copy.views[id]}</button>
             ))}
           </div>
-          <button type="button" className="cal-primary" onClick={() => { const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }}><Plus size={14} />{copy.newEvent}</button>
+          <button type="button" className="cal-primary" aria-label={copy.newEvent} title={copy.newEvent} onClick={() => { const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }}><Plus size={14} /><span>{copy.newEvent}</span></button>
           <button type="button" className="cal-icon" aria-label={copy.exportIcs} title={copy.exportIcs} onClick={() => {
             const ics = exportIcs(document)
             const blob = new Blob([ics], { type: 'text/calendar' })
@@ -844,7 +846,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
                           <button
                             key={slice.key}
                             type="button"
-                            className={`cal-event${schoolClasses(slice.event)}`}
+                            className={`cal-event${slice.end.getTime() - slice.start.getTime() < 30 * 60_000 ? ' is-short' : ''}${schoolClasses(slice.event)}`}
                           data-i18n-ignore-attrs="title"
                             title={`${slice.event.title}\n${timeLabel(slice.start)} – ${timeLabel(slice.end)}${slice.event.location ? `\n${slice.event.location}` : ''}`}
                             style={{ ...blockStyle(slice.start, slice.end), background: tint(eventColor(slice.event, calendar?.color) ?? '#7f6df2' /* theme-ok */), borderColor: eventColor(slice.event, calendar?.color), left: `calc(${(slice.column / slice.columns) * 100}% + 2px)`, width: `calc(${100 / slice.columns}% - 4px)` }}
@@ -1107,11 +1109,12 @@ function Editor({
         <div className="cal-editor-actions">
           {state.key && <button type="button" onClick={onDuplicate}><Copy size={13} />{copy.duplicate}</button>}
           {onOpenNote && <button type="button" onClick={onOpenNote}><CalendarDays size={13} />{copy.openNote}</button>}
-          {state.key && <button type="button" className="is-danger" onClick={onDeleteOne}><Trash2 size={13} />{copy.deleteOne}</button>}
+          {state.key && <button type="button" className="is-danger" onClick={onDeleteOne}><Trash2 size={13} />{event.recurrence === 'none' ? copy.deleteEvent : copy.deleteOne}</button>}
           {state.key && event.recurrence !== 'none' && <button type="button" className="is-danger" onClick={onDeleteSeries}>{copy.deleteSeries}</button>}
-          <span />
-          <button type="button" onClick={onClose}>{copy.cancel}</button>
-          <button type="submit" className="cal-primary">{copy.save}</button>
+          <div className="cal-editor-main">
+            <button type="button" onClick={onClose}>{copy.cancel}</button>
+            <button type="submit" className="cal-primary">{copy.save}</button>
+          </div>
         </div>
       </form>
     </div>

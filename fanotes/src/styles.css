@@ -3880,7 +3880,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-list form { padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); }
 .cal-file { margin-top: auto; padding: 8px 10px; text-align: left; }
 .cal-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.cal-toolbar { flex-wrap: wrap; gap: 6px; min-height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.cal-toolbar { flex-wrap: wrap; gap: 6px; min-height: 44px; container: caltoolbar / inline-size; padding: 6px 12px; border-bottom: 1px solid var(--border); }
 .cal-today, .cal-primary, .cal-views button, .cal-editor-actions button, .cal-rule-choice button { height: 30px; padding: 0 10px; font-size: 12px; }
 .cal-search { display: flex; align-items: center; gap: 6px; flex: 1 1 90px; min-width: 90px; max-width: 260px; margin-right: auto; height: 30px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text-muted); }
 .cal-views { display: flex; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-card); }
@@ -3906,6 +3906,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-event, .cal-draft { position: absolute; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 3px 6px; text-align: left; cursor: grab; }
 .cal-event b, .cal-event small { display: block; }
 .cal-event b { font-size: 12px; font-weight: 650; }
+.cal-event.is-short { padding-block: 0; line-height: 16px; }
 .cal-event small, .cal-empty, .cal-status, .cal-month-cell em { color: var(--text-muted); font-size: 12px; }
 .cal-draft { left: 2px; right: 2px; background: var(--panel-active); pointer-events: none; }
 .cal-resize { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; cursor: ns-resize; }
@@ -3917,7 +3918,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-agenda { overflow: auto; padding: 8px 16px 24px; }
 .cal-agenda section { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
 .cal-agenda header { display: flex; align-items: center; justify-content: space-between; }
-.cal-agenda header button, .cal-editor-actions button { background: transparent; }
+.cal-agenda header button, .cal-editor-actions button:not(.cal-primary) { background: transparent; }
 .cal-agenda-item { display: grid; grid-template-columns: 8px auto minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 8px; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .cal-agenda-item i { width: 8px; height: 8px; border-radius: var(--radius-pill); }
 .cal-agenda-item.is-school { grid-template-columns: 8px auto minmax(0, 1fr) auto auto; }
@@ -3959,10 +3960,13 @@ label.cal-icon { position: relative; }
 .cal-editor input, .cal-editor select, .cal-editor textarea { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg); padding: 6px 8px; }
 .cal-check { flex-direction: row !important; align-items: center; }
 .cal-editor .cal-check input { flex: none; width: auto; margin: 0; }
-.cal-when { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.cal-when { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 8px; }
 .cal-editor-actions { flex-wrap: wrap; }
 .cal-editor-actions .is-danger { color: var(--danger); }
-.cal-editor-actions span { flex: 1; }
+.cal-editor-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.cal-editor-main { display: flex; gap: 8px; margin-left: auto; }
+/* One row: in a narrower calendar "new" is only its plus (the name stays as label and tooltip). */
+@container caltoolbar (max-width: 1040px) { .cal-toolbar .cal-primary > span { display: none; } }
 .cal-scope { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 6px 0 2px; border: 0; font-size: 12px; }
 .cal-rule-choice { display: flex; flex-wrap: wrap; gap: 6px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-card); font-size: 12px; }
 .cal-rule-choice p { flex-basis: 100%; margin: 0; }
@@ -4024,7 +4028,7 @@ label.cal-icon { position: relative; }
 .markdown-editor.paper-mode .cm-live-quote { background: none; }
 .local-first-card { background: var(--panel); }
 .cal-views button.is-active { background: var(--panel-active); color: var(--text); }
-.cal-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.cal-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .cal-primary:hover { background: color-mix(in srgb, var(--accent) 88%, black); border-color: color-mix(in srgb, var(--accent) 88%, black); }
 .toast { border-radius: var(--radius-md); background: var(--panel-strong); box-shadow: var(--shadow); font-size: 13px; backdrop-filter: none; }
 
@@ -5304,7 +5308,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .note-export-dialog__group[disabled] { opacity: .55; }
 .note-export-dialog__group small { font-size: 11.5px; line-height: 1.4; color: var(--text-muted); }
 .note-export-dialog__choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px; }
-.note-export-dialog__choices button { min-height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-card); color: var(--text); background: var(--panel-strong); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.note-export-dialog__choices button { min-height: 34px; padding: 0 6px; white-space: nowrap; border: 1px solid var(--border); border-radius: var(--radius-card); color: var(--text); background: var(--panel-strong); font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .note-export-dialog__choices button.is-active { border-color: var(--accent); color: var(--accent-readable); background: rgba(var(--accent-rgb), .12); }
 .note-export-dialog__choices button:disabled { cursor: not-allowed; opacity: .5; }
 .note-export-dialog__choices button:focus-visible, .note-export-dialog select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
