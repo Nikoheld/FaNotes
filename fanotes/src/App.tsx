@@ -344,6 +344,7 @@ import { noteAfterMove, noteMoveShown, noteMoveTurn, notePathNow, recordNoteMove
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
+import { createListWriter, type ListWriter } from './lib/listWrites'
 import { forgetTabSnapshot, hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, tabSnapshotShown, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
@@ -1469,8 +1470,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteLinksRef = useRef<NoteLinkRecord[]>([])
   /** The note whose stored links `noteLinksRef` holds; null until they are read (or when the read failed). */
   const noteLinksPathRef = useRef<string | null>(null)
-  /** Set while a change of the links could not be written: the list before it (persistNoteLinks). */
-  const unsavedLinksRef = useRef<{ path: string; base: readonly NoteLinkRecord[] } | null>(null)
+  const noteLinkWriterRef = useRef<ListWriter<NoteLinkRecord> | null>(null)
   const noteTextFieldsRef = useRef<NoteTextField[]>([])
   /** The boxes as last read from or written to disk, per note: the common ground of the next per-box merge. */
   /** Per note the boxes on disk as this window last saw them. None for a note whose boxes are not read yet, or could not be read. */
@@ -2192,7 +2192,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // on this sheet (nor remapped with it and written into this note) while its own are still being read.
     noteLinksRef.current = []
     noteLinksPathRef.current = null
-    unsavedLinksRef.current = null
+    if (path) noteLinkWriterRef.current?.forget(path)
     setNoteLinks([])
     if (!path) {
       textFieldSavePathRef.current = null
@@ -5582,34 +5582,29 @@ export default function App({ startupBootstrap }: AppProps) {
   const persistNoteLinks = useCallback(async (path: string, links: readonly NoteLinkRecord[]) => {
     // Only the change from the list known here is written: links of another device or window that this list lacks stay in the
     // file (listMerge.mjs). A list not read from this note (its read has not come back, or failed) knows nothing of the file.
-    const known = noteLinksPathRef.current === path ? noteLinksRef.current : []
-    // A write that failed left its change on the screen: it goes with this one.
-    const base = unsavedLinksRef.current?.path === path ? unsavedLinksRef.current.base : known
-    // Shown only while this note is the open one (a link set just before a switch must not show on the next note).
-    const show = (next: NoteLinkRecord[]) => {
-      if (activePathRef.current !== path) return
-      noteLinksRef.current = next
-      setNoteLinks(next)
-    }
     const loaded = noteLinksPathRef.current === path
+    const base = loaded ? noteLinksRef.current : []
     const sent = [...links]
-    if (loaded) show(sent)
-    if (!window.fanotes.writeNoteLinks) return
-    let stored: NoteLinkRecord[]
-    try {
-      stored = await window.fanotes.writeNoteLinks(path, sent, base)
-    } catch (error) {
-      if (loaded) unsavedLinksRef.current ??= { path, base }
-      throw error
+    // Shown only while this note is the open one (a link set just before a switch must not show on the next note).
+    if (loaded && activePathRef.current === path) {
+      noteLinksRef.current = sent
+      setNoteLinks(sent)
     }
-    if (unsavedLinksRef.current?.path === path && unsavedLinksRef.current.base === base) unsavedLinksRef.current = null
-    // The next change starts from what the file holds now. A link keeps its place on the screen: a page that grew since has moved it.
-    // Changed again meanwhile: that write is on its way and brings the list.
-    if (!Array.isArray(stored) || activePathRef.current !== path || (loaded && noteLinksRef.current !== sent)) return
-    const places = new Map(noteLinksRef.current.map(({ id, page, x, y, side, aspect }) => [id, { page, x, y, side, aspect }]))
-    noteLinksPathRef.current = path
-    const next = stored.map((link) => (places.has(link.id) ? { ...link, ...places.get(link.id) } : link))
-    if (JSON.stringify(next) !== JSON.stringify(noteLinksRef.current)) show(next)
+    if (!window.fanotes.writeNoteLinks) return
+    const writer = noteLinkWriterRef.current ??= createListWriter<NoteLinkRecord>({
+      write: (target, list, before) => window.fanotes.writeNoteLinks!(target, [...list], before),
+      // The next change starts from what the file holds now. A link keeps its place on the screen: a page that grew since has moved it.
+      take: (target, stored, from) => {
+        if (activePathRef.current !== target || (noteLinksPathRef.current === target && noteLinksRef.current !== from)) return
+        const places = new Map(noteLinksRef.current.map(({ id, page, x, y, side, aspect }) => [id, { page, x, y, side, aspect }]))
+        noteLinksPathRef.current = target
+        const next = stored.map((link) => (places.has(link.id) ? { ...link, ...places.get(link.id) } : link))
+        if (JSON.stringify(next) === JSON.stringify(noteLinksRef.current)) return
+        noteLinksRef.current = next
+        setNoteLinks(next)
+      },
+    })
+    await writer.send(path, sent, base, loaded)
   }, [])
 
   // A remap (the ink board grew the page, a box got its sheet basis) is written only for the note on screen,
@@ -10303,6 +10298,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setWorksheetReloadToken((token) => token + 1)
       const links = await window.fanotes.readNoteLinks?.(path)
       if (!Array.isArray(links) || activePathRef.current !== path) return
+      noteLinkWriterRef.current?.forget(path)
       noteLinksRef.current = links
       noteLinksPathRef.current = path
       setNoteLinks(links)

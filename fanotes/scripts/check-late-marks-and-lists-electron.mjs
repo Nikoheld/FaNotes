@@ -31,14 +31,16 @@ const backupOf = (note, id, minute) => ({ id: `nb-${id}`, notePath: `${note}.md`
 fs.mkdirSync(at('Deutsch'))
 fs.writeFileSync(at('Deutsch/Aufsatz.md'), '# Aufsatz\n')
 for (const name of ['Start', 'Eins', 'Zwei']) fs.writeFileSync(at(`${name}.md`), `# ${name}\n\nErste Zeile.\n`)
-const LISTS = ['Links offen', 'Links gleich', 'Stil offen', 'Stil gleich', 'Backups offen', 'Backups gleich', 'Backups Ansicht']
+const LISTS = ['Links offen', 'Links gleich', 'Stil offen', 'Stil gleich', 'Backups offen', 'Backups gleich', 'Zwei Links', 'Zwei Backups']
 for (const name of LISTS) {
   const id = name.replace(' ', '-').toLowerCase()
   const text = `# ${name}\n\nErste Zeile.\n\n<!-- fanotes-ink:${id} -->\n`
   fs.writeFileSync(at(`${name}.md`), text)
   fs.writeFileSync(at(`${name}.famd`), serializeFamd(text, { ...emptyFamdPayload(AT), ink: inkOf(stroke(0.3, OURS)), noteLinks: [linkTo(name, 'Eins', 0.1)], noteBackups: [backupOf(name, 'erstes', 1)] }, 'v1'))
 }
-const PDFS = ['Skript offen', 'Skript gleich', 'Skript Programm']
+const FRESH = 'Skript neu'
+fs.writeFileSync(at(`${FRESH}.pdf`), await plainPdf())
+const PDFS = ['Skript Vorlage', 'Skript offen', 'Skript gleich', 'Skript Programm']
 for (const name of PDFS) {
   fs.writeFileSync(at(`${name}.pdf`), await plainPdf())
   fs.writeFileSync(at(`${name}.famd`), serializeFamd('', { ...emptyFamdPayload(AT), pdfFrame: 2, ink: inkOf(stroke(0.6, OURS)) }, 'v1'))
@@ -150,6 +152,23 @@ try {
   await pdfCase('changed by another program before', 'Skript Programm', async (name, other) => { await arrive(`${name}.famd`, other, false); await sleep(3500); await mark('Die Energie', 3) })
   await pdfCase('changed right before the write', 'Skript gleich', async (name, other) => { await during('write-file', () => mark('Die Energie', 3), () => arrive(`${name}.famd`, other)) })
 
+  await check('the first mark in a PDF, whose first .famd the sync brings right before the write', async (title) => {
+    await openPdf('Skript Vorlage')
+    await mark('Energie bleibt', 7)
+    await markSaved('Skript Vorlage', 'Energie')
+    // Only the mark of the others and their stroke: the PDF opened next has the same pages and nothing beside it yet.
+    const { payload } = parseFamd(fs.readFileSync(at('Skript Vorlage.famd'), 'utf8'))
+    const body = parseFamd(fs.readFileSync(at('Skript Vorlage.famd'), 'utf8')).markdown.replaceAll('Energie', 'Elektrische').replace(/"id": ?"[^"]+"/u, '"id": "fremd"')
+    await openPdf(FRESH)
+    ok(`${title}: the PDF had no .famd`, !fs.existsSync(at(`${FRESH}.famd`)))
+    await during('write-file', () => mark('Energie bleibt', 7), () => arrive(`${FRESH}.famd`, serializeFamd(body, { ...payload, ink: inkOf(stroke(0.8, THEIRS)) }, 'v1')))
+    await sleep(1500)
+    const now = quotes(FRESH)
+    ok(`${title}: the mark of the others is there`, now.includes('Elektrische'), now.join(' | '))
+    ok(`${title}: the mark made here is there`, now.includes('Energie'), now.join(' | '))
+    ok(`${title}: the handwriting of the others is there`, payloadOf(FRESH).ink?.strokes.some(({ color }) => color === THEIRS))
+  })
+
   for (const [how, name] of [['before', 'Links offen'], ['right before the write', 'Links gleich']]) await check(`a link removed, one added elsewhere ${how}`, async (title) => {
     await openList(name, () => link('Eins').waitFor({ timeout: 10_000 }))
     const added = () => arrive(`${name}.famd`, secondLink(name))
@@ -175,6 +194,36 @@ try {
     ok(`${title}: the backup of the others is there`, now.includes('nb-zweites'), now.join(' | '))
     ok(`${title}: the first and the new one are there`, now.includes('nb-erstes') && now.length === 3, now.join(' | '))
     inkIsThere(title, name)
+  })
+
+  await check('two link changes at once, the first one fails', async (title) => {
+    const name = 'Zwei Links'
+    await openList(name, () => link('Eins').waitFor({ timeout: 10_000 }))
+    const place = page.locator('.toolbar-button[aria-label="Verlinkung setzen"]').first()
+    fs.writeFileSync(holdCall, `write-note-links ${name}\nrefuse`)
+    await place.click()
+    await page.locator('.note-link-layer.is-placing').click({ position: { x: 260, y: 420 } })
+    await until(() => fs.existsSync(heldCall), 'the new link is on its way', 15_000)
+    await place.click()
+    await styleLink()
+    await until(() => linksOf(name).includes('Eins.md:text'), 'the second change is saved', 8000)
+    ok(`${title}: the new link stays on the screen`, await page.locator('.note-link-marker').count() === 2)
+    fs.rmSync(heldCall)
+    await sleep(2000)
+    const now = linksOf(name)
+    ok(`${title}: both are saved`, now.length === 2 && now.includes('Eins.md:text'), now.join(' | '))
+    ok(`${title}: both are on the screen`, await page.locator('.note-link-marker').count() === 2)
+  })
+  await check('two backups at once', async (title) => {
+    const name = 'Zwei Backups'
+    await openList(name, () => page.locator('.note-backup-control > button[aria-haspopup]').waitFor({ timeout: 10_000 }))
+    await during(`write-note-backups ${name}`, makeBackup, makeBackup)
+    const now = backupsOf(name)
+    ok(`${title}: both are stored`, now.length === 3 && now.includes('nb-erstes'), now.join(' | '))
+    await page.locator('.note-backup-control > button').click()
+    await page.locator('.note-backup-menu button').nth(1).click()
+    await sleep(1200)
+    ok(`${title}: both are shown`, await page.locator('.bb-entry .bb-pill.is-accent').count() === 3, String(await page.locator('.bb-entry .bb-pill.is-accent').count()))
   })
 
   // Nothing in the app opens the annotations for editing at the moment: the write itself.

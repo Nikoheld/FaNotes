@@ -42,6 +42,58 @@ try {
     assert.deepEqual(mergeAnnotations([], [], [a]), [a])
   })
 
+  const { createListWriter } = await load('/src/lib/listWrites.ts')
+  // A window with the file behind it; `answers` lets each write through or fails it, in the order the test wants.
+  const listWindow = (stored) => {
+    const state = { stored, screen: stored, answers: [] }
+    const writer = createListWriter({
+      write: (_path, list, base) => new Promise((resolve, reject) => { state.answers.push((works) => { if (works) resolve(state.stored = mergeListById(base, list, state.stored)); else reject(new Error('locked')) }) }),
+      take: (_path, list, sent) => { if (state.screen === sent) state.screen = list },
+    })
+    state.change = (list) => { const base = state.screen; state.screen = list; return writer.send('N.md', list, base).then(() => 'saved', () => 'failed') }
+    state.answer = async (index, works) => { state.answers[index](works); await new Promise((resolve) => { setTimeout(resolve, 5) }) }
+    return state
+  }
+  const ids = (list) => list.map(({ id, style }) => `${id}:${style}`).sort().join(' ')
+  const text = entry('a', { style: 'text' })
+  for (const [how, order] of [['fails first', [0, 1]], ['fails after the second is saved', [1, 0]]]) await test(`two changes at once, the first ${how}: neither is lost`, async () => {
+    const view = listWindow([a])
+    const results = [view.change([a, b]), view.change([text, b])]
+    for (const index of order) await view.answer(index, index === 1)
+    assert.equal(view.answers.length, 3, 'the failed change is sent once more')
+    assert.ok(view.screen.some(({ id }) => id === 'b'), 'it stays on the screen meanwhile')
+    await view.answer(2, true)
+    assert.deepEqual(await Promise.all(results), ['failed', 'saved'])
+    assert.deepEqual([ids(view.stored), ids(view.screen)], ['a:text b:symbol', 'a:text b:symbol'])
+  })
+  await test('two changes at once, the first (a removal) fails: the link does not come back', async () => {
+    const view = listWindow([a, b])
+    const results = [view.change([a]), view.change([text])]
+    await view.answer(1, true); await view.answer(0, false); await view.answer(2, true); await Promise.all(results)
+    assert.deepEqual([ids(view.stored), ids(view.screen)], ['a:text', 'a:text'])
+  })
+  await test('a change that failed goes with the next one, and what others added comes along', async () => {
+    const view = listWindow([a])
+    const first = view.change([a, b]); await view.answer(0, false); assert.equal(await first, 'failed')
+    assert.equal(view.answers.length, 1, 'nothing is tried again by itself while the file cannot be written')
+    view.stored = [a, c]
+    const second = view.change([text, b]); await view.answer(1, true); assert.equal(await second, 'saved')
+    assert.deepEqual([ids(view.stored), ids(view.screen)], ['a:text b:symbol c:symbol', 'a:text b:symbol c:symbol'])
+  })
+  await test('the second of two changes fails: both stay on the screen, the next one saves it', async () => {
+    const view = listWindow([a])
+    const results = [view.change([a, b]), view.change([text, b])]
+    await view.answer(0, true); await view.answer(1, false); await Promise.all(results)
+    assert.equal(ids(view.screen), 'a:text b:symbol')
+    const third = view.change([text, b, c]); await view.answer(2, true); await third
+    assert.equal(ids(view.stored), 'a:text b:symbol c:symbol')
+  })
+  await test('two backups at once: both are stored and shown', async () => {
+    let stored = [a]
+    for (const added of [b, c]) stored = mergeListById([a], [a, added], stored)
+    assert.deepEqual(stored, [a, b, c])
+  })
+
   const { mergeArrivedText } = await load('/src/lib/arrivedText.ts')
   const { readPdfMarks, writePdfMarks } = await load('/src/lib/pdfTextMarks.ts')
   await test('marks of a PDF: mark by mark, beside the text', () => {

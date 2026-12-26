@@ -17,7 +17,7 @@
 // `.hold-move` and `.held-move`: the next rename, move or trash has been asked for and does not begin; with the text `refuse` it fails
 // in the end. `.hold-write` and `.held-write` do the same for the next save of a note's text.
 // `.hold-call` (the name of a call to the main process, as `story-write`; a space and a part of its path may follow) and
-// `.held-call`: the next such call has been asked for and does not begin.
+// `.held-call`: the next such call has been asked for and does not begin; with a second line `refuse` it fails in the end.
 // `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
 // With FANOTES_TEST_BATTERY=<file> the computer runs on battery for as long as that file is there.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
@@ -236,10 +236,12 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     const [wish, held] = ['hold', 'held'].map((step) => `${process.env.FANOTES_TEST_DIALOGS}.${step}-call`)
     let asked = ''
     try { asked = fs.readFileSync(wish, 'utf8') } catch { /* nothing is held */ }
-    const [name, ...part] = asked.split(' ')
+    const [call, refuse] = asked.split('\n')
+    const [name, ...part] = call.split(' ')
     if (name && channel === `fanotes:${name}` && String(args[1]).includes(part.join(' '))) {
       fs.renameSync(wish, held)
       while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+      if (refuse) throw new Error('test: the call failed')
     }
     return listener(...args)
   }
