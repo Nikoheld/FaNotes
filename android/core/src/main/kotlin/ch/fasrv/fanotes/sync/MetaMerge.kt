@@ -15,7 +15,7 @@ import java.time.Instant
 /** How sync settles a clash of a `.fanotes/` file; see `MetaSyncPolicy` in metaMerge.ts. */
 enum class MetaSyncPolicy { MERGE, THREE_WAY, WHOLE }
 
-private val CONFLICT_COPY_NAME = Regex(""" \(Konflikt .+ \d{4}-\d{2}-\d{2} \d{2}-\d{2}(?: \d{1,13})?\)\.[^./]+$""")
+private val CONFLICT_COPY_NAME = Regex(""" \((?:$CONFLICT_WORDS) .+ \d{4}-\d{2}-\d{2} \d{2}-\d{2}(?: \d{1,13})?\)\.[^./]+$""")
 private val SCHOOL_LATEST = Regex("""^\.fanotes/schulnetz/(?:connections/[^/]+/)?(?:snapshot|lease|link)\.json$""")
 private val LOCAL_ONLY = Regex("""^\.fanotes/(?:history|trash|tree-cache)/""")
 private val DERIVED_TEXT = Regex("""^\.fanotes/(?:page-text|pdf-ocr)/[^/]+\.json$""")

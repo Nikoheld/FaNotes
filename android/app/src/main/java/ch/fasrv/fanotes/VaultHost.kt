@@ -58,6 +58,9 @@ class IoSyncHost(
 
     override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = io().openSource(path)
 
+    override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(io(), path, bytes, merged) }
+
     /** A merged conflict copy goes to the app's trash, where it can be restored. */
     override suspend fun trash(path: String) {
         ch.fasrv.fanotes.vault.trashVaultFile(io(), path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
@@ -91,17 +94,14 @@ class IoSyncHost(
 class VaultSecrets(context: Context) {
     private val file = File(context.filesDir, "sync-secrets.bin")
 
+    /** Null: not signed in. Throws when there is a stored sign-in that cannot be opened now (the engine tries again). */
     fun read(): String? {
         if (!file.isFile) return null
-        return try {
-            val bytes = file.readBytes()
-            if (bytes.size < 13) return null
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-            cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
-        } catch (_: Exception) {
-            null
-        }
+        val bytes = file.readBytes()
+        if (bytes.size < 13) return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, storedKey() ?: throw java.io.IOException("The key is not available"), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        return cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
     }
 
     fun write(json: String?) {
@@ -116,9 +116,10 @@ class VaultSecrets(context: Context) {
         ch.fasrv.fanotes.vault.writeFileAtomically(file, iv + body)
     }
 
+    private fun storedKey(): SecretKey? = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+
     private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        storedKey()?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

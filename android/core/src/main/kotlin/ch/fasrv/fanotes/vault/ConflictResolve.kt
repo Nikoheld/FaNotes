@@ -11,10 +11,18 @@ import ch.fasrv.fanotes.sync.mergeManagedText
  * the conflict copy that holds this device's version. The files are handled as bytes: a conflict can be a PDF or an
  * image, and a text round trip would damage those. Throws when the choice cannot be applied, so nothing is dropped
  * silently and the conflict stays listed.
+ *
+ * [copyRemoved] is told the copy's path once the chosen content is in the note and the copy is gone. The caller passes
+ * it to `SyncEngine.markDeleted`: for the sync a file that is merely missing is not a delete, so without the mark the
+ * next cycle fetched the copy again and the conflict was back.
  */
-fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: String) {
+fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: String, copyRemoved: (String) -> Unit) {
     when (choice) {
-        "remote" -> io.delete(copyPath)
+        "remote" -> {
+            // The copy would be the only version left, and its removal now goes to the other devices.
+            if (!io.exists(path)) throw IllegalStateException("Die Serverfassung fehlt.")
+            io.delete(copyPath)
+        }
         "local" -> {
             val local = io.read(copyPath) ?: throw IllegalStateException("Die lokale Fassung fehlt.")
             io.write(path, local)
@@ -33,6 +41,7 @@ fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: St
         }
         else -> throw IllegalArgumentException("Unbekannte Konfliktlösung.")
     }
+    if (!io.exists(copyPath)) copyRemoved(copyPath)
 }
 
 /**
@@ -48,6 +57,7 @@ fun resolveConflictKeepingPending(
     pendingText: String?,
     at: java.time.Instant,
     deviceName: String,
+    copyRemoved: (String) -> Unit,
 ): String? {
     var kept: String? = null
     if (pendingText != null && pendingText != io.read(path)?.decodeToString()) {
@@ -64,6 +74,6 @@ fun resolveConflictKeepingPending(
         io.write(target, pendingText.encodeToByteArray())
         kept = target
     }
-    resolveConflictFiles(io, path, copyPath, choice)
+    resolveConflictFiles(io, path, copyPath, choice, copyRemoved)
     return kept
 }
