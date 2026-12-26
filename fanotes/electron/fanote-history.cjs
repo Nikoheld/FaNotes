@@ -256,12 +256,16 @@ const takeOut = async (directory, index, items, log) => {
   return dropped
 }
 
-/** Deletes these versions of a folder. The newest one always stays, and so does one whose PDF others need and cannot get. Answers the ids that are gone. */
-const removeVersions = (root, folder, ids, log) => {
+/**
+ * Deletes these versions of a folder. The newest one always stays, and so does one whose PDF others need and cannot get.
+ * `isStill` is asked once nothing else writes there: without a yes nothing goes. Answers the ids that are gone.
+ */
+const removeVersions = (root, folder, ids, isStill, log) => {
   if (!FOLDER.test(folder)) throw new Error('Ungültiger Verlaufseintrag.')
   const directory = path.join(historyRoot(root), folder)
   return exclusive(directory, async () => {
     const { index, damaged } = await loadHistory(directory)
+    if (!await isStill()) return []
     const dropped = await takeOut(directory, index, index.snapshots.slice(0, -1).filter((item) => ids.includes(item.id)), log)
     if (!dropped.length) return []
     await writeIndex(directory, index, damaged)

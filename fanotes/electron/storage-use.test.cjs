@@ -9,7 +9,7 @@ const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
 const store = require('./fanote-store.cjs')
-const { catalog, readVersion, recordSnapshot } = require('./fanote-history.cjs')
+const { catalog, readVersion, recordSnapshot, removeVersions } = require('./fanote-history.cjs')
 const { historyFolderName, listAllNoteHistories, recordNoteHistorySnapshot } = require('./note-history.cjs')
 const { createNoteVersions } = require('./note-versions.cjs')
 const { createStorageUse } = require('./storage-use.cjs')
@@ -47,7 +47,9 @@ const setUp = async (t) => {
     return bytes
   }
   const row = async (id) => (await storage.list()).find((item) => item.id === id)
-  return { base, root, work, storage, version, row }
+  /** What is kept, as `path: texts`. */
+  const kept = async () => Object.fromEntries(await Promise.all((await catalog(root)).map(async (item) => [item.path, (await Promise.all(item.entries.map(async ({ id }) => Buffer.from((await readVersion(root, item.folder, id)).entries.get('note.md')).toString()))).sort()])))
+  return { base, root, work, storage, version, versions, row, kept }
 }
 
 test('history: old versions of a note that is there go, the newest and those of a deleted note stay', async (t) => {
@@ -61,15 +63,65 @@ test('history: old versions of a note that is there go, the newest and those of 
   for (const [name, days] of [['Alt.md', 300], ['Alt.md', 200], ['Fort.md', 300], ['Fort.md', 200]]) await recordNoteHistorySnapshot(root, name, `Text ${days}`, { force: true, now: Date.now() - days * DAY })
 
   const offered = await row('history')
-  assert.equal(offered.count, 3, 'two of A, one of Alt')
+  assert.equal(offered.count, 2, 'two of A; whose text versions they are cannot be proven')
   assert.ok(offered.free > 0 && offered.free < offered.bytes)
   assert.equal((await storage.free('history', offered.before)).bytes, offered.free, 'as much as was said')
   const folders = Object.fromEntries((await catalog(root)).map((item) => [item.path, item.entries.length]))
   assert.deepEqual(folders, { 'A.fanote': 1, 'Weg.fanote': 2 })
   const texts = Object.fromEntries((await listAllNoteHistories(root)).map((item) => [item.path, item.snapshots.length]))
-  assert.deepEqual(texts, { 'Alt.md': 1, 'Fort.md': 2 })
+  assert.deepEqual(texts, { 'Alt.md': 2, 'Fort.md': 2 })
   assert.equal((await row('history')).free, 0)
   assert.equal((await storage.free('history', Date.now() + DAY)).bytes, 0, 'a caller cannot ask for younger ones')
+})
+
+const OTHER = '2026-03-01T08:00:00.000Z'
+
+test('history: another note that took the name of a deleted one frees nothing of it', async (t) => {
+  const { root, storage, version, row, kept } = await setUp(t)
+  await version('X.fanote', CREATED, 'A eins', 300)
+  await version('X.fanote', CREATED, 'A zwei', 250)
+  await version('X.fanote', OTHER, 'B eins', 200)
+  await fsp.writeFile(path.join(root, 'X.fanote'), await version('X.fanote', OTHER, 'B zwei', 150))
+  const offered = await row('history')
+  assert.equal(offered.count, 1, 'only the older one of B')
+  assert.equal((await storage.free('history', offered.before)).bytes, offered.free)
+  assert.deepEqual(await kept(), { 'X.fanote': ['A eins', 'A zwei', 'B zwei'] })
+})
+
+test('history: a note that has another name now keeps every version, also the newest under its old name', async (t) => {
+  const { root, storage, version, row, kept } = await setUp(t)
+  await version('X.fanote', CREATED, 'A eins', 300)
+  await version('X.fanote', CREATED, 'A zwei', 250)
+  await fsp.writeFile(path.join(root, 'Y.fanote'), (await archive(CREATED, 'A jetzt')).bytes)
+  await fsp.writeFile(path.join(root, 'X.fanote'), await version('X.fanote', OTHER, 'B eins', 200))
+  assert.equal((await row('history')).free, 0)
+  assert.equal((await storage.free('history', Date.now())).bytes, 0)
+  assert.deepEqual(await kept(), { 'X.fanote': ['A eins', 'A zwei', 'B eins'] })
+})
+
+test('history: a date nobody can read, or one that two notes have, proves nothing', async (t) => {
+  const { root, version, row } = await setUp(t)
+  await version('Unlesbar.fanote', 'irgendwann', 'eins', 300)
+  await fsp.writeFile(path.join(root, 'Unlesbar.fanote'), await version('Unlesbar.fanote', 'irgendwann', 'zwei', 200))
+  await version('Doppelt.fanote', CREATED, 'eins', 300)
+  await fsp.writeFile(path.join(root, 'Doppelt.fanote'), await version('Doppelt.fanote', CREATED, 'zwei', 200))
+  await fsp.writeFile(path.join(root, 'Doppelt 2.fanote'), (await archive(CREATED, 'zwei')).bytes)
+  assert.equal((await row('history')).count, 0)
+})
+
+test('history: another note that comes to the path after the list, or right before the deletion, stops it', async (t) => {
+  const { root, storage, version, versions, row, kept } = await setUp(t)
+  await version('X.fanote', CREATED, 'A eins', 300)
+  await fsp.writeFile(path.join(root, 'X.fanote'), await version('X.fanote', CREATED, 'A zwei', 200))
+  const offered = await row('history')
+  assert.equal(offered.count, 1)
+  const [found] = await versions.oldOnes(offered.before)
+  await fsp.writeFile(path.join(root, 'X.fanote'), (await archive(OTHER, 'B')).bytes)
+  assert.deepEqual(await removeVersions(root, found.folder, found.entries.map(({ id }) => id), found.isStill), [], 'asked again right before')
+  assert.equal((await storage.free('history', offered.before)).bytes, 0, 'and after the list')
+  await fsp.rm(path.join(root, 'X.fanote'))
+  assert.equal(await found.isStill(), false, 'a note that is gone')
+  assert.deepEqual(await kept(), { 'X.fanote': ['A eins', 'A zwei'] })
 })
 
 test('history: a PDF that a kept version needs is handed on', async (t) => {

@@ -2,7 +2,8 @@
 
 // How much space the stores beside the notes take, and what of them may be deleted by a click in the settings. Nothing here
 // runs by itself, and nothing is offered that may be the only copy of something:
-//   history   versions older than 90 days of notes that are there; the newest one of each always stays
+//   history   versions older than 90 days of .fanote notes that are there; the newest one of each always stays. Versions of
+//             another note that had the name before stay too, and all text versions: whose they are cannot be proven
 //   kept      working copies set aside after a crash (fanote-sessions.cjs, `kept/`): only those whose every file is, byte for
 //             byte, in a note of the vault
 //   onenote   the unpacked import tool; the next import unpacks it again
@@ -12,7 +13,6 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const fanoteHistory = require('./fanote-history.cjs')
-const noteHistory = require('./note-history.cjs')
 
 const { core } = store
 const HISTORY_MIN_AGE_MS = 90 * 24 * 60 * 60 * 1000
@@ -122,8 +122,8 @@ const createStorageUse = (host) => {
       // Never younger than offered, whatever the caller says.
       const limit = Math.min(Number(before) || 0, Date.now() - HISTORY_MIN_AGE_MS)
       let freed = 0
-      for (const { type, folder, entries } of await host.versions.oldOnes(limit)) {
-        const gone = new Set(await (type === 'fanote' ? fanoteHistory : noteHistory).removeVersions(root, folder, entries.map((entry) => entry.id)))
+      for (const { folder, entries, isStill } of await host.versions.oldOnes(limit)) {
+        const gone = new Set(await fanoteHistory.removeVersions(root, folder, entries.map((entry) => entry.id), isStill))
         freed += bytesOf(entries.filter((entry) => gone.has(entry.id)))
       }
       return { bytes: freed }

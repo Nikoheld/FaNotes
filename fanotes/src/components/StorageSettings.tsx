@@ -18,8 +18,8 @@ const describe = (row: StorageRow) => {
   const size = { p1: row.count, p2: formatBytes(row.free) }
   switch (row.id) {
     case 'history': return row.free
-      ? uiFormat('Löschbar: Versionen, die älter als 90 Tage sind (Anzahl: {p1}, {p2}). Du kannst sie danach nicht mehr ansehen oder zurückholen. Die neueste Version jeder Notiz und alles von gelöschten Notizen bleibt.', 'Can be deleted: versions older than 90 days (count: {p1}, {p2}). You cannot view or restore them afterwards. The newest version of every note and everything of deleted notes stays.', size)
-      : uiText('Nichts zu löschen: Versionen lassen sich nach 90 Tagen löschen.', 'Nothing to delete: versions can be deleted after 90 days.')
+      ? uiFormat('Löschbar: Versionen von .fanote-Notizen, die älter als 90 Tage sind (Anzahl: {p1}, {p2}). Du kannst sie danach nicht mehr ansehen oder zurückholen. Die neueste Version jeder Notiz und alles von gelöschten Notizen bleibt.', 'Can be deleted: versions of .fanote notes older than 90 days (count: {p1}, {p2}). You cannot view or restore them afterwards. The newest version of every note and everything of deleted notes stays.', size)
+      : uiText('Nichts zu löschen. Löschen lassen sich nur Versionen von .fanote-Notizen, die älter als 90 Tage sind.', 'Nothing to delete. Only versions of .fanote notes older than 90 days can be deleted.')
     case 'kept': return row.free
       ? uiFormat('Nach einem Absturz beiseitegelegt. Löschbar: Kopien, deren Inhalt vollständig in deinen Notizen steht (Anzahl: {p1}, {p2}). Alle anderen bleiben.', 'Set aside after a crash. Can be deleted: copies whose content is completely in your notes (count: {p1}, {p2}). All others stay.', size)
       : uiText('Nach einem Absturz beiseitegelegt. Sie enthalten vielleicht etwas, das in keiner Notiz steht, und bleiben deshalb.', 'Set aside after a crash. They may hold something that is in no note, so they stay.')
