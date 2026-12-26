@@ -982,6 +982,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             kotlinx.coroutines.delay(PEN_UP_STEP_MS)
             waited += PEN_UP_STEP_MS
         }
+        // An eraser whose end never came: what it took stays taken, and nothing waits for it again.
+        if (ink.erasing) ink.endErase()
         if (ink.livePoints.isNotEmpty() && ink.endStroke(style.value, isoNow()) != null) edited()
     }
 

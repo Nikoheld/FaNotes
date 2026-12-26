@@ -16,6 +16,11 @@ class CancelEraseTest {
     private fun foreign(y: Double) = line(y).also { session.updateDocument(session.document.copy(strokes = session.document.strokes + it)) }
     private fun rub(x: Double, y: Double) = session.eraseSamples(listOf(StrokePoint(x, y, 0.0, 0.5, 0.0, 0.0, "touch")), 12.0, now)
     private val page get() = session.document.strokes
+    /** The very same strokes: content, order and id, so nothing takes one for a new stroke. */
+    private fun same(wanted: List<InkStroke>) {
+        assertEquals(wanted, page)
+        assertEquals(wanted.map { it.key }, page.map { it.key })
+    }
 
     @Test fun nothingRubbedOutTakesNobodysWorkBack() {
         write(0.2)
@@ -41,8 +46,10 @@ class CancelEraseTest {
         session.beginErase()
         assertTrue(rub(0.3, 0.2)); assertTrue(rub(0.4, 0.2)); assertTrue(rub(0.4, 0.4))
         assertTrue(session.cancelErase(now))
-        assertEquals(before, page)
+        same(before)
+        assertFalse(session.redo(), "a palm's rubbing is nothing to do again")
         assertTrue(session.undo()); assertEquals(1, page.size)
+        assertTrue(session.redo()); same(before)
     }
 
     @Test fun rubbedOutComesBackAndTheForeignStrokeStays() {
@@ -52,7 +59,7 @@ class CancelEraseTest {
         assertTrue(rub(0.3, 0.2)); assertTrue(rub(0.4, 0.2))
         val other = foreign(0.6)
         assertTrue(session.cancelErase(now))
-        assertEquals(before + other, page)
+        same(before + other)
     }
 
     @Test fun rubbingOnAfterTheForeignStroke() {
@@ -63,13 +70,13 @@ class CancelEraseTest {
         val other = foreign(0.6)
         assertTrue(rub(0.4, 0.2)); assertTrue(rub(0.4, 0.4)); assertTrue(rub(0.4, 0.6))
         assertTrue(session.cancelErase(now))
-        assertEquals(before + other, page)
+        same(before + other)
         // Every step back and forth still fits the page.
         val steps = session.undoDepth
         repeat(steps) { assertTrue(session.undo()) }
         assertEquals(emptyList(), page)
         repeat(steps) { assertTrue(session.redo()) }
-        assertEquals(before + other, page)
+        same(before + other)
     }
 
     /** The page got longer meanwhile: the stroke comes back where it lay on the paper. */
@@ -92,8 +99,10 @@ class CancelEraseTest {
         session.beginErase()
         assertTrue(rub(0.3, 0.2))
         assertTrue(session.undo())
-        session.cancelErase(now)
-        assertEquals(before, page)
+        val steps = session.undoDepth
+        assertFalse(session.cancelErase(now))
+        same(before)
+        assertEquals(steps, session.undoDepth)
     }
 
     /** Another note is on the page by now: nothing of the first one goes there. */
@@ -105,6 +114,29 @@ class CancelEraseTest {
         session.replace(other)
         assertFalse(session.cancelErase(now))
         assertEquals(other.strokes, page)
+        assertFalse(session.undo(), "what the file brought is no step of this page")
+        assertFalse(session.redo())
+        same(other.strokes)
+    }
+
+    /** A section folded or an insert while nobody rubs: one step, and the next rubbing is one of its own. */
+    @Test fun aChangeOfThePageWithoutARunningErase() {
+        write(0.2); write(0.4)
+        session.beginErase(); assertTrue(rub(0.3, 0.2)); session.endErase()
+        val rubbed = page
+        val steps = session.undoDepth
+        val other = foreign(0.6)
+        assertEquals(steps + 1, session.undoDepth)
+        assertFalse(session.erasing)
+        assertFalse(session.cancelErase(now), "the erase before it had ended")
+        same(rubbed + other)
+        session.beginErase(); assertTrue(rub(0.3, 0.4)); assertTrue(rub(0.4, 0.4)); session.endErase()
+        val after = page
+        assertEquals(steps + 2, session.undoDepth)
+        assertTrue(session.undo()); same(rubbed + other)
+        assertTrue(session.undo()); same(rubbed)
+        assertTrue(session.redo()); same(rubbed + other)
+        assertTrue(session.redo()); same(after)
     }
 
     @Test fun anErasePenKeeps() {
