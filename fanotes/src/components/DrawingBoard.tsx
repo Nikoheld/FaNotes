@@ -3026,7 +3026,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     liveInkRef.current = ink
     const attach = () => {
-      if (liveAttachedRef.current || !inkReadyRef.current || inkHydratingRef.current || inkLoadFailedRef.current) return
+      // A board can start with its stored page and the live note at once: joined before that page is read, all its ink was there twice.
+      if (liveAttachedRef.current || !inkReadyRef.current || inkLoadBlocksSave()) return
       liveAttachedRef.current = true
       const merged = ink.attach(strokesRef.current)
       const same = merged.length === strokesRef.current.length && merged.every((stroke, index) => stroke === strokesRef.current[index])
