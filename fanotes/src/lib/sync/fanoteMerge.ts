@@ -19,9 +19,12 @@ import {
   type FanoteGenerator,
   type ZipEntryInfo,
 } from '../fanote'
+import { canonicalJson } from '../fanote/canonicalJson'
+import { isAnotherNote } from '../fanote/noteDate'
 import { placeholderPage } from '../fanote/placeholderPreview'
 import { FAMD_SCHEMA, famdEncodingForSave, logicalFamdBytes, parseFamd, serializeFamd, type FamdPayload } from '../famd'
-import { linkFirstInk } from './firstInk'
+import { linkFirstInk, markerIds } from './firstInk'
+import { pagesDiffer } from './grownPage'
 import { mergeManagedNote, mergeNoteStrict, sameNoteContent } from './autoMerge'
 import type { MergeWhy } from './conflictInfo'
 
@@ -90,16 +93,23 @@ export type FanoteBaseParts = {
   size: number
 }
 
-/**
- * Whether `remote` is another note than the one this device synced: its `created` is later than that of the common version
- * (docs/SYNC.md, "A new note under a freed name"). Without a kept common version the local archive, an edit of it, says so.
- */
-export const isAnotherNote = (remote: Uint8Array, base: Uint8Array | null, local: Uint8Array): boolean => {
+/** The date in the manifest of an archive, null when it does not open or names none. */
+export const fanoteCreated = (archive: Uint8Array): string | null => {
   try {
-    const known = base ? (JSON.parse(decoder.decode(base)) as { created?: string }).created : openFanote(local).manifest.created
-    return Date.parse(openFanote(remote).manifest.created) > Date.parse(known ?? '')
+    const { created } = openFanote(archive).manifest
+    return typeof created === 'string' && created.length > 1 && created.length <= 64 ? created : null
   } catch {
-    return false
+    return null
+  }
+}
+
+/** The date of the common version in its stored base, null when that is not the base of the archive `sha256`. */
+export const baseCreated = (base: Uint8Array, sha256: string): string | null => {
+  try {
+    const { archiveSha256, created } = JSON.parse(decoder.decode(base)) as { archiveSha256?: unknown; created?: unknown }
+    return archiveSha256 === sha256 && typeof created === 'string' && created.length > 1 && created.length <= 64 ? created : null
+  } catch {
+    return null
   }
 }
 
@@ -244,6 +254,16 @@ const mergeFirstInk = (base: FanoteBase, mineOf: (name: string) => Uint8Array | 
   }
 }
 
+/** The drawing record of ink that was put on another page (grownPage.ts): merged by itself it would hold both pages' strokes. */
+const grownInkRecord = (before: string | undefined, mine: Uint8Array | null, theirs: Uint8Array | null, merged: Map<string, Uint8Array>): InkRecord | null => {
+  const text = merged.get(ENTRY_NOTE_MD)
+  const famd = merged.get(ENTRY_NOTE_FAMD)
+  if (!before || !mine || !theirs || !text || !famd) return null
+  const [b, l, r, both] = [fromBase64(before), mine, theirs, famd].map((bytes) => parseFamd(decoder.decode(bytes)).payload)
+  const ids = markerIds(decoder.decode(text))
+  return b?.ink && l?.ink && r?.ink && both?.ink && ids.length === 1 && pagesDiffer([b, l, r]) ? { id: ids[0], json: JSON.stringify(both.ink) } : null
+}
+
 /**
  * The pages the apps put in while a note has no rendered preview, as "crc32:size" of `preview.pdf`: the desktop's
  * (placeholderPreviewPdf in electron/fanote-store.cjs) and the tablet's (FanoteWorkspace.kt). Only the bytes tell: a
@@ -349,6 +369,31 @@ export const withPreviewOf = async (local: Uint8Array, remote: Uint8Array, gener
 }
 
 /**
+ * `archive` with `created` as its date and nothing else changed: every entry and every other value of the manifest stays,
+ * also those this version does not know. Null when it cannot be written like that, or only read by this version.
+ */
+export const withDate = async (bytes: Uint8Array, created: string, maxBytes = Infinity): Promise<Uint8Array | null> => {
+  try {
+    const archive = openFanote(bytes)
+    if (archive.readOnly || !archive.kind) return null
+    const { title, modified, generator, legacyExtension, preview } = archive.manifest
+    const entries = new Map([...fingerprintsOf(archive).keys()].map((name) => [name, extract(bytes, archive, name)] as const))
+    if (hasPreview(archive)) entries.set(ENTRY_PREVIEW_PDF, extract(bytes, archive, ENTRY_PREVIEW_PDF))
+    const written = await writeFanote({
+      kind: archive.kind, title, created, modified, generator, entries,
+      preview: preview && hasPreview(archive) ? { source: preview.source } : null,
+      ...(typeof legacyExtension === 'string' ? { legacyExtension } : {}),
+      unknownKeys: archive.unknownKeys,
+    })
+    const again = openFanote(written.bytes)
+    const facts = (of: FanoteArchive) => canonicalJson({ ...of.manifest, created: '' }) + canonicalJson(Object.fromEntries(of.directory.entries.filter((entry) => !entry.directory && entry.name !== ENTRY_MANIFEST).map((entry) => [entry.name, `${entry.crc32}:${entry.size}`])))
+    return written.bytes.byteLength <= maxBytes && facts(again) === facts(archive) ? written.bytes : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * The archive of a text note with `text` in place of its text, also in the copy of the text its handwriting file starts
  * with. For a merge only, so its preview is that of the old text. Null when the archive cannot be edited.
  */
@@ -389,6 +434,8 @@ export type FanoteMergeInput = {
   maxBytes?: number
   /** The task list or the calendar: merged entry by entry, whenever each side was made. */
   managed?: boolean
+  /** The dates the common note is known by: that of the common version, and that of this device's own file. Default: the first alone. */
+  dates?: readonly string[]
 }
 
 /**
@@ -406,9 +453,10 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
     const base = input.base ?? unknownBase(left, right)
     if (!base) return null
     if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.kind !== base.kind) return null
-    // Later than in the common version: another note took the name of the old one there (docs/SYNC.md, "A new note under
-    // a freed name"). Two notes are never mixed. A date that cannot be read says nothing.
-    if (input.base && !input.managed && [left, right].some((side) => Date.parse(side.manifest.created) > Date.parse(base.created))) return null
+    // Made at another time than the common note: another one took its name (docs/SYNC.md, "A new note under a freed name").
+    // Two notes are never mixed. A date that cannot be read says nothing.
+    const dates = input.dates ?? [base.created]
+    if (input.base && !input.managed && [left, right].some((side) => isAnotherNote(side.manifest.created, dates))) return null
     why.reason = 'archive-entry'
     const leftPrints = fingerprintsOf(left)
     const rightPrints = fingerprintsOf(right)
@@ -508,7 +556,8 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
       merged.set(ENTRY_PREVIEW_PDF, placeholderPage())
       written = await write(input.now.toISOString())
     }
-    const record = firstInk?.record ? { inkRecord: firstInk.record } : {}
+    const inkRecord = firstInk?.record ?? (fromLocal.has(ENTRY_NOTE_FAMD) ? grownInkRecord(base.texts[ENTRY_NOTE_FAMD], entryOf(local, left)(ENTRY_NOTE_FAMD), entryOf(remote, right)(ENTRY_NOTE_FAMD), merged) : null)
+    const record = inkRecord ? { inkRecord } : {}
     // Keep the timestamp of a side whose content the merge did not change: `modified` moves only with the content.
     for (const side of [left, right]) {
       if (side.manifest.contentHash === written.manifest.contentHash && side.manifest.modified !== written.manifest.modified) {
