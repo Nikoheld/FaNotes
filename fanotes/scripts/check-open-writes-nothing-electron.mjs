@@ -337,6 +337,7 @@ const againPart = async () => {
   writeNotes(profile.vault, ['Mitte', 'Anfang'])
   const content = (name, { strokes = beyond, fields = boxes(name.toLowerCase()), ink = page(strokes), marks = links(name) } = {}) => serializeFamd(text(name), { ...emptyFamdPayload(AT), ink, paperStyle: 'lines', textFields: fields, noteLinks: marks })
   for (const name of cases) fs.writeFileSync(at(name), content(name))
+  fs.writeFileSync(at('Vergleich'), content('Vergleich', { strokes: inside }))
   const put = (name, raw) => {
     const temporary = path.join(profile.temporary, `${name}.new`)
     fs.writeFileSync(temporary, raw)
@@ -384,14 +385,15 @@ const againPart = async () => {
   }
   const only = new Set((process.env.OPEN_WRITES_CASES || cases.join()).split(','))
   const run = async (name, body) => { if (only.has(name)) try { await body() } catch (error) { ok(`again, ${name}: ran to its end`, false, String(error?.stack ?? error)) } }
-  // Where they stand on the stored page: the boxes by their corner, the link by its middle.
+  // The same boxes and link on a page whose ink stays inside: where they belong.
   const opened = async (name) => {
     await openNote(view, name)
     const shown = await marksOf(view)
-    const [x, y] = await view.evaluate(() => { const sheet = document.querySelector('.unified-paper'); const paper = sheet.getBoundingClientRect(); const zoom = paper.width / sheet.offsetWidth; const rect = sheet.querySelector('.note-link-marker').getBoundingClientRect(); return [(rect.left + rect.width / 2 - paper.left) / zoom, (rect.top + rect.height / 2 - paper.top) / zoom] })
-    ok(`again, ${name}: opened with boxes and link on their stored spot`, Math.abs(x - 0.7 * W) < 3 && Math.abs(y - 0.4 * H) < 3 && marksApart({ 'Textfeld:': shown['Textfeld:'], 'Mit Bezug': shown['Mit Bezug'] }, { 'Textfeld:': [0.12 * W, 0.62 * H], 'Mit Bezug': [0.5 * W, 0.3 * H] }) < 1, JSON.stringify([shown, x, y]))
+    ok(`again, ${name}: opened with boxes and link where they belong`, Object.keys(shown).length === 3 && marksApart(shown, right) < 1, `${marksApart(shown, right).toFixed(2)} px ${JSON.stringify(shown)}`)
     return shown
   }
+  await openNote(view, 'Vergleich')
+  const right = await marksOf(view)
   try {
     await run('Mehr', async () => {
       const wanted = await opened('Mehr')
