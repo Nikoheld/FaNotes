@@ -70,10 +70,10 @@ try {
   const T = {
     async tap(x, y, hold = 40) { await touch('touchStart', x, y); await page.waitForTimeout(hold); await touch('touchEnd') },
     async press(x, y, ms = 750) { await T.tap(x, y, ms) },
-    async drag(x1, y1, x2, y2, { hold = 0, steps = 12 } = {}) {
+    async drag(x1, y1, x2, y2, { hold = 0, steps = 12, meanwhile = null } = {}) {
       await touch('touchStart', x1, y1)
       if (hold) await page.waitForTimeout(hold)
-      for (let i = 1; i <= steps; i += 1) { await touch('touchMove', x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps); await page.waitForTimeout(16) }
+      for (let i = 1; i <= steps; i += 1) { await touch('touchMove', x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps); await meanwhile?.(i); await page.waitForTimeout(16) }
       await touch('touchEnd')
     },
     // One finger through several corners without lifting.
@@ -398,13 +398,54 @@ try {
   await mouse('mouseMoved', canvas.x + 6, canvas.y + 100, 1)
   // A resting pen keeps reporting samples (pressure noise, hover); the page treats a pen that stays silent for
   // INK_POINTER_IDLE_MS (1.6 s) as lifted and lets the next touch ink. Reading the canvas twice can take that long on
-  // a loaded runner, so the pen repeats its last position while the check waits (same point: no new ink).
+  // a loaded runner, so the pen repeats its last position while the check waits and while the palm moves (same point: no new ink).
   const penRests = () => mouse('mouseMoved', canvas.x + 6, canvas.y + 100, 1)
   const beforePalm = await settledInkPixels(penRests)
-  await T.drag(canvas.x + 100, canvas.y + 200, canvas.x + 250, canvas.y + 230, { steps: 10 })
+  await T.drag(canvas.x + 100, canvas.y + 200, canvas.x + 250, canvas.y + 230, { steps: 10, meanwhile: penRests })
   const withPalm = await settledInkPixels(penRests)
   await mouse('mouseReleased', canvas.x + 6, canvas.y + 100, 0)
   assert.ok(withPalm - beforePalm < 60, 'a palm while the pen is down is rejected')
+  // The palm lands while the pen writes, and beside a pen that has rested without a word for a moment: the palm draws nothing,
+  // and what the pen writes after that is there. The palm used to end the pen's stroke, and the rest of the word was lost.
+  const inkIn = (x, y, width, height) => page.evaluate((box) => {
+    let count = 0
+    for (const canvas of document.querySelectorAll('canvas.lw-tablet-canvas')) {
+      const at = canvas.getBoundingClientRect()
+      const scale = canvas.width / at.width
+      const { data } = canvas.getContext('2d').getImageData((box.x - at.left) * scale, (box.y - at.top) * scale, box.width * scale, box.height * scale)
+      for (let i = 3; i < data.length; i += 4) if (data[i]) count += 1
+    }
+    return count
+  }, { x, y, width, height })
+  for (const [index, rest] of [0, 700].entries()) {
+    // The row of the pen and, below it, the one of the palm: both empty so far.
+    const penRow = canvas.y + 60 + index * 90
+    const palmRow = penRow + 40
+    const penLeft = canvas.x - 250
+    const penTo = (x) => mouse('mouseMoved', x, penRow, 1)
+    for (let attempt = 1; ; attempt += 1) {
+      const palmBefore = await inkIn(penLeft + 20, palmRow - 12, 180, 30)
+      const restBefore = await inkIn(penLeft + 70, penRow - 10, 90, 20)
+      await mouse('mousePressed', penLeft, penRow, 1)
+      for (let i = 1; i <= 6; i += 1) { await penTo(penLeft + i * 8); await page.waitForTimeout(16) }
+      const silentFrom = Date.now()
+      await page.waitForTimeout(rest)
+      await touch('touchStart', penLeft + 40, palmRow)
+      const silent = Date.now() - silentFrom
+      for (let i = 1; i <= 10; i += 1) { await penTo(penLeft + 48 + i * 10); await touch('touchMove', penLeft + 40 + i * 12, palmRow + i); await page.waitForTimeout(16) }
+      await touch('touchEnd'); await mouse('mouseReleased', penLeft + 148, penRow, 0)
+      await settledInkPixels()
+      const palmInk = await inkIn(penLeft + 20, palmRow - 12, 180, 30) - palmBefore
+      const penInk = await inkIn(penLeft + 70, penRow - 10, 90, 20) - restBefore
+      // Silent for 1.6 s the pen counts as lifted; a machine that slow proves nothing.
+      if (silent > 1_400 && attempt < 4) { console.log(`again: the pen was silent for ${silent} ms`); await settle(1_000); continue }
+      console.log(`palm beside a pen silent for ${silent} ms: palm ink ${palmInk}, pen ink after it ${penInk}`)
+      assert.ok(palmInk < 60, `a palm beside a pen silent for ${silent} ms draws nothing (${palmInk} px)`)
+      assert.ok(penInk > 200, `the pen writes on after the palm landed (${penInk} px)`)
+      break
+    }
+    await settle(1_000)
+  }
   // Long press on the page opens no context menu and does not draw a dot menu.
   await T.press(canvas.x + 200, canvas.y + 300, 700); await settle()
   assert.equal(await page.locator('.file-tree__context-menu').count(), 0, 'no menu from a long press on the page')
@@ -453,8 +494,37 @@ try {
     assert.ok(moved.y > turned.y + 15 && Math.abs(moved.degrees - turned.degrees) < 0.01, 'the remaining finger moves the ruler without turning it')
     assert.ok(Math.abs((await inkPixels()) - inkBefore) < 60, 'turning the ruler draws no ink')
   }
-  await T.tapOn('button[title^="Show the ruler"]'); await settle(400)
-  assert.equal(await body.count(), 0, 'the ruler is hidden again')
+  // A tap on a button right after the fingers lift counts, after turning with two fingers and after a hold and move with one.
+  // For 0.4 s after a long press every click used to be swallowed, and the turn counted as one. No pause in between, so a slow
+  // machine cannot hide it; how long the ruler takes to go does not matter.
+  const rulerButton = await T.center('button[title^="Show the ruler"]')
+  for (const [label, second] of [['turning it with two fingers', true], ['holding and moving it with one finger', false]]) {
+    const box = await body.boundingBox()
+    const level = (await ruler()).degrees * Math.PI / 180
+    const grab = [box.x + box.width / 2 - 45 * Math.cos(level), box.y + box.height / 2 - 45 * Math.sin(level)]
+    const other = [grab[0] + 90 * Math.cos(level), grab[1] + 90 * Math.sin(level)]
+    await page.evaluate(() => {
+      window.__tap = { lifted: 0, clicked: 0, menus: 0 }
+      window.addEventListener('pointerup', (event) => { window.__tap.lifted ||= event.timeStamp }, true)
+      window.addEventListener('click', (event) => { window.__tap.clicked ||= event.timeStamp }, true)
+      window.addEventListener('contextmenu', () => { window.__tap.menus += 1 }, true)
+    })
+    await fingers('touchStart', [[...grab, 1]])
+    if (second) { await page.waitForTimeout(30); await fingers('touchStart', [[...grab, 1], [...other, 2]]) }
+    await page.waitForTimeout(700)
+    for (let i = 1; i <= 6; i += 1) { await fingers('touchMove', second ? [[...grab, 1], [other[0], other[1] + i * 4, 2]] : [[grab[0], grab[1] + i * 4, 1]]); await page.waitForTimeout(16) }
+    await page.waitForTimeout(150)
+    await fingers('touchEnd', [])
+    await T.tap(rulerButton.x, rulerButton.y)
+    const hidden = await body.waitFor({ state: 'detached', timeout: 5_000 }).then(() => true, () => false)
+    const tapped = await page.evaluate(() => ({ ms: Math.round(window.__tap.clicked - window.__tap.lifted), menus: window.__tap.menus }))
+    console.log(`tap ${tapped.ms} ms after ${label}, long presses: ${tapped.menus}`)
+    assert.ok(hidden, `a tap ${tapped.ms} ms after ${label} hides the ruler`)
+    if (second) {
+      assert.equal(tapped.menus, 0, 'turning the ruler is no long press')
+      await T.tap(rulerButton.x, rulerButton.y); await body.waitFor({ timeout: 5_000 }); await settle(600)
+    }
+  }
 
   // Ink selection: finger lasso, move, and the corner handles (the side grips and mirroring: check-lasso-electron).
   // What the page saw, printed when no selection appears.

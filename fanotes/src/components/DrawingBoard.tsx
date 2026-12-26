@@ -285,6 +285,7 @@ import { drawingDocumentJson, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
 import { applyStrokeErase, applyToolErase, type EraserMode } from '../lib/toolErase'
 import {
   inkPointerSessionFromSample,
+  isPalmBesidePen,
   resolveInkFinishSample,
   shouldAllowNewInkPointer,
   shouldHardEndInkPointerSession,
@@ -9473,6 +9474,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       if (isInkSurfaceTarget(event.target)) {
         if (activePointerRef.current !== null && event.pointerId !== activePointerRef.current) {
+          // A touch while the pen writes or rests is the palm: ending the stroke here lost whatever the pen wrote after it,
+          // and once the pen had rested for a moment the palm drew.
+          if (isPalmBesidePen(inkSessionRef.current, event, performance.now())) return
           forceEndActivePointer('cross-device')
         }
         return
