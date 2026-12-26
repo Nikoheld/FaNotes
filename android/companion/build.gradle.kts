@@ -79,6 +79,13 @@ android {
                 // Robolectric runs offline: android-all jars come from Gradle (cached by CI), never from Maven at test time.
                 test.dependsOn(syncRobolectricAndroidAll)
                 test.systemProperty("robolectric.offline", "true")
+                // #2288 test run only, never committed: many app instances per class.
+                test.maxHeapSize = "2g"
+                test.setForkEvery(1)
+                test.filter.includeTestsMatching("ch.fasrv.fanotes.companion.X2288RecoveryTest")
+                test.testLogging.showStandardStreams = true
+                test.testLogging.events("passed", "failed", "skipped")
+                test.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 test.systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
             }
         }
