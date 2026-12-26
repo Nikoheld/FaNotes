@@ -472,7 +472,7 @@ import {
   paperRulingTileOrigin,
 } from '../lib/paperRuling'
 import { noteLinksAfterOriginGrow, type NoteLinkRecord } from '../lib/noteLink'
-import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, takeNoteTextFieldPlaces, type HeldPlaces, type NoteTextField } from '../lib/noteTextField'
+import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, type HeldPlaces, type NoteTextField } from '../lib/noteTextField'
 import { paperPagesSized } from '../lib/watchPaperPages'
 import { holdInkSheet } from '../lib/inkSheetHeight'
 import {
@@ -1290,6 +1290,8 @@ export type DrawingBoardProps = {
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
   onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces) => void
+  /** A page was loaded, or this board goes: held places (HeldPlaces) end. Hands back the boxes and links as the note's file has them. */
+  onPlacesOfFile?: () => { fields: readonly NoteTextField[]; links: readonly NoteLinkRecord[] } | null
   /** The saved page box (size, origin pad) of the opened drawing is on the sheet now. */
   onPageBoxApplied?: () => void
   /** A shared note open for live co-editing: strokes sync as a CRDT and the others' pens show on the sheet. */
@@ -1915,6 +1917,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onNoteLinksExtent,
   textFields,
   onTextFieldsExtent,
+  onPlacesOfFile,
   onPageBoxApplied,
   onSectionFold,
 }: DrawingBoardProps, forwardedRef) {
@@ -2911,8 +2914,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (drawingId) drawingIdRef.current = drawingId
   }, [drawingId])
 
-  // The page grew only on screen (ink beyond its stored edge, note just opened): the boxes and links as the note holds them.
-  const viewGrownRef = useRef<{ fields: readonly NoteTextField[]; links: readonly NoteLinkRecord[] } | null>(null)
+  // The page grew only on screen (ink beyond its stored edge, note just opened), and the boxes and links with it.
+  const viewGrownRef = useRef(false)
   const openingFitRef = useRef(false)
 
   const setDirty = useCallback((dirty: boolean) => {
@@ -2920,7 +2923,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     dirtyRef.current = dirty
     if (dirty && viewGrownRef.current) {
       // The first real change saves the grown page, so the boxes and links are saved as they stand on it too.
-      viewGrownRef.current = null
+      viewGrownRef.current = false
       onNoteLinksExtentRef.current?.(noteLinksRef.current)
       onTextFieldsExtentRef.current?.(textFieldsRef.current)
     }
@@ -4094,13 +4097,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const onInkActivityRef = useRef(onInkActivity)
   onInkActivityRef.current = onInkActivity
-  const noteLinksRef = useRef(noteLinks ?? [])
+  const noteLinksRef = useRef<readonly NoteLinkRecord[]>(noteLinks ?? [])
   noteLinksRef.current = noteLinks ?? []
   const onNoteLinksExtentRef = useRef(onNoteLinksExtent)
   onNoteLinksExtentRef.current = onNoteLinksExtent
-  const textFieldsRef = useRef(textFields ?? [])
+  const textFieldsRef = useRef<readonly NoteTextField[]>(textFields ?? [])
   textFieldsRef.current = textFields ?? []
   const onTextFieldsExtentRef = useRef(onTextFieldsExtent)
+  const onPlacesOfFileRef = useRef(onPlacesOfFile)
+  onPlacesOfFileRef.current = onPlacesOfFile
+  // A board that goes takes its unsaved page along; the places on it go too.
+  useEffect(() => () => { if (viewGrownRef.current) onPlacesOfFileRef.current?.() }, [])
   const onPageBoxAppliedRef = useRef(onPageBoxApplied)
   onPageBoxAppliedRef.current = onPageBoxApplied
   onTextFieldsExtentRef.current = onTextFieldsExtent
@@ -4527,14 +4534,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // follows (fit to ink, sheet larger than the page) remaps from that
       // box, not from whatever this board measured before the document came.
       paintedLayoutRef.current = { w: sourceWidthRef.current, h: sourceHeightRef.current }
-      const viewGrown = viewGrownRef.current
-      if (viewGrown) {
-        // The note was read again without a change here: its page is the stored one, so are its boxes and links.
-        viewGrownRef.current = null
-        noteLinksRef.current = viewGrown.links
-        onNoteLinksExtentRef.current?.(viewGrown.links, 'back')
-        textFieldsRef.current = takeNoteTextFieldPlaces(textFieldsRef.current, viewGrown.fields)
-        onTextFieldsExtentRef.current?.(viewGrown.fields, 'back')
+      // The page is the stored one again, so are its boxes and links, also when another board had grown it on screen.
+      viewGrownRef.current = false
+      const places = onPlacesOfFileRef.current?.()
+      if (places) {
+        noteLinksRef.current = places.links
+        textFieldsRef.current = places.fields
       }
       inkHeldRef.current = Boolean((Array.isArray(raw.strokes) && raw.strokes.length) || (Array.isArray(raw.sections) && raw.sections.length))
       pendingGrowRemapRef.current = null
@@ -5826,14 +5831,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // then measured the boxes against a sheet without the note's page and
     // saved that, so every open moved them again.
     // On a PDF the boxes and links sit on their page (fractions of the page box), never on the sheet.
-    // Opening a note is no change to it: what this grow moves is kept on screen until the first real one.
-    const held = openingFitRef.current && !dirtyRef.current
-      ? () => { setDirty(true); bumpRevision() }
-      : undefined
-    if (held) viewGrownRef.current ??= { fields: textFieldsRef.current, links: noteLinksRef.current }
     const placedFollowInk = !paper?.classList.contains('is-pdf-note') && !inkLoadBlocksSave() && (
       activeStrokeRef.current !== null || strokesRef.current.length > 0 || sectionsRef.current.length > 0
     )
+    // Opening a note is no change to it: what this grow moves is kept on screen until the first real one.
+    const held = openingFitRef.current && !dirtyRef.current
+      ? {
+        savePage: () => { setDirty(true); bumpRevision() },
+        placeFields: (fields: readonly NoteTextField[]) => placedFollowInk ? noteTextFieldsAfterOriginGrow(fields, placedFrom, placedTo) : fields,
+        placeLinks: (links: readonly NoteLinkRecord[]) => placedFollowInk ? noteLinksAfterOriginGrow(links, placedFrom, placedTo) : links,
+      }
+      : undefined
+    if (held) viewGrownRef.current = true
     const remappedLinks = placedFollowInk ? noteLinksAfterOriginGrow(noteLinksRef.current, placedFrom, placedTo) : noteLinksRef.current
     if (remappedLinks !== noteLinksRef.current || held) {
       noteLinksRef.current = remappedLinks

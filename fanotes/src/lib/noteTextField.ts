@@ -1,5 +1,6 @@
 import { keepMarkOnPage } from './noteCanvas'
 import { sameNoteTextFieldContent } from '../../electron/noteTextFieldMerge.mjs'
+import type { NoteLinkRecord } from './noteLink'
 
 /** A keyboard text box placed on a markdown note or a PDF note. */
 export type NoteTextField = {
@@ -442,11 +443,15 @@ export const takeNoteTextFieldPlaces = (
 }
 
 /**
- * How the ink board gives new places of boxes and links that must not be written yet, because the opened page grew on
- * screen only: a function that saves the grown page (called with the first write of the boxes or links), or 'back' when
- * the page is the stored one again.
+ * Comes with new places of boxes or links that must not be written yet, because the opened page grew on screen only.
+ * `savePage` saves the grown page; called with the first write of the boxes or links.
  */
-export type HeldPlaces = (() => void) | 'back'
+export type HeldPlaces = {
+  savePage: () => void
+  /** Boxes and links as the file has them, moved to where the grown page shows them. */
+  placeFields: (fields: readonly NoteTextField[]) => readonly NoteTextField[]
+  placeLinks: (links: readonly NoteLinkRecord[]) => readonly NoteLinkRecord[]
+}
 
 /**
  * Give boxes without a basis the one of the sheet they are on now (y is a

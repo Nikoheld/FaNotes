@@ -10,6 +10,10 @@
 //   write  the first stroke there: the page is saved larger once, every stroke and box on the same spot (px), one undo
 //          takes back that stroke alone, the reopened note looks the same
 //   box    a text box typed in before any stroke: saved together with the page it stands on
+//   again  a note open like that, and then its page is loaded again or its board made anew: another device's version (a
+//          stroke more, a stroke erased, other boxes, the page already grown there), a tab switch, the split view, a version
+//          that comes right after the first stroke here. The boxes and links stay on their spot, also in the file after the
+//          next edit
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profiles only.
 // Run: node scripts/check-open-writes-nothing-electron.mjs   (OPEN_WRITES_PARTS=read,edge for some of the parts)
 import { spawnSync } from 'node:child_process'
@@ -31,13 +35,14 @@ const store = require('../electron/fanote-store.cjs')
 const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
 
 const { ok, failed, count } = createReporter()
-const parts = new Set((process.env.OPEN_WRITES_PARTS || 'read,edge').split(','))
+const parts = new Set((process.env.OPEN_WRITES_PARTS || 'read,edge,again').split(','))
 const AT = '2026-11-01T00:00:00.000Z'
 const [W, H] = [900, 1273]
 const RIGHT = '#ff00ff'
 const BELOW = '#00b050'
 // Strokes in page px; a page of W x H.
 const line = (x, y, { color = '#202333', length = 160 } = {}) => ({ color, baseWidth: 4, pressureEnabled: false, brush: 'fineliner', points: Array.from({ length: 30 }, (_, k) => ({ x: (x + k * length / 29) / W, y: (y + Math.sin(k / 3) * 5) / H, t: k * 8, pressure: 0.5 })) })
+const links = (id) => [{ id: `nl-${id}`, sourcePath: `${id}.famd`, targetPath: 'Anfang.md', page: 1, x: 0.7, y: 0.4, style: 'text', label: 'Anfang', aspect: Math.round((H / W) * 1e6) / 1e6 }]
 const page = (strokes) => ({ schemaVersion: 1, title: 'Handschrift', paperStyle: 'lines', sourceWidth: W, sourceHeight: H, createdAt: AT, updatedAt: AT, strokes })
 const boxes = (id) => [
   { id: `tf-${id}-1`, page: 1, x: 0.12, y: 0.62, width: 0.42, fontSize: 18, text: 'Textfeld: getippter Text.' },
@@ -310,8 +315,168 @@ const edgePart = async (label, size, scale) => {
   } catch (error) { ok(`${label}: ran to its end`, false, String(error?.stack ?? error)) } finally { await stop(app, browser); profile.dispose() }
 }
 
+/** Boxes and links by id, px of the sheet. */
+const marksOf = (view) => view.evaluate(() => {
+  const sheet = document.querySelector('.unified-paper')
+  const paper = sheet.getBoundingClientRect()
+  const zoom = paper.width / sheet.offsetWidth
+  const out = {}
+  for (const node of sheet.querySelectorAll('.note-text-field, .note-link-marker')) {
+    const rect = node.getBoundingClientRect()
+    const text = (node.textContent || node.querySelector('textarea')?.value || '').slice(0, 9)
+    out[text] = [(rect.left - paper.left) / zoom, (rect.top - paper.top) / zoom]
+  }
+  return out
+})
+const marksApart = (left, right) => (Object.keys(left).sort().join() === Object.keys(right).sort().join() ? Math.max(...Object.entries(left).flatMap(([key, spot]) => spot.map((value, k) => Math.abs(value - right[key][k])))) : Infinity)
+
+const againPart = async () => {
+  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich']
+  const profile = createProfile('open-writes-again-', { shapeSnapSensitivity: 0, beautifyHandwriting: false })
+  const at = (name) => path.join(profile.vault, `${name}.famd`)
+  writeNotes(profile.vault, ['Mitte', 'Anfang'])
+  const content = (name, { strokes = beyond, fields = boxes(name.toLowerCase()), ink = page(strokes), marks = links(name) } = {}) => serializeFamd(text(name), { ...emptyFamdPayload(AT), ink, paperStyle: 'lines', textFields: fields, noteLinks: marks })
+  for (const name of cases) fs.writeFileSync(at(name), content(name))
+  const put = (name, raw) => {
+    const temporary = path.join(profile.temporary, `${name}.new`)
+    fs.writeFileSync(temporary, raw)
+    fs.renameSync(temporary, at(name))
+  }
+  /** The sync tells the app what it wrote; `shown`: until the open window has taken it. */
+  const report = async (name, shown = true) => {
+    await view.evaluate((file) => { window.__beautifyTest = true; window.__inkExternalTrace = []; window.__injectRemoteChange({ written: [file], removed: [] }) }, `${name}.famd`)
+    if (!shown) return
+    const met = await until(() => view.evaluate(() => window.__inkExternalTrace.join('; ')), 'the window takes the new version', 20_000).catch(() => '')
+    await sleep(1500)
+    ok(`again, ${name}: the open window took the other version`, Boolean(met), met)
+  }
+  /** Another device's version, as the sync puts it there. */
+  const arrive = async (name, raw) => { put(name, raw); await report(name) }
+  const { app, browser, page: view, cdp } = await start(profile, [1040, 820])
+  const stroke = async (x, y) => {
+    await inkAt(view, '#010203', { x, y })
+    if (!await view.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
+      await view.keyboard.press('Control+d')
+      await view.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+      await sleep(900)
+    }
+    const spot = await view.evaluate(([px, py]) => { const paper = document.querySelector('.unified-paper'); const rect = paper.getBoundingClientRect(); const zoom = rect.width / paper.offsetWidth; return { x: rect.left + px * zoom, y: rect.top + py * zoom } }, [x, y])
+    const pen = { button: 'left', pointerType: 'pen', force: 0.5 }
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...spot, pointerType: 'pen' })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...spot, buttons: 1, clickCount: 1, ...pen })
+    for (let step = 1; step <= 20; step += 1) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: spot.x + step * 4, y: spot.y + Math.sin(step / 4) * 8, buttons: 1, ...pen })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: spot.x + 80, y: spot.y, buttons: 0, clickCount: 1, ...pen })
+  }
+  const strokesIn = (name) => inkOf(at(name)).ink.strokes.length
+  // What stands on the sheet, then after a real edit (a stroke) and opening the note anew: that is what the file says.
+  const same = async (name, label, wanted, count) => {
+    const now = await marksOf(view)
+    const [right, below] = [await inkAt(view, RIGHT, { x: 980, y: 600 }), await inkAt(view, BELOW, { x: 200, y: 1420 })]
+    ok(`again, ${label}: boxes, link and ink stand on their spot`, marksApart(now, wanted) < 1 && Math.abs(right.left - 858) < 6 && Math.abs(below.top - 1413) < 6, `${marksApart(now, wanted).toFixed(2)} px ${JSON.stringify(now)}, ink ${Math.round(right.left)} ${Math.round(below.top)}`)
+    await stroke(300, 1050)
+    await until(() => strokesIn(name) === count + 1, 'the stroke is saved', 20_000).catch(() => {})
+    await sleep(1500)
+    await view.keyboard.press('Control+d')
+    await openNote(view, 'Anfang')
+    await openNote(view, name)
+    const later = await marksOf(view)
+    ok(`again, ${label}: and in the file after the next stroke`, strokesIn(name) === count + 1 && marksApart(later, wanted) < 1, `${marksApart(later, wanted).toFixed(2)} px ${JSON.stringify(later)}, ${strokesIn(name)} strokes, wanted ${count + 1}`)
+  }
+  const only = new Set((process.env.OPEN_WRITES_CASES || cases.join()).split(','))
+  const run = async (name, body) => { if (only.has(name)) try { await body() } catch (error) { ok(`again, ${name}: ran to its end`, false, String(error?.stack ?? error)) } }
+  // Where they stand on the stored page: the boxes by their corner, the link by its middle.
+  const opened = async (name) => {
+    await openNote(view, name)
+    const shown = await marksOf(view)
+    const [x, y] = await view.evaluate(() => { const sheet = document.querySelector('.unified-paper'); const paper = sheet.getBoundingClientRect(); const zoom = paper.width / sheet.offsetWidth; const rect = sheet.querySelector('.note-link-marker').getBoundingClientRect(); return [(rect.left + rect.width / 2 - paper.left) / zoom, (rect.top + rect.height / 2 - paper.top) / zoom] })
+    ok(`again, ${name}: opened with boxes and link on their stored spot`, Math.abs(x - 0.7 * W) < 3 && Math.abs(y - 0.4 * H) < 3 && marksApart({ 'Textfeld:': shown['Textfeld:'], 'Mit Bezug': shown['Mit Bezug'] }, { 'Textfeld:': [0.12 * W, 0.62 * H], 'Mit Bezug': [0.5 * W, 0.3 * H] }) < 1, JSON.stringify([shown, x, y]))
+    return shown
+  }
+  try {
+    await run('Mehr', async () => {
+      const wanted = await opened('Mehr')
+      await arrive('Mehr', content('Mehr', { strokes: [...beyond, line(500, 900)] }))
+      await same('Mehr', 'a stroke more from another device', wanted, 6)
+    })
+    await run('Weg', async () => {
+      const wanted = await opened('Weg')
+      await arrive('Weg', content('Weg', { strokes: beyond.slice(1) }))
+      await same('Weg', 'a stroke erased on another device', wanted, 4)
+    })
+    await run('Kasten', async () => {
+      const wanted = await opened('Kasten')
+      // The other device moved the second box and the link 90 px down.
+      const fields = boxes('kasten').map((box, index) => (index ? { ...box, y: box.y + 90 / H } : box))
+      await arrive('Kasten', content('Kasten', { fields, strokes: beyond.slice(1), marks: links('Kasten').map((mark) => ({ ...mark, y: mark.y + 90 / H })) }))
+      const moved = Object.fromEntries(Object.entries(wanted).map(([key, [x, y]]) => [key, [x, key.startsWith('Text') ? y : y + 90]]))
+      await same('Kasten', 'a box moved on another device', moved, 4)
+    })
+    await run('Neu', async () => {
+      const wanted = await opened('Neu')
+      // Read again by the window alone (focus), without the page: the held places take the moved box along.
+      put('Neu', content('Neu', { fields: boxes('neu').map((box, index) => (index ? { ...box, y: box.y + 90 / H } : box)) }))
+      await view.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await sleep(1500)
+      await same('Neu', 'a moved box read again on focus', Object.fromEntries(Object.entries(wanted).map(([key, [x, y]]) => [key, [x, key.startsWith('Mit') ? y + 90 : y]])), 5)
+    })
+    await run('Gross', async () => {
+      const wanted = await opened('Gross')
+      // The first edit of the other device saved the page grown: 1208 x 1569, every fraction with it.
+      const [w, h] = [1208, 1569]
+      const grown = { ...page([...beyond, line(500, 900)]), sourceWidth: w, sourceHeight: h }
+      grown.strokes = grown.strokes.map((item) => ({ ...item, points: item.points.map((point) => ({ ...point, x: point.x * W / w, y: point.y * H / h })) }))
+      const place = (mark) => ({ ...mark, x: mark.x * W / w, y: mark.y * H / h, aspect: Math.round((h / w) * 1e6) / 1e6 })
+      await arrive('Gross', content('Gross', { ink: grown, fields: boxes('gross').map((box) => ({ ...place(box), width: box.width * W / w })), marks: links('Gross').map(place) }))
+      await same('Gross', 'the page already grown by another device', wanted, 6)
+    })
+    await run('Wechsel', async () => {
+      const wanted = await opened('Wechsel')
+      for (let round = 0; round < 3; round += 1) { await openNote(view, 'Mitte'); await openNote(view, 'Wechsel') }
+      ok('again, tabs: switching away and back writes nothing', famdContent(fs.readFileSync(at('Wechsel'))) === famdContent(Buffer.from(content('Wechsel'))))
+      await same('Wechsel', 'tabs switched away and back', wanted, 5)
+    })
+    await run('Teilung', async () => {
+      const wanted = await opened('Teilung')
+      const split = async () => { await view.keyboard.press('Control+Backslash'); await sleep(2000) }
+      await split()
+      const second = await view.evaluate(() => document.querySelectorAll('.paper-view').length)
+      await split()
+      ok('again, split view: opening and closing it writes nothing', second === 2 && famdContent(fs.readFileSync(at('Teilung'))) === famdContent(Buffer.from(content('Teilung'))), `${second} panes`)
+      await same('Teilung', 'split view opened and closed', wanted, 5)
+    })
+    await run('Vorher', async () => {
+      const wanted = await opened('Vorher')
+      // The other version is in the file, the window hears of it only after its own first stroke.
+      put('Vorher', content('Vorher', { strokes: [...beyond, line(500, 900)] }))
+      await stroke(300, 700)
+      await report('Vorher', false)
+      await until(() => strokesIn('Vorher') === 7, 'both strokes are in the file', 20_000).catch(() => {})
+      await sleep(3000)
+      await view.keyboard.press('Control+d')
+      await same('Vorher', 'a version just before the first stroke', wanted, 7)
+    })
+    await run('Gleich', async () => {
+      const wanted = await opened('Gleich')
+      await stroke(300, 700)
+      // The sync puts the other device's stroke into the file as it is at that moment.
+      const now = parseFamd(fs.readFileSync(at('Gleich'), 'utf8'))
+      const [w, h] = [now.payload.ink.sourceWidth, now.payload.ink.sourceHeight]
+      const added = line(500, 900)
+      now.payload.ink.strokes.push({ ...added, points: added.points.map((point) => ({ ...point, x: point.x * W / w, y: point.y * H / h })) })
+      put('Gleich', serializeFamd(now.markdown, now.payload))
+      await report('Gleich', false)
+      await until(() => strokesIn('Gleich') === 7, 'both strokes are in the file', 20_000).catch(() => {})
+      await sleep(3000)
+      await view.keyboard.press('Control+d')
+      await same('Gleich', 'a version right after the first stroke', wanted, 7)
+    })
+    await quit(app, view)
+  } finally { await stop(app, browser); profile.dispose() }
+}
+
 // Independent apps with their own profiles: two at a time.
 if (parts.has('read')) { await readPart('.md and .famd', false); await readPart('.fanote', true) }
 if (parts.has('edge')) await Promise.all([edgePart('edge, narrow window', [1040, 820], '1'), edgePart('edge, wide window', [1440, 900], '1')])
+if (parts.has('again')) await againPart()
 console.log(`open writes nothing electron: ${count() - failed()}/${count()} checks passed`)
 process.exit(failed() ? 1 : 0)
