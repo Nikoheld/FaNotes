@@ -182,6 +182,9 @@ export const pruneTabSnapshots = (openPaths: readonly string[]): void => {
   for (const path of [...new Set(entries.map((entry) => entry.path))]) if (!open.has(path)) drop(path)
 }
 
+/** Another note has this path now: a picture of the old one must not stand for it, whatever its text is. */
+export const forgetTabSnapshot = (path: string): void => { epoch += 1; drop(path) }
+
 /** The note was left: schedules a picture of the one now shown (after it settled). */
 export const noteActivated = () => {
   epoch += 1

@@ -344,7 +344,7 @@ import { noteAfterMove, noteMoveShown, noteMoveTurn, notePathNow, recordNoteMove
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
-import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, tabSnapshotShown, startTabSnapshots } from './lib/tabSnapshot'
+import { forgetTabSnapshot, hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, tabSnapshotShown, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
@@ -536,6 +536,8 @@ const LEAVING_PEN_LIMIT_MS = 60_000
 const switchWaitsForInk = () => !(window as unknown as { __inkSwitchWithoutWait?: boolean }).__inkSwitchWithoutWait
 /** Saves of the leaving note without a new stroke in between after which it still is not saved: it stays open. */
 const LEAVING_SAVE_TRIES = 5
+/** So long another note waits for the board of the one it replaces although nothing was drawn for that board. */
+const KEPT_STROKES_WAIT_MS = 10_000
 /**
  * Opening a document keeps the previous one on screen while the next one's
  * PDF and handwriting load, at most this long. Then the switch is one commit:
@@ -3004,8 +3006,10 @@ export default function App({ startupBootstrap }: AppProps) {
     return true
   }, [flushLayersNow, penUp, sayNoteStays])
   /** Pen strokes made when the screen shows the next note already (its picture, or its sheet or PDF pages without a board) go onto that note. */
+  const keptStrokesRef = useRef(new Set<{ path: string; waits: () => boolean; end: () => void }>())
   const keepStrokesFor = useCallback((path: string) => {
-    if (!inputModeOfNote(path)) return null
+    // Locked, because another note takes its place: nothing may be written for it any more.
+    if (!inputModeOfNote(path) || tabHoldsRef.current[path]?.kind === 'resolving') return null
     const pdf = isPdfNotePath(path)
     const view = () => unifiedPaperRef.current?.closest('.unified-note-view') ?? null
     const { gestures, stop } = keepStrokes(() => {
@@ -3013,6 +3017,13 @@ export default function App({ startupBootstrap }: AppProps) {
       // A PDF that asks for its password or does not open has no pages to write on.
       return pdf && view()?.querySelector('.pdf-note-password, .pdf-note-error') ? null : view()?.getBoundingClientRect() ?? null
     })
+    /**
+     * Until these strokes are saved on the page they were drawn for, no other note takes its place (`noteReplaced`): they are
+     * part of the old note then and go into its copy. A board that does not come holds nothing up as long as nothing was drawn.
+     */
+    const since = performance.now()
+    const kept = { path, waits: () => gestures.length > 0 || performance.now() - since < KEPT_STROKES_WAIT_MS, end: () => { stop(); keptStrokesRef.current.delete(kept) } }
+    keptStrokesRef.current.add(kept)
     /**
      * A board is there before the pen reaches it: it stays hidden while the pages of a PDF get their size, and lets everything
      * through while the note returns to its remembered place. A stroke replayed before that would stand somewhere else.
@@ -3024,6 +3035,7 @@ export default function App({ startupBootstrap }: AppProps) {
     /** The strokes have nowhere to go: their note does not open after all, or was left before it had a board. */
     const drop = () => {
       stop()
+      keptStrokesRef.current.delete(kept)
       for (const gesture of gestures) gesture.stop()
       if (gestures.length) toast(uiFormat('Was du gerade geschrieben hast, konnte nicht in die Notiz „{p1}“ übernommen werden.', 'What you just wrote could not be put into the note “{p1}”.', { p1: stripExtension(fileName(path)) }), 'error')
     }
@@ -3036,13 +3048,19 @@ export default function App({ startupBootstrap }: AppProps) {
           if (board && takesPen()) {
             stop()
             board.replay(gestures)
+            // On the board, but not in the file yet; without one of its own strokes there is nothing to wait for.
+            const saved = () => {
+              if (gestures.length && drawingBoardRef.current === board && activePathRef.current === path && (drawingDirtyRef.current || board.penDown())) window.setTimeout(saved, 50)
+              else keptStrokesRef.current.delete(kept)
+            }
+            saved()
           } else if (activePathRef.current === path) window.requestAnimationFrame(look)
           else drop()
         }
         window.requestAnimationFrame(look)
       },
     }
-  }, [toast])
+  }, [tabHoldsRef, toast])
 
   const openRequestRef = useRef(0)
   const openNoteUntracked = useCallback(async (path: string): Promise<boolean> => {
@@ -3151,6 +3169,11 @@ export default function App({ startupBootstrap }: AppProps) {
     closeMainViews()
     // Activating the note shown in the second pane swaps the panes instead of
     // showing the same note twice.
+    // Another note is just taking the place of this one: it opens once its tab has the new one.
+    while (replacedNotesRef.current.taking.has(path)) {
+      await new Promise((resolve) => { window.setTimeout(resolve, 50) })
+      if (request !== openRequestRef.current) return false
+    }
     const previousActive = activePathRef.current
     const swapIntoSplit = splitPathRef.current === path && previousActive && previousActive !== path
     const existing = tabsRef.current.find((tab) => tab.path === path)
@@ -3159,7 +3182,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (existing) {
       if (session !== vaultSessionGenerationRef.current) return false
       // A note with handwriting returns as its last settled picture, in this frame, while the live board is prepared.
-      const snapshotShown = path !== previousActive && !swapIntoSplit && !splitPathRef.current
+      const snapshotShown = path !== previousActive && !swapIntoSplit && !splitPathRef.current && tabHoldsRef.current[path]?.kind !== 'resolving'
         && showTabSnapshot(path, existing.content, inputModeOfNote(path))
       let strokes = snapshotShown ? keepStrokesFor(path) : null
       let shown = false
@@ -3176,9 +3199,12 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!await settleLeavingInk(path, () => sequence === openSequenceRef.current) || !current()) return false
         if (moved()) return await openMoved()
         // Closed meanwhile, or another note took its place: there is nothing to show under this path.
-        if (!tabsRef.current.some((tab) => tab.path === path)) return false
+        const now = tabsRef.current.find((tab) => tab.path === path)
+        if (!now) return false
+        // Another note is taking its place since: from the start, with that one. No stroke was kept, or that would still wait.
+        if (replacedNotesRef.current.taking.has(path)) return await openNoteRef.current(path)
         strokes ??= path === previousActive ? null : keepStrokesFor(path)
-        revealOpenedNote(path, existing.content, swapIntoSplit ? previousActive : null)
+        revealOpenedNote(path, now.content, swapIntoSplit ? previousActive : null)
         shown = true
         strokes?.deliver()
       } finally {
@@ -6607,7 +6633,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   // Another note took the place of an open one (lib/replacedNote.ts).
   const openPaths = JSON.stringify(tabs.map((tab) => tab.path))
-  const replacedNotesRef = useRef({ busy: new Set<string>(), told: new Set<string>(), progress: new Map<string, ReplacedNoteProgress>() })
+  /** `taking`: from the first save of the old note until its tab has the new one. */
+  const replacedNotesRef = useRef({ busy: new Set<string>(), taking: new Set<string>(), told: new Set<string>(), progress: new Map<string, ReplacedNoteProgress>() })
   useEffect(() => {
     const open = JSON.parse(openPaths) as string[]
     // A tab that was closed on the way is opened anew with the note that is there: nothing goes on for it.
@@ -6646,6 +6673,7 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!taken.copyPath) throw new Error('no copy')
       }
     } catch (error) {
+      replacedNotesRef.current.taking.delete(path)
       if (wasActive && !activePathRef.current) await openNote(path).catch(() => undefined)
       if (wasSplit && !splitPathRef.current && activePathRef.current !== path) { splitPathRef.current = path; setSplitPath(path) }
       throw error
@@ -6665,6 +6693,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const next = (current: NoteTab[]) => current.flatMap((tab) => (tab.path !== path ? [tab] : fresh && !there ? [{ ...fresh, pinned: tab.pinned, popout: tab.popout, hidden: tab.hidden }] : []))
     tabsRef.current = next(tabsRef.current)
     showTabsNow(next)
+    forgetTabSnapshot(path)
+    replacedNotesRef.current.taking.delete(path)
     // Locked until the main process knows that the new note is shown.
     setTabHold(path, null)
     if (fresh) setTabHold(fresh.path, { kind: 'resolving', at: Date.now() })
@@ -6676,11 +6706,17 @@ export default function App({ startupBootstrap }: AppProps) {
     if (wasSplit && !splitPathRef.current && activePathRef.current !== fresh.path) { splitPathRef.current = fresh.path; setSplitPath(fresh.path) }
   }, [forgetPageStats, openNote, readNoteTab, refreshTree, setTabHold, showTabsNow])
   const noteReplaced = useCallback(async ({ archivePath, notePath: path }: { archivePath: string; notePath: string }) => {
-    const { busy, told, progress } = replacedNotesRef.current
+    const { busy, taking, told, progress } = replacedNotesRef.current
     const api = window.fanotes
     if (busy.has(path) || !api.takeReplacedNote || !api.showsReplacedNote) return
     if (!progress.has(path) && !tabsRef.current.some((tab) => tab.path === path)) return
     busy.add(path)
+    // Strokes made on the picture of the old note, or before it had its board, go onto its page first: its copy has them then.
+    // Meanwhile it opens and is saved as ever; the main process keeps it until this window takes the new one.
+    const keptFor = () => [...keptStrokesRef.current].filter((kept) => kept.path === path)
+    while (keptFor().some((kept) => kept.waits())) await new Promise((resolve) => { window.setTimeout(resolve, 50) })
+    for (const kept of keptFor()) kept.end()
+    taking.add(path)
     const done: ReplacedNoteProgress = progress.get(path) ?? {}
     try {
       // The deleted file that this tab waited for is another note now: what the tab has belongs into the old one's copy.
@@ -6710,6 +6746,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (copyPath) toast(uiFormat('Eine andere Notiz heisst jetzt „{p1}“. Deine bisherige mit deinen Änderungen heisst „{p2}“.', 'Another note is now called “{p1}”. Your previous one with your changes is called “{p2}”.', { p1: name, p2: stripExtension(fileName(copyPath)) }), 'info', { label: uiText('Öffnen', 'Open'), run: () => { void openNote(copyPath) } }, 'notice')
     } finally {
       busy.delete(path)
+      taking.delete(path)
     }
   }, [conflictBusyReason, loadReplacedNote, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
   const noteReplacedRef = useRef(noteReplaced)
