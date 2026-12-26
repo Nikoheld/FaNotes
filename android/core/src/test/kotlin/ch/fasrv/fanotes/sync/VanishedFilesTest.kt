@@ -1238,12 +1238,36 @@ class VanishedFilesTest {
         }
     }
 
-    /** Nothing changed on the other device: the note goes up although it holds the same, or the others keep the date of the old one. */
+    /**
+     * The other device edits the note that was there only after this one has synced. The older note went up although it holds the
+     * same, so the edit meets another note and does not get into it.
+     */
     @Test
-    fun anOlderNoteOfTheSameTemplateReachesTheOtherDevices() {
+    fun anEditOfTheOldNoteAfterwardsDoesNotReachAnOlderOneOfTheSameTemplate() {
         for (marked in listOf(true, false)) {
-            val w = olderNoteUnderTheName(marked) { }
-            for (device in listOf(w.a, w.b, w.fresh())) assertEquals(early, created(device, "Heft.fanote"), "marked=$marked on ${device.name}")
+            val w = World()
+            w.a.sync.convertAccount()
+            w.a.sync.put("Heft.fanote", archive(lines, late))
+            w.a.sync.put("Alt.fanote", archive(lines, early))
+            w.share()
+            if (marked) {
+                w.a.rename("Heft.fanote", "Weg")
+                w.a.rename("Alt.fanote", "Heft")
+            } else {
+                w.a.sync.vault.move("Heft.fanote", "Weg.fanote")
+                w.a.sync.vault.move("Alt.fanote", "Heft.fanote")
+                w.a.sync.engine.notifyLocalChange()
+            }
+            w.a.sync.sync()
+            assertEquals(early, created(w.fresh(), "Heft.fanote"), "marked=$marked: the account has the date of the note")
+            edit(w.b, "Heft.fanote", "eins", "eins B")
+            w.b.sync.sync()
+            w.exchange()
+            w.exchange()
+            assertEquals(early to lines, created(w.a, "Heft.fanote") to text(w.a, "Heft.fanote"), "marked=$marked")
+            for (device in listOf(w.a, w.b)) {
+                assertEquals(1, device.files().count { it.endsWith(".fanote") && text(device, it)!!.contains("eins B") }, "marked=$marked: the edit is kept once on ${device.name}: ${device.files()}")
+            }
         }
     }
 
