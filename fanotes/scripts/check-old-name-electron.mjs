@@ -112,7 +112,19 @@ try {
     await until(() => fs.existsSync(inVault(to)) && !fs.existsSync(inVault(from)), `${from} is ${to}`, 10_000)
   }
   await rename('Heft.md', 'Altes Heft.md')
+  // Only once the window is through with the first rename: the next answer that is held is the one for the PDF.
+  await until(async () => (await page.locator('.file-tree__rename-input').count()) === 0, 'the first rename is through', 10_000)
+  // A sync comes right between the move of the PDF with its ink and the moment the window knows which files went.
+  fs.writeFileSync(`${profile.dialogs}.hold-gone`, '1')
   await rename('Blatt.pdf', 'Altes Blatt.pdf')
+  await until(() => fs.existsSync(`${profile.dialogs}.held-gone`), 'the rename is held', 10_000)
+  await page.keyboard.press('Control+p')
+  await page.locator('.command-palette input').first().fill('Jetzt synchronisieren')
+  await page.locator('.command-palette').getByText('Jetzt synchronisieren', { exact: true }).first().click()
+  await until(async () => { await other.syncNow('manual'); return files.has('Altes Blatt.pdf') && files.has('Altes Blatt.famd') }, 'the sync in the middle of the rename', 30_000)
+  await until(async () => !(await page.locator('.sync-status-item').first().getAttribute('class'))?.includes('is-syncing'), 'that sync ended', 30_000)
+  ok('a sync in the middle of the rename puts nothing back', !fs.existsSync(inVault('Blatt.pdf')) && !fs.existsSync(inVault('Blatt.famd')), notes(fs.readdirSync(profile.vault)).join(', '))
+  fs.rmSync(`${profile.dialogs}.held-gone`)
   // The companion follows a moment after the PDF.
   await until(() => fs.existsSync(inVault('Altes Blatt.famd')), 'the ink of the PDF', 10_000).catch(() => undefined)
   ok('the ink went along with the PDF', fs.existsSync(inVault('Altes Blatt.famd')) && !fs.existsSync(inVault('Blatt.famd')))
@@ -128,7 +140,9 @@ try {
   await until(async () => (await page.locator('.cm-content').first().textContent().catch(() => ''))?.includes(`# ${stem}`), 'the new note is open', 10_000)
   await rename(made, 'Heft.md')
   // The rename ends with the focus on the new row; then a sentence is typed, as after a click into the note.
-  await until(() => page.evaluate(() => document.activeElement?.dataset?.path === 'Heft.md'), 'the focus on the renamed row', 10_000)
+  // On a slow computer the list is drawn anew meanwhile and the row does not get it: then the rename is through all the same.
+  await until(async () => (await page.locator('.file-tree__rename-input').count()) === 0, 'the rename is through', 10_000)
+  await until(() => page.evaluate(() => document.activeElement?.dataset?.path === 'Heft.md'), 'the focus on the renamed row', 3000).catch(() => undefined)
   await page.locator('.cm-content').first().click()
   await until(() => page.evaluate(() => Boolean(document.activeElement?.closest('.cm-content'))), 'the focus in the note', 10_000)
   await page.keyboard.press('Control+End')
@@ -140,17 +154,21 @@ try {
   await syncNow()
   await other.syncNow('manual')
   await syncNow()
+  /** What the app's own sync log says, oldest entry first; shown when something is wrong. */
+  const syncLog = (await page.locator('#settings-sync-log li').allTextContents().catch(() => [])).reverse()
   await closeSettings()
 
   const here = notes(fs.readdirSync(profile.vault).filter((name) => !fs.statSync(inVault(name)).isDirectory()))
   const list = here.join(', ')
   ok('this computer: the new note is still the new one', isNew(fs.readFileSync(inVault('Heft.md'), 'utf8')), JSON.stringify(fs.readFileSync(inVault('Heft.md'), 'utf8').slice(0, 120)))
   ok('this computer: the new PDF is still the new one', fs.readFileSync(inVault('Blatt.pdf')).equals(newPdf))
-  ok('this computer: no old ink on the new PDF', !fs.existsSync(inVault('Blatt.famd')), list)
+  const back = fs.existsSync(inVault('Blatt.famd')) ? fs.readFileSync(inVault('Blatt.famd'), 'utf8') : null
+  ok('this computer: no old ink on the new PDF', back === null, `${list}${back === null ? '' : `; Blatt.famd holds ${back === page1 ? 'the old ink, byte for byte' : back.slice(0, 300)}`}`)
   ok('this computer: the renamed ones are whole', fs.readFileSync(inVault('Altes Heft.md'), 'utf8') === OLD && fs.readFileSync(inVault('Altes Blatt.pdf')).equals(oldPdf) && fs.existsSync(inVault('Altes Blatt.famd')), list)
   ok('the other device: the new note, the new PDF, no old ink', there('Heft.md')?.toString() === fs.readFileSync(inVault('Heft.md'), 'utf8') && there('Blatt.pdf')?.equals(newPdf) && !there('Blatt.famd'), notes(files.keys()).join(', '))
   ok('the other device: the renamed ones are whole', there('Altes Heft.md')?.toString() === OLD && there('Altes Blatt.pdf')?.equals(oldPdf) && there('Altes Blatt.famd') !== null, notes(files.keys()).join(', '))
   ok('no conflict copy', ![...here, ...files.keys()].some((name) => name.includes('(Konflikt')), list)
+  if (failed()) console.log(['the sync log of this computer:', ...syncLog, 'the sync log of the other device:', ...other.getState().log.map((entry) => entry.text)].join('\n  '))
 } catch (error) {
   ok('the case ran to its end', false, String(error?.stack ?? error).slice(0, 600))
 } finally {
