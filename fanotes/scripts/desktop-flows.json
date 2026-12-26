@@ -55,6 +55,7 @@
   {"name": "File handling (save keeps mode and hard links, hidden names, folder links, load retry; QA D-11/D-31/D-33/D-35..D-39)", "run": "npm run check:qa-desktop-files || { echo \"::warning::file handling check failed once; retrying\"; npm run check:qa-desktop-files; }", "seconds": 3},
   {"name": "Find and replace in a note (floating bar stays in view, shortcuts, one undo step)", "run": "npm run check:find-bar || { echo \"::warning::find bar check failed once; retrying\"; npm run check:find-bar; }", "seconds": 81},
   {"name": "Find bar unit checks (match label, shortcuts, floating CSS)", "run": "npm run check:editor-find", "seconds": 1},
+  {"name": "First start: setup page, one click, the app with its first note; next start, a setup cut off, another folder, and every start begins once", "run": "npm run check:first-run-electron", "seconds": 75},
   {"name": "Folding a handwriting section and back puts every stroke on its exact place (document without text, .fanote)", "run": "FANOTES_FOLD_NOTES=NurBlatt,ArchivText npm run check:section-fold-place-electron", "seconds": 180},
   {"name": "Folding a handwriting section and back puts every stroke on its exact place (placed picture, .fanote with a document)", "run": "FANOTES_FOLD_NOTES=ArchivBlatt,Bild npm run check:section-fold-place-electron", "seconds": 230},
   {"name": "Folding a handwriting section and back puts every stroke on its exact place (text and a document, folded by an older version)", "run": "FANOTES_FOLD_NOTES=Blatt,Alt npm run check:section-fold-place-electron", "seconds": 125},
