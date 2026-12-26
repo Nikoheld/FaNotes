@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
 import { createServer } from 'vite'
+import { fittingInkHistory, inkHistoryFits, inkStrokeMark, withInkHistoryMark } from '../electron/inkHistoryMark.mjs'
+import { expandPackedStroke, packInk } from '../electron/famdPack.mjs'
+
+const famd = createRequire(import.meta.url)('../electron/famd.cjs')
 
 const server = await createServer({
   appType: 'custom',
@@ -12,6 +17,7 @@ const server = await createServer({
 })
 
 const { INK_HISTORY_LIMIT, INK_HISTORY_MIN_STEPS, INK_HISTORY_REF_BUDGET, decodeInkHistory, encodeInkHistory, trimUnreplayableHistory } = await server.ssrLoadModule('/src/lib/inkHistory.ts')
+const { drawingDocumentJson, savedStrokeMark } = await server.ssrLoadModule('/src/lib/drawingJson.ts')
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
@@ -81,7 +87,46 @@ try {
   const small = encodeInkHistory(bigLive.slice(0, 200), Array.from({ length: INK_HISTORY_LIMIT }, () => bigLive.slice(0, 200)), [])
   assert.equal(small.undo.length, INK_HISTORY_LIMIT, 'a small page keeps all steps')
 
-  assert.match(board, /decodeInkHistory\(strokes, raw\.inkHistory/)
+  // ── The steps count only for the strokes they were stored with (the tablet and older versions keep the field and change the strokes) ──
+  {
+    const drawn = (at, more = {}) => ({ color: '#111827', baseWidth: 3.2, pressureEnabled: true, brush: 'fineliner', points: Array.from({ length: 9 }, (_, k) => ({ x: at + k / 97, y: 0.3 + k / 731, t: k * 7.5, pressure: 0.4 + k / 100, pointerType: 'pen' })), ...more })
+    const strokes = [drawn(0.1), drawn(0.2), drawn(0.3), drawn(1.7), { ...drawn(0.5), points: [{ x: -0, y: 0.5 }, { x: 0.5, y: 0.5, tiltX: -0 }] }]
+    const page = { schemaVersion: 1, sourceWidth: 900, sourceHeight: 1273.5, strokes, inkHistory: encodeInkHistory(strokes, [strokes.slice(0, 4)], []) }
+    const saved = JSON.parse(drawingDocumentJson(withInkHistoryMark(page, savedStrokeMark)))
+    assert.match(saved.inkHistory.page, /^1:5:/u)
+    assert.deepEqual(saved, JSON.parse(JSON.stringify(withInkHistoryMark(page))), 'the mark of a cached stroke is that of its text')
+    assert.equal(inkHistoryFits(saved), true)
+    const stored = (ink, version) => famd.parseFamd(famd.serializeFamd('# x\n', { ...famd.emptyFamdPayload('2026-12-01T00:00:00.000Z'), ink }, version)).payload.ink
+    for (const version of ['v1', 'v2']) {
+      const back = stored(saved, version)
+      assert.equal(inkHistoryFits(back), true, `read back from ${version}: the same strokes`)
+      assert.equal(inkHistoryFits(stored(back, 'v2')), true, 'and stored once more')
+      const changed = (what, strokesOf, more = {}) => assert.equal(inkHistoryFits({ ...back, strokes: strokesOf(back.strokes), ...more }), false, `${version}: ${what}`)
+      changed('one added', (list) => [...list, drawn(0.6)])
+      changed('one erased', (list) => list.filter((_, index) => index !== 1))
+      changed('one erased and one added', (list) => [...list.slice(1), drawn(0.6)])
+      changed('another order', ([first, second, ...rest]) => [second, first, ...rest])
+      changed('one moved', ([first, ...rest]) => [{ ...first, points: first.points.map((point) => ({ ...point, x: point.x + 0.01 })) }, ...rest])
+      changed('one in another colour', ([first, ...rest]) => [{ ...first, color: '#ff0000' }, ...rest])
+      changed('a grown page', (list) => list, { sourceHeight: 2000 })
+      const { page: _mark, ...older } = back.inkHistory
+      assert.equal(inkHistoryFits({ ...back, inkHistory: older }), false, 'stored by an older version, without a mark')
+    }
+    const { page: _page, ...unmarked } = saved.inkHistory
+    assert.equal(fittingInkHistory({ ...saved, inkHistory: unmarked }), null, 'steps without a mark are not used')
+    assert.deepEqual(fittingInkHistory({ ...saved, strokes: [], inkHistory: unmarked }), { extras: [], undo: [[]], redo: [] }, 'an emptied page still says that it was emptied on purpose')
+    // Packed for a heavy page: the board expands stroke by stroke and marks what it expanded.
+    const many = Array.from({ length: 1200 }, (_, index) => drawn(index / 1300))
+    const heavy = stored(JSON.parse(JSON.stringify(withInkHistoryMark({ ...page, strokes: many, inkHistory: encodeInkHistory(many, [many.slice(0, 1199)], []) }))), 'v2')
+    const packed = packInk(heavy)
+    const marks = packed.slim.strokes.map((entry) => inkStrokeMark(expandPackedStroke(entry, packed.packedInk)))
+    assert.equal(inkHistoryFits(packed.slim, (_stroke, index) => marks[index]), true, 'a packed page')
+    // An older version takes the steps as ever: it does not look at the mark.
+    assert.equal(decodeInkHistory(saved.strokes, saved.inkHistory, () => null).undo.length, 1)
+  }
+  assert.match(board, /decodeInkHistory\(strokes, fittingInkHistory\(raw\)/)
+  assert.match(board, /const encoded = fittingInkHistory\(raw, \(_stroke, index\) => marks\[index\]\)/)
+  assert.match(board, /drawingDocumentJson\(withInkHistoryMark\(drawing, savedStrokeMark\)\)/)
   assert.match(board, /undoRef\.current = history\.undo/)
   assert.match(board, /redoRef\.current = history\.redo/)
   assert.match(board, /const changesInk = \(entry: InkStroke\[\]\) => conversionStepsRef\.current\.get\(entry\)\?\.cleared !== false/)
