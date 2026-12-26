@@ -377,6 +377,9 @@ class VanishedListsTest {
      * Agreed with the desktop. A first: B then holds a change to a list whose rows are gone. A calendar without its old events is
      * a deletion of them, so only the two new events are left; a task needs a mark of its own to go, so every task stays.
      * B first: the list had grown elsewhere before it was trashed, so everything is there. Never a conflict copy.
+     *
+     * A calendar archive that A replaced by a loose file is deleted on the server as a file, and B's change to it wins over that
+     * deletion like for every note: its old events come back too.
      */
     @TestFactory
     fun trashedHereAndAddedToThere(): List<DynamicTest> = Kind.entries.flatMap { kind ->
@@ -400,7 +403,7 @@ class VanishedListsTest {
                     w.exchange(failures)
                     if (format != Format.LOOSE) w.round()
                     w.exchange(failures)
-                    val expected = ((if (kind == Kind.CALENDAR && trashFirst) emptyList() else old) + "new-1" + "other-1").toSortedSet()
+                    val expected = ((if (kind == Kind.CALENDAR && trashFirst && format != Format.ARCHIVE_APP) emptyList() else old) + "new-1" + "other-1").toSortedSet()
                     val shown = listOf(w.a, w.b, w.fresh()).map { it.name to entries(kind, shownText(it, kind)).toSortedSet() }
                     val copies = listOf(w.a, w.b).flatMap { device -> device.files().filter { "Konflikt" in it }.map { "${device.name}: $it" } }
                     report("$name\t${shown.joinToString(" ") { "${it.first}=${it.second}" }}\tcopies: $copies\tfailed: ${failures.joinToString(" | ")}")
@@ -446,8 +449,8 @@ class VanishedListsTest {
     // ── Control: most entries of a large list deleted in the list itself ──
 
     /**
-     * Deleted tasks leave a mark each and stay deleted. Events leave none: a calendar that lost most of its size at once is not
-     * told from a damaged one, so they come back, as before, and what the user left stays beside it as a copy.
+     * A list that lost most of its size at once is not told from a damaged one, so the entries come back, as before, and what
+     * the user left stays beside it as a copy. Every device shows the same list.
      */
     @TestFactory
     fun controlMostEntriesDeleted(): List<DynamicTest> = Kind.entries.flatMap { kind ->
@@ -471,11 +474,11 @@ class VanishedListsTest {
                     w.exchange(failures)
                     w.exchange(failures)
                     val other = listOfNotNull("other-1".takeIf { elsewhere })
-                    val expected = ((if (kind == Kind.TASKS) old - gone.toSet() else old) + other).toSet()
+                    val expected = (old + other).toSet()
                     report("$name\t${listOf(w.a, w.b).joinToString(" ") { "${it.name}=${entries(kind, shownText(it, kind)).size}" }}\tfailed: ${failures.joinToString(" | ")}")
                     for (device in listOf(w.a, w.b, w.fresh())) assertEquals(expected, entries(kind, shownText(device, kind)), "$name on ${device.name}")
                     val copies = w.a.files().filter { "Konflikt" in it }
-                    assertEquals(if (kind == Kind.TASKS) 0 else 1, copies.size, "$name: $copies")
+                    assertEquals(1, copies.size, "$name: $copies")
                 }
             }
         }

@@ -3546,8 +3546,9 @@ class SyncEngine(
         // A save made during the download is newer than the bytes this restore decided on: the next scan looks again.
         if (changedSince(entry.path, localBytes, currentHost)) return "skipped"
         // A task list or calendar the app wrote anew after the user trashed or renamed the old one: its entries join the
-        // server's. Only when that is not certain are both kept as files.
-        managedKindOfPath(entry.path)?.let { kind -> takeListInto(kind, entry.path, localBytes, plain, options.now()) }?.let { united ->
+        // server's. Only when that is not certain are both kept as files, also when most tasks are marked as deleted: the
+        // size guard would hold that list back again on every sync, and the other devices would never hear of it.
+        managedKindOfPath(entry.path)?.let { kind -> takeListInto(kind, entry.path, localBytes, plain, options.now()) }?.takeUnless { shrunkSeverely(plain.size, it.size) }?.let { united ->
             return restoreListWith(entry, base, localBytes, plain, united, download.revision, table, syncKeys, active, currentHost, depth)
         }
         val at = java.time.Instant.ofEpochMilli(options.now())
@@ -3574,6 +3575,8 @@ class SyncEngine(
         options.onApplied(listOf(entry.path), emptyList())
         return "conflict"
     }
+
+    private fun shrunkSeverely(before: Int, now: Int) = before >= SHRINK_GUARD_BYTES && (now <= 1024 || now * 4L < before)
 
     /** Puts [united] in place of the short list: [server], the version there, with the entries of the local one, which go up at once. */
     private suspend fun restoreListWith(
