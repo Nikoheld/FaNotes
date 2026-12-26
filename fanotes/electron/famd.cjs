@@ -790,6 +790,8 @@ function convertFamdDirectory(root) {
         if (again.markdown !== originalParsed.markdown || !sameFamdPayload(originalParsed.payload, again.payload)) {
           throw new Error('famd conversion round-trip')
         }
+        // Saved or synced since it was read: the newer note stays as it is.
+        if (!fs.readFileSync(full).equals(bytes)) throw new Error('famd conversion: the note was changed meanwhile')
         fs.renameSync(temp, full)
         counts.converted += 1
       } catch {

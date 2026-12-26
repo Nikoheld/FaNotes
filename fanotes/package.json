@@ -652,6 +652,7 @@
     "check:sync-nothing-dropped": "node scripts/check-sync-nothing-dropped.mjs",
     "check:two-apps-tasks": "node scripts/check-two-apps-tasks-electron.mjs",
     "check:list-arrival-electron": "node scripts/check-list-arrival-electron.mjs",
+    "check:late-note-writes": "node scripts/check-late-note-writes-electron.mjs && node scripts/check-late-note-writes-electron.mjs --fanote",
     "check:replaced-note": "node --test scripts/check-replaced-note.mjs && node scripts/check-replaced-note-electron.mjs && node scripts/check-replaced-note-picture-electron.mjs",
     "check:start-keeps-page-electron": "node scripts/check-start-keeps-page-electron.mjs",
     "check:first-ink": "node scripts/check-first-ink.mjs",

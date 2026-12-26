@@ -17,6 +17,7 @@ import {
   ADDON_LIMITS,
   ADDON_METHOD_PERMISSIONS,
   AddonApiError,
+  addonNoteChanged,
   isAddonEventName,
   serializeAddonError,
   type AddonEventName,
@@ -27,6 +28,8 @@ import {
 } from './protocol'
 import { sha256Hex, type AddonFetchText, type AddonIndex, type AddonIndexEntry } from './registry'
 import { ADDON_WORKER_BOOTSTRAP } from './workerBootstrap'
+import { stripFamdPayload } from '../famd'
+import { noteTextFingerprint } from '../lateNoteWrite'
 
 // The host side of the add-on system. Every add-on runs in its own Web Worker;
 // this runtime owns the workers, validates every request against the manifest
@@ -72,7 +75,8 @@ export type AddonHostBridge = {
     tree: () => Promise<unknown>
     read: (path: string) => Promise<string>
     exists: (path: string) => Promise<boolean>
-    write: (path: string, content: string) => Promise<void>
+    /** `seen`: the mark of the text the add-on read; another one in the note refuses the write (E_CHANGED). */
+    write: (path: string, content: string, seen?: string) => Promise<void>
     create: (folder: string | null, name: string | null, content: string | null) => Promise<string>
     open: (path: string) => Promise<void>
     search: (query: string) => Promise<unknown[]>
@@ -97,8 +101,8 @@ export type AddonHostBridge = {
     write: (path: string, strokes: unknown, mode: 'append' | 'replace') => Promise<boolean>
   }
   recognition: { run: (request: { text?: string; language?: string; pngBase64?: string }) => Promise<{ text: string; language: string; source: string }> }
-  calendar: { read: () => Promise<unknown>; write: (document: unknown) => Promise<boolean> }
-  homework: { read: () => Promise<unknown>; write: (document: unknown) => Promise<boolean> }
+  calendar: AddonListAccess
+  homework: AddonListAccess
   stats: { read: (path: string) => Promise<unknown> }
   settings: { read: () => Record<string, unknown> }
   clipboard: { writeText: (text: string) => Promise<void> }
@@ -148,6 +152,12 @@ export type AddonRuntimeState = {
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: number }
 
+/** `write` calls `mayReplace` with the list the file holds (null: damaged) right before it is replaced, and returns the new one. */
+export type AddonListAccess = {
+  read: () => Promise<unknown>
+  write: (document: unknown, mayReplace: (held: unknown) => void) => Promise<unknown>
+}
+
 type Instance = {
   id: string
   record: InstalledAddonRecord
@@ -167,7 +177,11 @@ type Instance = {
   /** In-flight or settled initial load; cleared when the read fails so a later call retries. */
   storageLoad: Promise<Record<string, unknown>> | null
   generation: number
+  /** What this add-on last read or, after that, wrote: the mark of a note's text by its path, of a list by its name. */
+  seen: Map<string, string>
 }
+
+const listMark = (document: unknown) => noteTextFingerprint(JSON.stringify(document ?? null))
 
 const emptyStatus = (state: AddonLifecycle): AddonStatus => ({ state, error: null, restarts: 0, errorCount: 0, startedAt: null, logs: [], calls: 0 })
 
@@ -384,6 +398,7 @@ export class AddonRuntime {
       storageQueue: Promise.resolve(),
       storageLoad: null,
       generation: (this.state.statuses[id]?.restarts ?? 0) + 1,
+      seen: new Map(),
     }
     this.instances.set(id, instance)
     const ready = new Promise<void>((resolve, reject) => {
@@ -648,6 +663,19 @@ export class AddonRuntime {
     return this.bridge
   }
 
+  private async readList(instance: Instance, name: string, list: AddonListAccess) {
+    const document = await list.read()
+    instance.seen.set(name, listMark(document))
+    return document
+  }
+
+  /** The add-on brings the whole list: only over the one it read, or entries made since would be gone. */
+  private async writeList(instance: Instance, name: string, list: AddonListAccess, document: unknown) {
+    const seen = instance.seen.get(name)
+    const stored = await list.write(document, (held) => { if (seen !== undefined && listMark(held) !== seen) throw addonNoteChanged() })
+    if (seen !== undefined) instance.seen.set(name, listMark(stored))
+  }
+
   private async dispatch(instance: Instance, method: string, args: unknown[]): Promise<unknown> {
     const bridge = this.bridgeOrThrow()
     const id = instance.id
@@ -662,7 +690,12 @@ export class AddonRuntime {
       case 'notes.tree':
         return bridge.notes.tree()
       case 'notes.read':
-        return bridge.notes.read(this.guardStorePath(instance, asPath(args[0]), 'read'))
+        {
+          const path = this.guardStorePath(instance, asPath(args[0]), 'read')
+          const text = await bridge.notes.read(path)
+          instance.seen.set(path, noteTextFingerprint(text))
+          return text
+        }
       case 'notes.exists':
         return bridge.notes.exists(asPath(args[0]))
       case 'notes.search': {
@@ -674,7 +707,11 @@ export class AddonRuntime {
       case 'notes.write': {
         const path = this.guardStorePath(instance, asPath(args[0]), 'write')
         const content = asText(args[1], ADDON_LIMITS.maxNoteBytes, 'Inhalt')
-        await this.pathOp(path, () => bridge.notes.write(path, content))
+        await this.pathOp(path, async () => {
+          const seen = instance.seen.get(path)
+          await bridge.notes.write(path, content, seen)
+          if (seen !== undefined) instance.seen.set(path, noteTextFingerprint(stripFamdPayload(content)))
+        })
         return true
       }
       case 'notes.append': {
@@ -682,10 +719,21 @@ export class AddonRuntime {
         const addition = asText(args[1], ADDON_LIMITS.maxNoteBytes, 'Inhalt')
         // Read-modify-write: calls on one note run one after another, so un-awaited appends all land.
         await this.pathOp(path, async () => {
-          const current = await bridge.notes.read(path)
-          if (current.length + addition.length > ADDON_LIMITS.maxNoteBytes) throw new AddonApiError('E_TOO_LARGE', 'Die Notiz würde zu groß werden.')
-          const separator = current && !current.endsWith('\n') ? '\n' : ''
-          await bridge.notes.write(path, `${current}${separator}${addition}`)
+          for (let attempt = 1; ; attempt += 1) {
+            const current = await bridge.notes.read(path)
+            if (current.length + addition.length > ADDON_LIMITS.maxNoteBytes) throw new AddonApiError('E_TOO_LARGE', 'Die Notiz würde zu groß werden.')
+            const separator = current && !current.endsWith('\n') ? '\n' : ''
+            const next = `${current}${separator}${addition}`
+            const read = noteTextFingerprint(current)
+            try {
+              await bridge.notes.write(path, next, read)
+              // An add-on that knew the note still knows it; one that did not has to read what else is in it.
+              if (instance.seen.get(path) === read) instance.seen.set(path, noteTextFingerprint(next))
+              return
+            } catch (error) {
+              if (!(error instanceof AddonApiError) || error.code !== 'E_CHANGED' || attempt >= 3) throw error
+            }
+          }
         })
         return true
       }
@@ -730,14 +778,14 @@ export class AddonRuntime {
       case 'recognition.run':
         return bridge.recognition.run(isRecord(args[0]) ? args[0] as { text?: string; language?: string; pngBase64?: string } : {})
       case 'calendar.read':
-        return bridge.calendar.read()
+        return this.readList(instance, 'calendar', bridge.calendar)
       case 'calendar.write':
-        await bridge.calendar.write(args[0])
+        await this.writeList(instance, 'calendar', bridge.calendar, args[0])
         return true
       case 'homework.read':
-        return bridge.homework.read()
+        return this.readList(instance, 'homework', bridge.homework)
       case 'homework.write':
-        await bridge.homework.write(args[0])
+        await this.writeList(instance, 'homework', bridge.homework, args[0])
         return true
       case 'stats.read':
         return bridge.stats.read(asPath(args[0]))
