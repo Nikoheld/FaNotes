@@ -1,5 +1,6 @@
 // "Insert a note into this note": the main-process side (electron/note-insert/host.cjs + worker.mjs) on real files in a
 // temporary folder: damaged, encrypted, newer and story archives, size limits, undo/redo, and a disk that fails halfway.
+import { inkHistoryFits, withInkHistoryMark } from '../electron/inkHistoryMark.mjs'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -70,6 +71,18 @@ try {
     assert.deepEqual(fs.readFileSync(path.join(worksheetsDirectory, `${placed.worksheetIds[0]}.png`)), PNG)
     const marker = /fanotes-ink:([a-z0-9-]+)/u.exec(text)[1]
     assert.equal(JSON.parse(fs.readFileSync(at('.fanotes', 'assets', `${marker}.json`), 'utf8')).strokes.length, 2, 'the drawing library has the page too')
+  })
+  await check('the undo steps of the note stay its own: marked for the page as it is written, and left out when another device changed the strokes', async () => {
+    const page = { ...ink([[50, 50], [60, 480]]), inkHistory: { extras: [], undo: [[]], redo: [] } }
+    const history = () => famd.parseFamd(fs.readFileSync(at('Ziel.famd'), 'utf8')).payload.ink
+    for (const [own, stored] of [[true, withInkHistoryMark(page)], [false, { ...withInkHistoryMark(page), strokes: [...page.strokes, ...ink([[90, 90], [120, 300]]).strokes] }], [false, page]]) {
+      writeTarget()
+      fs.writeFileSync(at('Ziel.famd'), companion('Ziel\n\nText\n', { ink: stored }))
+      await insert(good)
+      assert.equal(history().strokes.length, stored.strokes.length + 1)
+      if (own) assert.deepEqual([inkHistoryFits(history()), history().inkHistory.undo], [true, [[{ live: 1 }]]], 'a step back keeps the inserted stroke')
+      else assert.equal(history().inkHistory, undefined, 'steps that name other strokes are not carried along')
+    }
   })
   await check('undo and redo; the same linked picture is stored once', async () => {
     fs.rmSync(worksheetsDirectory, { recursive: true }); fs.mkdirSync(worksheetsDirectory)
