@@ -618,6 +618,8 @@
     "check:conflict-queue": "node scripts/check-conflict-queue.mjs",
     "check:conflict-busy-flush": "node scripts/check-conflict-busy-flush.mjs",
     "check:conflict-busy-flush-app": "node scripts/check-conflict-busy-flush-app.mjs",
+    "check:loose-list": "node scripts/check-loose-list-electron.mjs",
+    "check:sync-nothing-dropped": "node scripts/check-sync-nothing-dropped.mjs",
     "check:two-apps-tasks": "node scripts/check-two-apps-tasks-electron.mjs",
     "check:start-keeps-page-electron": "node scripts/check-start-keeps-page-electron.mjs",
     "check:first-ink": "node scripts/check-first-ink.mjs",
