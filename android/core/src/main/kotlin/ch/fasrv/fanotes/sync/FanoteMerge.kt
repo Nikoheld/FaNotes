@@ -251,7 +251,25 @@ fun shorterOnlyByPreview(base: FanoteBase, next: ByteArray): Boolean = try {
     false
 }
 
-/** [archive] with [created] as its date and nothing else changed; null when it cannot be written like that. */
+/** Every value of a manifest by its place, without the date: what [withDate] must leave as it is. */
+private fun manifestWithoutDate(archive: FanoteArchive): Map<String, String> {
+    val found = LinkedHashMap<String, String>()
+    fun walk(at: String, value: JsonValue) {
+        when (value) {
+            is JsonValue.Obj -> { found[at] = "{}"; for ((key, part) in value.fields) walk("$at/${key.length}:$key", part) }
+            is JsonValue.Arr -> { found[at] = "[${value.items.size}]"; value.items.forEachIndexed { index, part -> walk("$at/$index", part) } }
+            else -> found[at] = value.stringify()
+        }
+    }
+    val root = parseJson(archive.read(ENTRY_MANIFEST).toString(Charsets.UTF_8)) as JsonValue.Obj
+    for ((key, value) in root.fields) if (key != "created") walk(key, value)
+    return found
+}
+
+/**
+ * [archive] with [created] as its date and nothing else changed: every entry and every other value of the manifest stays, also
+ * those this build does not know. Null when it cannot be written like that, or only read by this build.
+ */
 fun withDate(archive: ByteArray, created: String, maxBytes: Long = syncMaxFileBytes): ByteArray? = try {
     val left = openFanote(archive)
     val kind = left.kind
@@ -268,7 +286,8 @@ fun withDate(archive: ByteArray, created: String, maxBytes: Long = syncMaxFileBy
             legacyExtension = left.manifest.legacyExtension,
             unknownKeys = left.manifest.unknownKeys,
         ),
-    ).also { ch.fasrv.fanotes.vault.verifyArchiveBytes(it.bytes, left.manifest.contentHash) }.bytes.takeIf { it.size <= maxBytes }
+    ).also { ch.fasrv.fanotes.vault.verifyArchiveBytes(it.bytes, left.manifest.contentHash) }.bytes
+        .takeIf { it.size <= maxBytes && manifestWithoutDate(openFanote(it)) == manifestWithoutDate(left) }
 } catch (error: kotlinx.coroutines.CancellationException) {
     throw error
 } catch (_: Exception) {

@@ -1094,6 +1094,25 @@ class VanishedFilesTest {
         assertOneNote(w, lines.replace("eins", "eins B").replace("fuenf", "fuenf A"))
     }
 
+    /** The account keeps the date both know, the file here keeps its own, and that difference is no change to send. */
+    @Test
+    fun aNoteConvertedTwiceIsSentWithTheCommonDateAndOnlyOnce() = everyWay { w ->
+        val common = created(w.fresh(), "Heft.fanote")
+        val (other, its) = listOf(w.a, w.b).map { it to created(it, "Heft.fanote") }.single { it.second != common }
+        val sent = other.sync.uploads.get()
+        edit(other, "Heft.fanote", "eins", "eins neu")
+        val local = other.sync.bytes("Heft.fanote")!!
+        other.sync.sync()
+        assertEquals(sent + 1, other.sync.uploads.get())
+        w.exchange()
+        assertEquals(common, created(w.fresh(), "Heft.fanote"), "the account's date")
+        assertEquals(its, created(other, "Heft.fanote"), "the date here")
+        assertTrue(local.contentEquals(other.sync.bytes("Heft.fanote")!!), "the file here is not written")
+        val before = listOf(w.a, w.b).map { it.sync.uploads.get() to it.sync.downloads.get() }
+        repeat(2) { w.exchange() }
+        assertEquals(before, listOf(w.a, w.b).map { it.sync.uploads.get() to it.sync.downloads.get() }, "nothing goes to and fro")
+    }
+
     @Test
     fun aNoteConvertedTwiceAndEditedOnBothSidesIsMerged() = everyWay { w ->
         for ((round, first) in listOf(w.a to w.b, w.b to w.a).withIndex()) {

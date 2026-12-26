@@ -182,11 +182,13 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     @Volatile private var secrets: String? = null
     /** How often a file's content was fetched from the server. */
     val downloads = java.util.concurrent.atomic.AtomicInteger()
+    /** How often a file's content was sent to the server. */
+    val uploads = java.util.concurrent.atomic.AtomicInteger()
     /** Runs once, while the next file is being fetched. */
     @Volatile var duringDownload: (() -> Unit)? = null
     private val http = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") })
     private val counting = object : SyncTransport {
-        private fun count(request: SyncHttpRequest) { if (request.method == "GET" && "/files/" in request.url) { downloads.incrementAndGet(); duringDownload?.let { duringDownload = null; it() } } }
+        private fun count(request: SyncHttpRequest) { if (request.method == "PUT" && "/files/" in request.url) uploads.incrementAndGet(); if (request.method == "GET" && "/files/" in request.url) { downloads.incrementAndGet(); duringDownload?.let { duringDownload = null; it() } } }
         override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse { count(request); return http.execute(request) }
         override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse { count(request); return http.executeTo(request, open) }
     }
