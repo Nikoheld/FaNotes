@@ -2477,7 +2477,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 onChange = { editor = it },
                 onDismiss = { editor = null },
                 onSave = {
-                    model.saveCalendarOccurrence(if (current.creating) null else current.key, current.toEvent())
+                    model.saveCalendarOccurrence(if (current.creating) null else current.key, current.opened ?: current.toEvent(), current.toEvent())
                     editor = null
                 },
                 onDuplicate = {
@@ -3314,7 +3314,7 @@ private fun EventsOn(
     }
 }
 
-private data class CalendarDraft(
+internal data class CalendarDraft(
     val key: String,
     val id: String,
     val calendarId: String,
@@ -3334,9 +3334,11 @@ private data class CalendarDraft(
     val creating: Boolean = false,
     /** The stored event: what this form does not show (interval, weekdays, fields of a newer app) stays as it is. */
     val source: CalendarEvent? = null,
+    /** What [toEvent] gave when the form opened: the difference to it is what the user changed. */
+    val opened: CalendarEvent? = null,
 )
 
-private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
+internal fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
     val window = calendarOccurrenceWindow(event, day)
     val start = window.first
     val end = window.second
@@ -3360,7 +3362,7 @@ private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
         exceptionDates = event.exceptionDates,
         detaches = repeating && day.toString() != event.start.take(10),
         source = event,
-    )
+    ).let { it.copy(opened = it.toEvent()) }
 }
 
 private fun draftForCreate(
@@ -3420,7 +3422,7 @@ private fun coversSlice(
     }
 }
 
-private fun CalendarDraft.toEvent(): CalendarEvent {
+internal fun CalendarDraft.toEvent(): CalendarEvent {
     val cleanTitle = title.replace(Regex("""\s+"""), " ").trim().ifEmpty { "Neuer Termin" }
     return (source ?: CalendarEvent(id = id, calendarId = calendarId, title = cleanTitle, start = "", end = "")).copy(
         id = id,

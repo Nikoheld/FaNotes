@@ -199,6 +199,11 @@ private const val HOMEWORK_UNREADABLE = "Die Hausaufgaben konnten nicht gelesen 
 private const val CALENDAR_UNREADABLE = "Der Kalender konnte nicht gelesen werden. Die Datei bleibt unverändert."
 
 /** Shown when a save fails for a reason that has no friendlier text. */
+/** How often a save of the task list or calendar merges again when the file changes just before the write. */
+private const val MANAGED_WRITE_TRIES = 4
+private const val MANAGED_RETRY_MS = 5_000L
+/** The wait doubles up to this while a list cannot be saved (a full disk). */
+private const val MANAGED_RETRY_MAX_MS = 300_000L
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
 internal const val PHOTO_IMPOSSIBLE_NOTICE = "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz."
 private const val PHOTO_WAITS_NOTICE = "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist."
@@ -448,6 +453,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             // A note the user opened meanwhile stays in front: the remembered tabs only come back beside it.
             if (!restoreWorkspace(yieldToUser = true)) openRestoredNote(yieldToUser = true)
+            // Edits of the lists that were not saved when the app ended.
+            for (copy in listOf(homeworkCopy, calendarCopy)) managedNoteMutex.withLock { saveWaiting(copy) }
             refreshTagIndex()
             graph.engine.start()
             // Photos an earlier run could not store.
@@ -2439,6 +2446,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun saveInBackground(): Job {
         inBackground = true
+        // Already in the app's storage; here is one more try to get them into the file at once.
+        for (copy in listOf(homeworkCopy, calendarCopy)) if (copy.waiting != null) viewModelScope.launch { managedNoteMutex.withLock { saveWaiting(copy) } }
         val jobs = ArrayList<Job>(2)
         // The split's pending edit goes too: its own save waits for the autosave delay in this view model (A-12).
         if (splitUnsaved.value) {
@@ -6573,7 +6582,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 // A note that is there holds every save already: opening it never writes the view's copy over it.
-                if (existing == null) persistSpecialNow(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH, "Hausaufgaben", serializeHomeworkMarkdown(homework.value))
+                if (existing == null) persistSpecialNow(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH, "Hausaufgaben", serializeHomeworkMarkdown(homework.value), read = null)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -6586,16 +6595,20 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadHomework() {
         viewModelScope.launch {
-            val text = withContext(Dispatchers.IO) {
-                managedText(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
+            // Under the lock of the saves: what was read is shown before the next save, or read after it.
+            managedNoteMutex.withLock {
+                if (!saveWaiting(homeworkCopy)) return@launch
+                val text = withContext(Dispatchers.IO) {
+                    managedText(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
+                }
+                if (text != null && loadHomeworkMarkdown(text) is NoteMarkdownLoad.Unreadable) {
+                    message.value = HOMEWORK_UNREADABLE
+                    return@launch
+                }
+                homework.value = parseHomeworkMarkdown(text.orEmpty())
+                homeworkCopy.base = text
+                homeworkCopy.epoch += 1
             }
-            if (text != null && loadHomeworkMarkdown(text) is NoteMarkdownLoad.Unreadable) {
-                message.value = HOMEWORK_UNREADABLE
-                return@launch
-            }
-            homework.value = parseHomeworkMarkdown(text.orEmpty())
-            homeworkCopy.base = text
-            homeworkCopy.epoch += 1
         }
     }
 
@@ -6645,23 +6658,31 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadCalendar() {
         viewModelScope.launch {
-            val raw = withContext(Dispatchers.IO) {
-                managedText(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
+            // As in [loadHomework].
+            managedNoteMutex.withLock {
+                if (!saveWaiting(calendarCopy)) return@launch
+                val raw = withContext(Dispatchers.IO) {
+                    managedText(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
+                }
+                if (raw != null && loadCalendarMarkdown(raw) is NoteMarkdownLoad.Unreadable) {
+                    message.value = CALENDAR_UNREADABLE
+                    return@launch
+                }
+                val loaded = withContext(Dispatchers.IO) { calendarWithHomework() }
+                calendar.value = loaded.second
+                calendarCopy.base = loaded.third
+                calendarCopy.epoch += 1
+                if (loaded.first != loaded.second) persistCalendarNote(serializeCalendarMarkdown(loaded.second), loaded.third, -1, derived = true)
             }
-            if (raw != null && loadCalendarMarkdown(raw) is NoteMarkdownLoad.Unreadable) {
-                message.value = CALENDAR_UNREADABLE
-                return@launch
-            }
-            val loaded = withContext(Dispatchers.IO) { calendarWithHomework() }
-            calendar.value = loaded.second
-            calendarCopy.base = loaded.third
-            calendarCopy.epoch += 1
-            if (loaded.first != loaded.second) persistCalendarNote(serializeCalendarMarkdown(loaded.second), loaded.third, -1)
         }
     }
 
     fun importCalendarIcs(text: String) {
         viewModelScope.launch {
+            if (!managedNoteMutex.withLock { saveWaiting(calendarCopy) }) {
+                message.value = SAVE_FAILED_NOTICE
+                return@launch
+            }
             val raw = withContext(Dispatchers.IO) {
                 managedText(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
             }
@@ -6679,6 +6700,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val result = applyIcsImport(current, text, calendarId)
             if (result.added == 0 && result.updated == 0 && result.removed == 0) {
                 message.value = "Keine Termine in der ICS-Datei."
+                return@launch
+            }
+            if (calendarCopy.waiting != null) {
+                message.value = SAVE_FAILED_NOTICE
                 return@launch
             }
             calendar.value = result.document
@@ -6717,6 +6742,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun publishHomeworkCalendar(tasks: HomeworkDocument) {
         viewModelScope.launch {
+            // Without this task for now: the next load of the calendar adds it.
+            if (!managedNoteMutex.withLock { saveWaiting(calendarCopy) }) return@launch
             val raw = withContext(Dispatchers.IO) {
                 managedText(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
             }
@@ -6727,8 +6754,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val next = withContext(Dispatchers.IO) {
                 applyHomeworkToCalendar(parseCalendarMarkdown(raw.orEmpty()), tasks)
             }
+            if (calendarCopy.waiting != null) return@launch
             calendar.value = next
-            persistCalendarNote(serializeCalendarMarkdown(next), raw, -1)
+            persistCalendarNote(serializeCalendarMarkdown(next), raw, -1, derived = true)
         }
     }
 
@@ -6983,8 +7011,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         saveCalendar(ch.fasrv.fanotes.desk.deleteCalendarList(calendar.value, id))
     }
 
-    fun saveCalendarOccurrence(key: String?, event: CalendarEvent) {
-        saveCalendar(ch.fasrv.fanotes.desk.saveCalendarOccurrence(calendar.value, key, event))
+    /** [opened]: the event as the editor showed it first. The calendar may have been reloaded since. */
+    fun saveCalendarOccurrence(key: String?, opened: CalendarEvent, edited: CalendarEvent) {
+        saveCalendar(ch.fasrv.fanotes.desk.saveEditedOccurrence(calendar.value, key, opened, edited))
     }
 
     fun moveCalendarOccurrence(key: String, start: java.time.LocalDateTime) {
@@ -8107,99 +8136,271 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * and an epoch that moves whenever the copy is replaced from disk, so a queued save knows whether it was computed
      * from the file it finds.
      */
-    private class ManagedCopy {
+    private class ManagedCopy(val path: String) {
         var base: String? = null
         var epoch = 0
+        /** The edit on the screen that is not in the file yet (see [writeManaged]). Nothing replaces the screen before it is saved. */
+        var waiting: ManagedSave<*>? = null
+        /** The last save made from the screen. The next one, made before the screen is replaced, holds its edit too. */
+        var last: ManagedSave<*>? = null
+        /** The folder [waiting] belongs to. */
+        var waitingVault = ""
+        var retry: Job? = null
+        var retryMs = MANAGED_RETRY_MS
     }
-    private val homeworkCopy = ManagedCopy()
-    private val calendarCopy = ManagedCopy()
+
+    /** One save of a screen's copy: [text] was computed from the file text [base]. */
+    private class ManagedSave<T>(
+        val path: String,
+        val title: String,
+        var text: String,
+        var base: String?,
+        var epoch: Int,
+        val load: (String) -> NoteMarkdownLoad<T>,
+        /** Base, this text and the file as one. */
+        val merge: (String?, String, String) -> String?,
+        val unreadable: String,
+        /** Where this edit lies in the app's storage while it is not in the file. */
+        var kept: java.io.File? = null,
+        /** Read back from the app's storage: the screen does not show it, so it holds no edit made there. */
+        val restored: Boolean = false,
+        /** Worked out from the files (a task's due date in the calendar), not typed: the next load works it out again. */
+        val derived: Boolean = false,
+    ) {
+        /** Stored edits that [text] holds too. They go with it. */
+        val older = ArrayList<java.io.File>()
+        /** The save before, whose edit [text] holds too, and whether that one is in the file by now. */
+        var builtOn: ManagedSave<*>? = null
+        var landed = false
+
+        /** What is new in [text] against the file: an edit the save before brought there is not somebody else's. */
+        fun baseNow(): String? = generateSequence(builtOn) { it.builtOn }.firstOrNull { it.landed }?.text ?: base
+    }
+    private val homeworkCopy = ManagedCopy(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
+    private val calendarCopy = ManagedCopy(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
     private val managedNoteMutex = Mutex()
 
-    private fun persistHomeworkNote(text: String, base: String? = homeworkCopy.base, epoch: Int = homeworkCopy.epoch) = persistManagedNote(
+    private fun persistHomeworkNote(text: String, base: String? = homeworkCopy.base, epoch: Int = homeworkCopy.epoch) =
+        persistManagedNote(homeworkSave(text, base, epoch))
+
+    private fun homeworkSave(text: String, base: String?, epoch: Int, kept: java.io.File? = null, derived: Boolean = false) = ManagedSave(
         ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH,
         "Hausaufgaben",
         text,
         base,
         epoch,
         ::loadHomeworkMarkdown,
-        { local, disk -> ch.fasrv.fanotes.desk.mergeHomeworkMarkdownText(base, local, disk) },
+        { was, local, disk -> ch.fasrv.fanotes.desk.mergeHomeworkMarkdownText(was, local, disk) },
         HOMEWORK_UNREADABLE,
+        kept,
+        restored = kept != null,
+        derived = derived,
     )
 
     /** [base]: the calendar text [text] was computed from; a fresh read passes its own text and epoch -1. */
-    private fun persistCalendarNote(text: String, base: String? = calendarCopy.base, epoch: Int = calendarCopy.epoch) = persistManagedNote(
+    private fun persistCalendarNote(text: String, base: String? = calendarCopy.base, epoch: Int = calendarCopy.epoch, derived: Boolean = false) =
+        persistManagedNote(calendarSave(text, base, epoch, derived = derived))
+
+    private fun calendarSave(text: String, base: String?, epoch: Int, kept: java.io.File? = null, derived: Boolean = false) = ManagedSave(
         ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH,
         "Kalender",
         text,
         base,
         epoch,
         ::loadCalendarMarkdown,
-        { local, disk -> ch.fasrv.fanotes.desk.mergeCalendarMarkdownText(base, local, disk) },
+        { was, local, disk -> ch.fasrv.fanotes.desk.mergeCalendarMarkdownText(was, local, disk) },
         CALENDAR_UNREADABLE,
+        kept,
+        restored = kept != null,
+        derived = derived,
     )
 
+    private fun persistManagedNote(save: ManagedSave<*>) {
+        val copy = if (save.path == homeworkCopy.path) homeworkCopy else calendarCopy
+        if (save.epoch == copy.epoch) {
+            save.builtOn = copy.last?.takeIf { it.epoch == save.epoch }
+            copy.last = save
+        }
+        viewModelScope.launch { managedNoteMutex.withLock { writeManaged(save) } }
+    }
+
     /**
-     * Saves a screen's copy of a managed note. A file changed since the copy was read (sync, another app) is never
-     * replaced by the stale copy (B-3): tasks and events are merged by id. Where that is not certain, the note is read again
-     * and the edit is refused.
+     * Tries the edit that waits in [copy] again, then those the app's storage still holds from before it was ended. False while
+     * the one on the screen still waits: the screen must not be replaced then. Under [managedNoteMutex].
      */
-    private fun <T> persistManagedNote(
-        path: String,
-        title: String,
-        text: String,
-        base: String?,
-        epoch: Int,
-        load: (String) -> NoteMarkdownLoad<T>,
-        merge: ((String, String) -> String?)?,
-        unreadable: String,
-    ) {
-        val homeworkFile = path == ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH
+    private suspend fun saveWaiting(copy: ManagedCopy): Boolean {
+        val waiting = copy.waiting
+        if (waiting != null) {
+            if (copy.waitingVault == graph.vaultId) {
+                writeManaged(waiting)
+            } else {
+                // Another folder was opened since: its list is another one. The edit lies in the storage until that folder is back.
+                keepEdit(waiting, copy.waitingVault)
+                copy.waiting = null
+            }
+        }
+        if (copy.waiting != null) return false
+        val vault = graph.vaultId
+        for (edit in withContext(Dispatchers.IO) { graph.listEdits.waiting(vault, copy.path) }) {
+            if (graph.vaultId != vault) return true
+            val save = if (copy === homeworkCopy) homeworkSave(edit.text, edit.base, -1, edit.file) else calendarSave(edit.text, edit.base, -1, edit.file)
+            writeManaged(save)
+        }
+        return true
+    }
+
+    /** Whether the text of [save] holds the edit that waits in [copy]: only what the screen showed does. */
+    private fun holdsWaiting(copy: ManagedCopy, save: ManagedSave<*>) = copy.waiting === save || (!save.restored && !save.derived)
+
+    /** The edit [save] is in the file, or in a copy beside it: the app's storage lets go of it. */
+    private suspend fun settled(copy: ManagedCopy, save: ManagedSave<*>) {
+        val waited = copy.waiting?.takeIf { holdsWaiting(copy, save) }
+        if (waited != null) copy.waiting = null
+        copy.retryMs = MANAGED_RETRY_MS
+        val files = listOfNotNull(save.kept, waited?.kept) + save.older + waited?.older.orEmpty()
+        withContext(Dispatchers.IO) { files.forEach(graph.listEdits::done) }
+    }
+
+    /** Puts [save] into the app's storage. When that fails too (a full disk), it stays without and the next try does it again. */
+    private suspend fun keepEdit(save: ManagedSave<*>, vaultId: String) {
+        if (save.kept != null) return
+        val file = withContext(Dispatchers.IO) { runCatching { graph.listEdits.keep(vaultId, save.path, save.baseNow(), save.text) }.getOrNull() } ?: return
+        save.kept = file
+        val older = save.older.toList()
+        save.older.clear()
+        withContext(Dispatchers.IO) { older.forEach(graph.listEdits::done) }
+    }
+
+    /**
+     * [save] is not in the file. It stays on the screen, which no reload replaces, and in the app's storage, and is tried again:
+     * by every load, and after a while when [again]. [notice] is said once for each edit.
+     */
+    private suspend fun notSaved(copy: ManagedCopy, save: ManagedSave<*>, notice: String?, again: Boolean = true) {
+        val before = copy.waiting
+        val told = before === save || save.restored
+        if (!told) message.value = notice
+        if (save.derived) return
+        if (!save.restored && before !== save) {
+            // Marked before anything is written: a load that comes now finds it.
+            copy.waiting = save
+            copy.waitingVault = graph.vaultId
+            if (before != null) save.older += listOfNotNull(before.kept) + before.older
+        }
+        keepEdit(save, graph.vaultId)
+        if (save.kept == null && !told) {
+            message.value = "${save.title}.md konnte nicht gespeichert werden. Deine Änderung steht nur auf dem Bildschirm. Schaffe Speicherplatz und lass FaNotes offen."
+        }
+        if (!again || copy.retry != null) return
+        val wait = copy.retryMs
+        copy.retryMs = (wait * 2).coerceAtMost(MANAGED_RETRY_MAX_MS)
+        copy.retry = viewModelScope.launch {
+            kotlinx.coroutines.delay(wait)
+            copy.retry = null
+            managedNoteMutex.withLock { saveWaiting(copy) }
+        }
+    }
+
+    /**
+     * Saves a screen's copy of a managed note, under [managedNoteMutex]. A file changed since the copy was read (sync, another
+     * app) is never replaced by the stale copy (B-3): tasks and events are merged by id. Where that is not certain, the edit goes
+     * into a conflict copy beside the list and the note is read again. A file that changes again before the write is merged
+     * again. If that never ends, or the write fails, the edit stays on the screen as unsaved and in the app's own storage, and
+     * is tried again later, also after a new start.
+     */
+    private suspend fun <T> writeManaged(save: ManagedSave<T>) {
+        val homeworkFile = save.path == ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH
         val copy = if (homeworkFile) homeworkCopy else calendarCopy
-        viewModelScope.launch {
-            managedNoteMutex.withLock {
-                val disk = withContext(Dispatchers.IO) { managedText(path) }
-                // Saves queue on the lock: one that ran before left the file as this copy's base, unless the copy was
-                // replaced from disk meanwhile.
-                val plan = if (epoch == copy.epoch && disk != null && disk == copy.base) {
-                    ch.fasrv.fanotes.desk.ManagedNoteWrite.Write(text)
-                } else {
-                    ch.fasrv.fanotes.desk.planManagedNoteWrite(disk, base, text, load, merge)
-                }
-                when (plan) {
-                    ch.fasrv.fanotes.desk.ManagedNoteWrite.Unreadable -> message.value = unreadable
-                    ch.fasrv.fanotes.desk.ManagedNoteWrite.Stale -> {
-                        if (homeworkFile) homework.value = parseHomeworkMarkdown(disk.orEmpty())
-                        else calendar.value = parseCalendarMarkdown(disk.orEmpty())
-                        copy.base = disk
-                        copy.epoch += 1
-                        message.value = "$title.md wurde inzwischen anderswo geändert. Die Ansicht ist neu geladen; bitte wiederhole die Änderung."
-                    }
-                    is ch.fasrv.fanotes.desk.ManagedNoteWrite.Write -> {
-                        val written = try {
-                            persistSpecialNow(path, title, plan.text)
-                            withContext(Dispatchers.IO) { managedText(path) }
+        var unsaved: Pair<String, String?>? = null
+        repeat(MANAGED_WRITE_TRIES) {
+            val disk = withContext(Dispatchers.IO) { managedText(save.path) }
+            // Saves queue on the lock: one that ran before left the file as this copy's base, unless the copy was
+            // replaced from disk meanwhile.
+            val base = save.baseNow()
+            val plan = if (save.epoch == copy.epoch && disk != null && disk == copy.base) {
+                ch.fasrv.fanotes.desk.ManagedNoteWrite.Write(save.text)
+            } else {
+                ch.fasrv.fanotes.desk.planManagedNoteWrite(disk, base, save.text, save.load) { local, there -> save.merge(base, local, there) }
+            }
+            when (plan) {
+                ch.fasrv.fanotes.desk.ManagedNoteWrite.Unreadable -> return notSaved(copy, save, save.unreadable, again = false)
+                ch.fasrv.fanotes.desk.ManagedNoteWrite.Stale -> {
+                    if (!save.derived) {
+                        // Which side is right is not known: both are kept, as the sync does.
+                        val beside = try {
+                            withContext(Dispatchers.IO) { graph.store.keepListCopy(save.path, save.text) }
                         } catch (error: kotlinx.coroutines.CancellationException) {
                             throw error
                         } catch (error: Exception) {
-                            message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE)
-                            return@withLock
+                            return notSaved(copy, save, ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE))
                         }
-                        copy.base = written
-                        if (plan.text != text) {
-                            // Merged with entries from elsewhere: the screen shows the merged list.
-                            if (homeworkFile) homework.value = parseHomeworkMarkdown(plan.text) else calendar.value = parseCalendarMarkdown(plan.text)
-                            copy.epoch += 1
-                        }
+                        settled(copy, save)
+                        message.value = "${save.title}.md wurde inzwischen anderswo geändert. Deine Version liegt in „${beside.substringAfterLast('/')}“."
+                        graph.engine.notifyLocalChange()
+                        refreshTree()
                     }
+                    // An edit of the screen that still waits is not in this one: the screen keeps it.
+                    if (copy.waiting != null) return
+                    if (homeworkFile) homework.value = parseHomeworkMarkdown(disk.orEmpty())
+                    else calendar.value = parseCalendarMarkdown(disk.orEmpty())
+                    copy.base = disk
+                    copy.epoch += 1
+                    return
+                }
+                is ch.fasrv.fanotes.desk.ManagedNoteWrite.Write -> {
+                    val written = try {
+                        if (!persistSpecialNow(save.path, save.title, plan.text, read = disk)) {
+                            unsaved = plan.text to disk
+                            return@repeat
+                        }
+                        withContext(Dispatchers.IO) { managedText(save.path) }
+                    } catch (error: kotlinx.coroutines.CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        showUnsaved(copy, save, plan.text, disk)
+                        return notSaved(copy, save, ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE))
+                    }
+                    settled(copy, save)
+                    save.landed = true
+                    save.builtOn = null
+                    // What was saved is the base, not whatever lies there now: a sync may have written since, and the
+                    // screen does not have its entries yet.
+                    val kept = ch.fasrv.fanotes.desk.sameManagedText(written, plan.text)
+                    copy.base = if (kept) written else plan.text
+                    if (plan.text != save.text || save.epoch != copy.epoch) {
+                        // Merged with entries from elsewhere, or read again meanwhile: the screen shows what was saved.
+                        if (homeworkFile) homework.value = parseHomeworkMarkdown(plan.text) else calendar.value = parseCalendarMarkdown(plan.text)
+                        copy.epoch += 1
+                    }
+                    if (!kept) if (homeworkFile) loadHomework() else loadCalendar()
+                    return
                 }
             }
         }
+        unsaved?.let { (text, disk) -> showUnsaved(copy, save, text, disk) }
+        notSaved(copy, save, "${save.title}.md wird gerade anderswo geändert. Deine Änderung ist noch nicht gespeichert; FaNotes versucht es gleich noch einmal.")
+    }
+
+    /**
+     * [save] was made on the screen, but the screen was replaced since (the save before it was merged) and it cannot be written:
+     * the screen gets its edit back, as [text], merged with what is in the file ([disk]).
+     */
+    private fun showUnsaved(copy: ManagedCopy, save: ManagedSave<*>, text: String, disk: String?) {
+        if (save.restored || save.derived || save.epoch < 0 || save.epoch == copy.epoch) return
+        if (copy === homeworkCopy) homework.value = parseHomeworkMarkdown(text) else calendar.value = parseCalendarMarkdown(text)
+        copy.base = disk
+        copy.epoch += 1
+        save.text = text
+        save.base = disk
+        save.epoch = copy.epoch
+        save.builtOn = null
+        copy.last = save
     }
 
     /** The text of a task or calendar note, from its `.fanote` once the vault is converted (see [readManagedNoteText]). */
     private fun managedText(legacyPath: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(graph.vault, legacyPath)
 
-    private suspend fun persistSpecialNow(path: String, title: String, text: String) {
+    /** Writes the list [text] only while the file still has the text [read] (null: while there is none). False: nothing was written. */
+    private suspend fun persistSpecialNow(path: String, title: String, text: String, read: String?): Boolean {
         // A PDF or page called like the list gives the name back first, renamed as the user would. If it cannot, nothing is saved.
         ch.fasrv.fanotes.vault.clearListName(path, look = { withContext(Dispatchers.IO) { ch.fasrv.fanotes.vault.noteInPlaceOfList(graph.vault, path) } }) { asked, name ->
             val (from, to) = relocating(asked) { graph.store.rename(it, name) }
@@ -8207,21 +8408,28 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 moveReferences(from, to)
             }
         }
-        withContext(Dispatchers.IO) { graph.noteGate.holding(path) {
-            val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(path)
-            if (graph.vault.exists(twin)) {
-                // A converted note: its working copy (if open in the editor) is packed and `note.md` changes in one
-                // locked step, so no editor save lands in between.
-                ch.fasrv.fanotes.vault.writeManagedNoteClosing(graph.fanoteWorkspace, graph.vault, path, text, graph.fanoteGenerator(), isoNow(), graph.fanoteWritable())
-                graph.noteSaved(twin)
-                return@holding
+        val written = withContext(Dispatchers.IO) { graph.noteGate.holding(path) {
+            // The last look and the write are one step under the lock that the sync takes for this list too.
+            ch.fasrv.fanotes.vault.withListLocked(graph.fanoteWorkspace, path) {
+                if (managedText(path) != read) return@withListLocked false
+                val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(path)
+                if (graph.vault.exists(twin)) {
+                    // A converted note: its working copy (if open in the editor) is packed and `note.md` changes in one
+                    // locked step, so no editor save lands in between.
+                    ch.fasrv.fanotes.vault.writeManagedNoteClosing(graph.fanoteWorkspace, graph.vault, path, text, graph.fanoteGenerator(), isoNow(), graph.fanoteWritable())
+                    graph.noteSaved(twin)
+                } else {
+                    if (!graph.vault.exists(path)) graph.store.createMarkdown("", title)
+                    val note = graph.store.readNote(path)
+                    graph.store.save(note, note.document, text)
+                }
+                true
             }
-            if (!graph.vault.exists(path)) graph.store.createMarkdown("", title)
-            val note = graph.store.readNote(path)
-            graph.store.save(note, note.document, text)
         } }
+        if (!written) return false
         graph.engine.notifyLocalChange()
         refreshTree()
+        return true
     }
 
     val editorMenu = MutableStateFlow<String?>(null)

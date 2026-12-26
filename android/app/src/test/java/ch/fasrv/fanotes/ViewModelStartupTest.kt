@@ -641,6 +641,312 @@ class ViewModelStartupTest {
         assertTrue("the copy has no ink of its own", java.io.File(copy!!.parentFile, copy.nameWithoutExtension + ".famd").takeIf { it.exists() }?.readText()?.contains("#a1b2c3") == true)
     }
 
+    private val choir = ch.fasrv.fanotes.desk.CalendarEvent("e", "", "Chor", "2026-12-10T09:00", "2026-12-10T10:00", allDay = false, extra = mapOf("color" to "\"red\""))
+    private fun calendarText(event: ch.fasrv.fanotes.desk.CalendarEvent) = ch.fasrv.fanotes.desk.emptyCalendar().let {
+        ch.fasrv.fanotes.desk.serializeCalendarMarkdown(it.copy(events = listOf(event.copy(calendarId = it.calendars.first().id))))
+    }
+    private fun storedEvents() = ch.fasrv.fanotes.desk.parseCalendarMarkdown(file("Kalender.md").readText()).events
+
+    private fun calendarOpen(): FaNotesViewModel {
+        write("A.md", "# A\n")
+        write("Kalender.md", calendarText(choir))
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadCalendar()
+        settle("calendar loaded") { model.calendar.value.events.isNotEmpty() }
+        return model
+    }
+
+    /** The open editor wrote every field as it was when it opened, over what a sync had brought meanwhile. */
+    @Test
+    fun anEventSyncedWhileItsEditorIsOpenKeepsWhatIsNew() {
+        val model = calendarOpen()
+        val draft = draftFor(model.calendar.value.events.single(), java.time.LocalDate.parse("2026-12-10"))
+        val synced = choir.copy(location = "Aula", notes = "Noten mitnehmen", start = "2026-12-10T11:00", end = "2026-12-10T12:00", extra = mapOf("color" to "\"blue\"", "seat" to "4"))
+        write("Kalender.md", calendarText(synced))
+        model.loadCalendar()
+        settle("calendar reloaded") { model.calendar.value.events.single().location == "Aula" }
+        val edited = draft.copy(title = "Probe")
+        model.saveCalendarOccurrence(edited.key, edited.opened!!, edited.toEvent())
+        settle("saved") { storedEvents().single().title == "Probe" }
+        assertEquals(synced.copy(title = "Probe", calendarId = storedEvents().single().calendarId), storedEvents().single())
+    }
+
+    /** Moving, resizing, skipping and duplicating from a view that has not seen the newer file yet: its changes stay. */
+    @Test
+    fun aViewOlderThanTheFileOverwritesNothingInIt() {
+        val day = java.time.LocalDate.parse("2026-12-10")
+        val actions = mapOf<String, (FaNotesViewModel) -> Unit>(
+            "move" to { it.moveCalendarOccurrence("e@$day", java.time.LocalDateTime.parse("2026-12-10T14:00")) },
+            "resize" to { it.resizeCalendarOccurrence("e@$day", java.time.LocalDateTime.parse("2026-12-10T10:30")) },
+            "duplicate" to { it.duplicateCalendarEvent("e") },
+            "shift" to { it.shiftCalendarEvent("e", 1) },
+            "skip" to { it.skipCalendarOccurrence("e", "2026-12-17") },
+        )
+        val model = calendarOpen()
+        for ((name, action) in actions) {
+            val shown = if (name == "skip") choir.copy(recurrence = "weekly") else choir
+            write("Kalender.md", calendarText(shown))
+            model.loadCalendar()
+            settle("$name: loaded") { model.calendar.value.events.singleOrNull()?.let { it.notes == "" && it.start == choir.start && it.end == choir.end && it.recurrence == shown.recurrence } == true }
+            idle()
+            write("Kalender.md", calendarText(shown.copy(notes = "newer", extra = mapOf("color" to "\"blue\""))))
+            val before = storedEvents()
+            action(model)
+            settle("$name: saved") { storedEvents() != before }
+            val event = storedEvents().single { it.id == "e" }
+            assertEquals(name, "newer" to "\"blue\"", event.notes to event.extra["color"])
+            if (name == "skip") assertEquals(listOf("2026-12-17"), event.exceptionDates)
+        }
+    }
+
+    /** A sync writes right after the screen's own save, before the app looked at the file again: its event stays. */
+    @Test
+    fun anEventSyncedRightAfterASaveIsNotWrittenOverByTheNextOne() {
+        val model = calendarOpen()
+        val real = graph.vault
+        var synced = false
+        val vault = object : VaultIo by real {
+            override fun write(path: String, bytes: ByteArray) {
+                real.write(path, bytes)
+                if (path != "Kalender.md" || synced) return
+                synced = true
+                val saved = ch.fasrv.fanotes.desk.parseCalendarMarkdown(bytes.decodeToString())
+                val other = saved.events.single().copy(id = "other", title = "Vom Laptop")
+                real.write(path, ch.fasrv.fanotes.desk.serializeCalendarMarkdown(saved.copy(events = saved.events + other)).encodeToByteArray())
+            }
+        }
+        graph.vault = vault
+        graph.store = NoteStore(vault, graph::noteSaved)
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        // At once, from a screen that has not seen the other event.
+        settle("both saved") { storedEvents().size == 2 }
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T18:30"))
+        settle("the next save") { storedEvents().firstOrNull { it.id == "e" }?.end == "2026-12-10T18:30" }
+        assertEquals(setOf("e", "other"), storedEvents().map { it.id }.toSet())
+        assertEquals("2026-12-10T14:00", storedEvents().single { it.id == "e" }.start)
+        settle("the screen shows both") { model.calendar.value.events.size == 2 }
+    }
+
+    /** Two quick edits of one event, the first merged with what a sync brought: the second is no foreign change against the first. */
+    @Test
+    fun twoQuickEditsAroundASyncStayOneEvent() {
+        val model = calendarOpen()
+        write("Kalender.md", calendarText(choir.copy(notes = "Vom Laptop")))
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T18:30"))
+        settle("both edits saved") { storedEvents().any { it.end == "2026-12-10T18:30" } }
+        assertEquals(listOf(Triple("2026-12-10T14:00", "2026-12-10T18:30", "Vom Laptop")), storedEvents().map { Triple(it.start, it.end, it.notes) })
+        settle("the screen shows them") { model.calendar.value.events.map { it.end } == listOf("2026-12-10T18:30") }
+        assertEquals(emptyList<String>(), conflictCopies())
+    }
+
+    /** The first of two quick edits is saved and merged, the second finds a full disk: it is on the screen all the same. */
+    @Test
+    fun theSecondOfTwoQuickEditsStaysOnTheScreenWhenItsWriteFails() {
+        val model = calendarOpen()
+        val gated = gate()
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        gated.failWrites = { it == "Kalender.md" && writes.incrementAndGet() > 1 }
+        write("Kalender.md", calendarText(choir.copy(notes = "Vom Laptop")))
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T18:30"))
+        settle("kept in the app's storage") { keptEdits().size == 1 }
+        assertEquals("2026-12-10T14:00", storedEvents().single().start)
+        settle("on the screen") { model.calendar.value.events.singleOrNull()?.let { it.end == "2026-12-10T18:30" && it.notes == "Vom Laptop" } == true }
+        model.shiftCalendarEvent("e", 1)
+        gated.failWrites = { false }
+        model.loadCalendar()
+        settle("all saved") { storedEvents().singleOrNull()?.let { it.start == "2026-12-11T14:00" && it.end == "2026-12-11T18:30" && it.notes == "Vom Laptop" } == true }
+        settle("nothing waits any more") { keptEdits().isEmpty() }
+    }
+
+    /** The same for the task list. */
+    @Test
+    fun aTaskSyncedRightAfterASaveIsNotWrittenOverByTheNextOne() {
+        fun stored() = ch.fasrv.fanotes.desk.parseHomeworkMarkdown(file("Hausaufgaben.md").readText()).tasks
+        write("A.md", "# A\n")
+        write("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(ch.fasrv.fanotes.desk.HomeworkDocument(listOf(
+            ch.fasrv.fanotes.desk.HomeworkTask("t", "Lesen", createdAt = "2026-12-01T10:00:00.000Z", updatedAt = "2026-12-01T10:00:00.000Z"),
+        ))))
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadHomework()
+        settle("tasks") { model.homework.value.tasks.size == 1 }
+        val real = graph.vault
+        var synced = false
+        val vault = object : VaultIo by real {
+            override fun write(path: String, bytes: ByteArray) {
+                real.write(path, bytes)
+                if (path != "Hausaufgaben.md" || synced) return
+                synced = true
+                val saved = ch.fasrv.fanotes.desk.parseHomeworkMarkdown(bytes.decodeToString())
+                val other = saved.tasks.single().copy(id = "other", title = "Vom Laptop")
+                real.write(path, ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(saved.copy(tasks = saved.tasks + other)).encodeToByteArray())
+            }
+        }
+        graph.vault = vault
+        graph.store = NoteStore(vault, graph::noteSaved)
+        model.toggleHomework("t")
+        settle("both saved") { stored().size == 2 }
+        model.toggleHomework("t")
+        settle("the next save") { stored().firstOrNull { it.id == "t" }?.done == false }
+        assertEquals(setOf("t", "other"), stored().map { it.id }.toSet())
+        settle("the screen shows both") { model.homework.value.tasks.size == 2 }
+    }
+
+    /** Another device's event lands [times] times right after the app read the calendar, before it writes. */
+    private fun syncAfterReads(times: Int): java.util.concurrent.atomic.AtomicInteger {
+        val real = graph.vault
+        val left = java.util.concurrent.atomic.AtomicInteger(times)
+        val vault = object : VaultIo by real {
+            override fun read(path: String): ByteArray? {
+                val bytes = real.read(path)
+                if (path != "Kalender.md" || bytes == null || left.getAndUpdate { (it - 1).coerceAtLeast(0) } == 0) return bytes
+                val now = ch.fasrv.fanotes.desk.parseCalendarMarkdown(bytes.decodeToString())
+                val other = now.events.first().copy(id = "other-${left.get()}", title = "Vom Laptop")
+                real.write(path, ch.fasrv.fanotes.desk.serializeCalendarMarkdown(now.copy(events = now.events + other)).encodeToByteArray())
+                return bytes
+            }
+        }
+        graph.vault = vault
+        graph.store = NoteStore(vault, graph::noteSaved)
+        return left
+    }
+
+    /** A sync writes between the app's look at the file and its own write: both events are in the file afterwards. */
+    @Test
+    fun anEventSyncedJustBeforeTheWriteIsNotWrittenOver() {
+        val model = calendarOpen()
+        val left = syncAfterReads(1)
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("saved") { storedEvents().singleOrNull { it.id == "e" }?.start == "2026-12-10T14:00" }
+        assertEquals(0, left.get())
+        assertEquals(setOf("e", "other-0"), storedEvents().map { it.id }.toSet())
+        settle("the screen shows both") { model.calendar.value.events.size == 2 }
+    }
+
+    /** The file changes at every try: the edit stays on the screen as unsaved, through a reload too, and is saved later. */
+    @Test
+    fun anEditThatFindsNoQuietMomentStaysOnTheScreenAndIsSavedLater() {
+        val model = calendarOpen()
+        val left = syncAfterReads(1_000)
+        model.message.value = null
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("told") { model.message.value?.contains("noch nicht gespeichert") == true }
+        assertEquals("2026-12-10T14:00", model.calendar.value.events.single { it.id == "e" }.start)
+        assertEquals("nothing is written over the other side", choir.start, storedEvents().single { it.id == "e" }.start)
+        val reads = left.get()
+        model.loadCalendar()
+        settle("reload tried") { left.get() < reads }
+        idle()
+        assertEquals("a reload keeps the edit", "2026-12-10T14:00", model.calendar.value.events.single { it.id == "e" }.start)
+        left.set(0)
+        val others = storedEvents().count { it.title == "Vom Laptop" }
+        assertTrue(others > 0)
+        advance(10_000)
+        settle("saved later") { storedEvents().single { it.id == "e" }.start == "2026-12-10T14:00" }
+        assertTrue(storedEvents().count { it.title == "Vom Laptop" } >= others)
+    }
+
+    private fun keptEdits() = java.io.File(app.filesDir, "list-edits").walkTopDown().filter { it.isFile }.toList()
+
+    /** The app is ended before the edit found a quiet moment: the next start brings it into the file. */
+    @Test
+    fun anEditThatWaitedWhenTheAppEndedIsMergedAtTheNextStart() {
+        val model = calendarOpen()
+        val left = syncAfterReads(1_000)
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("kept in the app's storage") { keptEdits().size == 1 }
+        // Ended: nothing of this screen runs on.
+        model.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        idle()
+        left.set(0)
+        val others = storedEvents().count { it.title == "Vom Laptop" }
+        assertEquals("not in the file yet", choir.start, storedEvents().single { it.id == "e" }.start)
+        started(expectOpen = "A.md")
+        settle("merged at the start") { storedEvents().single { it.id == "e" }.start == "2026-12-10T14:00" }
+        assertTrue(others > 0 && storedEvents().count { it.title == "Vom Laptop" } >= others)
+        settle("nothing waits any more") { keptEdits().isEmpty() }
+        assertEquals(emptyList<String>(), conflictCopies())
+    }
+
+    /** What waited cannot be merged: it lies beside the list as a copy, and the list stays as it is. */
+    @Test
+    fun aWaitingEditThatCannotBeMergedBecomesACopy() {
+        write("A.md", "# A\n")
+        write("Kalender.md", calendarText(choir))
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val broken = calendarText(choir.copy(title = "Meine Probe")).replaceFirst("{", "{{")
+        graph.listEdits.keep(graph.vaultId, "Kalender.md", null, broken)
+        started(expectOpen = "A.md")
+        settle("the copy") { conflictCopies().size == 1 && keptEdits().isEmpty() }
+        assertEquals(broken, file(conflictCopies().single()).readText())
+        assertEquals(calendarText(choir), file("Kalender.md").readText())
+    }
+
+    /** The write itself fails: the edit is kept in the app's storage, no reload takes it off the screen, and it is saved later. */
+    @Test
+    fun anEditWhoseWriteFailsIsKeptAndSavedLater() {
+        val model = calendarOpen()
+        val gated = gate()
+        gated.failWrites = { it.startsWith("Kalender") }
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("kept in the app's storage") { keptEdits().size == 1 }
+        assertTrue("told: ${model.message.value}", model.message.value != null)
+        model.loadCalendar()
+        advance(3_000)
+        settle("reload over") { model.calendar.value.events.isNotEmpty() }
+        assertEquals("a reload keeps the edit", "2026-12-10T14:00", model.calendar.value.events.single().start)
+        assertEquals(choir.start, storedEvents().single().start)
+        gated.failWrites = { false }
+        model.loadCalendar()
+        settle("saved later") { storedEvents().single().start == "2026-12-10T14:00" && keptEdits().isEmpty() }
+    }
+
+    /** A full disk: not even the app's storage takes the edit. It stays on the screen, and the notice says so. */
+    @Test
+    fun anEditThatCannotBeStoredAnywhereStaysOnTheScreen() {
+        val model = calendarOpen()
+        val gated = gate()
+        gated.failWrites = { it.startsWith("Kalender") }
+        val storage = java.io.File(app.filesDir, "list-edits")
+        storage.deleteRecursively()
+        storage.writeText("no folder can be made here")
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("told") { model.message.value?.contains("nur auf dem Bildschirm") == true }
+        // Another device's change arrives: the reload must not replace the edit.
+        write("Kalender.md", calendarText(choir.copy(notes = "Vom Laptop")))
+        repeat(3) { model.loadCalendar(); advance(20_000) }
+        settle("reloads over") { model.calendar.value.events.isNotEmpty() }
+        assertEquals("2026-12-10T14:00", model.calendar.value.events.single().start)
+        // A later edit counts on top of it.
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T18:30"))
+        storage.delete()
+        gated.failWrites = { false }
+        model.loadCalendar()
+        settle("both edits saved") { storedEvents().single().let { it.start == "2026-12-10T14:00" && it.end == "2026-12-10T18:30" } }
+        assertEquals("the other device's change is there too", "Vom Laptop", storedEvents().single().notes)
+        settle("nothing waits any more") { keptEdits().isEmpty() }
+    }
+
+    /** Both sides gave a calendar another name: the user's side is kept as a copy, not only refused with a notice. */
+    @Test
+    fun anEditThatCannotBeMergedAtTheFirstTryBecomesACopy() {
+        val model = calendarOpen()
+        val shown = model.calendar.value
+        val id = shown.calendars.first().id
+        val other = ch.fasrv.fanotes.desk.serializeCalendarMarkdown(ch.fasrv.fanotes.desk.renameCalendarList(shown, id, "Vom Laptop"))
+        write("Kalender.md", other)
+        model.renameCalendarList(id, "Von Hand")
+        settle("the copy") { conflictCopies().size == 1 }
+        assertEquals("Von Hand", ch.fasrv.fanotes.desk.parseCalendarMarkdown(file(conflictCopies().single()).readText()).calendars.first { it.id == id }.name)
+        assertEquals("the list stays as the other device left it", other, file("Kalender.md").readText())
+        settle("the screen shows the list") { model.calendar.value.calendars.first { it.id == id }.name == "Vom Laptop" }
+        assertTrue(model.message.value?.contains("Deine Version liegt in") == true)
+        assertEquals(0, keptEdits().size)
+    }
+
     /** The sync must learn that the copy was removed; one that is only missing comes back with the next cycle. */
     @Test
     fun everyChoiceInAConflictTellsTheSyncThatTheCopyIsGone() {
