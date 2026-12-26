@@ -487,7 +487,7 @@ class InkSession(document: InkDocument) {
     /**
      * Ends an eraser gesture that was none (a palm): what it took comes back, and nothing else changes. Its own undo step is taken
      * back while it is the latest one. When something else changed the page meanwhile, only the strokes it took are put back, as a
-     * step of their own. False when it took nothing: then undo would take back somebody's last work.
+     * step of their own. False when nothing had to come back: then undo would take back somebody's last work.
      */
     fun cancelErase(now: String): Boolean {
         val lost = rubbedOut.toList()
@@ -495,15 +495,23 @@ class InkSession(document: InkDocument) {
         val step = eraseStep
         endErase()
         if (lost.isEmpty()) return false
-        if (undoStamp == step) return undo()
+        if (undoStamp == step && undo()) {
+            // A palm's rubbing is no work to do again either.
+            redo.removeLastOrNull()?.let { historyBytes -= it.bytes }
+            return true
+        }
         val page = document
         val strokes = page.strokes.filterTo(ArrayList(page.strokes.size + lost.size)) { it.key !in pieces }
+        var changed = strokes.size != page.strokes.size
         val there = strokes.mapTo(HashSet()) { it.key }
         for (one in lost.sortedBy { it.index }) if (one.stroke.key !in there) {
             val then = one.page
             val grow = FrameOp(then.sourceWidth, page.sourceWidth, page.originX - then.originX, then.sourceHeight, page.sourceHeight, page.originY - then.originY)
             strokes.add(one.index.coerceAtMost(strokes.size), one.stroke.reframed(listOf(grow)))
+            changed = true
         }
+        // Undone by hand meanwhile: all of it is there.
+        if (!changed) return false
         updateDocument(page.copy(strokes = strokes, updatedAt = now))
         return true
     }
