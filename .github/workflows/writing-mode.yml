@@ -60,6 +60,9 @@ on:
       - 'fanotes/scripts/check-live-collab*.mjs'
       - 'fanotes/scripts/check-live-channel-gaps.mjs'
       - 'fanotes/scripts/check-live-ink-frames.mjs'
+      - 'fanotes/scripts/check-live-gesture-grow.mjs'
+      - 'fanotes/scripts/check-live-held-ink.mjs'
+      - 'fanotes/scripts/lib/gesture-board.mjs'
       - 'fanotes/electron/inkStrokeMatch.mjs'
       - 'fanotes/scripts/live-collab-harness/**'
       - 'fanotes/scripts/live-ink-harness/**'
@@ -220,6 +223,8 @@ jobs:
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-aside-copies.mjs
       - run: node scripts/check-live-collab-ink.mjs
+      - run: node scripts/check-live-gesture-grow.mjs
+      - run: node scripts/check-live-held-ink.mjs
       - run: node scripts/check-public-share-live.mjs
       - run: node scripts/check-share-link-ink-adopt.mjs
       - run: node scripts/check-share-files.mjs

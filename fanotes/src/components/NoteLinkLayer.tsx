@@ -135,21 +135,27 @@ export function NoteLinkLayer({
     ))
   }, [inkPage, layoutReady, links, noteKey, pdf, sidePages])
 
+  const measureRef = useRef(measure)
+  measureRef.current = measure
+  useLayoutEffect(() => { measure() }, [measure])
+
+  // One observer for as long as the layer lives. A growing page converts the marks in the same frame, and an observer
+  // that is made anew while the observers are being served cannot report the sheet any more: "ResizeObserver loop".
   useLayoutEffect(() => {
-    measure()
     const layer = layerRef.current
     const paper = layer?.closest('.unified-paper')
     if (!paper || typeof ResizeObserver === 'undefined') return
     // The observer runs after layout and before paint. Rendering the new
     // positions right there keeps a sheet that just took its page (a note
     // opening) from painting one frame of the old layout.
-    const unwatch = watchPaperPages(paper, () => flushSync(measure), measure)
-    window.addEventListener('resize', measure)
+    const again = () => measureRef.current()
+    const unwatch = watchPaperPages(paper, () => flushSync(again), again)
+    window.addEventListener('resize', again)
     return () => {
       unwatch()
-      window.removeEventListener('resize', measure)
+      window.removeEventListener('resize', again)
     }
-  }, [measure])
+  }, [])
 
   const handlePlace = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!placing) return
