@@ -1303,10 +1303,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     suspend fun deleteKantiData() {
         commute.discardWaiting()
         val listed = connections.value.connections
+        // Hidden on any of the schools stays hidden: the next connection does not ask, and a mark seen cannot be hidden again.
+        val hidesMarks = (listed.map { sessionFor(it.slot) } + sessionFor(PRIMARY_SLOT)).any { it.notifySettings().guessGrades }
         // Deleting the data keeps nothing (these are guest identities, which never keep any).
         for (connection in listed.filter { it.slot != PRIMARY_SLOT }) removeConnection(connection.id, UnlinkHistory.NONE)
-        sessionFor(PRIMARY_SLOT).deleteKantiData()
+        sessionFor(PRIMARY_SLOT).deleteKantiData(hidesMarks)
         commute.clearLocal()
+        forgetSchoolTraces()
         CommuteWidget.update(context)
         val remaining = connections.value.connections.filter { it.slot != PRIMARY_SLOT }
         // As after removing it: kept, the old id would name a school that is gone, and nothing edited would be stored.
@@ -1314,6 +1317,18 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         saveRegistry(ConnectionRegistry(remaining, remaining.firstOrNull()?.id.orEmpty()))
         mirrorShown()
         rearmSchoolDelivery()
+        NextLessonWidget.update(context)
+    }
+
+    /** What the schools left beside their own storage: notices still shown, saved pages, exported logs, cached plans. */
+    private fun forgetSchoolTraces() {
+        val notices = context.getSystemService(android.app.NotificationManager::class.java)
+        notices.activeNotifications
+            .filter { shown -> shown.notification.channelId.orEmpty().let { it.startsWith("schulnetz-") || it == CompanionAlerts.COMMUTE_CHANNEL } }
+            .forEach { notices.cancel(it.tag, it.id) }
+        schulnetzLog.forgetPages()
+        for (name in SHARED_SCHOOL_FILES) File(File(context.cacheDir, "share"), name).delete()
+        File(context.cacheDir, "class-timetables").deleteRecursively()
     }
 
     /** Notices of a connection carry its name once there is more than one connection. */
@@ -1937,7 +1952,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             "fcm-sent-token", "fcm-sent-account", "fcm-sent-at", "tam-signed-in-at", TAM_ICS_PREF, TAM_PERSON_PREF, TAM_SETUP_PREF, TAM_LAST_OK_PREF, TAM_LAST_FULL_PREF, TAM_LOGIN_METHOD_PREF, TAM_LOGIN_HOSTS_PREF, TAM_PASSWORD_UNCLEAR_PREF,
             SETTINGS_DIRTY_PREF, SETTINGS_AT_PREF, SETTINGS_RESEND_PREF, LINK_PENDING_PREF, LINK_PENDING_TRIES_PREF, REVEALED_PENDING_PREF, REVEALS_SYNCED_PREF, TAM_DEVICE_LINK_PREF, TAM_DEVICE_LINK_AT_PREF,
             SIGNED_IN_AT_PREF, SIGNED_IN_UPTIME_PREF, CONNECTED_AGAIN_PREF,
+            "fcm-sent-key", OWN_READ_PREF, SERVER_FETCHED_PREF, FORBIDDEN_PAGES_PREF, PAGE_REFUSALS_PREF, KEEPS_HISTORY_PREF,
         )
+        /** Files under the share cache that hold the school's pages or logs (see [buildShareZip] and the diagnostics pages). */
+        private val SHARED_SCHOOL_FILES = listOf("schulnetz-logs.zip", "schulnetz-seite.html", "kanti-diagnose.txt")
         /** Set after the first hidden-grade sync with the server. */
         const val REVEALS_SYNCED_PREF = "reveals-synced"
         /** The app changed its alert settings and the server has not confirmed them yet. */
@@ -4009,12 +4027,18 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
 
         /** Remove the anonymous identity's server data and this device's school cache. Tasks and calendar stay. */
-        suspend fun deleteKantiData() {
+        suspend fun deleteKantiData(hidesMarks: Boolean) {
             val auth = readGuestFile() ?: ensureGuest()
             if (auth.guest) withContext(Dispatchers.IO) { client.deleteGuest(auth) }
-            deleteGuestFile()
             saveWaiting(waitingDisconnects().filter { it.account.isNotEmpty() })
-            clearSchoolCache()
+            CompanionAlerts.forgetAll(alerts, context)
+            // Kept: the school's public address, filled in again at the next connection, and hidden marks staying hidden.
+            val school = prefs.getString("schulnetz-base", null)
+            wipeStorage()
+            prefs.edit().apply {
+                school?.let { putString("schulnetz-base", it) }
+                if (hidesMarks) putBoolean(GUESS_GRADES_PREF, true)
+            }.commit()
             dropSignInFromAccount()
             ensureGuest()
         }
