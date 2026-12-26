@@ -4340,12 +4340,14 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     // tabsRef is synced by an effect, so after a close it lags until React renders. Closing several tabs
     // in a row (close all/others) is kept correct below by updating the refs at once.
-    const wasActive = activePathRef.current === path
-    const successor = wasActive ? closeTabSuccessor(visibleTabs(tabsRef.current).map((tab) => tab.path), path, splitPathRef.current) : null
-    if (successor?.active) {
-      // The neighbour that takes over opens like any other document: prepared first.
-      const next = tabsRef.current.find((tab) => tab.path === successor.active)
-      if (next) await prepareDocumentOpen(next.path, next.content)
+    // The neighbour that takes over opens like any other document: prepared first. Once more if it is another one by then.
+    let prepared: string | null = null
+    for (let round = 0; round < 2 && activePathRef.current === path; round += 1) {
+      const neighbour = closeTabSuccessor(visibleTabs(tabsRef.current).map((tab) => tab.path), path, splitPathRef.current).active
+      const next = tabsRef.current.find((tab) => tab.path === neighbour)
+      if (!next || next.path === prepared) break
+      await prepareDocumentOpen(next.path, next.content)
+      prepared = next.path
     }
     await atLast?.()
     // Typed while the tab was being saved: it stays open, like after any newer edit.
@@ -4356,6 +4358,9 @@ export default function App({ startupBootstrap }: AppProps) {
     // A note with a window of its own goes on there: it only leaves the tab bar.
     const goesOn = !held && Boolean(tabsRef.current.find((tab) => tab.path === path)?.popout)
     if (!goesOn) closedTabsRef.current = rememberClosedTab(closedTabsRef.current, path)
+    // Asked again: a note opened while the neighbour was being prepared stays on the screen, with the typing in it.
+    const wasActive = activePathRef.current === path
+    const successor = wasActive ? closeTabSuccessor(visibleTabs(tabsRef.current).map((tab) => tab.path), path, splitPathRef.current) : null
     const stillOpen = tabsAfterClose(tabsRef.current, path, goesOn)
     tabsRef.current = stillOpen
     setTabs((current) => tabsAfterClose(current, path, goesOn))

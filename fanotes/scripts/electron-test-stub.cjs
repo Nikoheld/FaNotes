@@ -26,9 +26,10 @@ const { app, BrowserWindow, dialog, shell } = require('electron')
 // With FANOTES_TEST_INK_WRITES=1, `{ "read": ms }` in `ink-writes.json` (lib/slow-ink-writes.cjs) holds back each page of ink the
 // window asked for: it is read at once and handed over that much later. `{ "boxes": ms }` does it for the note's text boxes,
 // `{ "pictures": ms }` for its pictures and documents. `true` instead of ms: until the file no longer says so.
+// `{ "companion": ms, "of": "<part of the path>" }` does it for what a note keeps beside its text, and only for that note.
 if (process.env.FANOTES_TEST_INK_WRITES === '1') {
   const { ipcMain } = require('electron')
-  const HELD = { 'fanotes:read-famd-ink': 'read', 'fanotes:merge-note-text-fields': 'boxes', 'fanotes:read-worksheet': 'pictures' }
+  const HELD = { 'fanotes:read-famd-ink': 'read', 'fanotes:merge-note-text-fields': 'boxes', 'fanotes:read-worksheet': 'pictures', 'fanotes:read-note-companion': 'companion' }
   const handle = ipcMain.handle.bind(ipcMain)
   // Which page was asked for, saved and written by an insertion, and when: `ink-calls.log` beside it.
   const TOLD = /^fanotes:(?:read-famd-ink|read-note-companion|save-drawing|note-insert-(?:apply|adjust|undo|redo))$/u
@@ -39,7 +40,12 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1') {
     if (TOLD.test(channel)) tell(`> ${name}${name === 'save-drawing' ? ` ${strokesIn(args[1]?.drawingJson)} strokes on ${args[1]?.inkBase?.slice(0, 6)}` : ''}`)
     const page = await listener(...args)
     if (TOLD.test(channel)) tell(`< ${name} ${(page?.inkVersion ?? page?.ink?.inkVersion ?? '').slice(0, 6)}${page?.ok === false ? page.code : ''}`)
-    const ordered = () => { try { return JSON.parse(fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'ink-writes.json'), 'utf8'))[HELD[channel]] ?? 0 } catch { return 0 } }
+    const ordered = () => {
+      try {
+        const order = JSON.parse(fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'ink-writes.json'), 'utf8'))
+        return order.of && !String(args[1]).includes(order.of) ? 0 : order[HELD[channel]] ?? 0
+      } catch { return 0 /* nothing ordered */ }
+    }
     const wait = HELD[channel] ? ordered() : 0
     for (const end = Date.now() + 20_000; wait === true && ordered() === true && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 20) })
     if (wait && wait !== true) await new Promise((resolve) => { setTimeout(resolve, wait) })
