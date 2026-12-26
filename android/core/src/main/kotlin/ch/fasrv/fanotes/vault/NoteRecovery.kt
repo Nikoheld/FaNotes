@@ -28,6 +28,9 @@ class NoteRecovery(private val dir: File) {
     /** A name no other copy has, for the edits of [path] from now on. Nothing is written yet. */
     fun newFile(path: String): File = File(dir, "${sha1Hex(normalize(path))}-${java.util.UUID.randomUUID()}.json")
 
+    /** The name for the work found in the working copy [folder] of [path], always the same one. */
+    fun keptFile(path: String, folder: String): File = File(dir, "${sha1Hex(normalize(path))}-${sha1Hex(folder)}.json")
+
     /**
      * Writes the edit of [path] to [target]; returns the file. Throws when the device cannot store it. [payload] is the
      * note's payload; the ink in it is left out, [document] holds the current one. What of it cannot be written (too
