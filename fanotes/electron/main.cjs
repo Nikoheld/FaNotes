@@ -112,6 +112,7 @@ const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const vaultRecovery = require('./vault-recovery.cjs')
 const unsavedWork = require('./unsaved-work.cjs')
+const { createRememberedState } = require('./remembered-state.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
@@ -749,6 +750,7 @@ const IPC = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  rememberedWritten: 'fanotes:remembered-written',
   closeCheck: 'fanotes:close-check',
   unsavedReport: 'fanotes:unsaved-report',
   unsavedExport: 'fanotes:unsaved-export',
@@ -790,7 +792,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   showLineNumbers: false,
   spellcheck: true,
   autocorrect: true,
-  vimMode: false,
   autosaveDelay: 750,
   sidebarWidth: 286,
   rightPanelWidth: 286,
@@ -851,7 +852,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   recognitionMode: 'auto',
   lastRecognitionMode: 'text',
   recognitionLanguage: 'de',
-  autoOpenConversion: false,
   keepDrawingAfterInsert: true,
   autoCheckUpdates: true,
   autoDownloadUpdates: true,
@@ -876,7 +876,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   experimentalSendData: false,
   ...diagnostics.DIAGNOSTICS_SETTING_DEFAULTS,
   lastOpenNotePath: '',
-  dashboardLayout: '',
   homeworkApiChannelId: '',
   homeworkApiSecret: '',
   ocrModelKeepAliveSeconds: 120,
@@ -6651,6 +6650,8 @@ function registerIpcHandlers() {
           if (!existing && allowCreateFamd) {
             const kept = await keepPdfViewStatsLocal(normalizedRelativePath, content)
             if (kept) return kept
+            // Statistics alone make no note: the file is gone, or has another name by now.
+            if (statisticsOnly) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
           }
           // Saving replaces the file through a temporary file in its folder, which would silently
           // bypass a read-only flag (chmod 444 / the Windows read-only attribute): refuse instead.
@@ -7585,7 +7586,7 @@ function registerIpcHandlers() {
     const root = await assertCurrentVaultRoot()
     // A newer query with the same `supersede` key replaces one still running (typing); that one answers [].
     const supersede = typeof options?.supersede === 'string' ? options.supersede.slice(0, 40) : undefined
-    return getVaultSearchIndex(root).search(query, { supersede })
+    return getVaultSearchIndex(root).search(query, { supersede, quick: options?.quick === true })
   })
 
   handle(IPC.saveDrawing, async (_event, payload) => {
@@ -10066,6 +10067,7 @@ function registerIpcHandlers() {
     writeCapture.disarm()
     invalidateCloseWarningState()
   })
+  ipcMain.on(IPC.rememberedWritten, (event) => { if (isTrustedIpcSender(event)) rememberedState.written() })
   ipcMain.on(IPC.requestClose, (event) => {
     if (!isTrustedIpcSender(event)) return
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -10333,6 +10335,7 @@ async function createWindow() {
   // the document is parsed shows no white flash and lets the shell paint right after it renders.
   mainWindow.webContents.once('dom-ready', revealWindow)
   mainWindow.on('focus', () => { vaultWatcher?.nudge(); importWatcher?.nudge() })
+  mainWindow.on('blur', () => rememberedState.now())
   // No periodic rescans while the window is hidden or minimized; showing it rescans at once.
   // A note in its own window counts as a visible window: it shows outside changes too.
   mainWindow.on('minimize', followVisibility)
@@ -10395,6 +10398,7 @@ async function createWindow() {
   mainWindow.on('close', (event) => {
     if (allowWindowClose || !mainWindow || mainWindow.webContents.isDestroyed()) return
     event.preventDefault()
+    rememberedState.now()
     void requestMainWindowClose()
   })
   // Logging off or shutting down saves the way closing the window does: the renderer flushes pending notes and
@@ -11039,6 +11043,9 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   try { updateLocks?.clearAppRunning() } catch { /* the marker is ignored once this pid is gone */ }
 })
+
+// What the window remembers is on disk soon, not only after a clean quit (remembered-state.cjs).
+const rememberedState = createRememberedState({ flush: () => session.defaultSession.flushStorageData() })
 
 let treeCacheFlushed = false
 app.on('before-quit', (event) => {

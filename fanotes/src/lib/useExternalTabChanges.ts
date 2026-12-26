@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRe
 import type { NoteTab, VaultEntry } from '../types'
 import { isPdfNotePath } from './famd'
 import { isExternalNotePath } from './externalNote'
+import { noteAfterMove } from './noteMoves'
 import { conflictCopyPath } from './sync/engine'
 import { numberedVariant } from './sync/conflicts'
 import { mergeArrivedText } from './arrivedText'
@@ -308,7 +309,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     }, LOOK_AGAIN_MS)
   }
 
-  const isBusy = (path: string) => [...depsRef.current.mutatingEntryPathsRef.current].some((entry) => path === entry || path.startsWith(`${entry}/`))
+  /** In the trash in a moment, or on its way to another name: the file is missing here because the app itself moves it. */
+  const isBusy = (path: string) => Boolean(noteAfterMove(path)) || [...depsRef.current.mutatingEntryPathsRef.current].some((entry) => path === entry || path.startsWith(`${entry}/`))
 
   /** Decide for one open note and carry the decision out. `disk` is what its file held a moment ago. */
   const reconcileTab = async (path: string, disk: TabDiskState, job: Job, snapshot: TreeSnapshot | null, attempt = 0): Promise<void> => {

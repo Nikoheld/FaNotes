@@ -237,6 +237,7 @@ const CHANNELS = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  rememberedWritten: 'fanotes:remembered-written',
   closeCheck: 'fanotes:close-check',
   unsavedReport: 'fanotes:unsaved-report',
   unsavedExport: 'fanotes:unsaved-export',
@@ -354,7 +355,7 @@ const api = Object.freeze({
   trashEntry: (relativePath, vaultId) => invoke(CHANNELS.trashEntry, relativePath, vaultId),
   filesGoneWith: (relativePath) => invoke(CHANNELS.filesGoneWith, relativePath),
   restoreTrashed: (token) => invoke(CHANNELS.restoreTrashed, token),
-  search: (query, options) => invoke(CHANNELS.search, query, options?.supersede ? { supersede: String(options.supersede).slice(0, 40) } : undefined),
+  search: (query, options) => invoke(CHANNELS.search, query, options?.supersede || options?.quick ? { ...(options.supersede ? { supersede: String(options.supersede).slice(0, 40) } : {}), ...(options.quick ? { quick: true } : {}) } : undefined),
   saveDrawing: (payload) => invoke(CHANNELS.saveDrawing, payload),
   listDrawings: () => invoke(CHANNELS.listDrawings),
   readDrawing: (id) => invoke(CHANNELS.readDrawing, id),
@@ -631,6 +632,7 @@ const api = Object.freeze({
   confirmClose: (options) => ipcRenderer.send(CHANNELS.confirmClose, ...(options?.kept === true ? [{ kept: true }] : [])),
   cancelClose: () => ipcRenderer.send(CHANNELS.cancelClose),
   requestClose: () => ipcRenderer.send(CHANNELS.requestClose),
+  rememberedWritten: () => ipcRenderer.send(CHANNELS.rememberedWritten),
   // Work that could not be saved at a close (electron/unsaved-work.cjs).
   unsaved: Object.freeze({
     check: () => invoke(CHANNELS.closeCheck),

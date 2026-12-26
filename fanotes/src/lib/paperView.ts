@@ -597,6 +597,26 @@ export const centredScrollLeftForPage = (
   return Math.max(0, Math.round((scroller.scrollLeft + pageCentre - viewCentre) * 100) / 100)
 }
 
+/** Scroll offset that puts the left edge of a page wider than the window at the window's left edge. Null: it fits, or stands there. */
+export const pageStartScrollLeft = (
+  scroller: { clientWidth: number; scrollLeft: number },
+  scrollerLeft: number,
+  page: { left: number; width: number },
+) => {
+  if (!(scroller.clientWidth > 0) || page.width <= scroller.clientWidth + 1) return null
+  const next = Math.max(0, Math.round((scroller.scrollLeft + page.left - scrollerLeft) * 100) / 100)
+  return Math.abs(next - scroller.scrollLeft) < 0.5 ? null : next
+}
+
+/**
+ * How much of a wide page is hidden on the left after the window grew by `grew` again. `wide`: how wide the window was before
+ * it became narrower, and how much was hidden then. What was scrolled in the narrow window (the caret at the end of a line)
+ * goes back step by step, and never further than it was.
+ */
+export const hiddenPageStart = (hidden: number, grew: number, clientWidth: number, wide: { width: number; hidden: number }) => (
+  hidden <= wide.hidden ? hidden : clientWidth >= wide.width - 1 ? wide.hidden : Math.max(wide.hidden, hidden - Math.max(0, grew))
+)
+
 const pageBoxToCentre = (scroller: HTMLElement, sheet: HTMLElement | null) => (
   sheet?.querySelector<HTMLElement>(PDF_PAGE_COLUMN_SELECTOR)
   ?? scroller.querySelector<HTMLElement>(PDF_PAGE_COLUMN_SELECTOR)

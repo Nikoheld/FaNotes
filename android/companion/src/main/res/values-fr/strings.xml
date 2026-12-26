@@ -2245,7 +2245,7 @@
     <string name="recovery_text_name">Texte récupéré</string>
     <string name="recovery_restored">Enregistré sous « %1$s ». La copie reste jusqu’à ce que tu la supprimes.</string>
     <string name="recovery_partial_title">Il manque quelque chose</string>
-    <string name="recovery_missing_attachment">La nouvelle note « %1$s » est créée, mais le PDF ou une feuille d’exercices de l’ancienne note manque. Ton écriture et ton texte y sont. La copie reste.</string>
+    <string name="recovery_missing_attachment">La nouvelle note « %1$s » est créée, mais un PDF ou une feuille d’exercices de l’ancienne note n’y est pas : le fichier a disparu, ou il n’est pas sûr lequel était le sien. Ton écriture et ton texte y sont. La copie reste.</string>
     <string name="recovery_damaged">La copie était endommagée. La nouvelle note « %1$s » contient ce qui a pu être lu. La copie reste.</string>
     <string name="recovery_problem_title">Impossible d’ouvrir cette copie pour le moment</string>
     <string name="recovery_too_large">Elle est trop grande pour une seule note. La copie reste sur ce téléphone.</string>

@@ -131,7 +131,7 @@ import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
-import { decideUntypedSave, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
+import { decideUntypedSave, isStatisticsOnlySave, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
 import { isStaleNoteError, saveAfterStale } from './lib/tabSaveFlow'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
@@ -192,6 +192,7 @@ import {
   recordInkSnapshot,
   recordInkStroke,
   snapshotPageStats,
+  IDLE_AFTER_MS,
   tickPageStats,
   touchPageModified,
   type EditActivity,
@@ -337,7 +338,7 @@ import {
   type NoteOverlaySession,
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
-import { noteMoveTurn, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk } from './lib/noteMoves'
+import { noteAfterMove, noteMoveShown, noteMoveTurn, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff, forgetTyping } from './lib/editorHandoff'
@@ -369,7 +370,7 @@ import type { PdfNotePicture } from './lib/noteExport/pdfNote'
 import { PdfPictureMenu } from './components/PdfPictureMenu'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
-import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
+import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth, settlePaperViewMemory } from './lib/paperViewMemory'
 import { diagnosticLog } from './lib/bugReport'
 import { configureDiagnostics, recordFeature, recordShownError, setDiagnosticsVault } from './lib/diagnosticsClient'
 import { startStallMonitor, trackActivity } from './lib/stallMonitor'
@@ -429,6 +430,7 @@ import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
 import { useBackgroundReading } from './lib/useBackgroundReading'
+import { noteOcrDemand } from './lib/docSearch/ocrShared'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
@@ -541,6 +543,19 @@ const MOVED_PATH_ALIAS_MS = 30_000
 /** Width of the split divider track; mirrors `--split-divider` in styles.css. */
 const SPLIT_DIVIDER_PX = 7
 const PAGE_STATS_PERSIST_TICKS = 90
+/** Runs one after the other; one that fails is told and stops none of the rest. Returns the first failure. */
+const eachStep = (steps: Array<() => unknown>): Error | null => {
+  let failure: Error | null = null
+  for (const step of steps) {
+    try { step() } catch (error) {
+      console.error('FaNotes:', error)
+      failure ??= error instanceof Error ? error : new Error(String(error))
+    }
+  }
+  return failure
+}
+/** How long whoever asked for a save hears nothing while the note is being renamed: the window and the folder can be left even when that hangs. */
+const SAVE_MOVE_WAIT_MS = 5_000
 const NO_PALETTE_ACTIONS: PaletteAction[] = []
 /** Leaving a note after a shorter stay does not rewrite its file just for the dwell. */
 const PAGE_STATS_MIN_DWELL_DELTA_MS = 3_000
@@ -1471,7 +1486,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const saveTimers = useRef(new Map<string, number>())
   /** Consecutive failed saves per note; drives the retry backoff and keeps the error toast to one. */
   const saveFailuresRef = useRef(new Map<string, number>())
-  const saveContentRef = useRef<((path: string, content: string) => Promise<boolean>) | null>(null)
+  const saveContentRef = useRef<((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => Promise<boolean>) | null>(null)
   const pendingWrites = useRef(new Map<string, string>())
   // Tabs whose file was deleted or edited outside FaNotes are paused: nothing is saved over either side until the user decides.
   const { holds: tabHolds, holdsRef: tabHoldsRef, ownWritesRef: tabOwnWritesRef, savesRef: tabSavesRef, setHold: setTabHold, noteOwnWrite, noteSaved: noteTabSaved, moveTabState, pruneTabState } = useTabHolds()
@@ -2856,6 +2871,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const revealOpenedNote = useCallback((path: string, content: string, splitSwap: string | null) => {
     const previousPath = activePathRef.current
+    if (previousPath && previousPath !== path) settlePaperViewMemory()
     if (previousPath && previousPath !== path) flushPageStats(previousPath, Date.now(), false)
     if (pageStatsRef.current.has(path)) activatePageStats(path, content)
     activePathRef.current = path
@@ -3518,10 +3534,36 @@ export default function App({ startupBootstrap }: AppProps) {
     }).catch(() => undefined)
   }, [])
 
+  /**
+   * A save of a note that is being renamed, moved or deleted. Its tab still has the old name, and a file written under that
+   * would be a second note: the save goes to the note's new name once the tab has it. Undefined: nothing of that is under way.
+   */
+  const saveAfterMove = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }): Promise<boolean> | undefined => {
+    const session = vaultSessionGenerationRef.current
+    const moved = noteAfterMove(path)
+    if (!moved) return undefined
+    // Statistics alone: they stay in the window and go with the next save.
+    if (options?.quiet && options.untyped) return Promise.resolve(true)
+    const textOf = (note: string) => pendingWrites.current.get(note) ?? tabsRef.current.find((tab) => tab.path === note)?.content
+    const own = textOf(path) === content
+    const saved = moved.then((now) => {
+      if (session !== vaultSessionGenerationRef.current) return false
+      // In the trash, with everything typed before (`trashEntry`).
+      if (now === null) return true
+      // The tab did not follow (the app failed after the file had moved): its text stays unsaved until the watcher finds the new place.
+      if (!tabsRef.current.some((tab) => tab.path === now)) return false
+      // What was typed since goes along: the text of this save may be older than what the move has saved already.
+      return saveContentRef.current?.(now, own ? textOf(now) ?? content : content, options) ?? false
+    })
+    return Promise.race([saved, new Promise<boolean>((resolve) => { window.setTimeout(() => resolve(false), SAVE_MOVE_WAIT_MS) })])
+  }, [])
+
   const saveContentUntracked = useCallback(async (path: string, content: string, options?: { quiet?: boolean; untyped?: boolean; retry?: number }): Promise<boolean> => {
     const timer = saveTimers.current.get(path)
     if (timer) window.clearTimeout(timer)
     saveTimers.current.delete(path)
+    const following = saveAfterMove(path, content, options)
+    if (following) return following
     // The file was deleted or edited outside FaNotes and nobody has decided yet: write nothing, keep the text.
     if (tabHoldsRef.current[path]) {
       // A conflict resolution holds the tab for a moment; its text is saved when the lock is released.
@@ -3537,11 +3579,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const loaded = options?.untyped ? tabsRef.current.find((candidate) => candidate.path === path) : undefined
     if (loaded && !isPdfNotePath(path) && sameNoteText(content, loaded.savedContent)) {
       const disk: TabDiskState = await window.fanotes.readFile(path).then((text) => ({ exists: true as const, content: text }), (error: unknown) => (isMissingFileError(error) ? { exists: false as const } : null))
-      if (decideUntypedSave({ content, savedContent: loaded.savedContent, ownWrites: tabOwnWritesRef.current.get(path), disk }).action === 'skip') {
+      if (!noteAfterMove(path) && decideUntypedSave({ content, savedContent: loaded.savedContent, ownWrites: tabOwnWritesRef.current.get(path), disk }).action === 'skip') {
         if (pendingWrites.current.get(path) === content) pendingWrites.current.delete(path)
         void checkTabPathRef.current?.(path)
         return true
       }
+      // A rename may have begun while the file was read. From here on nothing is waited for until the write is under way.
+      const movedOn = saveAfterMove(path, content, options)
+      if (movedOn) return movedOn
     }
     // A Markdown file outside the vault: written in place by the main process, with nothing of FaNotes added to it.
     const outside = isExternalNotePath(path)
@@ -3571,11 +3616,11 @@ export default function App({ startupBootstrap }: AppProps) {
           ink: historyInk,
         }, famdEncodingForSave(nextContent))
       }
-      const statisticsOnly = Boolean(options?.quiet && options.untyped && !historyInk)
+      const statisticsOnly = isStatisticsOnlySave({ untyped: options?.untyped, quiet: options?.quiet, historyInk: Boolean(historyInk), pdf: isPdfNotePath(path), content, savedContent: loaded?.savedContent })
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined)
+      const written = await writingNote(path, window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined))
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
@@ -3637,6 +3682,11 @@ export default function App({ startupBootstrap }: AppProps) {
           setState: setSaveState,
         })
       }
+      if (options?.quiet && options.untyped && isMissingFileError(error)) {
+        // Statistics of a note whose file is gone: nothing typed is lost, the look at the file says what happened.
+        void checkTabPathRef.current?.(path)
+        return false
+      }
       setSaveState('error')
       const failures = (saveFailuresRef.current.get(path) ?? 0) + 1
       saveFailuresRef.current.set(path, failures)
@@ -3658,7 +3708,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       return false
     }
-  }, [flushPageStats, noteOwnWrite, noteTabSaved, pushEditableShare, tabHoldsRef, tabOwnWritesRef, toast])
+  }, [flushPageStats, noteOwnWrite, noteTabSaved, pushEditableShare, saveAfterMove, tabHoldsRef, tabOwnWritesRef, toast])
   const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => {
     const save = trackActivity('save', saveContentUntracked(path, content, options))
     const running = runningSavesRef.current.get(path) ?? new Set<Promise<boolean>>()
@@ -3667,7 +3717,7 @@ export default function App({ startupBootstrap }: AppProps) {
     save.then(done, done)
     return save
   }, [saveContentUntracked])
-  saveContentRef.current = (path, content) => saveContent(path, content)
+  saveContentRef.current = saveContent
 
   /** Writes statistics that moved on without any typing, without touching the save indicator. */
   const persistPageStatsQuietly = useCallback((path: string, minDwellDeltaMs: number) => {
@@ -3682,12 +3732,16 @@ export default function App({ startupBootstrap }: AppProps) {
 
   useEffect(() => {
     let ticks = 0
+    let lastSign = Date.now()
+    const sign = () => { lastSign = Date.now() }
+    const signs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll', 'focus'] as const
+    for (const name of signs) window.addEventListener(name, sign, { capture: true, passive: true })
     const id = window.setInterval(() => {
       // Hidden window: the visibilitychange handler below already closed the visible span.
       if (typeof document !== 'undefined' && document.hidden) return
       const path = activePathRef.current
       if (!path) return
-      flushPageStats(path, Date.now(), true)
+      flushPageStats(path, Date.now(), Date.now() - lastSign < IDLE_AFTER_MS)
       ticks += 1
       if (ticks % PAGE_STATS_PERSIST_TICKS === 0) persistPageStatsQuietly(path, 0)
     }, 1000)
@@ -3701,6 +3755,7 @@ export default function App({ startupBootstrap }: AppProps) {
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.clearInterval(id)
+      for (const name of signs) window.removeEventListener(name, sign, { capture: true })
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [flushPageStats, persistPageStatsQuietly])
@@ -4021,6 +4076,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** `atLast` is awaited right before the note goes off the screen, after everything that takes time. */
   const closeTabNow = useCallback(async (path: string, atLast?: () => Promise<void>) => {
+    if (activePathRef.current === path) settlePaperViewMemory()
     const session = pageStatsRef.current.get(path)
     let statsNeedWrite = false
     if (session) {
@@ -6474,7 +6530,6 @@ export default function App({ startupBootstrap }: AppProps) {
     remapSavedNoteCarets(from, to)
     remapDocInputModes(from, to)
     remapSavedPdfTurns(from, to)
-    setSplitPath((current) => (current ? remapPath(current, from, to) ?? current : current))
     // An open web page (.html) follows its file like a note tab does.
     setHtmlTabs((current) => current.some((tab) => remapPath(tab.path, from, to) !== null) ? current.map((tab) => {
       const next = remapPath(tab.path, from, to)
@@ -6511,38 +6566,66 @@ export default function App({ startupBootstrap }: AppProps) {
     setTagIndex((current) => dropPathKeys(current, path))
   }, [updatePinnedNotes])
 
+  /**
+   * The open tabs, the active note and the second pane follow a renamed or moved file or folder. The refs are behind the state
+   * until React has rendered, and whatever runs before that must already find the note at its new path: `updateContentFor`
+   * would drop the words typed meanwhile, or the corrected heading.
+   */
+  const followOpenPaths = useCallback((from: string, to: string) => {
+    const follow = (tab: NoteTab): NoteTab => {
+      const next = remapPath(tab.path, from, to)
+      return next === null ? tab : { ...tab, path: next, title: stripExtension(fileName(next)) }
+    }
+    const followPath = (path: string | null) => (path ? remapPath(path, from, to) ?? path : path)
+    tabsRef.current = tabsRef.current.map(follow)
+    activePathRef.current = followPath(activePathRef.current)
+    splitPathRef.current = followPath(splitPathRef.current)
+    setTabs((current) => current.map(follow))
+    setActivePath(followPath)
+    setSplitPath(followPath)
+    noteMoveShown(from)
+  }, [])
+
+  /**
+   * The window takes over the new path of a note or folder whose file is there already: tabs, unsaved text and what is remembered
+   * for it. One part that fails keeps none of the others back, or the note's next save would go to the old name. Returns the
+   * unsaved text, which now belongs to the new path.
+   */
+  const takeNewPath = useCallback((path: string, nextPath: string): [string, string][] => {
+    const movedPending: [string, string][] = []
+    vaultStructureRevisionRef.current += 1
+    try {
+      eachStep([
+        () => remapNotePaperPaths(path, nextPath),
+        () => remapWorkspacePaths(path, nextPath),
+        () => remapPageStats(path, nextPath),
+        () => [...saveTimers.current.entries()].forEach(([timerPath, timer]) => {
+          if (remapPath(timerPath, path, nextPath) === null) return
+          window.clearTimeout(timer)
+          saveTimers.current.delete(timerPath)
+        }),
+        () => followOpenPaths(path, nextPath),
+        () => [...pendingWrites.current.entries()].forEach(([pendingPath, content]) => {
+          const movedPath = remapPath(pendingPath, path, nextPath)
+          if (movedPath === null) return
+          pendingWrites.current.delete(pendingPath)
+          pendingWrites.current.set(movedPath, content)
+          movedPending.push([movedPath, content])
+        }),
+      ])
+    } finally { noteMoveShown(path) }
+    return movedPending
+  }, [followOpenPaths, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
+
   /** Everything open or remembered under a note's path follows it to its new one (the file is there already). */
   const followRenamedPath = useCallback(async (path: string, nextPath: string, refresh = true) => {
-    remapNotePaperPaths(path, nextPath)
-    remapWorkspacePaths(path, nextPath)
-    remapPageStats(path, nextPath)
-    vaultStructureRevisionRef.current += 1
-    ;[...saveTimers.current.entries()].forEach(([timerPath, timer]) => {
-      if (timerPath === path || timerPath.startsWith(`${path}/`)) {
-        window.clearTimeout(timer)
-        saveTimers.current.delete(timerPath)
-      }
-    })
-    setTabs((current) => current.map((tab) => {
-      if (tab.path !== path && !tab.path.startsWith(`${path}/`)) return tab
-      const renamedPath = tab.path === path ? nextPath : `${nextPath}${tab.path.slice(path.length)}`
-      return { ...tab, path: renamedPath, title: stripExtension(fileName(renamedPath)) }
-    }))
-    const pending = [...pendingWrites.current.entries()]
-    const renamedPending: [string, string][] = []
-    pending.forEach(([pendingPath, content]) => {
-      if (pendingPath !== path && !pendingPath.startsWith(`${path}/`)) return
-      pendingWrites.current.delete(pendingPath)
-      const renamedPath = pendingPath === path ? nextPath : `${nextPath}${pendingPath.slice(path.length)}`
-      pendingWrites.current.set(renamedPath, content)
-      renamedPending.push([renamedPath, content])
-    })
-    setActivePath((current) => current && (current === path || current.startsWith(`${path}/`))
-      ? `${nextPath}${current.slice(path.length)}`
-      : current)
-    if (refresh) await refreshTree()
-    await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
-  }, [refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
+    const renamedPending = takeNewPath(path, nextPath)
+    try {
+      if (refresh) await refreshTree()
+    } finally {
+      await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
+    }
+  }, [refreshTree, saveContent, takeNewPath])
 
   const beginChangeRef = useRef<() => EntryChange>(() => { throw new Error('not rendered yet') })
   const renameEntry = useCallback(async (path: string, nextName: string) => {
@@ -6566,6 +6649,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The names first, then the saves being written (whileNoteMoves), then the look: nothing may be waited for between it and the file call.
     const left = await syncEngine.beginLeaving(syncPath)
     let nextPath: string
+    let failure: Error | null = null
     try {
       const moved = await whileNoteMoves(path, async () => {
         const ready = await change.before(syncPath, inside)
@@ -6575,12 +6659,19 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!moved) { left(true); return }
       const { ready } = moved
       nextPath = moved.to
-      if (nextPath && nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
-      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+      // The file has moved: from here on nothing may keep the tabs from following it.
+      if (nextPath && nextPath !== path) {
+        const goneWith = await filesGoneWith(path).catch(() => null)
+        failure = eachStep([
+          () => syncEngine.markGone(syncPath, goneWith),
+          () => accountStatsRef.current?.move(path, nextPath),
+          () => followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there),
+        ])
+      }
     } finally { left() }
-    if (session !== vaultSessionGenerationRef.current) return
+    if (session !== vaultSessionGenerationRef.current) { noteMoveShown(path); return }
     await followRenamedPath(path, nextPath)
+    if (failure) toast(failure.message, 'error')
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
     if (/\.(?:md|markdown)$/iu.test(nextPath) && nextPath !== path) {
       const oldStem = stripExtension(fileName(path))
@@ -6664,11 +6755,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const timer = saveTimers.current.get(from)
     if (timer) window.clearTimeout(timer)
     saveTimers.current.delete(from)
-    const title = stripExtension(fileName(to))
-    const follow = (tab: NoteTab): NoteTab => (tab.path === from ? { ...tab, path: to, title } : tab)
-    // The ref is behind the state until React has rendered; whatever runs next must already see the new path.
-    tabsRef.current = tabsRef.current.map(follow)
-    setTabs((current) => current.map(follow))
+    followOpenPaths(from, to)
     const moved: Array<[string, string]> = []
     const unsaved = pendingWrites.current.get(from)
     if (unsaved !== undefined) {
@@ -6676,10 +6763,8 @@ export default function App({ startupBootstrap }: AppProps) {
       pendingWrites.current.set(to, unsaved)
       moved.push([to, unsaved])
     }
-    if (activePathRef.current === from) activePathRef.current = to
-    setActivePath((current) => (current === from ? to : current))
     return moved
-  }, [moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
+  }, [followOpenPaths, moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
 
   useArchiveReadOnly(window.fanotes?.platform === 'web', tree, useMemo(() => tabs.map((tab) => tab.path), [tabs]), tabHolds, tabHoldsRef, setTabHold)
   const externalTabs = useExternalTabChanges({
@@ -6739,6 +6824,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const inside = filesInFolder(treeRef.current, path)
       const left = await syncEngine.beginLeaving(syncPath)
       let nextPath: string
+      let failure: Error | null = null
       try {
         const moved = await whileNoteMoves(path, async () => {
           const ready = await change.before(syncPath, inside)
@@ -6748,42 +6834,26 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!moved) { left(true); return }
         const { ready } = moved
         nextPath = moved.to
-        if (nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
-        if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-        if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
-      } finally { left() }
-      if (session !== vaultSessionGenerationRef.current) return
-      if (nextPath === path) return
-      remapNotePaperPaths(path, nextPath)
-      remapWorkspacePaths(path, nextPath)
-      remapPageStats(path, nextPath)
-      vaultStructureRevisionRef.current += 1
-      ;[...saveTimers.current.entries()].forEach(([timerPath, timer]) => {
-        if (timerPath === path || timerPath.startsWith(`${path}/`)) {
-          window.clearTimeout(timer)
-          saveTimers.current.delete(timerPath)
+        // As in `renameEntry`: nothing may keep the tabs from following.
+        if (nextPath && nextPath !== path) {
+          const goneWith = await filesGoneWith(path).catch(() => null)
+          failure = eachStep([
+            () => syncEngine.markGone(syncPath, goneWith),
+            () => accountStatsRef.current?.move(path, nextPath),
+            () => followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there),
+          ])
         }
-      })
-      setTabs((current) => current.map((tab) => {
-        if (tab.path !== path && !tab.path.startsWith(`${path}/`)) return tab
-        const movedPath = tab.path === path ? nextPath : `${nextPath}${tab.path.slice(path.length)}`
-        return { ...tab, path: movedPath, title: stripExtension(fileName(movedPath)) }
-      }))
-      const pending = [...pendingWrites.current.entries()]
-      const movedPending: [string, string][] = []
-      pending.forEach(([pendingPath, content]) => {
-        if (pendingPath !== path && !pendingPath.startsWith(`${path}/`)) return
-        pendingWrites.current.delete(pendingPath)
-        const movedPath = pendingPath === path ? nextPath : `${nextPath}${pendingPath.slice(path.length)}`
-        pendingWrites.current.set(movedPath, content)
-        movedPending.push([movedPath, content])
-      })
-      setActivePath((current) => current && (current === path || current.startsWith(`${path}/`))
-        ? `${nextPath}${current.slice(path.length)}`
-        : current)
+      } finally { left() }
+      if (session !== vaultSessionGenerationRef.current) { noteMoveShown(path); return }
+      if (nextPath === path) return
+      const movedPending = takeNewPath(path, nextPath)
       if (destFolder) setRevealPath(destFolder)
-      await refreshTree()
-      await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
+      try {
+        await refreshTree()
+      } finally {
+        await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
+      }
+      if (failure) { toast(failure.message, 'error'); return nextPath }
       const label = stripExtension(fileName(nextPath))
       toast(
         destFolder
@@ -6797,7 +6867,7 @@ export default function App({ startupBootstrap }: AppProps) {
         toast(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.', 'error')
       }
     }
-  }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
+  }, [flushDocumentLayers, refreshTree, saveContent, takeNewPath, toast])
 
   /** Several are moved in one go: none of them after another vault was opened. */
   const moveEntries = useCallback((paths: string[]) => {
@@ -6893,9 +6963,15 @@ export default function App({ startupBootstrap }: AppProps) {
         toast('Verschieben abgebrochen: Die letzten Änderungen konnten nicht sicher gespeichert werden.', 'error')
         return
       }
-      mutatingEntryPathsRef.current.add(path)
-      setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path])
+      // From here on nobody can type into it any more. What was typed while its text was being saved goes along, too.
       mutationMarked = true
+      flushSync(() => setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path]))
+      if (!await flushPendingEntry(path)) {
+        toast('Verschieben abgebrochen: Die letzten Änderungen konnten nicht sicher gespeichert werden.', 'error')
+        return
+      }
+      if (session !== vaultSessionGenerationRef.current) return
+      mutatingEntryPathsRef.current.add(path)
       // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
       syncPath = syncPathOfEntry(treeRef.current, path)
       // Read from the tree before the row goes: which files are below the entry, for the shares that mean them.
@@ -6943,6 +7019,7 @@ export default function App({ startupBootstrap }: AppProps) {
       })
       setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
       forgetPageStats(path)
+      noteMoveShown(path)
       forgetWorkspacePaths(path)
       setActivePath((current) => {
         if (!current || (current !== path && !current.startsWith(`${path}/`))) return current
@@ -6989,6 +7066,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     } finally {
       left()
+      noteMoveShown(path)
       if (mutationMarked) {
         mutatingEntryPathsRef.current.delete(path)
         setMutatingEntryPaths((current) => current.filter((entryPath) => entryPath !== path))
@@ -8110,16 +8188,27 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [flushDocumentLayers, flushPendingWrites, flushSettings, toast])
 
+  const searchReadyRef = useRef(false)
+  useEffect(() => { searchReadyRef.current = false }, [bootstrap?.vaultPath])
   useEffect(() => {
     const query = searchQuery.trim()
     const session = vaultSessionGenerationRef.current
     const requestId = ++searchRequestRef.current
     if (query.length < 2 || tagFilter) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
     setSearchLoading(true)
+    // On battery nothing is read for the search until somebody searches: handwriting nobody has read yet is read now.
+    noteOcrDemand()
     const timer = window.setTimeout(() => {
       // The main-process index answers in milliseconds; a newer keystroke replaces this request there.
+      // The first search after a start: what the saved index knows shows at once, the checked answer replaces it.
+      if (!searchReadyRef.current) {
+        void window.fanotes.search(query, { quick: true })
+          .then((hits) => { if (hits.length && !searchReadyRef.current && session === vaultSessionGenerationRef.current && requestId === searchRequestRef.current) setSearchHits(hits) })
+          .catch(() => undefined)
+      }
       void window.fanotes.search(query, { supersede: 'sidebar' })
         .then((hits) => {
+          searchReadyRef.current = true
           if (session === vaultSessionGenerationRef.current && requestId === searchRequestRef.current) {
             setSearchHits(hits)
             setSearchFailed(false)
@@ -10713,7 +10802,10 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (homeworkOpen) setHomeworkOpen(false)
         else if (overviewOpen) setOverviewOpen(false)
         else if (glyphenWerkOpen) setGlyphenWerkOpen(false)
-        else if (drawingOpenRef.current) closeDrawing()
+        else if (drawingOpenRef.current) {
+          // A panel or tool of pen mode closes first; the board may have done that already.
+          if (!event.defaultPrevented && !drawingBoardRef.current?.closeTopPanel()) closeDrawing()
+        }
         else if (toolbarFullscreen) setToolbarFullscreenMode(false)
       }
     }
@@ -11846,7 +11938,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           onOpenLink={(href) => { void openHyperlink(href, splitTab.path) }}
                           settings={settings}
                           paperMode
-                          readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}
+                          readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path]) || mutatingEntryPaths.some((entry) => splitTab.path === entry || splitTab.path.startsWith(`${entry}/`))}
                           onTypingHeld={typingHeld}
                           joining={noteLockHoldsKeys(false, tabHolds[splitTab.path]) && !(drawingOpen && focusedPane === 'split')}
                         />
