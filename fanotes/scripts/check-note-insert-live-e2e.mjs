@@ -72,7 +72,9 @@ const run = async (format, join) => {
     return tally(strokes, height)
   }
   const fileOf = async (device) => {
-    const { strokes = [], height, text = '' } = await device.file()
+    const { strokes = [], height, text = null } = await device.file()
+    // No file at all looks like an empty one otherwise: it never arrived, which is another fault than lost handwriting.
+    if (text === null) return { ...tally([], 0), text: false, missing: true }
     // With a placed picture the page is stored for a column of 900 px and shown in one of 820.
     return { ...tally(strokes, picture && strokes.some(({ color }) => color === PUT) ? height * 820 / 900 : height), text: text.includes('Zeile 24 der Quelle.') }
   }
@@ -84,7 +86,7 @@ const run = async (format, join) => {
       return last.every((item) => item.own === COUNT && !item.twice && item.off <= 1.5 && item.put === put && item.drawn === drawn && (item.text === undefined || item.text === put > 0))
     }
     await until(right, name, 25_000).catch(() => undefined)
-    ok(name, await right(), last.map((item) => `${item.own}${item.twice ? ` (${item.twice} TWICE)` : ''}+${item.put}+${item.drawn} off ${item.off.toFixed(1)}`).join(' | '))
+    ok(name, await right(), last.map((item) => item.missing ? 'NO FILE' : `${item.own}${item.twice ? ` (${item.twice} TWICE)` : ''}+${item.put}+${item.drawn} off ${item.off.toFixed(1)}`).join(' | '))
   }
   try {
     await Promise.all([owner.start(), friend.start()])
