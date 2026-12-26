@@ -136,6 +136,8 @@ on:
       - 'fanotes/scripts/check-ui-study*.mjs'
       - 'fanotes/scripts/lib/ui-flow.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
+      - 'fanotes/scripts/check-ui-dialogs*.mjs'
+      - 'fanotes/scripts/lib/ui-flow.mjs'
       - 'fanotes/scripts/check-tree-sidecars.mjs'
       - 'fanotes/scripts/check-ui-search*.mjs'
       - 'fanotes/scripts/lib/ui-flow.mjs'

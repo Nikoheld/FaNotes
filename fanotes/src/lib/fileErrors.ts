@@ -60,6 +60,24 @@ export const friendlyFileError = (error: unknown, fallback: string): string => {
   return stripped && isUserFacingGerman(stripped) ? stripped : fallback
 }
 
+/** Errors of the JavaScript runtime and the browser, in no language of the app. */
+const RUNTIME_ERROR = /^(?:Uncaught\b|[A-Z][A-Za-z]*(?:Error|Exception):)|^(?:Failed to fetch|fetch failed|Load failed|NetworkError\b|Unexpected (?:token|end)\b|Cannot read propert|undefined\b|null\b)|\b(?:is not a function|is not defined|is not iterable|of undefined|of null)\b/u
+
+/**
+ * The text of an error for a dialog or a row: a sentence, never a channel name, a path or an error code. Unlike
+ * `friendlyFileError` a sentence in the language of the app passes as well; anything technical gives way to `fallback`,
+ * which says what did not work.
+ */
+export const readableError = (error: unknown, fallback: string): string => {
+  const raw = messageOf(error)
+  const text = raw.replace(IPC_PREFIX, '').trim()
+  const code = fileErrorCode(text)
+  if (code) return CODE_MESSAGES[code]
+  if (!text || TECHNICAL.test(text) || RUNTIME_ERROR.test(text)) return fallback
+  // What comes from the main process is German; an English text from there is one of Node or a library.
+  return IPC_PREFIX.test(raw) && !isUserFacingGerman(text) ? fallback : text
+}
+
 /** For toasts that receive an already-built message string. */
 export const sanitizeToastMessage = (message: string): string => {
   if (IPC_PREFIX.test(message) || CODE_PATTERN.test(message) || ENGLISH_RUNTIME.test(message.trim()) || (TECHNICAL.test(message) && !GERMAN.test(message))) {
