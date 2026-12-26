@@ -574,7 +574,7 @@ class FanoteWorkspace(
             // What was saved before and not packed yet goes into the same copy.
             sessions[normalized]?.let { if (it.dirty && it.meta.created == created && takenByAnother(it)) keepOld(it) }
             val live = open(normalized)
-            if (!ch.fasrv.fanotes.sync.isLaterNote(live.meta.created, created)) return block(live, true)
+            if (!ch.fasrv.fanotes.sync.madeAtAnotherTime(live.meta.created, created)) return block(live, true)
             val dir = oldDir(normalized, created)
             val old = runCatching { SessionMeta.parse(File(dir, "session.json").readText()) }.getOrNull()
                 ?.let { FanoteSession(normalized, dir, it, io, noteReadLimit, options.deviceName, ::edited) }
@@ -998,9 +998,14 @@ class FanoteWorkspace(
         return manifest.contentHash to size
     }
 
-    /** Whether the file made at [created] is another note than the one [session] was opened from. The two lists stay what they are. */
+    /**
+     * Whether the file made at [created] is another note than the one [session] was opened from: a later one written in its
+     * place, or an earlier one renamed or restored onto the name. The same note has two dates only when two devices converted
+     * it, or it was converted twice; that cannot be told apart, so the work goes into a copy then too. The two lists stay
+     * what they are.
+     */
     private fun isAnotherNote(session: FanoteSession, created: String): Boolean =
-        !isListArchive(session.path) && ch.fasrv.fanotes.sync.isLaterNote(created, session.meta.created)
+        !isListArchive(session.path) && ch.fasrv.fanotes.sync.madeAtAnotherTime(created, session.meta.created)
 
     private fun mergeWithArchive(session: FanoteSession, files: Map<String, File>, local: Map<String, String>): FanotePackResult {
         val base = session.meta.baseHashes
@@ -1019,7 +1024,7 @@ class FanoteWorkspace(
             discard(session)
             return FanotePackResult.Conflict(copy)
         }
-        // Another note stands under this name now (its date is later): the two are never one, whatever could be merged.
+        // Another note stands under this name now (it has another date): the two are never one, whatever could be merged.
         if (isAnotherNote(session, opened.manifest.created)) {
             opened.close()
             val copy = packOld(session)

@@ -250,7 +250,7 @@ class FanoteWorkspaceTest {
 
     /** The two lists stay one note whatever their date says. */
     @Test
-    fun aListWithALaterDateIsStillMerged() {
+    fun aListWithAnotherDateIsStillMerged() = listOf("2026-05-02T08:00:00.000Z", "2026-01-02T08:00:00.000Z").forEach { date ->
         val f = fixture()
         val path = fanoteTwinOf(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
         f.io.write(path, pdfArchive("first", "2026-03-02T08:00:00.000Z"))
@@ -259,23 +259,24 @@ class FanoteWorkspaceTest {
             java.io.File(session.dir, "extra/x.txt").writeText("mine")
             f.workspace.markEdited(session)
         }
-        f.io.write(path, pdfArchive("first", "2026-05-02T08:00:00.000Z"))
-        assertIs<FanotePackResult.Merged>(f.workspace.pack(path))
+        f.io.write(path, pdfArchive("first", date))
+        assertIs<FanotePackResult.Merged>(f.workspace.pack(path), date)
     }
 
-    /** An earlier date does not tell another note for sure: an edit in an entry of its own goes into the file, which stays the note it is. */
+    /** The same note, changed elsewhere, or one whose date nobody can read: an edit in an entry of its own goes into the file, which keeps its date. */
     @Test
-    fun aMergeKeepsTheDateOfTheFileOnDisk() {
+    fun aMergeKeepsTheDateOfTheFileOnDisk() = listOf("2026-03-02T08:00:00.000Z", "unbekannt").forEach { date ->
         val f = fixture()
         f.io.write("Neu.fanote", pdfArchive("first", "2026-03-02T08:00:00.000Z"))
         f.store.readNote("Neu.fanote")
         val side = "synthetic side page\n".toByteArray()
         FanoteOverlayIo(f.io) { f.workspace }.write(".fanotes/pdf-side/Neu.fanote.famd", side)
-        f.io.write("Neu.fanote", pdfArchive("another", "2026-01-02T08:00:00.000Z"))
-        assertIs<FanotePackResult.Merged>(f.workspace.pack("Neu.fanote"))
+        f.io.write("Neu.fanote", pdfArchive("another", date))
+        assertIs<FanotePackResult.Merged>(f.workspace.pack("Neu.fanote"), date)
         val merged = openFanote(bytes(f, "Neu.fanote"))
         assertContentEquals(side, merged.read(ENTRY_SIDE_PAGES))
-        assertEquals("2026-01-02T08:00:00.000Z", merged.manifest.created)
+        assertTrue(merged.read(ENTRY_DOCUMENT_PDF).decodeToString().contains("%another"))
+        assertEquals(date, merged.manifest.created)
     }
 
     /** The archive is replaced after it was hashed but before the working copy is extracted: the pack must still see a newer remote. */
