@@ -1238,6 +1238,15 @@ class VanishedFilesTest {
         }
     }
 
+    /** Nothing changed on the other device: the note goes up although it holds the same, or the others keep the date of the old one. */
+    @Test
+    fun anOlderNoteOfTheSameTemplateReachesTheOtherDevices() {
+        for (marked in listOf(true, false)) {
+            val w = olderNoteUnderTheName(marked) { }
+            for (device in listOf(w.a, w.b, w.fresh())) assertEquals(early, created(device, "Heft.fanote"), "marked=$marked on ${device.name}")
+        }
+    }
+
     @Test
     fun anOlderNoteOfTheSameTemplateIsNotMergedWithTheOther() {
         for (marked in listOf(true, false)) {
