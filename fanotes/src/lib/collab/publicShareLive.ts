@@ -756,8 +756,8 @@ export class PublicShareLive {
     for (const wake of [...(this.waiters.get(binding.shareId) ?? [])]) wake()
   }
 
-  /** Puts local text into the live document (three-way against the basis). */
-  private mergeLocal(session: Session, local: string) {
+  /** Puts local text into the live document (three-way against `base`: the last text both sides are known to have had). */
+  private mergeLocal(session: Session, local: string, base = session.binding.basis) {
     const note = session.note
     if (!note) return
     const ytext = note.ytext
@@ -765,7 +765,7 @@ export class PublicShareLive {
     // A share made by an older version may hold a FaMD payload in its text; it leaves the shared text here.
     const shared = visibleText(remote)
     if (sameText(local, shared) && shared === remote) return
-    const merged = mergeLocalIntoShare({ remote: shared, local, basis: session.binding.basis, role: session.binding.role })
+    const merged = mergeLocalIntoShare({ remote: shared, local, basis: base, role: session.binding.role })
     if (merged === remote) return
     const edits = textEdits(remote, merged)
     note.channel.doc.transact(() => {
@@ -807,8 +807,9 @@ export class PublicShareLive {
     }
     let visible = visibleText(file)
     if (session.lastWritten !== null && !sameText(visible, session.lastWritten) && !sameText(visible, note.ytext.toString())) {
-      // Somebody wrote the file since (sync from another device, an outside editor): merge that first.
-      this.mergeLocal(session, visible)
+      // Somebody wrote the file since (sync from another device, an outside editor): merge that first, against the text the
+      // file had before. The basis may be older, and what was deleted since would come back.
+      this.mergeLocal(session, visible, session.lastWritten)
     }
     const text = note.ytext.toString()
     if (!sameText(visible, text)) {
@@ -1085,7 +1086,8 @@ export class PublicShareLive {
     if (gaveUp()) return aborted
     if (!session.note) return { note: null, reason: 'offline' }
     // The editor's text joins only while the note is still the shared one.
-    if (shareSourceLookup() && await this.readBound(binding, (target) => this.host?.readFile(target) ?? Promise.resolve(null)).catch(() => null) === null) return binding.paused === 'unreadable' ? { note: null, reason: 'offline' } : aborted
+    const file = await (shareSourceLookup() ? this.readBound(binding, (target) => this.host?.readFile(target) ?? Promise.resolve(null)) : this.host?.readFile(path) ?? Promise.resolve(null)).catch(() => null)
+    if (shareSourceLookup() && file === null) return binding.paused === 'unreadable' ? { note: null, reason: 'offline' } : aborted
     if (gaveUp()) return aborted
     if (!session.note) return { note: null, reason: 'offline' }
     // A view without a text editor (a PDF note: its text is the .famd body with the text marks): the file stays
@@ -1095,6 +1097,9 @@ export class PublicShareLive {
     const localText = read(path)
     if (localText === null) return aborted
     this.mergeLocal(session, visibleText(localText))
+    // The editor starts from the file as it is: what the sync writes later is compared with that. A file that differs (typing
+    // not saved yet, or a version the editor has not seen) is not taken for known.
+    if (file !== null && sameText(visibleText(file), visibleText(localText))) session.lastWritten = visibleText(file)
     session.note.openedWith = localText
     session.note.path = path
     // Attachments of a note that closed meanwhile were never released (release() matches the current note).
@@ -1114,8 +1119,7 @@ export class PublicShareLive {
       if (session.note !== note) continue
       session.attached = Math.max(0, session.attached - 1)
       if (!session.attached) {
-        // The editor saved what it had; whatever arrived after that goes into the file now.
-        session.lastWritten = null
+        // The editor saved what it had (`lastWritten`); whatever arrived after that goes into the file now.
         this.scheduleFileWrite(session)
         if (session.inkLive) this.schedulePageWrite(session)
       }
@@ -1127,6 +1131,7 @@ export class PublicShareLive {
     const session = this.sessions.get(path)
     if (!session?.note) return
     if (session.attached) {
+      session.lastWritten = visibleText(text)
       this.advanceBasis(session, visibleText(text))
       if (session.binding.basis !== visibleText(text)) this.scheduleBasisCheck(session)
       return

@@ -216,6 +216,48 @@ try {
   await until(() => has('Nach dem Schliessen.', 'Während Anna sie offen hat.'), 'a version that lands when the note was just closed stays too')
   await until(() => owner.files.get(PATH)?.includes('Nach dem Schliessen.'), 'and reaches the owner')
 
+  // The sync writes the file after the editor let go of the note and before the session reads it again.
+  const { note: annasLast } = await annaLive.openLive(annaPath, (path) => anna.files.get(path) ?? null)
+  const annaSaves = () => { const text = annasLast.ytext.toString(); anna.files.set(annaPath, text); annaLive.noteSaved(annaPath, text) }
+  const typed = '\nGleich wieder weg.'
+  annasLast.ytext.insert(annasLast.ytext.length, typed)
+  annaSaves()
+  annasLast.ytext.delete(annasLast.ytext.length - typed.length, typed.length)
+  ownerAdds('Kurz vor dem Schliessen.')
+  await until(() => annasLast.ytext.toString().includes('Kurz vor dem Schliessen.'), 'the owner\'s line is in Anna\'s editor, not in her file yet')
+  annaLive.release(annasLast)
+  anna.files.set(annaPath, `Vom Tablet.\n${anna.files.get(annaPath)}`)
+  await until(() => has('Vom Tablet.', 'Kurz vor dem Schliessen.'), 'a version from the sync right after the closing stays, with the others\' text')
+  await until(async () => (await remoteText())?.includes('Vom Tablet.'), 'and it is in the share')
+  ok('what was deleted before the closing does not come back', !has('Gleich wieder weg.') && !(await remoteText()).includes('Gleich wieder weg.'))
+
+  // The same without a save here: the note was only read while the owner typed.
+  const open = async () => (await annaLive.openLive(annaPath, (path) => anna.files.get(path) ?? null)).note
+  const annaReads = await open()
+  ownerAdds('Beim Lesen dazugekommen.')
+  await until(() => annaReads.ytext.toString().includes('Beim Lesen dazugekommen.'), 'the owner\'s line shows while Anna reads')
+  annaLive.release(annaReads)
+  anna.files.set(annaPath, `Nur gelesen.\n${anna.files.get(annaPath)}`)
+  await until(() => has('Nur gelesen.', 'Beim Lesen dazugekommen.'), 'only read, nothing saved: the version from the sync stays, with the others\' text')
+  await until(async () => (await remoteText())?.includes('Nur gelesen.'), 'and it is in the share as well')
+
+  // The file got a paragraph before the note was opened; it is deleted while the note is open. The sync's version still has it
+  // (first round), or not (second round): it does not come back.
+  for (const [round, still] of [['first', true], ['second', false]]) {
+    const paragraph = `Absatz ${round}.\n`
+    await sleep(700)
+    anna.files.set(annaPath, `${paragraph}${anna.files.get(annaPath)}`)
+    const note = await open()
+    const at = note.ytext.toString().indexOf(paragraph)
+    ok(`${round} round: the paragraph is in the open note`, at >= 0)
+    note.ytext.delete(at, paragraph.length)
+    annaLive.release(note)
+    const file = anna.files.get(annaPath)
+    anna.files.set(annaPath, `Kopf ${round}.\n${still ? file : file.replace(paragraph, '')}`)
+    await until(() => has(`Kopf ${round}.`) && !has(paragraph.trim()), `${round} round: the version from the sync stays, the deleted paragraph is gone from the note`)
+    await until(async () => { const text = await remoteText(); return text?.includes(`Kopf ${round}.`) && !text.includes(paragraph.trim()) }, `${round} round: and from the share`)
+  }
+
   // 7c. The file is replaced at every try: three tries, then the newer file stays and Anna is told. Nothing runs on by itself.
   await until(() => owner.files.get(PATH)?.includes('Annas zweites Gerät.'), 'the owner has it as well')
   let tries = 0
