@@ -1118,44 +1118,32 @@ class TabletPanelsTest {
         assertEquals(before, content(other))
     }
 
-    /** Reads of a note take a while, so two that overlap both see it as it was. */
-    private class SlowReads(inner: ch.fasrv.fanotes.vault.VaultIo) : ch.fasrv.fanotes.vault.VaultIo by inner {
-        private val from = inner
-        @Volatile var ms = 0L
-        override fun read(path: String): ByteArray? = from.read(path).also { if (path.startsWith("Eins.")) Thread.sleep(ms) }
+    /** The app ended after the photo was in the note and before its file was removed: the next start finds it once more. */
+    private fun aStoredPhotoFoundAgainStaysOne(open: String) {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        start(open)
+        val before = content(graph.defaultRoot).keys
+        val photo = model.studyPhotos.begin(StudyTarget(graph.vaultId, "Eins.md", 1))!!
+        val target = File(photo.parentFile, photo.name + ".json")
+        val kept = listOf(File(photo.parentFile, "taken-" + photo.name) to picture(), target to target.readBytes())
+        photo.writeBytes(kept[0].second)
+        model.importStudyPhoto(photo)
+        settle("the photo in its note") { pictures("Eins.md").size == 1 && photosKept().isEmpty() }
+        kept.forEach { (file, bytes) -> file.writeBytes(bytes) }
+        assertEquals("the start will find it", listOf(kept[0].first.name), model.studyPhotos.waiting().map { it.file.name })
+        model.storeWaitingPhotos()
+        settle("the photo is dealt with") { photosKept().isEmpty() }
+        rest()
+        assertEquals("once in its note", 1, pictures("Eins.md").size)
+        assertEquals("no copy and no note beside it", before, content(graph.defaultRoot).keys)
     }
 
     @Test
-    fun aPhotoFoundByTheStartAndByTheCameraIsStoredOnce() {
-        note("Eins", "eins")
-        note("Zwei", "zwei")
-        val slow = SlowReads(ch.fasrv.fanotes.vault.DirectoryVault(graph.defaultRoot.toPath()))
-        graph.useSaf(slow, "content://test/tree/slow")
-        start("Zwei.md")
-        val before = content(graph.defaultRoot).keys
-        val photo = model.studyPhotos.begin(StudyTarget(graph.vaultId, "Eins.md", 1))!!
-        photo.writeBytes(picture())
-        val said = mutableListOf<String>()
-        slow.ms = 400
-        model.importStudyPhoto(photo)
-        // The start looks for photos right after the camera's answer gave this one its lasting name.
-        settle("the photo is kept") { photosKept().any { it.name.startsWith("taken-") } }
-        model.storeWaitingPhotos()
-        var end = System.currentTimeMillis() + 15_000
-        var gone = false
-        while (System.currentTimeMillis() < end) {
-            idle(10)
-            model.message.value?.let { if (it != said.lastOrNull()) said += it }
-            // Then time enough for a second one that is still under way.
-            if (!gone && photosKept().isEmpty()) { gone = true; end = System.currentTimeMillis() + 2_500 }
-            Thread.sleep(5)
-        }
-        slow.ms = 0
-        assertEquals("once in its note", 1, pictures("Eins.md").size)
-        assertEquals("no copy and no note beside it; said: $said", before, content(graph.defaultRoot).keys)
-        assertEquals(emptyList<File>(), photosKept())
-        assertEquals(listOf("Das Bild ist in „Eins“ eingefügt."), said)
-    }
+    fun aPhotoStoredJustBeforeTheAppEndedIsNotStoredAgain() = aStoredPhotoFoundAgainStaysOne(open = "Zwei.md")
+
+    @Test
+    fun aPhotoStoredInTheOpenNoteJustBeforeTheAppEndedIsNotStoredAgain() = aStoredPhotoFoundAgainStaysOne(open = "Eins.md")
 
     @Test
     fun aLetterTypedWhileAnotherFolderOpensStaysInItsOwnFolder() {
