@@ -243,11 +243,12 @@ type EditorState = { key: string | null, event: CalendarEvent, /** The event as 
 
 const text = (): Copy => localizedCopy(COPY.de, COPY.en)
 
-/** The two calendars every new vault starts with show their name in the UI language; a renamed calendar keeps its own name. */
+/** The calendars every new vault starts with show their name in the UI language; a renamed calendar keeps its own name. */
 const shownCalendarName = (calendar: { id: string; name: string }) => (
   (calendar.id === 'personal' && calendar.name === 'Persönlich') ? uiText('Persönlich', 'Personal')
     : (calendar.id === 'school' && calendar.name === 'Schule') ? uiText('Schule', 'School')
-      : calendar.name
+      : (calendar.id === 'work' && calendar.name === 'Arbeit') ? uiText('Arbeit', 'Work')
+        : calendar.name
 )
 /** Short weekday names in the order of the calendar, Monday first. */
 const mondayFirstWeekdays = () => { const [sunday, ...rest] = uiWeekdays(); return [...rest, sunday] }
@@ -645,7 +646,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
             <span>{monthLabel(cursor)}</span>
             <button type="button" aria-label={copy.next} onClick={() => setCursor((current) => shiftCursor('month', current, 1))}><ChevronRight size={14} /></button>
           </div>
-          <div className="cal-mini-week">{mondayFirstWeekdays().map((day) => <span key={day}>{day}</span>)}</div>
+          <div className="cal-mini-week">{mondayFirstWeekdays().map((day) => <span key={day}>{day.replace(/\.$/u, '')}</span>)}</div>
           <div className="cal-mini-grid">
             {miniDays.map((day) => {
               const count = occurrences.filter((item) => occurrenceOnDay(item, day)).length
@@ -791,7 +792,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
           <Agenda copy={copy} days={range.days} occurrences={occurrences} calendars={viewDocument.calendars} onOpen={openOccurrence} />
         ) : (
           <div className="cal-grid">
-            <div className="cal-dayheads" style={{ gridTemplateColumns: `56px repeat(${range.days.length}, minmax(0, 1fr))` }}>
+            <div className="cal-dayheads" style={{ gridTemplateColumns: `64px repeat(${range.days.length}, minmax(0, 1fr))` }}>
               <span />
               {range.days.map((day) => (
                 <button key={dateKey(day)} type="button" className={sameDay(day, now) ? 'is-today' : ''} onClick={() => setCursor(day)}>
@@ -800,7 +801,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
                 </button>
               ))}
             </div>
-            <div className="cal-allday" style={{ gridTemplateColumns: `56px repeat(${range.days.length}, minmax(0, 1fr))` }}>
+            <div className="cal-allday" style={{ gridTemplateColumns: `64px repeat(${range.days.length}, minmax(0, 1fr))` }}>
               <span>{copy.allDay}</span>
               {range.days.map((day) => (
                 <div key={dateKey(day)}>
@@ -815,7 +816,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
               ))}
             </div>
             <div className="cal-scroll" ref={scrollerRef} tabIndex={0} role="region" aria-label="Kalenderansicht">
-              <div className="cal-hours" style={{ gridTemplateColumns: `56px repeat(${range.days.length}, minmax(0, 1fr))` }}>
+              <div className="cal-hours" style={{ gridTemplateColumns: `64px repeat(${range.days.length}, minmax(0, 1fr))` }}>
                 <div className="cal-hour-labels">
                   {Array.from({ length: 24 }, (_, hour) => <span key={hour} style={{ top: hour * HOUR_PX }}>{padTime(hour)}</span>)}
                 </div>

@@ -130,6 +130,7 @@
   {"name": "Settings, Konto & Sync (overview fits without scrolling, sub-pages, deep links, problems only when present; local fanotes-site)", "run": "npm run check:account-sync-panel || { echo \"::warning::account sync panel check failed once; retrying\"; npm run check:account-sync-panel; }", "seconds": 21},
   {"name": "Share client against the real site server (copy, live and editable shares, owner key, folders, ink, open flow, identity, two editors, stop)", "run": "npm run check:share", "seconds": 12},
   {"name": "Share presence avatars", "run": "npm run check:share-presence", "seconds": 6},
+  {"name": "Shared corners, layers and animation lengths (no new loose values)", "run": "npm run check:style-tokens", "seconds": 1},
   {"name": "Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)", "run": "npm run check:qol-shell", "seconds": 1},
   {"name": "Snow theme (palette, snow layer guard, appearance rows)", "run": "npm run check:snow-theme", "seconds": 1},
   {"name": "Spelling languages (German, French, vocabulary pairs, Italian) while typing", "run": "npm run check:spelling-languages-desktop || { echo \"::warning::spelling languages check failed once; retrying\"; npm run check:spelling-languages-desktop; }", "seconds": 34},
