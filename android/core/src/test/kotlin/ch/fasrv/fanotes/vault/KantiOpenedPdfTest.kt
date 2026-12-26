@@ -21,7 +21,7 @@ class KantiOpenedPdfTest {
         "hashed first-stroke swap-same-size-same-time" to "INK-ON-OTHER-PDF Scan.pdf",
         "unhashed first-stroke swap-same-size-same-time" to "INK-ON-OTHER-PDF Scan.pdf",
         // Touched before its content was read: in doubt nothing is written here, the editor keeps a recovery copy.
-        "unhashed first-stroke touch" to "COPY-WITHOUT-REASON refused:",
+        "unhashed first-stroke touch" to "COPY-WITHOUT-REASON refused:IllegalStateException:The PDF of this note is missing. copies=0",
     )
 
     private fun pdf(file: File, mark: String, size: Long) {
@@ -116,7 +116,7 @@ class KantiOpenedPdfTest {
                 val (verdict, detail) = runCatching { run(hashed, inked, change) }.getOrElse { "SETUP ${it.javaClass.simpleName}: ${it.message?.take(160)}" to "" }
                 out.appendText("$name\t$verdict\t$detail\n")
                 total++
-                if (verdict != "OK" && limits[name]?.let(verdict::startsWith) != true) red += "$name: $verdict"
+                if (verdict != "OK" && limits[name] != verdict) red += "$name: $verdict"
             }
         assertEquals(0, red.size, "${red.size} of $total\n" + red.joinToString("\n"))
     }

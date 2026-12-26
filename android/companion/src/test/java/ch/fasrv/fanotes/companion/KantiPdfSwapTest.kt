@@ -32,7 +32,7 @@ class KantiPdfSwapTest {
         // Nothing but reading the whole PDF before every save shows this.
         "small first-stroke hashed swap-same-size-same-time" to "INK-ON-OTHER-PDF Scan.pdf strokes=[3, 4, 5]",
         // Touched before its content was read: in doubt the work goes to a recovery copy, nothing is lost.
-        "large first-stroke right-after-open touch" to "COPY-WITHOUT-REASON copies=0 recovery=1",
+        "large first-stroke right-after-open touch" to "COPY-WITHOUT-REASON copies=0 recovery=1; MESSAGE The PDF of this note is missing.",
     )
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
@@ -178,7 +178,7 @@ class KantiPdfSwapTest {
         cases.forEachIndexed { index, case ->
             val (verdict, detail) = runCatching { run(index, case) }.getOrElse { "SETUP ${it.javaClass.simpleName}: ${it.message?.take(160)}" to "" }
             rows.appendText("${case.name}\t$verdict\t$detail\n")
-            if (verdict != "OK" && limits[case.name]?.let(verdict::startsWith) != true) red += "${case.name}: $verdict"
+            if (verdict != "OK" && limits[case.name] != verdict) red += "${case.name}: $verdict"
         }
         assertEquals("${red.size} of ${cases.size}\n" + red.joinToString("\n"), 0, red.size)
     }
