@@ -26,6 +26,28 @@ const names = () => fs.readdirSync(profile.vault).filter((name) => !name.startsW
 /** Every file below the backup folder, and beside the notes, that has exactly these bytes. */
 const holders = (text) => fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((name) => { try { return fs.readFileSync(inVault(name), 'utf8') === text } catch { return false } })
 
+/** An archive without its preview: every other entry byte for byte, and the manifest with all its dates. */
+const contentOf = async (bytes) => {
+  const archive = store.core.openFanote(new Uint8Array(bytes))
+  const entries = await archive.readAll()
+  const { preview, entries: records, ...manifest } = archive.manifest
+  const { 'preview.pdf': previewRecord, ...others } = records
+  const texts = Object.fromEntries([...entries].filter(([name]) => name !== 'preview.pdf').map(([name, data]) => [name, Buffer.from(data).toString('base64')]))
+  return { content: { manifest, records: others, texts }, preview: { ...preview, bytes: previewRecord?.size ?? 0 }, note: Buffer.from(entries.get('note.md') ?? []).toString('utf8') }
+}
+const titlesIn = ({ note }) => { try { return JSON.parse(note.slice(note.indexOf('{'), note.lastIndexOf('}') + 1)).tasks.map((entry) => entry.title).sort() } catch { return ['unreadable'] } }
+const whatDiffers = (was, is) => {
+  const parts = [...new Set([...Object.keys(was.content.texts), ...Object.keys(is.content.texts)])].filter((name) => was.content.texts[name] !== is.content.texts[name])
+  for (const key of new Set([...Object.keys(was.content.manifest), ...Object.keys(is.content.manifest)])) {
+    const [one, two] = [was, is].map((side) => JSON.stringify(side.content.manifest[key]))
+    if (one !== two) parts.push(`manifest ${key}: ${one} -> ${two}`)
+  }
+  if (was.note !== is.note) parts.push(`note.md before: ${was.note}\nafter: ${is.note}`)
+  const [one, two] = [was, is].map((side) => `${side.preview.bytes} bytes, ${side.preview.stale ? 'out of date' : 'up to date'}`)
+  if (JSON.stringify(was.preview) !== JSON.stringify(is.preview)) parts.push(`preview.pdf: ${one} -> ${two}`)
+  return parts.join('; ') || 'the same content in other bytes'
+}
+
 let step = 'start'
 let app = null
 let browser = null
@@ -80,7 +102,12 @@ try {
   page = await open()
   step = 'a damaged old file'
   await new Promise((resolve) => setTimeout(resolve, 15_000))
-  ok('a damaged old file changes nothing in the list', before.equals(fs.readFileSync(inVault('Hausaufgaben.fanote'))))
+  const after = fs.readFileSync(inVault('Hausaufgaben.fanote'))
+  const [was, is] = [await contentOf(before), await contentOf(after)]
+  // The bytes may differ: a page preview that is out of date is made again soon after the note is opened.
+  console.log(`  the list after the start: ${before.equals(after) ? 'the same, byte for byte' : whatDiffers(was, is)}`)
+  ok('a damaged old file changes nothing in the list', JSON.stringify(is.content) === JSON.stringify(was.content), whatDiffers(was, is))
+  ok('every task is still there, and none was added', JSON.stringify(titlesIn(is)) === '["Chemie","Mathe","Physik"]', JSON.stringify(titlesIn(is)))
   ok('and stays somewhere, byte for byte', holders(damaged).length > 0)
   await end()
 
