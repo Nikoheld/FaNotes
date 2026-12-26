@@ -930,6 +930,229 @@ class ViewModelStartupTest {
         settle("nothing waits any more") { keptEdits().isEmpty() }
     }
 
+    private val lab = choir.copy(id = "b", title = "Labor")
+
+    /** Another folder with a calendar of its own. */
+    private fun folderB(): java.io.File {
+        val other = java.nio.file.Files.createTempDirectory("other-folder").toFile()
+        java.io.File(other, "B.md").writeText("# B\n")
+        java.io.File(other, "Kalender.md").writeText(calendarText(lab))
+        return other
+    }
+
+    private fun FaNotesViewModel.changeFolder(root: java.io.File) {
+        val swap: () -> Unit = { graph.useDirectory(root) }
+        FaNotesViewModel::class.java.getDeclaredMethod("switchVaultTo", String::class.java, kotlin.jvm.functions.Function0::class.java)
+            .apply { isAccessible = true }.invoke(this, "Ordner", swap)
+    }
+
+    private fun FaNotesViewModel.changedTo(root: java.io.File) = settle("folder ${root.name} open") { graph.vaultId == ch.fasrv.fanotes.vault.directoryVaultId(root.absolutePath) }
+
+    /** The folder is changed while a save runs and a later one waits for its turn: both end in the folder they were made in. */
+    @Test
+    fun anEditGoesToTheFolderItWasMadeInThoughAnotherOneIsOpenedMeanwhile() {
+        val model = calendarOpen()
+        val other = folderB()
+        val before = java.io.File(other, "Kalender.md").readText()
+        val gated = gate()
+        gated.holdWrite = "Kalender.md"
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        awaitHeld(gated)
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T18:30"))
+        model.addHomework("Lesen", "Deutsch", "2026-12-11", "homework")
+        model.changeFolder(other)
+        repeat(20) { idle(); Thread.sleep(10) }
+        assertTrue("the change waits for the saves", graph.vaultId != ch.fasrv.fanotes.vault.directoryVaultId(other.absolutePath))
+        // Made while the change already waits: it has to wait for this one too.
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T19:30"))
+        gated.release.countDown()
+        model.changedTo(other)
+        assertEquals("in its file before the change", "2026-12-10T19:30", storedEvents().single { it.id == "e" }.end)
+        assertEquals(emptyList<java.io.File>(), keptEdits())
+        settle("the other folder's calendar is shown") { model.calendar.value.events.map { it.title } == listOf("Labor") }
+        repeat(3) { advance(10_000); Thread.sleep(50) }
+        assertEquals("the other folder's calendar", before, java.io.File(other, "Kalender.md").readText())
+        assertEquals("no list came with the edit", emptyList<String>(), other.list()!!.filter { it.startsWith("Hausaufgaben") })
+        assertEquals(emptyList<ch.fasrv.fanotes.desk.HomeworkTask>(), model.homework.value.tasks)
+        assertEquals("2026-12-10T14:00" to "2026-12-10T19:30", storedEvents().single { it.id == "e" }.let { it.start to it.end })
+        assertTrue(file("Hausaufgaben.md").readText().contains("Lesen"))
+        // An edit made there now is not merged with the first folder's list.
+        model.moveCalendarOccurrence("b@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T15:00"))
+        settle("saved there") { java.io.File(other, "Kalender.md").readText().contains("2026-12-10T15:00") }
+        assertEquals(listOf("Labor"), ch.fasrv.fanotes.desk.parseCalendarMarkdown(java.io.File(other, "Kalender.md").readText()).events.map { it.title })
+        model.usePrivateVault()
+        model.changedTo(graph.defaultRoot)
+        settle("back in the first folder") { model.calendar.value.events.any { it.id == "e" && it.end == "2026-12-10T19:30" } }
+    }
+
+    /** An edit that waits stays with its folder, and is saved when that one is open again. */
+    @Test
+    fun anEditThatWaitsIsSavedWhenItsFolderIsOpenAgain() {
+        val model = calendarOpen()
+        val other = folderB()
+        val before = java.io.File(other, "Kalender.md").readText()
+        val gated = gate()
+        gated.failWrites = { it.startsWith("Kalender") }
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("kept in the app's storage") { keptEdits().size == 1 }
+        model.changeFolder(other)
+        model.changedTo(other)
+        settle("the other folder's calendar is shown") { model.calendar.value.events.map { it.title } == listOf("Labor") }
+        repeat(3) { advance(20_000); Thread.sleep(50) }
+        assertEquals("the other folder's calendar", before, java.io.File(other, "Kalender.md").readText())
+        assertEquals(listOf("Labor"), model.calendar.value.events.map { it.title })
+        assertEquals("it still waits", 1, keptEdits().size)
+        assertEquals(choir.start, storedEvents().single().start)
+        model.usePrivateVault()
+        settle("saved in its folder") { storedEvents().single().start == "2026-12-10T14:00" && keptEdits().isEmpty() }
+    }
+
+    /** No storage takes the edit: the folder is not changed, or the edit would be gone with the screen. */
+    @Test
+    fun theFolderStaysOpenWhileAnEditIsOnlyOnTheScreen() {
+        val model = calendarOpen()
+        val other = folderB()
+        val gated = gate()
+        gated.failWrites = { it.startsWith("Kalender") }
+        val storage = java.io.File(app.filesDir, "list-edits")
+        storage.deleteRecursively()
+        storage.writeText("no folder can be made here")
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("told") { model.message.value?.contains("nur auf dem Bildschirm") == true }
+        model.changeFolder(other)
+        settle("refused") { model.message.value?.startsWith("Der Vault wurde nicht gewechselt") == true }
+        assertEquals("2026-12-10T14:00", model.calendar.value.events.single().start)
+        storage.delete()
+        gated.failWrites = { false }
+        model.changeFolder(other)
+        model.changedTo(other)
+        assertEquals("2026-12-10T14:00", storedEvents().single().start)
+    }
+
+    /** The folder does not answer: the change gives up with a notice, and the save goes on when the folder answers again. */
+    @Test
+    fun aSaveThatHangsDoesNotHoldTheChangeOfFolderForEver() {
+        val model = calendarOpen()
+        val other = folderB()
+        val home = graph.vaultId
+        val gated = gate()
+        gated.holdWrite = "Kalender.md"
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        awaitHeld(gated)
+        model.resizeCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T18:30"))
+        model.changeFolder(other)
+        repeat(10) { idle(); Thread.sleep(10) }
+        model.message.value = null
+        advance(16_000)
+        settle("given up") { model.message.value?.startsWith("Der Vault wurde nicht gewechselt") == true }
+        assertEquals("the folder stays", home, graph.vaultId)
+        assertEquals("2026-12-10T18:30", model.calendar.value.events.single().end)
+        gated.release.countDown()
+        settle("both edits saved") { storedEvents().single().let { it.start == "2026-12-10T14:00" && it.end == "2026-12-10T18:30" } }
+        model.changeFolder(other)
+        model.changedTo(other)
+    }
+
+    /** The app ends and starts with another folder; the edit is saved when its folder is opened, without a look at the calendar. */
+    @Test
+    fun anEditThatWaitsOutlivesAStartWithAnotherFolder() {
+        val model = calendarOpen()
+        val other = folderB()
+        gate().failWrites = { it.startsWith("Kalender") }
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        settle("kept in the app's storage") { keptEdits().size == 1 }
+        model.changeFolder(other)
+        model.changedTo(other)
+        idle()
+        model.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        idle()
+        val before = java.io.File(other, "Kalender.md").readText()
+        val next = started()
+        repeat(3) { advance(10_000); Thread.sleep(30) }
+        assertEquals("it waits for its folder", 1, keptEdits().size)
+        assertEquals(before, java.io.File(other, "Kalender.md").readText())
+        next.usePrivateVault()
+        settle("saved in its folder") { storedEvents().single().start == "2026-12-10T14:00" && keptEdits().isEmpty() }
+    }
+
+    /** What the app works out from the task list is dropped in another folder, and worked out again in its own one. */
+    @Test
+    fun aTasksDayInTheCalendarIsWorkedOutAgainInItsOwnFolder() {
+        val model = calendarOpen()
+        val other = folderB()
+        val before = java.io.File(other, "Kalender.md").readText()
+        val gated = gate()
+        gated.holdWrite = "Kalender.md"
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        awaitHeld(gated)
+        model.addHomework("Lesen", "Deutsch", "2026-12-11", "homework")
+        // Past the change of folder that would wait: the task's saves find the other folder.
+        graph.useDirectory(other)
+        gated.release.countDown()
+        settle("the task waits") { keptEdits().size >= 1 }
+        repeat(3) { advance(10_000); Thread.sleep(30) }
+        assertEquals(before, java.io.File(other, "Kalender.md").readText())
+        assertEquals(emptyList<String>(), other.list()!!.filter { it.startsWith("Hausaufgaben") })
+        model.usePrivateVault()
+        model.changedTo(graph.defaultRoot)
+        settle("the task is in its list") { ch.fasrv.fanotes.vault.readManagedNoteText(DirectoryVault(graph.defaultRoot.toPath()), "Hausaufgaben.md")?.contains("Lesen") == true && keptEdits().isEmpty() }
+        model.loadCalendar()
+        settle("and its day in the calendar") { storedEvents().any { it.title.contains("Lesen") } && storedEvents().any { it.id == "e" } }
+    }
+
+    /** A folder without lists: the first save makes the note. Every reader has its entry at once, and the next save keeps it. */
+    @Test
+    fun theFirstEntriesOfANewListAreAllKept() {
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        fun stored(list: String) = ch.fasrv.fanotes.vault.readManagedNoteText(DirectoryVault(graph.defaultRoot.toPath()), list).orEmpty()
+        model.addHomework("Lesen", "Deutsch", "2026-12-11", "homework")
+        settle("the first task is stored") { "Lesen" in stored("Hausaufgaben.md") }
+        assertEquals(listOf("Lesen"), model.homework.value.tasks.map { it.title })
+        model.addHomework("Rechnen", "Mathe", "2026-12-12", "homework")
+        settle("the second task is stored") { "Rechnen" in stored("Hausaufgaben.md") }
+        assertTrue("the first one is still there", "Lesen" in stored("Hausaufgaben.md"))
+        model.loadHomework()
+        advance(3_000)
+        settle("both are shown") { model.homework.value.tasks.map { it.title }.toSet() == setOf("Lesen", "Rechnen") }
+        settle("both days are in the calendar") { stored("Kalender.md").let { "Lesen" in it && "Rechnen" in it } }
+    }
+
+    @Test
+    fun theFirstEntriesOfANewCalendarAreAllKept() {
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        fun stored() = ch.fasrv.fanotes.vault.readManagedNoteText(DirectoryVault(graph.defaultRoot.toPath()), "Kalender.md").orEmpty()
+        for ((day, title) in listOf("Probe", "Turnen", "Zahnarzt").withIndex()) {
+            model.addCalendarEvent(title, "2026-12-1$day", model.calendar.value.calendars.firstOrNull()?.id.orEmpty())
+            settle("$title is stored") { title in stored() }
+        }
+        assertEquals(listOf("Probe", "Turnen", "Zahnarzt"), listOf("Probe", "Turnen", "Zahnarzt").filter { it in stored() })
+        model.loadCalendar()
+        advance(3_000)
+        settle("all are shown") { model.calendar.value.events.map { it.title }.toSet() == setOf("Probe", "Turnen", "Zahnarzt") }
+    }
+
+    /** The last guard, for a folder that changed past [FaNotesViewModel.switchVaultTo]: kept for its own folder, written to no other. */
+    @Test
+    fun aSaveThatFindsAnotherFolderWritesNothingThere() {
+        val model = calendarOpen()
+        val other = folderB()
+        val before = java.io.File(other, "Kalender.md").readText()
+        val gated = gate()
+        gated.holdRead = "Kalender.md"
+        model.loadCalendar()
+        awaitHeld(gated)
+        model.moveCalendarOccurrence("e@2026-12-10", java.time.LocalDateTime.parse("2026-12-10T14:00"))
+        val home = graph.vaultId
+        graph.useDirectory(other)
+        gated.release.countDown()
+        settle("kept for its folder") { graph.listEdits.waiting(home, "Kalender.md").size == 1 }
+        assertEquals(before, java.io.File(other, "Kalender.md").readText())
+    }
+
     /** Both sides gave a calendar another name: the user's side is kept as a copy, not only refused with a notice. */
     @Test
     fun anEditThatCannotBeMergedAtTheFirstTryBecomesACopy() {
