@@ -538,6 +538,17 @@ const MOVED_PATH_ALIAS_MS = 30_000
 /** Width of the split divider track; mirrors `--split-divider` in styles.css. */
 const SPLIT_DIVIDER_PX = 7
 const PAGE_STATS_PERSIST_TICKS = 90
+/** Runs one after the other; one that fails is told and stops none of the rest. Returns the first failure. */
+const eachStep = (steps: Array<() => unknown>): Error | null => {
+  let failure: Error | null = null
+  for (const step of steps) {
+    try { step() } catch (error) {
+      console.error('FaNotes:', error)
+      failure ??= error instanceof Error ? error : new Error(String(error))
+    }
+  }
+  return failure
+}
 /** How long whoever asked for a save hears nothing while the note is being renamed: the window and the folder can be left even when that hangs. */
 const SAVE_MOVE_WAIT_MS = 5_000
 const NO_PALETTE_ACTIONS: PaletteAction[] = []
@@ -6453,31 +6464,46 @@ export default function App({ startupBootstrap }: AppProps) {
     noteMoveShown(from)
   }, [])
 
+  /**
+   * The window takes over the new path of a note or folder whose file is there already: tabs, unsaved text and what is remembered
+   * for it. One part that fails keeps none of the others back, or the note's next save would go to the old name. Returns the
+   * unsaved text, which now belongs to the new path.
+   */
+  const takeNewPath = useCallback((path: string, nextPath: string): [string, string][] => {
+    const movedPending: [string, string][] = []
+    vaultStructureRevisionRef.current += 1
+    try {
+      eachStep([
+        () => remapNotePaperPaths(path, nextPath),
+        () => remapWorkspacePaths(path, nextPath),
+        () => remapPageStats(path, nextPath),
+        () => [...saveTimers.current.entries()].forEach(([timerPath, timer]) => {
+          if (remapPath(timerPath, path, nextPath) === null) return
+          window.clearTimeout(timer)
+          saveTimers.current.delete(timerPath)
+        }),
+        () => followOpenPaths(path, nextPath),
+        () => [...pendingWrites.current.entries()].forEach(([pendingPath, content]) => {
+          const movedPath = remapPath(pendingPath, path, nextPath)
+          if (movedPath === null) return
+          pendingWrites.current.delete(pendingPath)
+          pendingWrites.current.set(movedPath, content)
+          movedPending.push([movedPath, content])
+        }),
+      ])
+    } finally { noteMoveShown(path) }
+    return movedPending
+  }, [followOpenPaths, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
+
   /** Everything open or remembered under a note's path follows it to its new one (the file is there already). */
   const followRenamedPath = useCallback(async (path: string, nextPath: string, refresh = true) => {
-    remapNotePaperPaths(path, nextPath)
-    remapWorkspacePaths(path, nextPath)
-    remapPageStats(path, nextPath)
-    vaultStructureRevisionRef.current += 1
-    ;[...saveTimers.current.entries()].forEach(([timerPath, timer]) => {
-      if (timerPath === path || timerPath.startsWith(`${path}/`)) {
-        window.clearTimeout(timer)
-        saveTimers.current.delete(timerPath)
-      }
-    })
-    followOpenPaths(path, nextPath)
-    const pending = [...pendingWrites.current.entries()]
-    const renamedPending: [string, string][] = []
-    pending.forEach(([pendingPath, content]) => {
-      if (pendingPath !== path && !pendingPath.startsWith(`${path}/`)) return
-      pendingWrites.current.delete(pendingPath)
-      const renamedPath = pendingPath === path ? nextPath : `${nextPath}${pendingPath.slice(path.length)}`
-      pendingWrites.current.set(renamedPath, content)
-      renamedPending.push([renamedPath, content])
-    })
-    if (refresh) await refreshTree()
-    await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
-  }, [followOpenPaths, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
+    const renamedPending = takeNewPath(path, nextPath)
+    try {
+      if (refresh) await refreshTree()
+    } finally {
+      await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
+    }
+  }, [refreshTree, saveContent, takeNewPath])
 
   const beginChangeRef = useRef<() => EntryChange>(() => { throw new Error('not rendered yet') })
   const renameEntry = useCallback(async (path: string, nextName: string) => {
@@ -6501,6 +6527,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The names first, then the saves being written (whileNoteMoves), then the look: nothing may be waited for between it and the file call.
     const left = await syncEngine.beginLeaving(syncPath)
     let nextPath: string
+    let failure: Error | null = null
     try {
       const moved = await whileNoteMoves(path, async () => {
         const ready = await change.before(syncPath, inside)
@@ -6510,15 +6537,19 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!moved) { left(true); return }
       const { ready } = moved
       nextPath = moved.to
-      if (nextPath && nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
-      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
-    } catch (error) {
-      noteMoveShown(path)
-      throw error
+      // The file has moved: from here on nothing may keep the tabs from following it.
+      if (nextPath && nextPath !== path) {
+        const goneWith = await filesGoneWith(path).catch(() => null)
+        failure = eachStep([
+          () => syncEngine.markGone(syncPath, goneWith),
+          () => accountStatsRef.current?.move(path, nextPath),
+          () => followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there),
+        ])
+      }
     } finally { left() }
-    if (session !== vaultSessionGenerationRef.current) return
+    if (session !== vaultSessionGenerationRef.current) { noteMoveShown(path); return }
     await followRenamedPath(path, nextPath)
+    if (failure) toast(failure.message, 'error')
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
     if (/\.(?:md|markdown)$/iu.test(nextPath) && nextPath !== path) {
       const oldStem = stripExtension(fileName(path))
@@ -6670,6 +6701,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const inside = filesInFolder(treeRef.current, path)
       const left = await syncEngine.beginLeaving(syncPath)
       let nextPath: string
+      let failure: Error | null = null
       try {
         const moved = await whileNoteMoves(path, async () => {
           const ready = await change.before(syncPath, inside)
@@ -6679,38 +6711,26 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!moved) { left(true); return }
         const { ready } = moved
         nextPath = moved.to
-        if (nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
-        if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-        if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
-      } catch (error) {
-        noteMoveShown(path)
-        throw error
-      } finally { left() }
-      if (session !== vaultSessionGenerationRef.current) return
-      if (nextPath === path) return
-      remapNotePaperPaths(path, nextPath)
-      remapWorkspacePaths(path, nextPath)
-      remapPageStats(path, nextPath)
-      vaultStructureRevisionRef.current += 1
-      ;[...saveTimers.current.entries()].forEach(([timerPath, timer]) => {
-        if (timerPath === path || timerPath.startsWith(`${path}/`)) {
-          window.clearTimeout(timer)
-          saveTimers.current.delete(timerPath)
+        // As in `renameEntry`: nothing may keep the tabs from following.
+        if (nextPath && nextPath !== path) {
+          const goneWith = await filesGoneWith(path).catch(() => null)
+          failure = eachStep([
+            () => syncEngine.markGone(syncPath, goneWith),
+            () => accountStatsRef.current?.move(path, nextPath),
+            () => followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there),
+          ])
         }
-      })
-      followOpenPaths(path, nextPath)
-      const pending = [...pendingWrites.current.entries()]
-      const movedPending: [string, string][] = []
-      pending.forEach(([pendingPath, content]) => {
-        if (pendingPath !== path && !pendingPath.startsWith(`${path}/`)) return
-        pendingWrites.current.delete(pendingPath)
-        const movedPath = pendingPath === path ? nextPath : `${nextPath}${pendingPath.slice(path.length)}`
-        pendingWrites.current.set(movedPath, content)
-        movedPending.push([movedPath, content])
-      })
+      } finally { left() }
+      if (session !== vaultSessionGenerationRef.current) { noteMoveShown(path); return }
+      if (nextPath === path) return
+      const movedPending = takeNewPath(path, nextPath)
       if (destFolder) setRevealPath(destFolder)
-      await refreshTree()
-      await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
+      try {
+        await refreshTree()
+      } finally {
+        await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
+      }
+      if (failure) { toast(failure.message, 'error'); return nextPath }
       const label = stripExtension(fileName(nextPath))
       toast(
         destFolder
@@ -6724,7 +6744,7 @@ export default function App({ startupBootstrap }: AppProps) {
         toast(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.', 'error')
       }
     }
-  }, [flushDocumentLayers, followOpenPaths, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
+  }, [flushDocumentLayers, refreshTree, saveContent, takeNewPath, toast])
 
   /** Several are moved in one go: none of them after another vault was opened. */
   const moveEntries = useCallback((paths: string[]) => {

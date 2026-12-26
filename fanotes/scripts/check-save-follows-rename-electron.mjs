@@ -5,6 +5,7 @@
 //   2. the statistics of a note that was only read make no file under the old name either
 //   3. into the trash: what was typed last goes along, and nothing stays behind
 //   4. a rename that fails: the words are saved under the old name
+//      and one where a side step of the window fails after the file has moved: the tab follows all the same
 //   5. a rename that hangs: the folder and the window can still be left, and the words are not lost
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
@@ -32,7 +33,7 @@ const there = (name) => fs.existsSync(inVault(name))
 const AT = '2026-12-01T08:00:00.000Z'
 const TEXT = (name) => `# Mein Titel\n\n${name} beginnt so.\n`
 const put = (name, data) => { fs.mkdirSync(path.dirname(inVault(name)), { recursive: true }); fs.writeFileSync(inVault(name), data) }
-for (const name of ['Mathe', 'Latein', 'Fach/Physik', 'Weg', 'Bleibt', 'Haengt', 'Zuletzt']) put(`${name}.md`, TEXT(path.basename(name)))
+for (const name of ['Mathe', 'Latein', 'Fach/Physik', 'Weg', 'Bleibt', 'Haengt', 'Zuletzt', 'Merker']) put(`${name}.md`, TEXT(path.basename(name)))
 fs.mkdirSync(inVault('Sprachen'))
 put('Archiv.fanote', (await store.core.writeFanote({
   kind: 'markdown', title: 'Archiv', created: AT, modified: AT, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' },
@@ -41,7 +42,7 @@ put('Archiv.fanote', (await store.core.writeFanote({
 })).bytes)
 const MARK = { id: 'm0', kind: 'highlight', page: 1, quote: 'Impuls' }
 const marked = () => serializeFamd(`<!-- fanotes-pdf-marks-v1\n${JSON.stringify({ marks: [MARK] }, null, 2)}\n-->\n`, emptyFamdPayload(AT), 'v2')
-for (const name of ['Blatt', 'Gelesen']) { put(`${name}.pdf`, await plainPdf()); put(`${name}.famd`, marked()) }
+for (const name of ['Blatt', 'Gelesen', 'Zeichen']) { put(`${name}.pdf`, await plainPdf()); put(`${name}.famd`, marked()) }
 put('Skizze.pdf', await plainPdf())
 const textOf = async (name) => {
   if (!there(name)) return ''
@@ -55,7 +56,7 @@ const sign = (word) => `${profile.dialogs}.${word}`
 let app = null
 let browser = null
 const end = async () => { if (app) await stop(app, browser).catch(() => undefined); profile.dispose() }
-setTimeout(async () => { console.error('save follows rename: timed out'); await end(); process.exit(1) }, 200_000).unref()
+setTimeout(async () => { console.error('save follows rename: timed out'); await end(); process.exit(1) }, 240_000).unref()
 try {
   app = launch(profile)
   let page
@@ -147,14 +148,20 @@ try {
     ok(`${how}: and nothing is said about a file that vanished`, said.length === 0, said.join(' | '))
   }
 
+  /** Marks "Elektrische" on the open PDF. */
+  const highlight = async () => {
+    const span = await findSpan(page, 1, 'Elektrische Energie', 0)
+    await dragBetween(page, await charBox(page, 1, span.index, span.at, span.at + 1), await charBox(page, 1, span.index, span.at + 10, span.at + 11), 'x')
+    await page.keyboard.press('Control+Shift+H')
+  }
+  const quotes = (name) => (there(name) ? storedMarks(fs, inVault(name)).map((mark) => mark.quote).sort().join() : 'no file')
+
   // ---- 1. a PDF: a mark, and the first stroke ------------------------------------------------------------------------
   await open('Blatt.pdf')
   hold('gone')
   await rename('Blatt.pdf', 'Bogen')
   await held('gone')
-  const span = await findSpan(page, 1, 'Elektrische Energie', 0)
-  await dragBetween(page, await charBox(page, 1, span.index, span.at, span.at + 1), await charBox(page, 1, span.index, span.at + 10, span.at + 11), 'x')
-  await page.keyboard.press('Control+Shift+H')
+  await highlight()
   await sleep(AUTOSAVE)
   await cover()
   await sleep(400)
@@ -244,6 +251,53 @@ try {
   await until(async () => (await textOf('Bleibt.md')).includes(' Und weiter.'), 'later words in the file', 8000).catch(() => undefined)
   ok('and what is typed after it', (await textOf('Bleibt.md')).includes(' Und weiter.'))
   await page.locator('.file-tree__rename-input').press('Escape')
+  await alarms()
+
+  // The file has moved and something the window does next throws. Both places are hit once, by the name that only they use so then.
+  await open('Merker.md')
+  hold('gone')
+  await rename('Merker.md', 'Gemerkt')
+  await held('gone')
+  await type(' Dazwischen.')
+  await sleep(AUTOSAVE)
+  await page.evaluate(() => {
+    const { delete: forget } = Map.prototype
+    Map.prototype.delete = function trapped(key) {
+      if (key !== 'Gemerkt.md') return forget.call(this, key)
+      Map.prototype.delete = forget
+      window.__trapped = 'remap'
+      throw new Error('test: a remap failed')
+    }
+  })
+  go('gone')
+  await until(async () => (await textOf('Gemerkt.md')).includes(' Dazwischen.'), 'the words in the file', 8000).catch(() => undefined)
+  ok('what the window remembers for a note cannot be moved: what was typed meanwhile is under the new name', await page.evaluate(() => window.__trapped === 'remap') && (await textOf('Gemerkt.md')).includes(' Dazwischen.'), JSON.stringify(await textOf('Gemerkt.md')))
+  await type(' Danach.')
+  await until(async () => (await textOf('Gemerkt.md')).includes(' Danach.'), 'later words in the file', 8000).catch(() => undefined)
+  ok('and so are later words, with nothing under the old name', (await textOf('Gemerkt.md')).trimEnd() === `${TEXT('Merker').trimEnd()} Dazwischen. Danach.` && !there('Merker.md') && !there('Merker.famd'), JSON.stringify(await textOf('Gemerkt.md')))
+
+  await open('Zeichen.pdf')
+  hold('gone')
+  await rename('Zeichen.pdf', 'Gezeichnet')
+  await held('gone')
+  await page.evaluate(() => {
+    const { split } = String.prototype
+    String.prototype.split = function trapped(...args) {
+      // The sync is told first of all that the old name is gone.
+      if (String(this) !== 'Zeichen.pdf' || args[0] !== '/' || !/^\s+at .*\n\s+at .*markGone|\.mark/mu.test(new Error().stack)) return split.apply(this, args)
+      String.prototype.split = split
+      window.__trapped = 'sync'
+      throw new Error('test: the mark failed')
+    }
+  })
+  go('gone')
+  await until(() => page.evaluate(() => window.__trapped === 'sync'), 'the sync could not take note of it', 8000).catch(() => undefined)
+  await highlight()
+  await sleep(AUTOSAVE)
+  await cover()
+  await until(() => quotes('Gezeichnet.famd') === 'Elektrische,Impuls', 'the mark in the file', 8000).catch(() => undefined)
+  ok('the sync cannot take note of a renamed PDF: its next mark is under the new name, and no file under the old one', await page.evaluate(() => window.__trapped === 'sync') && quotes('Gezeichnet.famd') === 'Elektrische,Impuls' && !there('Zeichen.famd'), `${await page.evaluate(() => window.__trapped)}; ${quotes('Gezeichnet.famd')}; old: ${quotes('Zeichen.famd')}`)
+  if (await page.locator('.file-tree__rename-input').count()) await page.locator('.file-tree__rename-input').press('Escape')
   await alarms()
 
   // ---- 5. a rename that hangs ----------------------------------------------------------------------------------------
