@@ -183,7 +183,7 @@ synced file type stands in the desktop's file tree (`electron/tree-files.cjs`), 
 setting lists everything from the start, because the skip list holds only 1,000 entries. Entries that did not fit
 (a linked folder that is offline for long) are remembered as a mark in the state: once there is room again, or that folder is
 back, everything is listed from the start. Marks for deleted and renamed files have no limit. The desktop lists the vault in a
-worker thread (`electron/sync-scan-pool.cjs`), so a big vault does not hold up the pen. Linked folders (folder locations)
+worker thread (`electron/sync-scan.cjs`), so a big vault does not hold up the pen. Linked folders (folder locations)
 take part: the desktop host walks their real folders and maps files back to the logical path; a file that
 is new on this device is written to the folder's first location. Local-only: other dot folders, history,
 trash, caches, temp and lock files.

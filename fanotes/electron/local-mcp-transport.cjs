@@ -12,6 +12,7 @@ const http = require('node:http')
 const crypto = require('node:crypto')
 const { rpcError } = require('./local-mcp.cjs')
 const { normalizeExcluded } = require('./local-mcp-vault.cjs')
+const { readMapOnly } = require('./folder-locations.cjs')
 
 const MAX_BODY_BYTES = 1024 * 1024
 const MAX_LINE_CHARS = 1024 * 1024
@@ -42,6 +43,7 @@ const contextFromConfigFile = (userData) => {
     enabled: settings.mcpEnabled === true && Boolean(vaultPath),
     writeAccess: settings.mcpWriteAccess === true,
     vaultPath,
+    folders: vaultPath ? readMapOnly(userData, vaultPath) : {},
     excludedFolders: normalizeExcluded(typeof settings.mcpExcludedFolders === 'string' ? settings.mcpExcludedFolders : '', vaultPath),
     httpEnabled: settings.mcpHttpEnabled === true,
   }

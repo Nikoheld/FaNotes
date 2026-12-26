@@ -90,8 +90,16 @@ class ByteSink {
   }
 }
 
-/** Writes the entries exactly in the given order. Deflated entries use the format's own encoder (deflate.ts). */
-export const writeZip = (entries: readonly ZipWriteEntry[]): Uint8Array => {
+/** An entry whose bytes stay in a file: stored as they are, copied by the caller (`from`: where it finds them). */
+export type ZipStoredSource = { stored: true; length: number; crc32: number; sha256: string; from: string }
+export type ZipPartEntry = { name: string; data: Uint8Array | ZipStoredSource; method: ZipWriteEntry['method'] }
+/** An archive as pieces to be written one after the other; a stored source stands where its bytes go. */
+export type ZipParts = { parts: Array<Uint8Array | ZipStoredSource>; size: number }
+
+export const isStoredSource = (data: Uint8Array | ZipStoredSource): data is ZipStoredSource => !(data instanceof Uint8Array) && data.stored === true
+
+/** `writeZip` without putting the pieces together: the same bytes in the same order. */
+export const writeZipParts = (entries: readonly ZipPartEntry[]): ZipParts => {
   if (entries.length > 0xffff) throw new FanoteError('too-many-entries', 'More than 65535 entries')
   const prepared = entries.map((entry) => {
     const problem = entryNameProblem(entry.name)
@@ -100,6 +108,10 @@ export const writeZip = (entries: readonly ZipWriteEntry[]): Uint8Array => {
     if (entry.data.length > MAX_U32) throw new FanoteError('too-large', `Entry ${entry.name} is too large`)
     let method: number = entry.method
     let payload = entry.data
+    if (isStoredSource(entry.data)) {
+      if (method !== METHOD_STORED) throw new FanoteError('invalid-input', `Entry ${entry.name} cannot be copied: it is compressed`)
+      return { name, payload, method, crc: entry.data.crc32, size: entry.data.length }
+    }
     if (method === METHOD_DEFLATED) {
       // Deflate that does not make the entry smaller is not used: the entry is stored instead.
       const deflated = deflateRaw(entry.data)
@@ -110,25 +122,30 @@ export const writeZip = (entries: readonly ZipWriteEntry[]): Uint8Array => {
   })
   const total = prepared.reduce((sum, entry) => sum + 30 + entry.name.length + entry.payload.length + 46 + entry.name.length, 22)
   if (total > MAX_U32) throw new FanoteError('too-large', 'Archive would exceed 4 GiB')
-  const sink = new ByteSink(total)
+  const parts: ZipParts['parts'] = []
   const offsets: number[] = []
+  let at = 0
+  const push = (part: Uint8Array | ZipStoredSource) => { parts.push(part); at += part.length }
   for (const entry of prepared) {
-    offsets.push(sink.length)
-    sink.u32(LOCAL_SIG)
-    sink.u16(20)
-    sink.u16(FLAG_UTF8)
-    sink.u16(entry.method)
-    sink.u16(0)
-    sink.u16(DOS_DATE_1980_01_01)
-    sink.u32(entry.crc)
-    sink.u32(entry.payload.length)
-    sink.u32(entry.size)
-    sink.u16(entry.name.length)
-    sink.u16(0)
-    sink.bytes(entry.name)
-    sink.bytes(entry.payload)
+    offsets.push(at)
+    const header = new ByteSink(30 + entry.name.length)
+    header.u32(LOCAL_SIG)
+    header.u16(20)
+    header.u16(FLAG_UTF8)
+    header.u16(entry.method)
+    header.u16(0)
+    header.u16(DOS_DATE_1980_01_01)
+    header.u32(entry.crc)
+    header.u32(entry.payload.length)
+    header.u32(entry.size)
+    header.u16(entry.name.length)
+    header.u16(0)
+    header.bytes(entry.name)
+    push(header.result())
+    push(entry.payload)
   }
-  const centralStart = sink.length
+  const centralStart = at
+  const sink = new ByteSink(total - centralStart)
   prepared.forEach((entry, index) => {
     sink.u32(CENTRAL_SIG)
     sink.u16(20)
@@ -149,7 +166,7 @@ export const writeZip = (entries: readonly ZipWriteEntry[]): Uint8Array => {
     sink.u32(offsets[index])
     sink.bytes(entry.name)
   })
-  const centralSize = sink.length - centralStart
+  const centralSize = sink.length
   sink.u32(END_SIG)
   sink.u16(0)
   sink.u16(0)
@@ -158,7 +175,21 @@ export const writeZip = (entries: readonly ZipWriteEntry[]): Uint8Array => {
   sink.u32(centralSize)
   sink.u32(centralStart)
   sink.u16(0)
-  return sink.result()
+  push(sink.result())
+  return { parts, size: at }
+}
+
+/** Writes the entries exactly in the given order. Deflated entries use the format's own encoder (deflate.ts). */
+export const writeZip = (entries: readonly ZipWriteEntry[]): Uint8Array => {
+  const { parts, size } = writeZipParts(entries)
+  const bytes = new Uint8Array(size)
+  let at = 0
+  for (const part of parts) {
+    if (isStoredSource(part)) throw new FanoteError('invalid-input', 'An entry was given without its bytes')
+    bytes.set(part, at)
+    at += part.length
+  }
+  return bytes
 }
 
 export type ZipEntryInfo = {

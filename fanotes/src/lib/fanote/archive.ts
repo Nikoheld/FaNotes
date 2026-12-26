@@ -29,9 +29,14 @@ import {
   extractZipEntry,
   extractZipEntryAsync,
   readZipDirectory,
+  isStoredSource,
   writeZip,
+  writeZipParts,
   type ZipDirectory,
   type ZipLimits,
+  type ZipPartEntry,
+  type ZipParts,
+  type ZipStoredSource,
   type ZipWriteEntry,
 } from './zip'
 
@@ -86,10 +91,12 @@ export type FanoteWriteInput = {
 
 export type FanoteWriteResult = { bytes: Uint8Array; manifest: FanoteManifest }
 
-/** Builds the manifest and the archive. Same input -> byte-identical output, here and in FanoteArchive.kt. */
-export const writeFanote = async (input: FanoteWriteInput): Promise<FanoteWriteResult> => {
+/** Entries that are stored as they are (a PDF, a picture) may stand for bytes that lie in a file already. */
+export type FanotePartsInput = Omit<FanoteWriteInput, 'entries'> & { entries: Map<string, Uint8Array | ZipStoredSource> }
+
+const archiveEntries = async (input: FanoteWriteInput | FanotePartsInput): Promise<{ zipEntries: ZipPartEntry[]; manifest: FanoteManifest }> => {
   if (!isFanoteKind(input.kind)) throw new FanoteError('invalid-input', `Unknown kind ${String(input.kind)}`)
-  const source = input.entries instanceof Map ? [...input.entries] : Object.entries(input.entries)
+  const source: Array<[string, Uint8Array | ZipStoredSource]> = input.entries instanceof Map ? [...input.entries] : Object.entries(input.entries)
   const names = source.map(([name]) => name)
   const folded = new Set<string>()
   for (const name of names) {
@@ -113,7 +120,7 @@ export const writeFanote = async (input: FanoteWriteInput): Promise<FanoteWriteR
 
   const sorted = source.slice().sort((a, b) => compareEntryNames(a[0], b[0]))
   const records: Record<string, FanoteEntryRecord> = {}
-  for (const [name, data] of sorted) records[name] = { sha256: await sha256Hex(data), size: data.length }
+  for (const [name, data] of sorted) records[name] = { sha256: isStoredSource(data) ? data.sha256 : await sha256Hex(data), size: data.length }
   const contentHash = await fanoteContentHash(records)
   const previewSource = input.preview === 'current' ? contentHash : input.preview ? input.preview.source : null
   if (previewSource !== null && !/^[0-9a-f]{64}$/u.test(previewSource)) throw new FanoteError('invalid-input', 'Preview source must be a SHA-256 hex string')
@@ -138,16 +145,28 @@ export const writeFanote = async (input: FanoteWriteInput): Promise<FanoteWriteR
   const manifestBytes = encoder.encode(canonicalJson(manifest))
   parseManifest(manifestBytes)
 
-  const zipEntries: ZipWriteEntry[] = [
+  const zipEntries: ZipPartEntry[] = [
     { name: ENTRY_MIMETYPE, data: MIMETYPE_BYTES, method: METHOD_STORED },
     { name: ENTRY_MANIFEST, data: manifestBytes, method: METHOD_DEFLATED },
-    ...sorted.map(([name, data]): ZipWriteEntry => ({
+    ...sorted.map(([name, data]): ZipPartEntry => ({
       name,
       data,
       method: data.length === 0 || isStoredByName(name) ? METHOD_STORED : METHOD_DEFLATED,
     })),
   ]
-  return { bytes: writeZip(zipEntries), manifest }
+  return { zipEntries, manifest }
+}
+
+/** Builds the manifest and the archive. Same input -> byte-identical output, here and in FanoteArchive.kt. */
+export const writeFanote = async (input: FanoteWriteInput): Promise<FanoteWriteResult> => {
+  const { zipEntries, manifest } = await archiveEntries(input)
+  return { bytes: writeZip(zipEntries as ZipWriteEntry[]), manifest }
+}
+
+/** The same archive as pieces, so that big entries that did not change are copied from file to file and never held in memory. */
+export const writeFanoteParts = async (input: FanotePartsInput): Promise<ZipParts & { manifest: FanoteManifest }> => {
+  const { zipEntries, manifest } = await archiveEntries(input)
+  return { ...writeZipParts(zipEntries), manifest }
 }
 
 export type FanoteWarning =
