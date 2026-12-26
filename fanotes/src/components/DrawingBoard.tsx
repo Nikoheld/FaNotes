@@ -1145,6 +1145,8 @@ export type DrawingSaveResult =
 
 export type DrawingBoardHandle = {
   flush: () => Promise<void>
+  /** The strokes of a board whose page is still not read, as the save it may not make. Null when nothing is held back. */
+  unsavedInk: () => DrawingSavePayload | null
   refreshTraining: () => Promise<void>
   supportSnapshot?: () => { tool: string; inkMode: string }
   applySupportTool?: (tool: string) => void
@@ -1335,6 +1337,9 @@ export const INK_SAVE_RETRY_DELAY_MS = 4_000
 export const INK_FLUSH_MAX_ROUNDS = 6
 /** How long a flush waits for the page restore to replay a buffered stroke. */
 const INK_FLUSH_RESTORE_WAIT_MS = 60_000
+/** The same for the note's page that has not been read at all: then the strokes go to the recovery of unsaved work. */
+const INK_FLUSH_PAGE_WAIT_MS = 8_000
+const PAGE_LATE_NOTICE = 'Die Handschrift wird noch geladen – bitte kurz warten.'
 
 const BACKGROUND_RECOGNITION_CHUNK = 24
 
@@ -4546,6 +4551,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     const token = ++inkOpenTokenRef.current
     let cancelled = false
+    /** The page the strokes drawn before this one was read are on. */
+    const pageBefore = { w: sourceWidthRef.current, h: sourceHeightRef.current, ox: sourceOriginXRef.current, oy: sourceOriginYRef.current }
     const failLoad = () => {
       if (cancelled || token !== inkOpenTokenRef.current) return
       loadedDrawingIdRef.current = sourceId
@@ -4621,7 +4628,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (cancelled || token !== inkOpenTokenRef.current) return
       // Strokes drawn on the empty board after the read fallback (the page took longer than the timeout) go on top.
       const drawnMeanwhile = loadedDrawingIdRef.current === undefined ? strokesRef.current : []
-      strokesRef.current = inkStrokesAfterSlowLoad(strokes, drawnMeanwhile)
+      let placed = drawnMeanwhile
+      if (placed.length) {
+        // They stay where they were drawn, and each is a step of its own on top of the steps of the page.
+        const page = { w: raw.sourceWidth ?? pageBefore.w, h: raw.sourceHeight ?? pageBefore.h, ox: raw.sourceOriginX ?? pageBefore.ox, oy: raw.sourceOriginY ?? pageBefore.oy }
+        placed = placed.map((stroke) => placeStroke(stroke, pageBefore, page))
+        for (let count = 0; count < placed.length; count += 1) pushInkUndoStep(history.undo, [...strokes, ...placed.slice(0, count)])
+        history = { undo: history.undo, redo: [] }
+      }
+      strokesRef.current = inkStrokesAfterSlowLoad(strokes, placed)
       // Construction layers: the saved list (missing in a note that never used layers), one for every layer id a
       // stroke uses that the list lacks, and what this device chose to show.
       layerNoteKeyRef.current = sourceId ?? ''
@@ -4818,11 +4833,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   useEffect(() => {
     if (inkPending) {
       // A read that never answers must not leave the pen dead.
-      const timer = window.setTimeout(() => { if (!inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current() }, 10_000)
+      const timer = window.setTimeout(() => {
+        if (!inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current()
+        setNotice({ kind: 'info', text: PAGE_LATE_NOTICE })
+      }, 10_000)
       return () => window.clearTimeout(timer)
     }
+    setNotice((current) => (current?.text === PAGE_LATE_NOTICE ? null : current))
     if (!initialDrawingJson && !inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current()
     if (!initialDrawingJson) joinCarriedInkRef.current()
+    // The note has no ink: what was drawn while that was not known yet is its page now.
+    if (!initialDrawingJson && dirtyRef.current) void saveLatestRef.current()
     return undefined
   }, [inkPending, initialDrawingJson])
 
@@ -10819,7 +10840,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // A stroke buffered while the page restores is not on the page yet: wait for its replay (bounded), so the
       // write below carries it. A restore that never ends fails the flush instead of reporting a save.
       const waits = () => pendingInkPointerRef.current.length > 0 || drawnBeforePage()
-      for (let waited = 0; waits() && waited < INK_FLUSH_RESTORE_WAIT_MS; waited += 50) {
+      for (let waited = 0; waits() && waited < (inkPendingRef.current ? INK_FLUSH_PAGE_WAIT_MS : INK_FLUSH_RESTORE_WAIT_MS); waited += 50) {
         await new Promise((resolve) => window.setTimeout(resolve, 50))
       }
       if (waits()) throw new Error('Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.')
@@ -10846,6 +10867,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
       throw new Error('Die Handschrift ändert sich noch – bitte kurz warten und erneut speichern.')
+    },
+    unsavedInk: () => {
+      if (!inkPendingRef.current) return null
+      // Strokes that still wait for the page go on the board now: from there they can be kept.
+      if (pendingInkPointerRef.current.length) {
+        inkReadyRef.current = true
+        flushPendingInkRef.current()
+      }
+      return drawnBeforePage() ? drawingPayload() : null
     },
     refreshTraining: async () => {
       const loaded = await loadRecognitionResources()

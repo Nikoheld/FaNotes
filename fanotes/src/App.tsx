@@ -903,8 +903,11 @@ const acceptOfficeNotes = () => { try { localStorage.setItem(OFFICE_NOTES_ACCEPT
  * points at. Every path that opens ink for a note goes through this, so the
  * pen never resumes from an older copy of the page.
  */
-/** `fresh`: the file was just written, so a read that began before does not count. */
-const readNoteInk = async (path: string, content: string, fresh = false): Promise<DrawingLibraryDocument | null> => {
+/**
+ * `fresh`: the file was just written, so a read that began before does not count. `sure`: for a board, a read that failed is
+ * thrown and never taken for a page without ink (the web app has its notes in memory: asking again would answer the same).
+ */
+const readNoteInk = async (path: string, content: string, { fresh = false, sure = false } = {}): Promise<DrawingLibraryDocument | null> => {
   // A file outside the vault has no ink, whatever its text says.
   if (isExternalNotePath(path)) return null
   const markerId = noteInkId(content)
@@ -924,6 +927,7 @@ const readNoteInk = async (path: string, content: string, fresh = false): Promis
     } catch (error) {
       // Strokes are there that nobody could read: a board given this shows that and stays read-only, instead of an empty page to write on.
       if (isUnreadableInkRecord(error)) return unreadableInkDocument(markerId)
+      if (sure && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview') throw error
       // Fall through to the drawing library.
     }
   }
@@ -1925,15 +1929,21 @@ export default function App({ startupBootstrap }: AppProps) {
     arrivedInkTurnRef.current += 1
     flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
   }, [boardInUse])
+  const readOpeningPageRef = useRef<(requestId: number, path: string, content: string) => void>(() => undefined)
   /** The page the app itself wrote into the open note: always a new board, never one that has the page from before. */
   const showWrittenInk = useCallback(async (path: string, content: string) => {
-    const document = await readNoteInk(path, content, true)
+    const document = await readNoteInk(path, content, { fresh: true, sure: true }).catch(() => undefined)
     if (activePathRef.current !== path) return
     await handOverBoard(path)
     if (activePathRef.current !== path) return
     arrivedInkTurnRef.current += 1
     const requestId = ++drawingLoadRequestRef.current
     drawingDirtyRef.current = false
+    if (document === undefined) {
+      flushSync(() => setDrawingSession({ key: requestId, document: null, path, pending: true }))
+      readOpeningPageRef.current(requestId, path, content)
+      return
+    }
     flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
   }, [handOverBoard])
   /** The open board could not take a changed page in place: it is made again. */
@@ -1978,7 +1988,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (boardInUse() || shown.path !== path || pageStillRead(path) || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
       const requestId = ++drawingLoadRequestRef.current
       const tab = tabsRef.current.find((candidate) => candidate.path === path)
-      const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '').catch(() => undefined)
+      const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '', { sure: true }).catch(() => undefined)
       if (over()) return
       // The read takes time: a stroke can have begun since.
       if (document === undefined || requestId !== drawingLoadRequestRef.current || boardInUse()) continue
@@ -2139,6 +2149,28 @@ export default function App({ startupBootstrap }: AppProps) {
   const splitTab = splitPath ? tabs.find((tab) => tab.path === splitPath) ?? null : null
   // The outline and backlinks follow the pane that has focus.
   const inspectorTab = focusedPane === 'split' && splitTab ? splitTab : activeTab
+  /**
+   * The page of the note that opens. Its board waits for it (`pending`) and writes nothing until then, so this read ends only
+   * with a page or with another note: one that failed is asked again.
+   */
+  readOpeningPageRef.current = (requestId, path, content) => {
+    const wanted = () => requestId === drawingLoadRequestRef.current && activePathRef.current === path
+    void (async () => {
+      for (let attempt = 0; wanted(); attempt += 1) {
+        const tab = tabsRef.current.find((candidate) => candidate.path === path)
+        const document = await readNoteInk(path, attempt ? pendingWrites.current.get(path) ?? tab?.content ?? '' : content, { sure: true }).catch(() => undefined)
+        if (!wanted()) return
+        // Also after a failed read: text boxes and links do not wait for ink that may never come.
+        setInkReadPath(path)
+        if (document !== undefined) {
+          // A board with strokes that waited for this page stays, also when the pen was put away meanwhile.
+          setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current || drawingDirtyRef.current, drawingSessionFromLoad(requestId, document)), path })
+          return
+        }
+        await new Promise((resolve) => { window.setTimeout(resolve, Math.min(5_000, 250 * 2 ** attempt)) })
+      }
+    })()
+  }
   // A layout effect: handwriting read before the switch (prepareDocumentOpen)
   // mounts in the same commit as the note's text, not one paint later.
   useLayoutEffect(() => {
@@ -2191,19 +2223,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
     // Saved handwriting loads in both input modes; keyboard mode mounts it
     // inert and only when the note has ink (overlaySessionAfterInkReady).
-    const load = () => {
-      void readNoteInk(path, content).then((document) => {
-        if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path) return
-        setDrawingSession({
-          ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)),
-          path,
-        })
-        setInkReadPath(path)
-      })
-    }
     // Not prepared in time (a slow read): the ink is read now, not when the
     // window is next idle, so it follows the text as closely as it can.
-    load()
+    readOpeningPageRef.current(requestId, path, content)
   }, [activeTab?.path])
 
   // A layout effect: with the companion read before the switch, the text
@@ -2656,6 +2678,14 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Strokes kept for the board of a note (`keepStrokesFor`). `waits`: another note may not take its place yet; `off`: they are on no board yet. */
   const keptStrokesRef = useRef(new Set<{ path: string; waits: () => boolean; off: () => boolean; end: () => void }>())
+  /** Strokes on a board whose page is still not read cannot be written: they are kept for the recovery of unsaved work. */
+  const holdBlockedInk = useCallback(() => {
+    const payload = drawingBoardRef.current?.unsavedInk()
+    const note = payload?.notePath ?? activePathRef.current
+    if (!payload || !note) return
+    const { inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...held } = payload
+    heldInkRef.current.set(note, { ...held, noteRelativePath: note })
+  }, [])
   /** `withPen`: the page goes now, so the stroke under the pen is unsaved ink as well; else it is finished first and saved then. */
   const flushDrawing = useCallback(async (withPen = false) => {
     if (withPen && drawingBoardRef.current?.penDown()) drawingDirtyRef.current = true
@@ -2680,10 +2710,11 @@ export default function App({ startupBootstrap }: AppProps) {
       drawingDirtyRef.current = false
       return true
     } catch (error) {
+      holdBlockedInk()
       toast(error instanceof Error ? error.message : 'Handschrift konnte nicht gespeichert werden.', 'error')
       return false
     }
-  }, [toast])
+  }, [holdBlockedInk, toast])
 
   const flushWorksheets = useCallback(async () => {
     if (!worksheetDirtyIdsRef.current.size) return true
@@ -3015,7 +3046,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // Pictures with their size in the first frame: the sheet and its ink stay put.
       work.push(import('./components/MarkdownEditor').then((editor) => editor.prepareNoteImages(path, content)))
     }
-    work.push(readNoteInk(path, content).then((document) => {
+    work.push(readNoteInk(path, content, { sure: true }).then((document) => {
       preparedInkRef.current = { path, content, at: Date.now(), document }
       if (document || drawingOpenRef.current) return loadDrawingBoardModule()
       return undefined
@@ -4673,7 +4704,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const inkTurn = arrivedInkTurnRef.current
       const shownLinks = noteLinksRef.current
       const [document, storedLinks] = await Promise.all([
-        readNoteInk(path, fresh.content),
+        readNoteInk(path, fresh.content, { sure: true }).catch(() => undefined),
         window.fanotes.readNoteLinks?.(path).catch(() => undefined),
         refreshNoteTextFieldsRef.current(),
       ])
@@ -4683,6 +4714,7 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!opening) bringInkRef.current(path)
         return true
       }
+      const failed = document === undefined && !opening
       // The other device's links too: the next write of the list would drop what it does not know.
       const grownPage = grownLinksRef.current?.path === path ? grownLinksRef.current.page : null
       const keepOwn = () => {
@@ -4696,7 +4728,8 @@ export default function App({ startupBootstrap }: AppProps) {
           setNoteLinks(storedLinks)
         }
       }
-      if (!opening) showArrivedInk(path, document, requestId)
+      if (failed) bringInkRef.current(path)
+      else if (!opening && document !== undefined) showArrivedInk(path, document, requestId)
       return true
     } catch {
       // The note vanished between the change list and the read; the next tree refresh reflects that.
@@ -4737,10 +4770,10 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     // The other device's strokes: the board shows them before anything is drawn on top.
     const requestId = ++drawingLoadRequestRef.current
-    void readNoteInk(path, merged).then((document) => {
+    void readNoteInk(path, merged, { sure: true }).then((document) => {
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return
       showArrivedInk(path, document, requestId)
-    }, () => undefined)
+    }, () => { if (requestId === drawingLoadRequestRef.current && activePathRef.current === path) bringInkRef.current(path) })
   }, [noteOwnWrite, pageStillRead, scheduleTagIndex, showArrivedInk, showTabsNow, tabHoldsRef])
 
   /** Files another device changed: refresh the tree, reload clean open tabs, drop tabs of deleted notes. */
@@ -8803,8 +8836,9 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     // Under the name of the copy: the shared note itself is not this text's place.
     for (const copy of asideCopies.unwritten()) notes.push({ path: copy.name, content: copy.text, unsaved: true })
-    return { activePath: activePathRef.current, notes, stories: unsavedStoryFiles() }
-  }, [asideCopies, tabHoldsRef])
+    holdBlockedInk()
+    return { activePath: activePathRef.current, notes, ink: [...heldInkRef.current.values()], stories: unsavedStoryFiles() }
+  }, [asideCopies, holdBlockedInk, tabHoldsRef])
 
   // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
   // copy in memory, in case this window hangs before the app is closed.
@@ -9035,13 +9069,16 @@ export default function App({ startupBootstrap }: AppProps) {
     // record here resumed the pen on a stale copy of the page whenever the
     // `.famd` companion was newer, and the next save then overwrote the
     // newer strokes for good.
-    const requestId = ++drawingLoadRequestRef.current
     const { path, content } = activeTab
-    void readNoteInk(path, content).then((document) => {
-      if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path) return
-      setDrawingSession({ ...drawingSessionFromLoad(requestId, document), path })
-    })
-  }, [activeTab, closeMainViews, noteDrawingKey, toast])
+    // The note is still opening: the read under way is this one, its board only comes earlier.
+    if (pageStillRead(path)) {
+      setDrawingSession((current) => (current.path === path && current.pending ? { ...current, key: Math.max(1, drawingLoadRequestRef.current) } : current))
+      return
+    }
+    const requestId = ++drawingLoadRequestRef.current
+    setDrawingSession({ key: requestId, document: null, path, pending: true })
+    readOpeningPageRef.current(requestId, path, content)
+  }, [activeTab, closeMainViews, noteDrawingKey, pageStillRead, toast])
 
   conflictOpenDrawingRef.current = openDrawing
   conflictCloseDrawingRef.current = closeDrawing
@@ -9498,10 +9535,10 @@ export default function App({ startupBootstrap }: AppProps) {
       return
     }
     const requestId = ++drawingLoadRequestRef.current
-    void readNoteInk(path, latestNoteContent(path) ?? '').then((document) => {
+    void readNoteInk(path, latestNoteContent(path) ?? '', { sure: true }).then((document) => {
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path) return
       remakeBoard(path, document, requestId)
-    })
+    }, () => { if (requestId === drawingLoadRequestRef.current && activePathRef.current === path) bringInkRef.current(path, { remake: true }) })
   }, [latestNoteContent, pageStillRead, remakeBoard])
   const pdfSide = usePdfSidePages({
     activePath,
