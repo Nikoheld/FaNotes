@@ -17,9 +17,12 @@ fun sha256Hex(data: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
 /** SHA-256 over `name NUL sha256 LF` of every entry except preview.pdf, in entry-name byte order. */
-fun fanoteContentHash(entries: Map<String, FanoteEntryRecord>): String {
-    val text = entries.keys.filter { it != ENTRY_PREVIEW_PDF }.sortedWith(entryNameOrder)
-        .joinToString("") { "$it\u0000${entries.getValue(it).sha256}\n" }
+fun fanoteContentHash(entries: Map<String, FanoteEntryRecord>): String = fanoteContentHashOf(entries.mapValues { it.value.sha256 })
+
+/** [fanoteContentHash] from the SHA-256 of each entry. */
+internal fun fanoteContentHashOf(hashes: Map<String, String>): String {
+    val text = hashes.keys.filter { it != ENTRY_PREVIEW_PDF }.sortedWith(entryNameOrder)
+        .joinToString("") { "$it\u0000${hashes.getValue(it)}\n" }
     return sha256Hex(text.toByteArray(Charsets.UTF_8))
 }
 

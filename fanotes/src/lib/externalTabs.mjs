@@ -122,17 +122,16 @@ export const decideTabReconcile = (facts) => {
  * tab has not reloaded yet, so writing would put the old text back over the newer one. Not when the file is
  * gone either: sync applied a remote delete and the tab is not on hold yet, so writing would recreate the deleted
  * note (untracked, it would be uploaded as a new one). An untyped save carries no user text, so skipping loses
- * nothing; the tab check puts the tab on hold. `write` for an unreadable file (`disk` null, no opinion), for one that still holds what the tab read or wrote itself, or when
+ * nothing; the tab check puts the tab on hold. A text of the app's own that is not `content` counts as another one too: it is
+ * newer (an undone insertion, what was typed and saved since). `write` for an unreadable file (`disk` null, no opinion), for one that still holds `content`, or when
  * the text was typed (`content` differs from `savedContent`): that case is settled by the check on the first keystroke.
  */
 export const decideUntypedSave = (facts) => {
   const { content, savedContent, disk } = facts
-  const ownWrites = Array.isArray(facts.ownWrites) ? facts.ownWrites : []
   if (!sameNoteText(content, savedContent)) return { action: 'write' }
   if (!disk) return { action: 'write' }
   if (!disk.exists) return { action: 'skip' }
-  if (isSavedVersion(ownWrites, savedContent, disk.content)) return { action: 'write' }
-  return { action: 'skip' }
+  return { action: sameNoteText(content, disk.content) ? 'write' : 'skip' }
 }
 
 const sameSignature = (left, right) => Boolean(

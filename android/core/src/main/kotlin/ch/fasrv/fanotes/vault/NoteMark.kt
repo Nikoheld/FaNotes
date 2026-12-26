@@ -27,7 +27,7 @@ class NoteMark(val created: String?, val pdfSha256: String?) {
 
         /** The mark of [note]; [pdfSha256] when an earlier [notePdfHash] of this note is known. */
         fun of(note: OpenNote, pdfSha256: String? = null): NoteMark =
-            NoteMark(note.created?.takeIf(String::isNotBlank), if (note.kind == NoteKind.PDF) pdfSha256.orEmpty() else null)
+            NoteMark(note.created?.takeIf(String::isNotBlank), if (note.kind == NoteKind.PDF) (pdfSha256 ?: note.pdf?.hash).orEmpty() else null)
 
         internal fun read(fields: JsonValue.Obj): NoteMark? {
             val created = fields.string("noteCreated")
@@ -49,15 +49,14 @@ class NoteMark(val created: String?, val pdfSha256: String?) {
 
 /**
  * The SHA-256 of the PDF of [note], for [NoteRecovery.addPdfHash]. Null when [note] has none, or when the file at its path is
- * not surely this note any more: its archive has another date, or beside a loose PDF is not the handwriting [note] was read
- * with. Reads a loose PDF as a whole, so never on the main thread and only after the copy is written.
+ * not surely this note any more: its archive has another date, or a loose PDF is not the one [note] was opened with ([OpenedPdf]). Reads a loose PDF as a whole, so never on the main thread and only after the copy is written.
  */
 fun notePdfHash(io: VaultIo, note: OpenNote): String? {
     if (note.kind != NoteKind.PDF) return null
     return try {
         if (isFanotePath(note.path)) openVaultFanote(io, note.path)?.use { archive ->
             if (madeAtTheSameTime(archive.manifest.created, note.created)) archive.manifest.entries[ENTRY_DOCUMENT_PDF]?.sha256 else null
-        } else {
+        } else if (note.pdf != null) note.pdf.remember(io, note.path) else {
             val ink = note.diskStamp?.famd ?: return null
             val hash = io.openInput(note.path)?.use { streamSha256(it).first }
             hash.takeIf { io.openInput(note.path.substringBeforeLast('.') + ch.fasrv.fanotes.famd.FAMD_EXTENSION)?.use { file -> streamSha256(file).first } == ink }
