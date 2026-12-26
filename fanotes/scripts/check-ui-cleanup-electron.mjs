@@ -178,12 +178,11 @@ try {
       }).map((row) => row.textContent)
       return { covered, rows: node.querySelectorAll('button').length, sidebar: document.querySelector('aside.sidebar')?.getBoundingClientRect().width ?? 0, hud: Boolean(document.querySelector('.paper-view-hud')), groups: [...node.querySelectorAll('.editor-menu-label')].map((label) => label.textContent) }
     })
-    check(`${width} px: nothing lies over the open note menu`, menu.rows > 5 && menu.hud && menu.sidebar > 100 && menu.covered.length === 0, JSON.stringify(menu))
+    check(`${width} px: nothing lies over the open note menu`, menu.rows > 5 && menu.hud && (width === 480 ? menu.sidebar < 2 : menu.sidebar > 100) && menu.covered.length === 0, JSON.stringify(menu))
     check(`${width} px: each group of the note menu is there once`, menu.groups.length > 1 && new Set(menu.groups).size === menu.groups.length, menu.groups.join(', '))
     await shot(page, `note-menu-${width}.png`)
     await page.keyboard.press('Escape')
     await sleep(200)
-    if (width === 480) await ribbon('Seitenleiste einklappen')
 
     await ribbon('Aufgaben: Hausaufgaben und Termine öffnen')
     await page.waitForSelector('.homework-chips', { timeout: 8000 })
@@ -192,7 +191,7 @@ try {
       const chips = document.querySelector('.homework-chips')
       const field = chips.closest('.homework-field').getBoundingClientRect()
       const over = []
-      for (let node = chips; node && node !== document.body; node = node.parentElement) if (node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).display !== 'inline') over.push(node.className)
+      for (let node = chips; node && !node.classList.contains('app-shell'); node = node.parentElement) if (node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).display !== 'inline') over.push(node.className)
       return { over, outside: [...chips.children].filter((chip) => chip.getBoundingClientRect().right > field.right + 1).map((chip) => chip.textContent) }
     })
     check(`${width} px: the date buttons of a task stay inside their field`, tasks.outside.length === 0 && tasks.over.length === 0, JSON.stringify(tasks))

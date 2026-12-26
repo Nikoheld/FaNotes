@@ -11493,7 +11493,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     return action && !action.menuRow ? <ToolbarActionButton key={id} action={action} /> : null
                   })}
                   <div className="editor-more">
-                    <button type="button" className={`toolbar-button menu-trigger ${editorMenuOpen ? 'active' : ''}`} title="Weitere Notizaktionen" aria-label="Weitere Notizaktionen" aria-haspopup="menu" aria-expanded={editorMenuOpen} onClick={(event) => { event.stopPropagation(); setEditorMenuOpen((open) => !open) }}><MoreHorizontal size={16} /></button>
+                    <button type="button" className={`toolbar-button menu-trigger ${editorMenuOpen ? 'active' : ''}`} title="Weitere Notizaktionen" aria-label="Weitere Notizaktionen" aria-haspopup="menu" aria-expanded={editorMenuOpen} onClick={(event) => { event.stopPropagation(); if (!editorMenuOpen && window.matchMedia(NARROW_WINDOW).matches) setSidebarVisible(false); setEditorMenuOpen((open) => !open) }}><MoreHorizontal size={16} /></button>
                     {editorMenuOpen && <div ref={editorMenuRef} className="editor-more-menu" role="menu" aria-label="Weitere Notizaktionen" onKeyDown={onEditorMenuKeyDown} onPointerDown={(event) => event.stopPropagation()}>
                       {menuGroups.map((group, index) => (
                         <Fragment key={`${group.section}-${index}`}>

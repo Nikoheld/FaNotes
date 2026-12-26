@@ -1291,7 +1291,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .simple-latex-tools input:disabled { opacity: .48; }
 .simple-latex-tools button { font-size: 12px; font-weight: 600; }
 
-/* An open note menu lies over the zoom bar and, in a narrow window, over the sidebar. */
+/* An open note menu lies over the zoom bar. */
 .editor-toolbar:has(.editor-more-menu) { z-index: var(--layer-tooltip); }
 .editor-more { position: relative; }
 .toolbar-button.menu-trigger { width: 24px; padding: 0; border: 1px solid transparent; }
@@ -3896,6 +3896,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-mini-nav span { flex: 1; text-align: center; font-size: 12px; font-weight: 650; }
 .cal-mini-week, .cal-mini-grid, .cal-month-week, .cal-month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .cal-mini-week, .cal-month-week { color: var(--text-muted); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-align: center; text-transform: uppercase; }
+.cal-mini-week { letter-spacing: 0; }
 .cal-mini-grid button { position: relative; height: 28px; border: 0; background: transparent; color: var(--text); border-radius: var(--radius-md); cursor: pointer; font-size: 12px; }
 .cal-mini-grid button.is-out, .cal-month-cell.is-out { color: var(--text-muted); }
 .cal-mini-grid button.is-selected { background: var(--panel-active); }

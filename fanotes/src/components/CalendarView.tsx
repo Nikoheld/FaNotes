@@ -646,7 +646,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
             <span>{monthLabel(cursor)}</span>
             <button type="button" aria-label={copy.next} onClick={() => setCursor((current) => shiftCursor('month', current, 1))}><ChevronRight size={14} /></button>
           </div>
-          <div className="cal-mini-week">{mondayFirstWeekdays().map((day) => <span key={day}>{day}</span>)}</div>
+          <div className="cal-mini-week">{mondayFirstWeekdays().map((day) => <span key={day}>{day.replace(/\.$/u, '')}</span>)}</div>
           <div className="cal-mini-grid">
             {miniDays.map((day) => {
               const count = occurrences.filter((item) => occurrenceOnDay(item, day)).length

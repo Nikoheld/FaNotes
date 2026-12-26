@@ -489,6 +489,8 @@ for (const { id, name } of model.defaultCalendars()) {
   assert.ok(view.includes(`calendar.id === '${id}' && calendar.name === '${name}') ? uiText('${name}',`), `${id}: the name is translated`)
   for (const language of ['en', 'fr', 'it']) assert.ok(JSON.parse(readFileSync(join(root, `resources/i18n/${language}.json`), 'utf8'))[name], `${language}: ${name}`)
 }
+// "lun.", "mar.": with their dots the French weekdays touch each other in the small month.
+assert.match(view, /cal-mini-week">\{mondayFirstWeekdays\(\)\.map\(\(day\) => <span key=\{day\}>\{day\.replace\(/u)
 
 await server.close()
 console.log(JSON.stringify({
