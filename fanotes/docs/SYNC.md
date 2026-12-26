@@ -369,11 +369,14 @@ The store announces a rename, a move or a deletion before the first file leaves 
 side pages and versions in one report) and says at the end what really went (`gone`) and what did not (`stayed`). In between the
 sync treats these paths as busy: it neither brings them back nor deletes them in the account. The open report is in the
 state as `leaving` (older versions ignore it). When an app ended in the middle, the next cycle drops the mark of every file that still
-lies there and deletes only what is really missing. A file that is being brought back is looked at again right before and
-after it is written.
+lies there and deletes only what is really missing. A folder that lists nothing, or lacks other files nobody took away, may not
+really be there (a card, a storage provider): then nothing is decided and the report waits (`settleLeaving`). When files come back
+into it, it had been emptied, and what was announced comes back too. A file that is being brought back is looked at again right
+before and after it is written.
 
 Limit, as on the desktop: when a rename fails halfway and a sync ran in between, the file that had moved is put back, and the
-copy the sync had sent under the new name stays beside it.
+copy the sync had sent under the new name stays beside it. And when the folder had also lost other files after the app ended in the middle of a
+rename, the note can come back under its old name as well: a duplicate instead of a deletion on a guess.
 
 ### The first ink of a note, drawn on two devices
 

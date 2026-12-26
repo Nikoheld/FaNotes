@@ -1072,6 +1072,72 @@ class VanishedFilesTest {
         assertEquals(listOf("Heft.famd", "Heft.md"), w.a.files())
     }
 
+    /** Heft and another note. The app ended in the middle of a rename of Heft, with its text [moved] already or not. */
+    private fun endedInARename(moved: Boolean): World {
+        val w = heft()
+        w.a.sync.put("Other.md", "Another note.\n")
+        w.share()
+        w.a.changes.going(listOf("Heft.md", "Heft.famd"))
+        openMarks(w.a)
+        if (moved) for (name in listOf("Heft.md", "Heft.famd")) w.a.sync.vault.move(name, name.replace("Heft", "Neu"))
+        w.a.sync.restart()
+        return w
+    }
+
+    /** The folder is there and lists nothing, as a storage provider or an empty mount point does; nothing can be written in it. */
+    private fun whileTheFolderIsAway(w: World, work: () -> Unit) {
+        val folder = w.a.sync.vaultDir
+        val aside = java.nio.file.Files.move(folder, folder.resolveSibling("vault-aside"))
+        java.nio.file.Files.createDirectory(folder)
+        assertTrue(folder.toFile().setWritable(false))
+        work()
+        folder.toFile().setWritable(true)
+        folder.toFile().deleteRecursively()
+        java.nio.file.Files.move(aside, folder)
+    }
+
+    /** An empty folder says nothing about what was announced: the marks wait, and nothing is deleted. */
+    @Test
+    fun aFolderThatIsAwayAfterAnEndedRenameDeletesNothing() {
+        for (moved in listOf(false, true)) {
+            val w = endedInARename(moved)
+            whileTheFolderIsAway(w) {
+                repeat(2) { runCatching { w.a.sync.sync() } }
+                assertEquals(listOf("Heft.famd", "Heft.md", "Other.md"), w.account(), "moved=$moved: while it is away")
+                assertEquals(listOf("Heft.famd", "Heft.md"), openMarks(w.a).sorted(), "moved=$moved: still open")
+            }
+            w.exchange()
+            w.exchange()
+            val expected = if (moved) listOf("Neu.famd", "Neu.md", "Other.md") else listOf("Heft.famd", "Heft.md", "Other.md")
+            for ((where, files) in listOf("A" to w.a.files(), "B" to w.b.files(), "account" to w.account())) assertEquals(expected, files, "moved=$moved: $where")
+            assertEquals(emptyList<String>(), openMarks(w.a) + w.a.marks(), "moved=$moved")
+        }
+    }
+
+    /** The folder was really emptied (a file manager): everything comes back, also what the ended rename had announced. */
+    @Test
+    fun anEmptiedFolderAfterAnEndedRenameComesBackWhole() {
+        val w = endedInARename(moved = false)
+        for (name in w.a.files()) w.a.sync.vault.delete(name)
+        w.exchange()
+        w.exchange()
+        val all = listOf("Heft.famd", "Heft.md", "Other.md")
+        for ((where, files) in listOf("A" to w.a.files(), "B" to w.b.files(), "account" to w.account())) assertEquals(all, files, where)
+        assertEquals(emptyList<String>(), openMarks(w.a) + w.a.marks())
+    }
+
+    /** Only a part of the folder is listed: what is missing besides the announced ones says that the look is not whole. */
+    @Test
+    fun aHalfListedFolderAfterAnEndedRenameDeletesNothing() {
+        val w = endedInARename(moved = false)
+        w.a.sync.put("New.md", "Written meanwhile.\n")
+        for (name in listOf("Heft.famd", "Heft.md", "Other.md")) w.a.sync.vault.delete(name)
+        w.exchange()
+        w.exchange()
+        val all = listOf("Heft.famd", "Heft.md", "New.md", "Other.md")
+        for ((where, files) in listOf("A" to w.a.files(), "B" to w.b.files(), "account" to w.account())) assertEquals(all, files, where)
+    }
+
     @Test
     fun anAppThatEndsAfterTheMoveLeavesNothingBehind() {
         val w = heft()

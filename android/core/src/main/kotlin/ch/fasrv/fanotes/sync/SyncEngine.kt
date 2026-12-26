@@ -1021,13 +1021,16 @@ class SyncEngine(
 
     /**
      * What an app that ended in the middle of a rename or deletion had announced. Whatever still lies there was never moved, and
-     * its mark is dropped; what is missing has gone, and is one the user took away.
+     * its mark is dropped; what is missing has gone, and is one the user took away. A look that finds nothing, or lacks other files
+     * nobody took away, may be of a folder that is not really there (a card, a storage provider): it decides nothing.
      */
     private suspend fun settleLeaving(table: EngineState, currentHost: SyncHost) {
         // Before the scan: what ends while it runs is told by [goneHere] and [stayedHere].
         val left = table.leaving.filter { it !in goingNow }
         if (left.isEmpty()) return
-        val present = currentHost.scan().map { it.path }
+        val present = currentHost.scan().mapTo(HashSet()) { it.path }
+        fun known(path: String) = path in present || under(table.leaving, path) || path in table.conversionDeletes || takenAway(table, path) || !acceptsPath(path)
+        if (present.isEmpty() || !table.files.keys.all(::known)) return
         for (path in left) {
             table.leaving -= path
             if (present.none { it == path || it.startsWith("$path/") } && !stillReadable(path, currentHost)) markGone(table, listOf(path))
@@ -2486,9 +2489,17 @@ class SyncEngine(
         abandonSettledUploads(table, byPath, changed.map { it.path }.toSet(), active)
         val deleted = missing.filter { isPendingDelete(table, it) }
         val vanished = missing.filter { !isPendingDelete(table, it) && it !in table.conversionDeletes }
-        for (path in vanished) {
+        // Still undecided ([settleLeaving]): with everything else there it waits for the next cycle. In a folder that lacks more it is
+        // brought back like the rest.
+        val (announced, others) = vanished.partition { under(table.leaving, it) }
+        val back = if (others.isEmpty() && present.isNotEmpty()) others else others + announced
+        for (path in back) {
             checkStop()
             restoreVanished(path, table, syncKeys, active, currentHost)
+        }
+        // Files do come back, so the folder had been emptied: once the others are there, what was announced must not count as taken away.
+        if (announced.isNotEmpty() && (back.any { currentHost.stat(it) != null } || backgroundQueue.values.any { it.path in back })) {
+            table.leaving.removeAll { mark -> mark !in goingNow && announced.any { it == mark || it.startsWith("$mark/") } }
         }
         publish(state.value.copy(pendingLocal = changed.size + deleted.size, progress = SyncProgress("push", 0, changed.size + deleted.size)))
         var uploads = 0
