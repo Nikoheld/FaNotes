@@ -96,8 +96,8 @@ class FirstSlotListsAccountTest {
         return result!!.getOrThrow()
     }
 
-    /** A phone signed in to the account, with an empty vault and no school yet. */
-    private fun signedIn(): CompanionGraph {
+    /** A phone that has not signed in to the account yet. */
+    private fun phone(): CompanionGraph {
         val graph = CompanionGraph(app, SchulnetzClient(OkHttpClient.Builder().addInterceptor(empty).build()).apply { onMainThread = { false } })
         graph.commuteRequestsAllowed = false
         val api = ch.fasrv.fanotes.sync.SyncEngine::class.java.getDeclaredField("api").apply { isAccessible = true }.get(graph.engine)
@@ -108,18 +108,20 @@ class FirstSlotListsAccountTest {
         }.build()
         SyncApi::class.java.getDeclaredField("transport").apply { isAccessible = true }
             .set(api, ch.fasrv.fanotes.sync.OkHttpSyncTransport(client, { mapOf("Accept-Language" to "de-CH") }))
-        val real = graph.host()
         // Robolectric has no AndroidKeyStore to seal the sign-in with.
-        graph.engine.attach(object : ch.fasrv.fanotes.sync.SyncHost by real {
-            override suspend fun readSecrets(): String? = secrets
-            override suspend fun writeSecrets(json: String?) { secrets = json }
-        })
+        graph.signInStore = object : SignInStore {
+            override fun read(): String? = secrets
+            override fun write(json: String?) { secrets = json }
+            override fun present() = secrets != null
+        }
         await { graph.boot() }
         // No school read in this test: it would wait in a browser that never loads under Robolectric.
         graph.disconnectSchool()
-        await { graph.engine.login(user, password) }
         return graph
     }
+
+    /** A phone signed in to the account, with an empty vault and no school yet. */
+    private fun signedIn(): CompanionGraph = phone().also { graph -> await { graph.engine.login(user, password) } }
 
     /** The school is connected in the first slot, as a finished sign-in leaves it. */
     private fun connect(school: String) = prefs.edit().putString("schulnetz-base", school).putBoolean("school-linked", true).commit()
@@ -194,5 +196,104 @@ class FirstSlotListsAccountTest {
         assertEquals(schoolFolder(b), recordedListSchool(graph.root))
         assertEquals("the other school has the old place now", emptyList<String>(), graph.guesses())
         assertTrue("and what was there is still there", graph.root.resolve(rootGuesses).readText().contains("a1"))
+    }
+
+    private fun connectTo(graph: CompanionGraph, school: String) {
+        graph.registerConnection(graph.beginConnection(SchoolProvider.SCHULNETZ, school))
+        connect(school)
+    }
+
+    private fun grades(vararg ids: String) =
+        """{"version":1,"grades":[${ids.joinToString(",") { """{"id":"$it","courseId":"D","title":"$it","mark":5,"weight":1}""" }}]}"""
+
+    private fun desktopWrites(path: String, text: String) =
+        desktop.call("write", "device" to "A", "path" to path, "base64" to java.util.Base64.getEncoder().encodeToString(text.toByteArray()))
+
+    /** What Kanti+ web reads: the file as the account has it now. */
+    private fun atTheAccount(path: String): String? {
+        desktop.call("sync", "device" to "A")
+        val answer = desktop.call("read", "device" to "A", "path" to path)
+        return if (answer.isNull("base64")) null else String(java.util.Base64.getDecoder().decode(answer.getString("base64")))
+    }
+
+    private fun ids(text: String?) = Regex("\"id\":\"([^\"]+)\"").findAll(text.orEmpty()).map { it.groupValues[1] }.toList().sorted()
+
+    private fun CompanionGraph.shown() = schoolLists().hypothetical.map { it.id }.sorted()
+
+    private fun CompanionGraph.edit(change: (List<HypotheticalGrade>) -> List<HypotheticalGrade>) = editHypothetical(schoolLists().view, change)
+
+    private val copyA = "${SCHOOL_LISTS_DIR}schulnetz-ag.ch_aksa/hypothetical.json"
+    private val copyB = "${SCHOOL_LISTS_DIR}schulnetz-ag.ch_kks/hypothetical.json"
+
+    /** The account as another device left it: the lists of school A, recorded. */
+    private fun accountWithListsOfA() {
+        desktopWrites(recordA, """{"version":1,"since":5}""")
+        desktopWrites(rootGuesses, grades("old"))
+        desktop.call("sync", "device" to "A")
+    }
+
+    @Test fun anEntryMadeDuringTheFirstSyncOfANewPhoneIsThereExactlyOnceAndStaysDeleted() {
+        accountWithListsOfA()
+        changesFail = true
+        val graph = signedIn()
+        connectTo(graph, a)
+        graph.edit { it + guess("new") }
+        assertEquals("seen at once", listOf("new"), graph.shown())
+
+        changesFail = false
+        await { graph.engine.syncNow() }
+        waitFor("the lists in one file") { !graph.root.resolve(copyA).exists() && graph.root.resolve(rootGuesses).isFile }
+        sync(graph)
+        assertEquals(listOf("new", "old"), graph.shown())
+        assertEquals("the web reads the same", listOf("new", "old"), ids(atTheAccount(rootGuesses)))
+        assertNull("and nothing is left aside", atTheAccount(copyA))
+
+        graph.edit { entries -> entries.filter { it.id != "new" } }
+        sync(graph)
+        assertEquals(listOf("old"), graph.shown())
+        assertEquals(listOf("old"), ids(atTheAccount(rootGuesses)))
+        assertNull(atTheAccount(copyA))
+    }
+
+    @Test fun aGuestsListsOfAnotherSchoolDoNotMixWithTheAccountsLists() {
+        accountWithListsOfA()
+        val graph = phone()
+        connectTo(graph, b)
+        graph.edit { it + guess("mine") }
+        await { graph.engine.login(user, password) }
+        sync(graph)
+        waitFor("the record of A") { recordedListSchool(graph.root) == schoolFolder(a) }
+        sync(graph)
+        assertEquals("school B still has its own", listOf("mine"), graph.shown())
+        assertEquals("the account's lists are as they were", listOf("old"), ids(atTheAccount(rootGuesses)))
+        assertEquals(listOf("mine"), ids(atTheAccount(copyB)))
+    }
+
+    @Test fun aGuestsListsOfTheSameSchoolJoinTheAccountsLists() {
+        accountWithListsOfA()
+        val graph = phone()
+        connectTo(graph, a)
+        graph.edit { it + guess("mine") }
+        await { graph.engine.login(user, password) }
+        sync(graph)
+        waitFor("one file") { !graph.root.resolve(copyA).exists() }
+        sync(graph)
+        assertEquals(listOf("mine", "old"), graph.shown())
+        assertEquals(listOf("mine", "old"), ids(atTheAccount(rootGuesses)))
+        assertNull(atTheAccount(copyA))
+    }
+
+    @Test fun aGuestSigningInToAnAccountWithoutListsKeepsThemWhereTheyWere() {
+        val graph = phone()
+        connectTo(graph, b)
+        graph.edit { it + guess("mine") }
+        await { graph.engine.login(user, password) }
+        sync(graph)
+        waitFor("the lists back") { graph.root.resolve(rootGuesses).isFile && !graph.root.resolve(copyB).exists() }
+        sync(graph)
+        assertEquals(listOf("mine"), graph.shown())
+        assertEquals(listOf("mine"), ids(atTheAccount(rootGuesses)))
+        assertNull(atTheAccount(copyB))
+        assertEquals(schoolFolder(b), recordedListSchool(graph.root))
     }
 }

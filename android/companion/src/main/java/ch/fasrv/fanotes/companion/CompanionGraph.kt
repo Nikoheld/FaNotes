@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.schulnetz.PlannedAbsence
+import ch.fasrv.fanotes.schulnetz.SCHOOL_VAULT_DIR
 import ch.fasrv.fanotes.schulnetz.isLesson
 import ch.fasrv.fanotes.schulnetz.parseTamSetup
 import ch.fasrv.fanotes.schulnetz.tamLoginPage
@@ -189,7 +190,8 @@ data class RoomOccupancyLoad(val occupancy: ch.fasrv.fanotes.schulnetz.RoomOccup
 class CompanionGraph(private val context: Context, val client: SchulnetzClient = SchulnetzClient()) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
-    private val secrets = VaultSecrets(context)
+    /** The FaNotes sign-in on this device (tests only put another store in its place). */
+    @Volatile internal var signInStore: SignInStore = VaultSecrets(context)
     val root: File = File(context.filesDir, "vault").apply { mkdirs() }
     /** The vault's real files: what sync reads and writes. */
     val baseVault: VaultIo = DirectoryVault(root.toPath())
@@ -800,7 +802,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
      * leaves nothing behind ([discardPending]).
      */
     fun beginConnection(provider: SchoolProvider, baseUrl: String): SchoolSession {
-        val (_, planned) = connections.value.add(provider, "", baseUrl, newConnectionId(), isoNow())
+        val (_, added) = connections.value.add(provider, "", baseUrl, newConnectionId(), isoNow())
+        // A further school whose lists "Delete my Kanti+ data" kept gets its place, and so its lists, back.
+        val kept = prefs.getString(KEPT_SLOT_PREF + schoolFolder(baseUrl), null)
+        val planned = if (added.slot != PRIMARY_SLOT && kept != null && connections.value.bySlot(kept) == null && !pending.containsKey(kept)) added.copy(slot = kept) else added
         val session = if (planned.slot == PRIMARY_SLOT) sessionFor(PRIMARY_SLOT).also { it.connection = planned }
             else SchoolSession(planned).also { sessions[planned.slot] = it; watch(it) }
         pending[planned.slot] = planned
@@ -839,7 +844,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     internal fun discardPending(session: SchoolSession) {
         if (pending.remove(session.slot) == null) return
         if (connections.value.bySlot(session.slot) != null) return
-        session.wipeStorage()
+        session.wipeStorage(keepLists = true)
         // The original slot goes back to its Schulnetz placeholder, so the next sign-in is not for the cancelled school.
         if (session.slot != PRIMARY_SLOT) sessions.remove(session.slot) else session.connection = placeholderConnection(PRIMARY_SLOT)
     }
@@ -848,11 +853,14 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
      * Removes a connection: its server identity and server data, session, cookies, caches,
      * notifications and settings. Other connections are untouched. [history]: what the confirmed dialog said.
      */
-    suspend fun removeConnection(id: String, history: UnlinkHistory) {
+    suspend fun removeConnection(id: String, history: UnlinkHistory) = removeConnection(id, history, keepLists = false)
+
+    private suspend fun removeConnection(id: String, history: UnlinkHistory, keepLists: Boolean) {
         val connection = connections.value.byId(id) ?: return
         val session = sessionFor(connection.slot)
         if (connection.slot == PRIMARY_SLOT) recordListOwnerNow()
-        gate.exclusive("remove-connection") { session.forgetEverything(history) }
+        if (connection.slot == PRIMARY_SLOT) askAboutAddress(null)
+        gate.exclusive("remove-connection") { session.forgetEverything(history, keepLists) }
         saveRegistry(connections.value.remove(id))
         scheduleDisconnectResend()
         // The original slot keeps a session; it becomes the unlisted Schulnetz placeholder again.
@@ -996,18 +1004,114 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     /** Changes when the school lists of the first connection are looked for somewhere else. */
     val listOwnerShown = MutableStateFlow("")
 
-    /** Signed in to FaNotes and no sync has finished yet: the record of the lists' school may still be on its way. */
-    private fun listRecordUnsettled() = engine.state.value.let { it.account != null && it.lastSyncAt == null }
+    /**
+     * The record of the lists' school may still be on its way: a sign-in is stored but not loaded yet (the app is
+     * starting, or the key store does not answer), or no sync of the account has finished, or it holds these files back.
+     */
+    private fun listRecordUnsettled() = engine.state.value.let {
+        if (it.account == null) signInStore.present() else it.lastSyncAt == null || it.foreignVault != null
+    }
+
+    /** Within one [withLists]: each list is read from and written to the file it was found in first. */
+    private var pinnedLists: HashMap<String, String>? = null
 
     /** Where the list at [path] lies for [slot] right now (see [schoolListPath]). */
-    internal fun listPath(slot: String, path: String): String =
-        if (demoActive()) slotVaultPath(slot, path) else schoolListPath(prefs, root, slot, path, listRecordUnsettled())
+    internal fun listPath(slot: String, path: String): String {
+        if (demoActive()) return slotVaultPath(slot, path)
+        fun find() = schoolListPath(prefs, root, slot, path, listRecordUnsettled())
+        val pinned = if (Thread.holdsLock(schoolFilesLock)) pinnedLists else null
+        return pinned?.getOrPut("$slot $path", ::find) ?: find()
+    }
+
+    /** One read, or one read and write, of the lists: what waits elsewhere is merged in first, and no file moves meanwhile. */
+    private fun <T> withLists(work: () -> T): T = synchronized(schoolFilesLock) {
+        if (pinnedLists != null) return work()
+        runCatching { foldLists() }.onFailure(schulnetzLog::error)
+        pinnedLists = HashMap()
+        try {
+            work()
+        } finally {
+            pinnedLists = null
+        }
+    }
+
+    private var listFolds = 0
+
+    /** Merges lists that wait in another folder into the ones their school is read from (see [foldSchoolLists]). */
+    private fun foldLists(): Unit = synchronized(schoolFilesLock) {
+        if (demoActive()) return
+        var changed = false
+        // Lists kept from when this school was a further one come along when it is connected first. Not those of a
+        // second connection to the owner's own school: that one gets them back when it is added again.
+        val school = firstSlotSchool(prefs)
+        val kept = prefs.getString(KEPT_SLOT_PREF + school, null)
+        if (kept != null && connections.value.bySlot(PRIMARY_SLOT) != null && connections.value.bySlot(kept) == null && !pending.containsKey(kept)) {
+            val canonical = canonicalSchool(root, school)
+            if (listOwner(prefs, root) != canonical) changed = adoptKeptLists(vault, prefs, kept, canonical, ::removeMergedList)
+        }
+        if (foldSchoolLists(vault, prefs, root, listRecordUnsettled(), ::removeMergedList)) changed = true
+        if (changed) {
+            listFolds++
+            engine.notifyLocalChange()
+        }
+    }
+
+    /** A list file that is now part of another one goes in the account too. */
+    private fun removeMergedList(path: String) {
+        engine.goingFrom(listOf(path))
+        vault.delete(path)
+        engine.goneHere(listOf(path))
+    }
+
+    /** Before a sign-in: see [setListsAside]. */
+    private fun listsAside(): Unit = synchronized(schoolFilesLock) {
+        if (!demoActive()) setListsAside(vault, prefs, root)
+    }
+
+    /** The first connection's address was changed and the one before has lists: both, until the user answers. */
+    val addressQuestion = MutableStateFlow(
+        prefs.getString(ADDRESS_QUESTION_PREF, null)?.split('\n')?.takeIf { it.size == 2 }?.let { it[0] to it[1] },
+    )
+
+    private fun askAboutAddress(question: Pair<String, String>?) {
+        prefs.edit().run {
+            if (question == null) remove(ADDRESS_QUESTION_PREF) else putString(ADDRESS_QUESTION_PREF, "${question.first}\n${question.second}")
+        }.commit()
+        addressQuestion.value = question
+    }
+
+    /** A sign-in worked at another address than the first connection had before: the same school, or another one? */
+    private fun noteAddressChange(before: String, now: String): Unit = synchronized(schoolFilesLock) {
+        // Still unanswered from the change before: the lists are where they were before that one.
+        val old = addressQuestion.value?.takeIf { schoolFolder(it.second) == schoolFolder(before) }?.first ?: before
+        val same = canonicalSchool(root, schoolFolder(old)) == canonicalSchool(root, schoolFolder(now))
+        val ask = !same && schoolHasLists(prefs, root, schoolFolder(old))
+        // "Another school" must not show them there: they need an owner before that.
+        if (ask && listOwner(prefs, root) == null) prefs.edit().putString(LIST_SCHOOL_PREF, schoolFolder(old)).commit()
+        askAboutAddress(if (ask) old to now else null)
+    }
+
+    /** The user's answer to [addressQuestion]. [same]: the lists come along, on every device and in Kanti+ web. */
+    fun answerAddressQuestion(same: Boolean): Unit = synchronized(schoolFilesLock) {
+        val (before, now) = addressQuestion.value ?: return
+        if (same) {
+            writeSchoolAlias(vault, root, before, now)
+            engine.notifyLocalChange()
+            listFolds++
+        }
+        askAboutAddress(null)
+        settleListOwner()
+    }
 
     /** The first school connected owns the lists. Remembered on the phone, so it is known after the connection has gone. */
     private fun noteListSchool(slot: String) {
-        if (slot != PRIMARY_SLOT || demoActive() || listRecordUnsettled() || prefs.contains(LIST_SCHOOL_PREF)) return
-        val school = firstSlotSchool(prefs)
-        if (school.isNotEmpty()) prefs.edit().putString(LIST_SCHOOL_PREF, school).apply()
+        if (slot != PRIMARY_SLOT || demoActive() || listRecordUnsettled()) return
+        // Lists this phone moved aside before it signed in say more about their school than the connection does now.
+        val school = prefs.getString(LIST_ASIDE_PREF, null) ?: firstSlotSchool(prefs)
+        if (school.isEmpty()) return
+        val edit = prefs.edit().remove(LIST_ASIDE_PREF)
+        if (!prefs.contains(LIST_SCHOOL_PREF)) edit.putString(LIST_SCHOOL_PREF, school)
+        edit.apply()
     }
 
     /**
@@ -1020,9 +1124,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         if (!listRecordUnsettled()) {
             val known = prefs.getString(LIST_ACCOUNT_PREF, null)
             if (account != null && known != null && known != account) prefs.edit().remove(LIST_SCHOOL_PREF).commit()
-            if (sessionFor(PRIMARY_SLOT).schoolConnected()) noteListSchool(PRIMARY_SLOT)
+            if (sessionFor(PRIMARY_SLOT).schoolConnected() || prefs.contains(LIST_ASIDE_PREF)) noteListSchool(PRIMARY_SLOT)
             if (account != null) {
-                val school = prefs.getString(LIST_SCHOOL_PREF, null)
+                val school = prefs.getString(LIST_SCHOOL_PREF, null)?.let { canonicalSchool(root, it) }
                 if (school != null && recordedListSchool(root) == null) {
                     vault.write("$LIST_OWNER_DIR$school.json", "{\"version\":1,\"since\":${System.currentTimeMillis()}}".encodeToByteArray())
                     engine.notifyLocalChange()
@@ -1030,7 +1134,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 prefs.edit().putString(LIST_ACCOUNT_PREF, account).apply()
             }
         }
-        val shown = listOwner(prefs, root).orEmpty()
+        runCatching { foldLists() }.onFailure(schulnetzLog::error)
+        val owner = listOwner(prefs, root).orEmpty()
+        val shown = if (owner.isEmpty() && listFolds == 0) "" else "$owner#$listFolds"
         // The widget leaves out the hidden lessons, which are now read from somewhere else.
         if (shown != listOwnerShown.value) { listOwnerShown.value = shown; NextLessonWidget.update(context) }
     }
@@ -1044,13 +1150,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         Unit
     }
 
-    internal fun schoolLists(): SchoolLists {
+    internal fun schoolLists(): SchoolLists = withLists {
         val view = schoolView()
         val sessions = view.schools.map { (slot) -> sessionFor(slot) }
         val read = sessions.associate { it.slot to SchoolFiles(it.hypothetical(), it.gradeBook(), it.hiddenLessons(), it.plannedAbsences()) }
         val shown = view.translation
         val own = read.values.firstOrNull() ?: SchoolFiles()
-        return SchoolLists(
+        SchoolLists(
             view = SchoolView(view.together, view.schools, shown, read, view.listSchool),
             hypothetical = shown?.guesses(read.mapValues { it.value.hypothetical }) ?: own.hypothetical,
             gradeBook = shown?.book(read.mapValues { it.value.gradeBook }) ?: own.gradeBook,
@@ -1068,9 +1174,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         join: CombinedSchools.(Map<String, T>) -> T,
         split: CombinedSchools.(T, Map<String, T>) -> Map<String, T>,
         change: (T) -> T,
-    ): Unit = synchronized(schoolFilesLock) {
+    ): Unit = withLists {
         val there = there(view)
-        if (there.isEmpty()) return@synchronized
+        if (there.isEmpty()) return@withLists
         // A removed school keeps what the screen read: its entries are then not taken for new ones of another school.
         val stored = view.schools.associate { (slot) -> slot to (there[slot]?.let(read) ?: loaded(view.read[slot] ?: SchoolFiles())) }
         val shown = view.translation
@@ -1094,7 +1200,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         view, { it.plannedAbsences() }, { it.planned }, { session, part -> session.savePlannedAbsences(part) },
         { planned(it) }, { next, stored -> splitPlanned(next, stored) }, change)
 
-    fun setSubjectColor(view: SchoolView, subject: String, color: String): Unit = synchronized(schoolFilesLock) {
+    fun setSubjectColor(view: SchoolView, subject: String, color: String): Unit = withLists {
         there(view).values.forEach { it.setSubjectColor(subject, color) }
     }
 
@@ -1363,7 +1469,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         // Hidden on any of the schools stays hidden: the next connection does not ask, and a mark seen cannot be hidden again.
         val hidesMarks = (listed.map { sessionFor(it.slot) } + sessionFor(PRIMARY_SLOT)).any { it.notifySettings().guessGrades }
         // Deleting the data keeps nothing (these are guest identities, which never keep any).
-        for (connection in listed.filter { it.slot != PRIMARY_SLOT }) removeConnection(connection.id, UnlinkHistory.NONE)
+        // Their own lists stay, as the dialog says, and the school finds them when it is added again.
+        for (connection in listed.filter { it.slot != PRIMARY_SLOT }) {
+            val school = schoolFolder(sessionFor(connection.slot).baseUrl())
+            removeConnection(connection.id, UnlinkHistory.NONE, keepLists = true)
+            prefs.edit().putString(KEPT_SLOT_PREF + school, connection.slot).commit()
+        }
+        askAboutAddress(null)
         sessionFor(PRIMARY_SLOT).deleteKantiData(hidesMarks)
         commute.clearLocal()
         forgetSchoolTraces()
@@ -1479,7 +1591,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 mirrorShown()
                 // Every finished sync may have brought the record, or be the first one that lets this device write it.
                 scope.launch {
-                    engine.state.map { it.account?.accountId to it.lastSyncAt }.distinctUntilChanged().collect {
+                    engine.state.map { Triple(it.account?.accountId, it.lastSyncAt, it.foreignVault) }.distinctUntilChanged().collect {
                         runCatching { settleListOwner() }.onFailure(schulnetzLog::error)
                     }
                 }
@@ -1880,7 +1992,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
          */
         private suspend fun <T : Any> ifUnchanged(path: String, expectedSha256: String?, change: () -> T): T? = kotlinx.coroutines.withContext(Dispatchers.IO) {
             fun act() = ch.fasrv.fanotes.vault.ifFileUnchanged(baseVault, fanoteWorkspace, path, expectedSha256, change)
-            if (path in MANAGED_NOTE_PATHS) synchronized(plannerLock) { act() } else act()
+            // The school lists likewise: an edit or a merge of them reads and writes in one step under this lock.
+            when {
+                path in MANAGED_NOTE_PATHS -> synchronized(plannerLock) { act() }
+                path.startsWith(SCHOOL_VAULT_DIR) -> synchronized(schoolFilesLock) { act() }
+                else -> act()
+            }
         }
         // The real files, never the overlay (which serves an open note's working copy for some paths).
         override suspend fun remove(path: String) { baseVault.delete(path) }
@@ -1905,8 +2022,15 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val file = File(stateDir, fingerprint("merge-base:$slot") + ".json")
             if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.encodeToByteArray())
         }
-        override suspend fun readSecrets(): String? = secrets.read()
-        override suspend fun writeSecrets(json: String?) { secrets.write(json) }
+        override suspend fun readSecrets(): String? = signInStore.read()
+        override suspend fun writeSecrets(json: String?) {
+            // A sign-in where no account was and none is kept: what this phone made without one goes into its school's
+            // folder before the first pull, so it does not mix with the account's lists.
+            if (json != null && engine.state.value.account == null && readState(vaultId()) == null) withContext(Dispatchers.IO) {
+                runCatching { listsAside() }.onFailure(schulnetzLog::error)
+            }
+            signInStore.write(json)
+        }
     }
 
     data class LocalToken(
@@ -2011,6 +2135,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         fun snapshotFile(context: Context, slot: String = PRIMARY_SLOT) = slotFile(context, slot, "schulnetz-snapshot.json")
         const val CONNECTIONS_PREF = "school-connections"
         private const val LIST_CHECKED_PREF = "first-lists-checked"
+        private const val ADDRESS_QUESTION_PREF = "school-address-question"
+        /** Per school, the further slot whose lists "Delete my Kanti+ data" kept. */
+        private const val KEPT_SLOT_PREF = "first-lists-kept-slot:"
         /** Marker in the "web-session" preference: the session itself is in ConnectionSecrets. */
         const val SEALED = "sealed"
         /** The shown connection's slot, for the widget and notifications outside the graph. */
@@ -2154,7 +2281,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** A connection that is about to sign in for the first time starts from clean storage. */
         internal fun prepareNew(base: String) {
             if (slot != PRIMARY_SLOT) {
-                wipeStorage()
+                // A new place is empty; one that "Delete my Kanti+ data" left has the school's lists.
+                wipeStorage(keepLists = true)
                 // Wiped for a fresh start, not removed.
                 synchronized(schoolFilesLock) { wipedSlots -= slot }
             }
@@ -2163,7 +2291,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
 
         /** Deletes everything this slot stores on the device. The original slot keeps app-wide files. */
-        internal fun wipeStorage() {
+        internal fun wipeStorage(keepLists: Boolean = false) {
             // A disconnect the server has not confirmed outlives the connection: the note, and the identity that sends it.
             val waiting = waitingDisconnects()
             val identity = if (waiting.any { it.account.isEmpty() }) readGuestFile() else null
@@ -2172,7 +2300,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             secrets.clear()
             if (slot != PRIMARY_SLOT) synchronized(schoolFilesLock) {
                 wipedSlots += slot
-                for (path in listOf(HYPOTHETICAL_PATH, GRADE_BOOK_PATH, COLORS_PATH, HIDDEN_PATH, PLANNED_PATH)) if (vault.exists(sp(path))) vault.delete(sp(path))
+                if (!keepLists) for (path in listOf(HYPOTHETICAL_PATH, GRADE_BOOK_PATH, COLORS_PATH, HIDDEN_PATH, PLANNED_PATH)) if (vault.exists(sp(path))) vault.delete(sp(path))
             }
             val editor = prefs.edit()
             if (slot == PRIMARY_SLOT) {
@@ -2195,10 +2323,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
          * Removes this connection: its server identity and data, then the device copy. A server that cannot be reached
          * gets the removal later ([sendDisconnects]); only what that takes stays on the device.
          */
-        internal suspend fun forgetEverything(history: UnlinkHistory) {
+        internal suspend fun forgetEverything(history: UnlinkHistory, keepLists: Boolean = false) {
             disconnectOnServer(history, remove = true)
             CompanionAlerts.forgetAll(alerts, context)
-            wipeStorage()
+            wipeStorage(keepLists)
             dropSignInFromAccount()
         }
 
@@ -3366,6 +3494,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                                 schulnetzLog.info("visible login not shown caller=$caller reason=no-subscriber")
                             } else if (withTimeoutOrNull(300_000) { done.await() } == true) {
                                 signedIn = true
+                                if (slot == PRIMARY_SLOT && connections.value.byId(id) != null) noteAddressChange(before.base, baseUrl())
                                 userSignedIn()
                                 // The connection is listed once its first sign-in worked.
                                 registerConnection(this)

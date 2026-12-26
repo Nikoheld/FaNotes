@@ -636,6 +636,10 @@
     <string name="school_data_cached_on_this_device">School data cached on this device</string>
     <string name="school_data_needs_attention">School data needs attention</string>
     <string name="school_data_stored_for_this_device_is_removed_fr">School data stored for this device is removed from the server, including the Schulnetz link, snapshot and push setup. Tasks and calendar on this device stay. Your own lists stay too: what-if grades, own grades, planned absences, hidden lessons and colours.</string>
+    <string name="school_address_question">Same school, new address?</string>
+    <string name="school_address_text">The address changed from %1$s to %2$s. If it is the same school, your own lists come along.</string>
+    <string name="school_address_same">Same school</string>
+    <string name="school_address_other">Different school</string>
     <string name="school_data_updated">School data updated %1$s</string>
     <string name="school_events">School events</string>
     <string name="school_features_work_without_an_account_notes_sy">School features work without an account. Notes sync is optional.</string>

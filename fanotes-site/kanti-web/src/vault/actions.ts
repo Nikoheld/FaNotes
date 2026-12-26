@@ -11,7 +11,7 @@ import {
   serializeCalendar, serializeGradeBook, serializeHiddenLessons, serializeHomework, serializeHypothetical, serializePlannedAbsences, slotVaultPath, textOf,
   type CalendarDocument, type CalendarEvent, type CollectiveGrade, type GradeAdjustment, type GradeBook, type HomeworkDocument, type OwnGrade,
 } from './files'
-import { claimListSchool, LIST_PATHS, listPath, recordedListSchool } from './listOwner'
+import { canonicalSchool, claimListSchool, LIST_PATHS, listPath, recordedListSchool } from './listOwner'
 import { addExam, deleteEvent, saveOccurrence, skipOccurrence, type EventSession } from './calendar'
 import type { OwnData } from './own'
 import { hideOnce, hideSeries, planAbsence } from './school'
@@ -85,8 +85,9 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     const school = context.slot === '' ? context.school || '' : ''
     if (!school || !LIST_PATHS.includes(path)) return path
     await backend.sync?.()
-    await claimListSchool(backend, school)
-    return listPath('', school, path, await recordedListSchool(backend))
+    const mine = await canonicalSchool(backend, school)
+    await claimListSchool(backend, mine)
+    return listPath('', mine, path, await recordedListSchool(backend))
   }
   const run = async (task: () => Promise<void>): Promise<boolean> => {
     try { await task(); return true } catch (problem) { fail(problem); return false }

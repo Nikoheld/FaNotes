@@ -638,6 +638,10 @@
     <string name="school_data_cached_on_this_device">Données scolaires enregistrées sur cet appareil</string>
     <string name="school_data_needs_attention">Les données scolaires requièrent ton attention</string>
     <string name="school_data_stored_for_this_device_is_removed_fr">Les données scolaires de cet appareil sont supprimées du serveur, y compris le lien Schulnetz, l’état et les notifications push. Les tâches et le calendrier de cet appareil sont conservés. Tes listes personnelles restent aussi : notes « et si », notes perso, absences prévues, leçons masquées et couleurs.</string>
+    <string name="school_address_question">Même école, nouvelle adresse ?</string>
+    <string name="school_address_text">L’adresse est passée de %1$s à %2$s. Si c’est la même école, tes listes personnelles suivent.</string>
+    <string name="school_address_same">Même école</string>
+    <string name="school_address_other">Autre école</string>
     <string name="school_data_updated">Données scolaires mises à jour %1$s</string>
     <string name="school_events">Événements scolaires</string>
     <string name="school_features_work_without_an_account_notes_sy">Les fonctions scolaires marchent sans compte. La synchronisation des notes est facultative.</string>

@@ -10,12 +10,22 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Where the FaNotes sign-in of this device is kept. */
+internal interface SignInStore {
+    /** Null: not signed in. Throws when there is a stored sign-in that cannot be opened now (the engine tries again). */
+    fun read(): String?
+    fun write(json: String?)
+    /** Whether a sign-in is kept, readable or not. */
+    fun present(): Boolean
+}
+
 /** FaNotes session sealed with a key that stays in the Android keystore. */
-class VaultSecrets(context: Context) {
+internal class VaultSecrets(context: Context) : SignInStore {
     private val file = File(context.filesDir, "sync-secrets.bin")
 
-    /** Null: not signed in. Throws when there is a stored sign-in that cannot be opened now (the engine tries again). */
-    fun read(): String? {
+    override fun present(): Boolean = file.isFile && file.length() >= 13
+
+    override fun read(): String? {
         if (!file.isFile) return null
         val bytes = file.readBytes()
         if (bytes.size < 13) return null
@@ -24,7 +34,7 @@ class VaultSecrets(context: Context) {
         return cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
     }
 
-    fun write(json: String?) {
+    override fun write(json: String?) {
         if (json == null) {
             file.delete()
             return

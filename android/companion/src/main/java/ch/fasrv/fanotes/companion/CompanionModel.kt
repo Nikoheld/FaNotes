@@ -391,6 +391,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var link by mutableStateOf(graph.link.value)
     /** Every school connection and which one the app shows. */
     var connections by mutableStateOf(graph.connections.value)
+    /** The school address was changed: the old and the new one, until the user says whether it is the same school. */
+    var addressQuestion by mutableStateOf(graph.addressQuestion.value)
+    fun answerAddress(same: Boolean) { viewModelScope.launch(Dispatchers.IO) { graph.answerAddressQuestion(same) } }
     var tamCalendarLink by mutableStateOf("")
     /** The shown TAM connection keeps a saved password for signing in again by itself. */
     var tamPasswordSaved by mutableStateOf(false)
@@ -497,6 +500,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         viewModelScope.launch { graph.engine.state.collect { syncOffline.onStatus(it.status) } }
         viewModelScope.launch { graph.lastSyncOk.collect { lastSyncOk = it } }
         viewModelScope.launch { graph.connections.collect { connections = it } }
+        viewModelScope.launch { graph.addressQuestion.collect { addressQuestion = it } }
         // The record of the lists' school came with a sync: the lists are read from where they now are.
         viewModelScope.launch(Dispatchers.Main) { graph.listOwnerShown.collect { if (it.isNotEmpty()) showLists(runCatching { graph.schoolLists() }.getOrElse { return@collect }) } }
         // A switch or removal made without the screens. Dispatched, not at once: the graph is done with it by then.

@@ -6,7 +6,9 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.schulnetz.*
+import ch.fasrv.fanotes.sync.sha256Hex
 import java.io.File
+import kotlinx.coroutines.launch
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -68,8 +70,20 @@ class FirstSlotListsTest {
         return result!!.getOrThrow()
     }
 
+    /** The school a server that keeps the link says it reads; null while it knows nothing. */
+    @Volatile private var serverSchool: String? = null
+
+    /** A school server that knows nothing; it still hands out the identity a connection asks for. */
     private val empty = Interceptor { chain ->
-        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("x").body("{}".toResponseBody("application/json".toMediaType())).build()
+        val request = chain.request()
+        val path = request.url.encodedPath
+        val school = serverSchool
+        val text = when {
+            request.method == "POST" && path.endsWith("/guest") -> """{"accountId":"${"f".repeat(32)}","token":"${"g".repeat(43)}"}"""
+            school != null && (path.endsWith("/status") || path.endsWith("/link")) -> """{"linked":true,"mode":"web","baseUrl":"$school"}"""
+            else -> "{}"
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("x").body(text.toResponseBody("application/json".toMediaType())).build()
     }
 
     /** The first connection as an earlier version left it: connected to [school]. */
@@ -200,6 +214,8 @@ class FirstSlotListsTest {
         assertEquals("$folderB/hypothetical.json", schoolListPath(prefs, vault, PRIMARY_SLOT, rootGuesses, unsettled = true))
         assertEquals(rootGuesses, schoolListPath(prefs, vault, PRIMARY_SLOT, rootGuesses, unsettled = false))
         record(b, 5)
+        assertEquals("its own original may still be on its way", "$folderB/hypothetical.json", schoolListPath(prefs, vault, PRIMARY_SLOT, rootGuesses, unsettled = true))
+        File(vault, rootGuesses).apply { parentFile!!.mkdirs(); writeText("{}") }
         assertEquals(rootGuesses, schoolListPath(prefs, vault, PRIMARY_SLOT, rootGuesses, unsettled = true))
         // Only the lists move: the connection's other files stay where the sync knows them.
         record(a, 1)
@@ -242,5 +258,140 @@ class FirstSlotListsTest {
         assertTrue(hiddenLessonsFile(app, PRIMARY_SLOT).readText().contains("a1"))
         graph.reconnect(b)
         assertFalse(hiddenLessonsFile(app, PRIMARY_SLOT).exists())
+    }
+
+    private fun grades(vararg ids: String) =
+        """{"version":1,"grades":[${ids.joinToString(",") { """{"id":"$it","courseId":"D","title":"$it","mark":5,"weight":1}""" }}]}"""
+
+    private fun write(path: String, text: String) = File(vault, path).apply { parentFile!!.mkdirs(); writeText(text) }
+
+    private fun io() = ch.fasrv.fanotes.vault.DirectoryVault(vault.toPath())
+
+    @Test fun theCopyAnAppStoppedBeforeRemovingIsNotMergedAgain() {
+        connectedTo(a)
+        record(a, 5)
+        val copy = "${SCHOOL_LISTS_DIR}schulnetz-ag.ch_aksa/hypothetical.json"
+        write(rootGuesses, grades("old"))
+        write(copy, grades("new"))
+        assertTrue(foldSchoolLists(io(), prefs, vault, unsettled = false))
+        assertFalse(File(vault, copy).exists())
+        // As if the app had stopped just before the removal, and the entry were deleted afterwards.
+        write(copy, grades("new"))
+        prefs.edit().putString("first-lists-merged:$copy", sha256Hex(grades("new").toByteArray())).commit()
+        write(rootGuesses, grades("old"))
+        foldSchoolLists(io(), prefs, vault, unsettled = false)
+        assertFalse(File(vault, copy).exists())
+        assertEquals("deleted entries do not come back", grades("old"), File(vault, rootGuesses).readText())
+        // The same merge on two devices finds every entry once.
+        write(copy, grades("old"))
+        foldSchoolLists(io(), prefs, vault, unsettled = false)
+        assertEquals(1, Regex("\"id\":\"old\"").findAll(File(vault, rootGuesses).readText()).count())
+    }
+
+    @Test fun aSignInThatIsStoredButNotLoadedRecordsNoSchool() {
+        write(rootGuesses, grades("of-a"))
+        val graph = start()
+        graph.signInStore = object : SignInStore {
+            override fun read(): String? = throw java.io.IOException("made up: the key store does not answer")
+            override fun write(json: String?) = Unit
+            override fun present() = true
+        }
+        connectedTo(b)
+        graph.settleListOwner()
+        graph.first.saveHypothetical(listOf(guess("b1")))
+        assertNull("not a guest: nothing is remembered for good", prefs.getString(LIST_SCHOOL_PREF, null))
+        assertFalse(File(vault, rootGuesses).readText().contains("b1"))
+        assertTrue(File(vault, "$folderB/hypothetical.json").readText().contains("b1"))
+    }
+
+    /** The visible sign-in at [address] works, as typed in the settings. */
+    private fun signInAt(graph: CompanionGraph, address: String) {
+        serverSchool = address
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        val screen = scope.launch { graph.loginRequests.collect { graph.finishVisibleLogin(ch.fasrv.fanotes.schulnetz.WebSession(address, "p", "1", "2")) } }
+        try {
+            await { graph.current().runVisibleLogin("test", address) }
+        } finally {
+            screen.cancel()
+        }
+    }
+
+    private val moved = "https://www.schulnetz-ag.ch/nkab"
+
+    // Addresses the server reads: under Robolectric the phone's own browser read would never end.
+    private val before = "https://aaaa.schulnetz.ch"
+    private val after = "https://bbbb.schulnetz.ch"
+
+    @Test fun theSameSchoolAtANewAddressKeepsItsLists() {
+        connectedTo(before)
+        val graph = start()
+        await { graph.boot() } // The sign-in asks which account it is made with.
+        graph.fill("a1")
+        signInAt(graph, after)
+        assertEquals(before to after, graph.addressQuestion.value)
+        assertEquals("not before the answer", nothing, graph.lists())
+        graph.answerAddressQuestion(same = true)
+        assertNull(graph.addressQuestion.value)
+        assertEquals(listOf("a1"), graph.schoolLists().hypothetical.map { it.id })
+        assertEquals(listOf("a1"), graph.guesses())
+        // The file Kanti+ web reads it from.
+        assertEquals("{\"version\":1,\"same\":\"aaaa.schulnetz.ch\"}", File(vault, "${LIST_ALIAS_DIR}bbbb.schulnetz.ch.json").readText())
+        signInAt(graph, before)
+        assertNull("back and forth is the same school", graph.addressQuestion.value)
+        assertEquals(listOf("a1"), graph.guesses())
+    }
+
+    @Test fun anotherSchoolAtANewAddressHasItsOwnLists() {
+        connectedTo(before)
+        val graph = start()
+        await { graph.boot() }
+        graph.fill("a1")
+        signInAt(graph, after)
+        graph.answerAddressQuestion(same = false)
+        assertNull(graph.addressQuestion.value)
+        assertEquals(nothing, graph.lists())
+        assertFalse(File(vault, LIST_ALIAS_DIR).exists())
+        signInAt(graph, before)
+        assertNull(graph.addressQuestion.value)
+        assertEquals(listOf("a1"), graph.guesses())
+    }
+
+    @Test fun deletingTheDataKeepsTheSecondSchoolsListsAndItFindsThemAgain() {
+        connectedTo(a)
+        val graph = start()
+        graph.fill("a1")
+        graph.registerConnection(graph.beginConnection(SchoolProvider.SCHULNETZ, moved))
+        val second = graph.connections.value.connections.single { it.slot != PRIMARY_SLOT }
+        graph.sessionFor(second.slot).saveHypothetical(listOf(guess("second")))
+        await { graph.deleteKantiData() }
+        assertEquals(emptyList<String>(), graph.connections.value.connections.map { it.id })
+        graph.registerConnection(graph.beginConnection(SchoolProvider.SCHULNETZ, a))
+        assertEquals(listOf("a1"), graph.guesses())
+        graph.registerConnection(graph.beginConnection(SchoolProvider.SCHULNETZ, moved))
+        val again = graph.connections.value.connections.single { it.slot != PRIMARY_SLOT }
+        assertEquals(listOf("second"), graph.guesses(again.slot))
+        // Removed on its own, a further school still takes its lists with it, as before.
+        await { graph.removeConnection(again.id, UnlinkHistory.NONE) }
+        assertFalse(File(vault, slotVaultPath(again.slot, rootGuesses)).exists())
+    }
+
+    @Test fun aKeptSecondSchoolConnectedFirstHasItsListsToo() {
+        connectedTo(a)
+        val graph = start()
+        graph.registerConnection(graph.beginConnection(SchoolProvider.SCHULNETZ, moved))
+        graph.sessionFor(graph.connections.value.connections.single { it.slot != PRIMARY_SLOT }.slot).saveHypothetical(listOf(guess("second")))
+        graph.fill("a1")
+        await { graph.deleteKantiData() }
+        graph.registerConnection(graph.beginConnection(SchoolProvider.SCHULNETZ, moved))
+        assertEquals(listOf("second"), graph.schoolLists().hypothetical.map { it.id })
+    }
+
+    @Test fun aVeryLongAddressHasOneNameThatStaysTheSame() {
+        // The 80th character is a separator: trimmed first and cut after, the name would not be its own name.
+        val long = schoolFolder("https://intranet.tam.ch/${"a".repeat(63)}/b")
+        assertEquals("intranet.tam.ch_${"a".repeat(63)}", long)
+        assertEquals(long, schoolFolder(long))
+        record("https://intranet.tam.ch/${"a".repeat(63)}/b", 5)
+        assertEquals("the record is found, so none is written again", long, recordedListSchool(vault))
     }
 }

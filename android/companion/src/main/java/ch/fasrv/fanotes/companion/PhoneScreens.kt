@@ -72,6 +72,7 @@ fun CompanionRoot(model: CompanionModel) {
     }
     // Over whichever page is open: a restored note opens in the editor, and what it lacks is said there.
     RecoveryProblemDialog(model)
+    SchoolAddressDialog(model)
     if (model.onboardingActive && !model.onboardingReplay && sync.account == null && !model.accountChecked) {
         // First run only: a brief blank page until any saved account is known.
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))

@@ -10,7 +10,7 @@ import {
   parsePlannedAbsences, textOf,
   type CalendarDocument, type DeskSettings, type GradeBook, type HiddenLesson, type HomeworkTask, type HypotheticalGrade, type PlannedAbsence,
 } from './files'
-import { listPath, recordedListSchool } from './listOwner'
+import { canonicalSchool, listPath, recordedListSchool } from './listOwner'
 
 export interface OwnData {
   book: GradeBook
@@ -66,8 +66,10 @@ export const loadOwn = async (backend: VaultBackend, slot: string | null, school
   await assertSettled(backend)
   const readUnder = await backend.formatStamp?.()
   const read = async (path: string) => textOf((await backend.read(path)).bytes)
-  const owner = slot === '' && school ? await recordedListSchool(backend) : null
-  const list = (path: string) => (slot === null ? Promise.resolve(null) : read(listPath(slot, school, path, owner)))
+  const first = slot === '' && school !== ''
+  const owner = first ? await recordedListSchool(backend) : null
+  const mine = first ? await canonicalSchool(backend, school) : school
+  const list = (path: string) => (slot === null ? Promise.resolve(null) : read(listPath(slot, mine, path, owner)))
   const [book, hypothetical, hidden, planned, colors, desk, homework, calendar] = await Promise.all([
     list(GRADE_BOOK_PATH), list(HYPOTHETICAL_PATH), list(HIDDEN_PATH), list(PLANNED_PATH), list(COLORS_PATH),
     read(DESK_PATH), managed(backend, HOMEWORK_NOTE_PATH), managed(backend, CALENDAR_NOTE_PATH),

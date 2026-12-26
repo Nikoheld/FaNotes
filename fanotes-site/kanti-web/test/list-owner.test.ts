@@ -5,7 +5,7 @@ import { MemoryBackend } from '../src/vault/backend'
 import { createOwnActions } from '../src/vault/actions'
 import { emptyOwn, loadOwn, type OwnData } from '../src/vault/own'
 import { COLORS_PATH, HYPOTHETICAL_PATH, textOf } from '../src/vault/files'
-import { LIST_OWNER_DIR, recordedListSchool, schoolFolder } from '../src/vault/listOwner'
+import { canonicalSchool, LIST_ALIAS_DIR, LIST_OWNER_DIR, recordedListSchool, schoolFolder } from '../src/vault/listOwner'
 
 const A = 'https://www.schulnetz-ag.ch/aksa'
 const B = 'https://www.schulnetz-ag.ch/kks'
@@ -87,5 +87,38 @@ describe('the school the first lists belong to', () => {
     expect(further.backend.files.has('.fanotes/schulnetz/connections/cabc123def/hypothetical.json')).toBe(true)
     const unknown = setup({ [record(a)]: '{"version":1,"since":5}', [HYPOTHETICAL_PATH]: lists('of A') }, '')
     expect(await titles(unknown.backend, '')).toEqual(['of A'])
+  })
+
+  it('gives a very long address one name that stays the same', () => {
+    // The 80th character is a separator: trimmed first and cut after, the name would not be its own name.
+    const long = schoolFolder(`https://intranet.tam.ch/${'a'.repeat(63)}/b`)
+    expect(long).toBe(`intranet.tam.ch_${'a'.repeat(63)}`)
+    expect(schoolFolder(long)).toBe(long)
+  })
+
+  it('takes a school under its new address for the same one once the app has said so', async () => {
+    const moved = 'https://www.schulnetz-ag.ch/nkab'
+    const n = schoolFolder(moved)
+    const { backend, actions, text } = setup({
+      [record(a)]: '{"version":1,"since":5}', [HYPOTHETICAL_PATH]: lists('of A'), [`${LIST_ALIAS_DIR}${n}.json`]: `{"version":1,"same":"${a}"}`,
+    }, n)
+    expect(await titles(backend, n)).toEqual(['of A'])
+    expect(await actions.addHypothetical('m', 'there', 4, 1)).toBe(true)
+    expect(text(HYPOTHETICAL_PATH)).toContain('there')
+    expect([...backend.files.keys()].filter((path) => path.includes('/schools/'))).toEqual([])
+    expect(await titles(backend, b)).toEqual([])
+  })
+
+  it('ends a circle of aliases at one name', async () => {
+    const circle = new MemoryBackend({ [`${LIST_ALIAS_DIR}${a}.json`]: `{"same":"${b}"}`, [`${LIST_ALIAS_DIR}${b}.json`]: `{"same":"${a}"}` })
+    expect(await canonicalSchool(circle, a)).toBe(a)
+    expect(await canonicalSchool(circle, b)).toBe(a)
+  })
+
+  it('reads the originals whole while something still waits for the app', async () => {
+    const waiting = `.fanotes/schulnetz/schools/${a}/hypothetical.json`
+    const { backend } = setup({ [record(a)]: '{"version":1,"since":5}', [HYPOTHETICAL_PATH]: lists('of A'), [waiting]: lists('waiting') }, a)
+    // Read in between: the originals, whole.
+    expect(await titles(backend, a)).toEqual(['of A'])
   })
 })
