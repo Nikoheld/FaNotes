@@ -7,6 +7,7 @@ import '../../src/styles.css'
 import { DEFAULT_SETTINGS } from '../../src/defaults'
 import { MarkdownEditor, type MarkdownEditorHandle } from '../../src/components/MarkdownEditor'
 import { LiveChannel, type LivePort } from '../../src/lib/collab/liveChannel'
+import { noteChosen, onTypingLost } from '../../src/lib/editorHandoff'
 import { LiveNote } from '../../src/lib/collab/liveNotes'
 import { liveUserFor } from '../../src/lib/collab/liveAwareness'
 import { deriveShareKeys, newShareKey } from '../../src/lib/sync/crypto'
@@ -107,9 +108,12 @@ function App() {
 }
 
 // `?join`: one editor that is locked while its note is being joined; the check decides when and with which text the join ends.
-type JoinState = { joining: boolean; note: LiveNote | null; content: string; shown: boolean; mayWrite: boolean; locked: boolean }
+type JoinState = { joining: boolean; note: LiveNote | null; content: string; shown: boolean; mayWrite: boolean; locked: boolean; path?: string }
 const LOCAL = 'Titel\n\nErster Absatz.\n'
 w.__asides = []
+w.__lost = []
+w.__choose = noteChosen
+onTypingLost((text) => { (w.__lost as string[]).push(text) })
 function JoinApp() {
   const [state, setState] = useState<JoinState>({ joining: true, note: null, content: LOCAL, shown: true, mayWrite: true, locked: false })
   const editor = useRef<MarkdownEditorHandle>(null)
@@ -138,7 +142,7 @@ function JoinApp() {
       <input id="elsewhere" />
       {state.shown && (
         <MarkdownEditor ref={editor} mayWrite={state.mayWrite} onLiveTypedAside={(text) => { (w.__asides as string[]).push(text) }} content={state.content} onChange={(content) => { w.__reported = content; setState((current) => ({ ...current, content })) }} onSave={() => undefined}
-          settings={DEFAULT_SETTINGS} paperMode readOnly={state.joining || state.locked || (state.note !== null && !state.note.canWrite)} joining={state.joining} liveNote={state.note} ariaLabel="Join" />
+          settings={DEFAULT_SETTINGS} paperMode readOnly={state.joining || state.locked || (state.note !== null && !state.note.canWrite)} joining={state.joining} liveNote={state.note} notePath={state.path} ariaLabel="Join" />
       )}
     </div>
   )

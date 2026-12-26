@@ -162,7 +162,7 @@ import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
 import { takeReplacedNote, type ReplacedNoteProgress, type TakenNote } from './lib/replacedNote'
 import { forgetHistoryState } from './lib/editorHistoryCache'
-import { forgetTyping } from './lib/editorHandoff'
+import { chosenNoteMoved, forgetTyping, noSwitchTo, noteChosen, noteNotOpened, onTypingLost } from './lib/editorHandoff'
 import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
@@ -2425,6 +2425,9 @@ export default function App({ startupBootstrap }: AppProps) {
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
   }, [])
 
+  // Typed for a note that did not open, or that does not take text.
+  useEffect(() => onTypingLost((text) => toast(uiFormat('Nicht übernommen: „{p1}“', 'Not added: “{p1}”', { p1: text }), 'info')), [toast])
+
   // Shared notes (desktop): live co-editing with the other person. Unshared notes cost nothing.
   const liveEnabled = window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview'
   const live = useLiveNote(liveEnabled && activeTab ? activeTab.path : null, (copy) => toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info'), { text: !isPdfActive, read: (joinPath) => {
@@ -2976,7 +2979,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (pageStatsRef.current.has(path)) activatePageStats(path, content)
     activePathRef.current = path
     // The editor of the previous note goes away with this render: tell it whether a text editor follows (not for a PDF).
-    expectTextEditor(!isPdfNotePath(path))
+    // Chosen again while it is on the screen, it keeps its editor: none follows that could take what waits.
+    if (path !== previousPath || !editorRef.current) expectTextEditor(path, !isPdfNotePath(path))
     traceHandoff(`switch to ${path} active=${document.activeElement?.tagName}`)
     setActivePath(path)
     if (splitSwap) {
@@ -3138,7 +3142,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const openMoved = async () => {
       await noteAfterMove(path)
       const now = notePathNow(path, turn)
-      return now !== null && request === openRequestRef.current ? openNoteRef.current(now) : false
+      if (now === null || request !== openRequestRef.current) return false
+      chosenNoteMoved(path, now)
+      return openNoteRef.current(now)
     }
     if (activePathRef.current && activePathRef.current !== path) {
       // Saving ends the stroke under the pen, so a stroke under way is finished first.
@@ -3417,10 +3423,18 @@ export default function App({ startupBootstrap }: AppProps) {
   const openNote = useCallback((path: string) => {
     const choices = choicesRef.current
     choices.count += 1
+    // What is typed from now on belongs to this note, however long it takes to open (lib/editorHandoff). A file that is
+    // converted, asked about or shown elsewhere first is no such switch, and the note on the screen has its editor.
+    if (isOpenableNotePath(path) && (path !== activePathRef.current || !editorRef.current)) noteChosen(path, !isPdfNotePath(path), !drawingOpenRef.current)
+    else {
+      noSwitchTo(path)
+      // Its editor is there: it has the keyboard at once, not only after this opening went through.
+      if (path === activePathRef.current) editorRef.current?.focus()
+    }
     const opening = openNoteNow(path)
     choices.opening.add(opening)
     const over = () => { choices.opening.delete(opening) }
-    opening.then(over, over)
+    opening.then((shown) => { over(); if (!shown) noteNotOpened(path) }, () => { over(); noteNotOpened(path) })
     return opening
   }, [openNoteNow])
   /**

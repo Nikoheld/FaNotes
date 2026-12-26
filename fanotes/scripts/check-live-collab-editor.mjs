@@ -265,6 +265,37 @@ try {
     await page.waitForFunction(() => /4/u.test(window.__text(0)), null, { timeout: 3000 }).catch(() => undefined)
     assert.match(await text(0), /^Titel1zwei\n\s*drei\s*4\n\nErster Absatz\.\n$/u)
   })
+  // Typed while the note was still being opened (lib/editorHandoff): the editor that mounts may be locked for the join or for good.
+  const typedBefore = async (path, state) => {
+    await locked()
+    await page.evaluate(() => { window.__lost.length = 0; window.__reported = undefined })
+    await page.locator('.cm-line').first().click()
+    await page.evaluate((chosen) => { window.__choose(chosen, true); window.__joinState({ shown: false }) }, path)
+    await page.waitForFunction(() => !document.querySelector('.cm-content'))
+    await page.keyboard.type('abx')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('c')
+    await page.evaluate((next) => window.__joinState({ shown: true, ...next }), { path, ...state })
+    await page.waitForSelector('.cm-content')
+    await page.waitForTimeout(200)
+  }
+  await scene('typed before the note of a friend is there', async () => {
+    await typedBefore('Friend.md', { joining: true })
+    assert.equal(await text(0), LOCAL, 'nothing goes into the note before the join')
+    await page.keyboard.type('d')
+    await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\nBen\n'))
+    await until('ab\ncdTitel\n\nErster Absatz.\nBen\n', 'typed once, in order, beside the shared text')
+    assert.equal(await page.evaluate(() => window.__shared()), await text(0), 'the session has the same text')
+    assert.deepEqual(await page.evaluate(() => window.__lost), [])
+  })
+  await scene('typed before a note that may not be written is there', async () => {
+    await typedBefore('Reader.md', { joining: false, locked: true, mayWrite: false })
+    assert.equal(await text(0), LOCAL, 'the note stays as it is')
+    assert.equal(await page.evaluate(() => window.__reported ?? null), null, 'nothing is written')
+    assert.deepEqual(await page.evaluate(() => window.__lost), ['ab c'], 'what was not taken is named')
+  })
+  await page.evaluate(() => window.__joinState({ path: undefined }))
   await scene('two thousand keys', async () => {
     await typeAtFirstLine('')
     await page.evaluate(() => { const target = document.querySelector('.cm-content'); for (let index = 0; index < 2000; index += 1) target.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })) })
