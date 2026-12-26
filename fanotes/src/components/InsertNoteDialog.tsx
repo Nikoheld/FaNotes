@@ -76,6 +76,7 @@ export function InsertNoteDialog({ title, dropped, notes, openPath, page, busy, 
               className="move-to-dialog__search"
               type="search"
               autoFocus
+              data-autofocus=""
               disabled={busy}
               value={query}
               placeholder={uiText('Notiz suchen …', 'Search notes …')}
@@ -85,7 +86,8 @@ export function InsertNoteDialog({ title, dropped, notes, openPath, page, busy, 
               onKeyDown={(event) => {
                 if (event.key === 'ArrowDown') { event.preventDefault(); move(1) }
                 else if (event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
-                else if (event.key === 'Enter') { event.preventDefault(); insert() }
+                // A held Enter that opened the dialog must not also insert the first note.
+                else if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat) insert() }
               }}
             />
             <ul className="move-to-dialog__list" id={`${titleId}-list`} role="listbox" aria-label={uiText('Notizen', 'Notes')} ref={listRef}>
