@@ -30,6 +30,22 @@ export const startLineFollow = (
 })
 
 /**
+ * The page can grow, or its sheet change its height, while the line follows the pen. The points of the line are moved with
+ * that; the line is drawn anew from where they are now, not from where the hold found them.
+ */
+export const keepFollowOnLine = (state: LineFollow, points: readonly { x: number; y: number }[], pageWidth: number, pageHeight: number) => {
+  const first = points[0]
+  const last = points.at(-1)
+  if (!first || !last) return
+  // Both count: a page that grows keeps the pixels of the line and changes its fractions, a stretched one the reverse.
+  const shares = Math.abs(state.anchorNorm.x - first.x) + Math.abs(state.anchorNorm.y - first.y)
+  if (shares < 1e-9 && Math.hypot(state.anchor.x - first.x * pageWidth, state.anchor.y - first.y * pageHeight) < 1e-6) return
+  state.anchor = { x: first.x * pageWidth, y: first.y * pageHeight }
+  state.anchorNorm = { x: first.x, y: first.y }
+  state.end = { x: last.x * pageWidth, y: last.y * pageHeight }
+}
+
+/**
  * Next end of the line for a pen sample. `deadPx` is the still-hold wobble and
  * the small move as the pen leaves the glass: smaller moves change nothing.
  */

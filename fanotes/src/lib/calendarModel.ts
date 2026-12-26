@@ -1027,6 +1027,8 @@ export const saveOccurrenceEdit = (
 
 const sameValue = (left: unknown, right: unknown) => JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
 const TIME_FIELDS = ['start', 'end', 'allDay'] as const
+/** One thing, like the times: a rule put together from two sides would be one nobody set. */
+const RULE_FIELDS = ['recurrence', 'recurrenceUntil', 'recurrenceInterval', 'recurrenceDays', 'recurrenceMonthDays', 'recurrenceNthWeekdays'] as const
 
 /**
  * The editor holds a copy of the event from when it was opened. Another device may have changed the event since (the
@@ -1043,10 +1045,11 @@ export const rebaseEditedEvent = (
   if (!current || current.id !== edited.id) return edited
   const result: Record<string, unknown> = { ...edited }
   const timeUnchanged = TIME_FIELDS.every((field) => sameValue(edited[field], opened[field]))
+  const ruleUnchanged = RULE_FIELDS.every((field) => sameValue(edited[field], opened[field]))
   for (const key of new Set([...Object.keys(edited), ...Object.keys(current)])) {
     if ((TIME_FIELDS as readonly string[]).includes(key)) continue
     const field = key as keyof CalendarEvent
-    if (sameValue(edited[field], opened[field])) {
+    if ((RULE_FIELDS as readonly string[]).includes(key) ? ruleUnchanged : sameValue(edited[field], opened[field])) {
       if (field in current) result[key] = current[field]
       else delete result[key]
     }

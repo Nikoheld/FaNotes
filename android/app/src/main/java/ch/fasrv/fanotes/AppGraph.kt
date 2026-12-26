@@ -325,6 +325,8 @@ class AppGraph(context: Context) {
     val noteGate = ch.fasrv.fanotes.vault.NoteGate()
     /** Edits the vault refused (a note past what a note file holds), kept in app storage (see NoteRecovery). */
     val noteRecovery = ch.fasrv.fanotes.vault.NoteRecovery(File(context.filesDir, "note-recovery"))
+    /** Edits of the task list and calendar that found no quiet moment to be saved (see ListEditStore). */
+    val listEdits = ch.fasrv.fanotes.vault.ListEditStore(File(context.filesDir, "list-edits"))
     /** Stories open in the writing mode: sync waits for their files as the gate says (OpenStoryGate). */
     @Volatile var openStories: Set<ch.fasrv.fanotes.sync.OpenStoryGate> = emptySet()
     val remoteListeners = mutableListOf<(List<String>, List<String>) -> Unit>()
