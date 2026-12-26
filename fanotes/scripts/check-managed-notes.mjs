@@ -630,7 +630,9 @@ for (const list of Object.values(LISTS)) {
         const ids = list.ids(device.text(path))
         for (const id of ['b', ...fresh]) assert.ok(ids.includes(id), `${id} stays (${ids})`)
         // The list was changed elsewhere after the last common version: changed beats deleted, as for any note.
-        if (first !== 'this one') assert.deepEqual([...ids].sort(), ['b', ...fresh, 'x', 'y', 'z'])
+        // Already on the server as the user's own deletion, it is a deletion for the other device too; only a task needs a mark.
+        const old = first === 'this one' && list.entry !== task ? [] : ['x', 'y', 'z']
+        assert.deepEqual([...ids].sort(), ['b', ...fresh, ...old])
         assert.deepEqual(device.copies(), [])
       }
     })
