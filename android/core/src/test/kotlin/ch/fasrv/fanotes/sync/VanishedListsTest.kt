@@ -95,6 +95,9 @@ class VanishedListsTest {
         @Volatile var dropDeletes = false
         /** An upload reaches the server, but its answer does not come back. */
         @Volatile var dropAnswers = false
+        /** Run once: before the next upload of a file reaches the server, and after it answered the next download of one. */
+        @Volatile var beforePut: (() -> Unit)? = null
+        @Volatile var afterGet: (() -> Unit)? = null
         private val client = plainHttpTestClient()
         private val pool = java.util.concurrent.Executors.newCachedThreadPool()
         private val server = com.sun.net.httpserver.HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -107,6 +110,7 @@ class VanishedListsTest {
                     val method = exchange.requestMethod
                     val sent = exchange.requestBody.readBytes()
                     if (method == "DELETE" && dropDeletes) return@createContext
+                    if (method == "PUT" && "/files/" in exchange.requestURI.path) beforePut?.let { beforePut = null; it() }
                     val request = okhttp3.Request.Builder().url(target + exchange.requestURI.toString())
                     for ((name, values) in exchange.requestHeaders) {
                         if (name.lowercase() in setOf("host", "content-length", "connection", "accept-encoding", "expect")) continue
@@ -116,6 +120,7 @@ class VanishedListsTest {
                     client.newCall(request.build()).execute().use { response ->
                         val body = response.body?.bytes() ?: ByteArray(0)
                         val path = exchange.requestURI.path
+                        if (method == "GET" && "/files/" in path) afterGet?.let { afterGet = null; it() }
                         if (dropAnswers && method != "GET" && "/files/" in path) return@createContext
                         if (method != "GET" && "/files/" in path) {
                             val flags = listOfNotNull(
@@ -635,6 +640,171 @@ class VanishedListsTest {
                     val shown = listOf(w.a, w.b, w.fresh()).map { it.name to entries(kind, shownText(it, kind)).toSortedSet() }
                     report("$name\t${shown.joinToString(" ") { "${it.first}=${it.second}" }}\tfailed: ${failures.joinToString(" | ")}")
                     assertEquals(shown.map { it.first to sortedSetOf("new-2", "other-1") }, shown, name)
+                    assertEquals(emptyList<String>(), failures, name)
+                }
+            }
+        }
+    }
+
+    /**
+     * The user takes the list away while the sync works on that very list (cases of Kanti+): it stays away. Also when it is the second
+     * time, with the mark of the first one still open, and the sync could take the one for the other.
+     */
+    @TestFactory
+    fun aListTakenAwayDuringItsOwnSyncStaysAway(): List<DynamicTest> = Kind.entries.flatMap { kind ->
+        listOf(Format.LOOSE, Format.ARCHIVE).flatMap { format ->
+            Action.entries.flatMap { action ->
+                listOf("upload", "upload of a new list", "upload of a new list joined with the old one").map { during ->
+                    val name = "taken away ${kind.name.lowercase()} ${format.name.lowercase()} ${action.name.lowercase()} during the $during"
+                    DynamicTest.dynamicTest(name) {
+                        val w = World()
+                        if (format != Format.LOOSE) w.a.convertAccount()
+                        val path = if (format == Format.LOOSE) kind.legacy else twin(kind)
+                        val full = list(kind, (1..4).map { "old-$it" }, false)
+                        w.a.put(path, if (format == Format.LOOSE) full.toByteArray() else archive(kind, full, "2026-12-01T08:00:00.000Z"))
+                        w.share()
+                        if ("joined" in during) { appWrite(w.b, kind, added(kind, shownText(w.b, kind), "other-1")); w.b.sync() }
+                        if (during == "upload") appWrite(w.a, kind, added(kind, shownText(w.a, kind), "new-1"))
+                        else {
+                            appTrash(w.a, path)
+                            val anew = added(kind, null, "new-1")
+                            if (format == Format.ARCHIVE) w.a.put(path, archive(kind, anew, ch.fasrv.fanotes.famd.isoNow())) else appWrite(w.a, kind, anew)
+                        }
+                        w.proxy.beforePut = {
+                            if (action == Action.TRASH) appTrash(w.a, path) else appRename(w.a, path, "Alt")
+                            // Long enough for the engine to hear of it before the answer comes.
+                            Thread.sleep(500)
+                        }
+                        val failures = ArrayList<String>()
+                        runCatching { w.a.sync() }.onFailure { failures += it.message.orEmpty() }
+                        assertEquals(null, w.proxy.beforePut, "$name: there was an upload")
+                        runBlockingSession(w.a); w.a.restart()
+                        w.exchange(failures)
+                        report("$name\tA=${w.a.files().filter { !it.startsWith(".") }} B=${w.b.files().filter { !it.startsWith(".") }}\tfailed: ${failures.joinToString(" | ")}")
+                        for (device in listOf(w.a, w.b, w.fresh())) assertEquals(null, device.bytes(path), "$name: on ${device.name}")
+                        if (action == Action.RENAME) assertEquals(true, w.a.bytes(path.replace(kind.title, "Alt")) != null, "$name: the renamed one is there")
+                        assertEquals(emptyList<String>(), failures, name)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The user trashes the list again right after one of the sync's looks at the folder, each of them in turn up to the last: it stays
+     * away. The mark of the first trash is still open then, or was just settled.
+     */
+    @TestFactory
+    fun aListTrashedAgainAfterALookStaysAway(): List<DynamicTest> = Kind.entries.flatMap { kind ->
+        listOf(Format.LOOSE, Format.ARCHIVE).flatMap { format ->
+            listOf("written anew", "put back").map { first ->
+                val name = "trashed again ${kind.name.lowercase()} ${format.name.lowercase()} $first"
+                DynamicTest.dynamicTest(name) {
+                    var at = 1
+                    while (true) {
+                        val w = World()
+                        if (format != Format.LOOSE) w.a.convertAccount()
+                        val path = if (format == Format.LOOSE) kind.legacy else twin(kind)
+                        val full = list(kind, listOf("old-1", "old-2"), false)
+                        w.a.put(path, if (format == Format.LOOSE) full.toByteArray() else archive(kind, full, "2026-12-01T08:00:00.000Z"))
+                        w.share()
+                        val old = w.a.bytes(path)!!
+                        appTrash(w.a, path)
+                        val anew = added(kind, null, "new-1")
+                        if (first == "put back") w.a.put(path, old)
+                        else if (format == Format.ARCHIVE) w.a.put(path, archive(kind, anew, ch.fasrv.fanotes.famd.isoNow())) else appWrite(w.a, kind, anew)
+                        var looks = 0
+                        w.a.afterScan = { if (++looks == at) appTrash(w.a, path) }
+                        val failures = ArrayList<String>()
+                        runCatching { w.a.sync() }.onFailure { failures += it.message.orEmpty() }
+                        w.a.afterScan = null
+                        if (looks < at) {
+                            report("$name\tlooks in one sync: $looks")
+                            assertEquals(true, looks >= 2, "$name: $looks looks")
+                            break
+                        }
+                        w.exchange(failures)
+                        for (device in listOf(w.a, w.b, w.fresh())) assertEquals(null, device.bytes(path), "$name after look $at: on ${device.name}")
+                        assertEquals(emptyList<String>(), failures, "$name after look $at")
+                        at++
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * A new list is on its way up when the user takes it away too and writes another one. The other device adds to the one it got: all
+     * three stay, because neither new list is a deletion in the one before.
+     */
+    @TestFactory
+    fun aSecondNewListDuringTheUploadIsNewAsWell(): List<DynamicTest> = Kind.entries.flatMap { kind ->
+        listOf(Format.LOOSE, Format.ARCHIVE).flatMap { format ->
+            Action.entries.map { action ->
+                val name = "second new list ${kind.name.lowercase()} ${format.name.lowercase()} ${action.name.lowercase()}"
+                DynamicTest.dynamicTest(name) {
+                    val w = World()
+                    if (format != Format.LOOSE) w.a.convertAccount()
+                    val path = if (format == Format.LOOSE) kind.legacy else twin(kind)
+                    val full = list(kind, listOf("old-1", "old-2"), false)
+                    w.a.put(path, if (format == Format.LOOSE) full.toByteArray() else archive(kind, full, "2026-12-01T08:00:00.000Z"))
+                    w.share()
+                    fun write(id: String) {
+                        val anew = added(kind, null, id)
+                        if (format == Format.ARCHIVE) w.a.put(path, archive(kind, anew, ch.fasrv.fanotes.famd.isoNow())) else appWrite(w.a, kind, anew)
+                    }
+                    appTrash(w.a, path)
+                    write("new-1")
+                    w.proxy.beforePut = {
+                        if (action == Action.TRASH) appTrash(w.a, path) else appRename(w.a, path, "Alt")
+                        write("new-2")
+                        Thread.sleep(500)
+                    }
+                    val failures = ArrayList<String>()
+                    runCatching { w.a.sync() }.onFailure { failures += it.message.orEmpty() }
+                    w.b.sync()
+                    assertEquals(setOf("new-1"), entries(kind, shownText(w.b, kind)), "$name: the first new list went up")
+                    appWrite(w.b, kind, added(kind, shownText(w.b, kind), "other-1"))
+                    w.b.sync()
+                    w.exchange(failures)
+                    val shown = listOf(w.a, w.b, w.fresh()).map { it.name to entries(kind, shownText(it, kind)).toSortedSet() }
+                    report("$name\t${shown.joinToString(" ") { "${it.first}=${it.second}" }}\tfailed: ${failures.joinToString(" | ")}")
+                    assertEquals(shown.map { it.first to sortedSetOf("new-1", "new-2", "other-1") }, shown, name)
+                    assertEquals(emptyList<String>(), failures, name)
+                }
+            }
+        }
+    }
+
+    /**
+     * A list written anew without an entry, and a save into it while the account's version downloads: that write is put off, and at
+     * the next one it is still a new list, so the old entries stay (a case of Kanti+).
+     */
+    @TestFactory
+    fun aSaveDuringTheDownloadKeepsTheOldEntries(): List<DynamicTest> = Kind.entries.flatMap { kind ->
+        listOf(Format.LOOSE, Format.ARCHIVE).flatMap { format ->
+            listOf(false, true).map { one ->
+                val name = "save during the download ${kind.name.lowercase()} ${format.name.lowercase()}${if (one) " with an entry" else " empty"}"
+                DynamicTest.dynamicTest(name) {
+                    val w = World()
+                    if (format != Format.LOOSE) w.a.convertAccount()
+                    val path = if (format == Format.LOOSE) kind.legacy else twin(kind)
+                    val full = list(kind, listOf("old-1", "old-2"), false)
+                    w.a.put(path, if (format == Format.LOOSE) full.toByteArray() else archive(kind, full, "2026-12-01T08:00:00.000Z"))
+                    w.share()
+                    appWrite(w.b, kind, added(kind, shownText(w.b, kind), "other-1"))
+                    w.b.sync()
+                    appTrash(w.a, path)
+                    val anew = if (one) added(kind, null, "new-0") else list(kind, emptyList(), false)
+                    if (format == Format.ARCHIVE) w.a.put(path, archive(kind, anew, ch.fasrv.fanotes.famd.isoNow())) else appWrite(w.a, kind, anew)
+                    w.proxy.afterGet = { appWrite(w.a, kind, added(kind, shownText(w.a, kind), "new-1")) }
+                    val failures = ArrayList<String>()
+                    w.exchange(failures)
+                    assertEquals(null, w.proxy.afterGet, "$name: there was a download")
+                    val expected = (listOf("old-1", "old-2", "other-1", "new-1") + if (one) listOf("new-0") else emptyList()).toSortedSet()
+                    val shown = listOf(w.a, w.b, w.fresh()).map { it.name to entries(kind, shownText(it, kind)).toSortedSet() }
+                    report("$name\t${shown.joinToString(" ") { "${it.first}=${it.second}" }}\tfailed: ${failures.joinToString(" | ")}")
+                    assertEquals(shown.map { it.first to expected }, shown, name)
                     assertEquals(emptyList<String>(), failures, name)
                 }
             }

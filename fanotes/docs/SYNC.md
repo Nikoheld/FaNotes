@@ -367,8 +367,9 @@ trashed list stays in the trash. How two lists are joined is in `MANAGED_NOTES_M
 
 Whether the list is a new one or the old one put back is the rule of `MANAGED_NOTES_MERGE.md` ("A new list in place of a long one"),
 with the desktop's cases (`scripts/fixtures/new-list-cases.json`, `common`). Android asks at each look while the mark is open
-(`isListWrittenAnew`). The mark goes once the account's version is the common one (merged, sent, or found there already), and stays
-while the list was not compared yet (busy or unreadable).
+(`isListWrittenAnew`). The mark goes once the account's version is the common one (merged, sent, or found there already), after that write or upload
+went through, and stays while the list was not compared yet (it was busy, or a save came in between). A list taken away once more
+meanwhile keeps its mark: the engine counts how often a path was taken away.
 
 ### `.fanotes/` metadata
 

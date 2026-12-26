@@ -930,10 +930,18 @@ class SyncEngine(
     /** Saves per path since the start, so that a save made while the note is uploaded keeps its mark. */
     private val editCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
-    private fun editUploaded(table: EngineState, path: String, seen: Int?) {
+    /**
+     * How often the user took a path away since the start. A trash or rename while the file is on its way finds the older mark still
+     * in the list and adds no other: only this tells that what is settled now is not that one.
+     */
+    private val goneCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun countGone(paths: List<String>) = paths.onEach { goneCounts.merge(it, 1, Int::plus) }
+
+    private fun editUploaded(table: EngineState, path: String, seen: Int?, goneSeen: Int?) {
         if (editCounts[path] == seen) table.edited.remove(path)
         table.replaced.remove(path)
-        listSettled(table, path)
+        listSettled(table, path, goneSeen)
     }
 
     /**
@@ -948,6 +956,7 @@ class SyncEngine(
     /** The user deleted or renamed this path. A missing file is not a delete. */
     suspend fun markDeleted(path: String) {
         val normal = normalMark(path) ?: return
+        countGone(listOf(normal))
         editState { table -> markGone(table, listOf(normal)) }
         notifyLocalChange()
     }
@@ -960,7 +969,7 @@ class SyncEngine(
      * [markDeleted], but it never waits for the engine, so the caller may hold a lock. The next cycle knows of it at once.
      */
     fun goneHere(paths: List<String>) {
-        gone += paths.mapNotNull(::normalMark)
+        gone += countGone(paths.mapNotNull(::normalMark))
         scope.launch {
             val told = takeGone()
             if (told.isNotEmpty()) editStateOnEngine { table -> markGone(table, told) }
@@ -2037,6 +2046,7 @@ class SyncEngine(
             queueBackgroundDownload(BackgroundDownload(entry.id, entry.revision, entry.size, path, meta.sha256, entry.sha256, restore = false))
             return ApplyResult("large", path)
         }
+        val goneSeen = goneCounts[path]
         val local = localSnapshot(path, currentHost)
         // Match the server hash only. A stored identity means the local file still
         // matches the previous revision, which is when a newer remote edit must be applied.
@@ -2054,7 +2064,7 @@ class SyncEngine(
             if (local.sha256 == meta.sha256) keepMetaBase(table, path, entry.revision, meta.sha256, local.bytes)
             keepNoteBase(path, entry.id, entry.revision, meta.sha256, local.bytes, syncKeys, currentHost)
             // Sent already, before the app ended: this is the common version from here on.
-            listSettled(table, path)
+            listSettled(table, path, goneSeen)
             idIndex[entry.id] = path
             return ApplyResult("noop", path)
         }
@@ -2099,7 +2109,7 @@ class SyncEngine(
                     keepMetaBase(table, path, download.revision, meta.sha256, plain)
                     keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
                     idIndex[entry.id] = path
-                    listSettled(table, path)
+                    listSettled(table, path, goneSeen)
                     return ApplyResult("noop", path)
                 }
                 val remoteKind = noteSyncKind(path, plain)
@@ -2123,7 +2133,6 @@ class SyncEngine(
                         takeListInto(managedKind, path, local.bytes, plain, options.now())
                     } else mergeList(managedKind, path, base, stored, local.bytes, plain)
                     if (mergedList === plain) {
-                        listSettled(table, path)
                         // Everything this device had is in the server's version already.
                         changedLocal = null
                     } else if (mergedList != null) {
@@ -2135,7 +2144,7 @@ class SyncEngine(
                         // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
                         table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
                         keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
-                        listSettled(table, path)
+                        listSettled(table, path, goneSeen)
                         idIndex[entry.id] = path
                         return ApplyResult("written", path)
                     }
@@ -2322,6 +2331,7 @@ class SyncEngine(
                 keepMetaBase(table, path, download.revision, meta.sha256, plain)
                 keepNoteBase(path, entry.id, download.revision, meta.sha256, plain, syncKeys, currentHost)
                 table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, stat.size, stat.mtimeMs, storedIdentity, storedKind == NoteSyncKind.BLANK)
+                listSettled(table, path, goneSeen)
                 idIndex[entry.id] = path
                 return ApplyResult(result, path)
             }
@@ -2369,7 +2379,7 @@ class SyncEngine(
         val present = entries.map { it.path }.toSet()
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         markGone(table, takeGone())
-        val consideredDeletes = table.pendingDeletes.toSet()
+        val consideredDeletes = table.pendingDeletes.associateWith { goneCounts[it] }
         noteReplaced(table, entries)
         if (consideredDeletes.isNotEmpty()) persistState()
         // A refusal is forgotten once its file changed or is gone; the new version is tried again.
@@ -2801,18 +2811,19 @@ class SyncEngine(
      * time it was missing for another reason it was deleted on every device. A mark
      * set before this cycle's scan is dropped once nothing tracked under it is missing.
      */
-    private suspend fun settlePendingDeletes(table: EngineState, considered: Set<String>, currentHost: SyncHost) {
+    private suspend fun settlePendingDeletes(table: EngineState, considered: Map<String, Int?>, currentHost: SyncHost) {
         if (table.pendingDeletes.none { it in considered }) return
         val present = currentHost.scan().associateBy { it.path }
         val presentNow = present.keys
-        // Not compared or sent yet (busy, or not readable): the mark still tells whether it was written anew.
+        // Not compared or sent yet (busy, or saved meanwhile): the mark still tells whether it was written anew.
         fun openList(path: String): Boolean {
             val (base, now) = (table.files[path] ?: return false) to (present[path] ?: return false)
             return managedKindOfPath(path) != null && (base.size != now.size || base.mtimeMs != now.mtimeMs)
         }
         val tracked = table.files.keys.toList()
         table.pendingDeletes.removeAll { entry ->
-            entry in considered && !openList(entry) && tracked.none { (it == entry || it.startsWith("$entry/")) && it !in presentNow }
+            // Taken away once more since: that is for the next cycle.
+            entry in considered && goneCounts[entry] == considered[entry] && !openList(entry) && tracked.none { (it == entry || it.startsWith("$entry/")) && it !in presentNow }
         }
     }
 
@@ -2898,6 +2909,7 @@ class SyncEngine(
             identity = currentHost.openSource(path)?.use { ch.fasrv.fanotes.famd.fanoteIdentityBytes(it) }?.let { sha256Hex(it) } ?: return null
         }
         val edits = editCounts[path]
+        val goneSeen = goneCounts[path]
         // One pass over the file for its hash (the plain bytes are the sync bytes here).
         val (hash, size) = try {
             plain.open().use { ch.fasrv.fanotes.vault.streamSha256(it) }
@@ -2911,7 +2923,7 @@ class SyncEngine(
         if (base != null && ((base.contentSha256 == contentIdentity && !newArchiveAt(path, table)) || base.sha256 == hash)) {
             table.files[path] = base.copy(size = entry.size, mtimeMs = entry.mtimeMs, contentSha256 = contentIdentity, blank = false)
             cleared.remove(path)
-            editUploaded(table, path, edits)
+            editUploaded(table, path, edits, goneSeen)
             return "unchanged"
         }
         val severeShrink = base != null && !base.blank && base.size >= SHRINK_GUARD_BYTES && (size <= 1024 || size * 4 < base.size)
@@ -2933,7 +2945,7 @@ class SyncEngine(
                     return "skipped"
                 }
                 cleared.remove(path)
-                editUploaded(table, path, edits)
+                editUploaded(table, path, edits, goneSeen)
                 table.files[path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, contentIdentity, false)
                 if (recreating) log("info", "“$path” had been deleted on the server. The copy on this device was uploaded again.", "uploaded-again", path)
                 return "uploaded"
@@ -3294,6 +3306,7 @@ class SyncEngine(
         if (decide && streamsUpload(entry, currentHost)) uploadStreamed(entry, table, syncKeys, active, currentHost)?.let { return it }
         requireSyncDocumentBudget(entry.path, entry.size)
         val edits = editCounts[entry.path]
+        val goneSeen = goneCounts[entry.path]
         val raw = try {
             currentHost.read(entry.path)
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -3337,7 +3350,7 @@ class SyncEngine(
         if (base != null && ((base.contentSha256 == identity && !newArchiveAt(entry.path, table)) || base.sha256 == hash || base.sha256 == sha256Hex(raw))) {
             table.files[entry.path] = base.copy(size = entry.size, mtimeMs = entry.mtimeMs, contentSha256 = identity, blank = kind == NoteSyncKind.BLANK)
             cleared.remove(entry.path)
-            editUploaded(table, entry.path, edits)
+            editUploaded(table, entry.path, edits, goneSeen)
             return "unchanged"
         }
         // A new note at a path the user freed is empty for its first moments. What was there before has left by the user's own hand.
@@ -3394,7 +3407,7 @@ class SyncEngine(
                     syncKeys, active, table,
                 )
                 cleared.remove(entry.path)
-                editUploaded(table, entry.path, edits)
+                editUploaded(table, entry.path, edits, goneSeen)
                 rememberStoryBase(entry.path, revision, bytes)
                 keepMetaBase(table, entry.path, revision, hash, bytes)
                 keepNoteBase(entry.path, id, revision, hash, bytes, syncKeys, currentHost)
@@ -3553,6 +3566,7 @@ class SyncEngine(
             return "skipped"
         }
         if (pathBusy(entry.path)) return "skipped"
+        val goneSeen = goneCounts[entry.path]
         // A save made during the download is newer than the bytes this restore decided on: the next scan looks again.
         if (changedSince(entry.path, localBytes, currentHost)) return "skipped"
         // A task list or calendar the app wrote anew after the user trashed or renamed the old one: its entries join the
@@ -3567,7 +3581,7 @@ class SyncEngine(
             val united = merged ?: takeListInto(kind, entry.path, localBytes, plain, options.now())?.takeUnless { shrunkSeverely(plain.size.toLong(), it.size) }
             // Entries that come back although they were perhaps deleted: the short list stays as a copy.
             val copy = merged == null && !anew && lacksRowsOf(localBytes, plain, entry.path)
-            if (united != null) return restoreListWith(entry, base, localBytes, plain, united, copy, download.revision, table, syncKeys, active, currentHost, depth)
+            if (united != null) return restoreListWith(entry, base, localBytes, plain, united, copy, goneSeen, download.revision, table, syncKeys, active, currentHost, depth)
         }
         val at = java.time.Instant.ofEpochMilli(options.now())
         val copyPath = freeConflictCopyPath(entry.path, at, currentHost)
@@ -3624,6 +3638,7 @@ class SyncEngine(
         united: ByteArray,
         /** The short list stays beside it as a copy. */
         keepShort: Boolean,
+        goneSeen: Int?,
         revision: Long,
         table: EngineState,
         syncKeys: SyncKeys,
@@ -3650,7 +3665,7 @@ class SyncEngine(
         }
         val sha = sha256Hex(server)
         val identity = identitySyncBytes(path, server)?.let { sha256Hex(it) }.orEmpty()
-        listSettled(table, path)
+        listSettled(table, path, goneSeen)
         val more = united !== server
         // With entries of its own: the server's size and no mtime, so the push sees the list as changed.
         table.files[path] = LocalBase(base.id, revision, sha, if (more) server.size.toLong() else stat.size, if (more) 0L else stat.mtimeMs, identity, false)
@@ -3689,10 +3704,11 @@ class SyncEngine(
 
     /**
      * The account's version of the task list or calendar at [path] is the common one now: what the user takes out from here on is a
-     * deletion. The mark of an earlier trash or rename must not call the list a new one any more.
+     * deletion. The mark of an earlier trash or rename must not call the list a new one any more. Only after the write or the upload
+     * went through. [goneSeen] is [goneCounts] from before the file was read: a mark that came since stays, the list is gone again.
      */
-    private fun listSettled(table: EngineState, path: String) {
-        if (managedKindOfPath(path) != null) table.pendingDeletes.remove(path)
+    private fun listSettled(table: EngineState, path: String, goneSeen: Int?) {
+        if (managedKindOfPath(path) != null && goneCounts[path] == goneSeen) table.pendingDeletes.remove(path)
     }
 
     private fun isPendingDelete(table: EngineState, path: String) =

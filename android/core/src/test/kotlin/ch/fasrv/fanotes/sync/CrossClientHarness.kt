@@ -195,6 +195,8 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     )
     /** Notes "open in an editor": the sync leaves them alone. */
     @Volatile var busy: Set<String> = emptySet()
+    /** Runs after each look of the sync at the whole folder, before the sync goes on with what it saw. */
+    @Volatile var afterScan: (() -> Unit)? = null
     /** The version history has no room: a merge may not write over this device's version. */
     @Volatile var refuseHistory = false
     /** The apps' pause between two rounds of the conversion, without the waiting. */
@@ -204,7 +206,7 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
         private set
     private val host = object : SyncHost {
         override suspend fun vaultId(): String = "vault-$name"
-        override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
+        override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }.also { afterScan?.invoke() }
         override suspend fun read(path: String): ByteArray = vault.read(path) ?: throw NoSuchElementException(path)
         override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
             vault.write(path, bytes)
