@@ -339,7 +339,7 @@ const THEMES: Array<{
 
 const BACKGROUNDS: Array<{ id: AppSettings['workspaceBackground']; label: string }> = [
   { id: 'clean', label: 'Klar' },
-  { id: 'gradient', label: 'Verlauf' },
+  { id: 'gradient', label: 'Farbverlauf' },
   { id: 'mesh', label: 'Aurora' },
   { id: 'paper', label: 'Papier' },
 ]
@@ -1049,9 +1049,10 @@ export function SettingsModal({
           <button
             type="button"
             className="reset-settings"
+            aria-label="Verhalten zurücksetzen"
             title="Setzt nur Verhaltens- und Feinabstimmungs-Optionen auf ihren Standard. Farbschema, Sprache, Konto, Sync, Pfade, AI-Zugänge, Werkzeugleisten und Fensteraufteilung bleiben."
             onClick={() => setFullResetOpen(true)}
-          ><RotateCcw size={15} /> Verhalten zurücksetzen</button>
+          ><RotateCcw size={15} /> <span>Verhalten zurücksetzen</span></button>
         </aside>
 
         <div className="settings-content">

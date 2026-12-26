@@ -138,6 +138,8 @@ try {
   assert.match(restore, /fresh/u, 'backups added meanwhile are merged by id')
   assert.ok(read('electron/preload.cjs').includes('fanotes:keep-note-history-point') && read('electron/main.cjs').includes('fanotes:keep-note-history-point'))
   const component = read('src/components/BackupBrowser.tsx')
+  // Without a note the heading is a text of the app and gets translated; a note's own title never is, not even "Verlauf".
+  assert.match(component, /<strong key=\{title \? 'note' : 'none'\} data-i18n-ignore=\{title \? '' : undefined\}>\{title \|\| 'Verlauf'\}/u)
   assert.match(component, /notePaths\.filter\(isBackupNotePath\)/u)
   for (const text of ['Wiederherstellen…', 'Ja, wiederherstellen', 'Als neue Notiz', 'Backup löschen', 'Jetzt sichern', 'Identisch mit dem aktuellen Stand.', 'Geöffnete Notiz']) {
     assert.ok(component.includes(text), `component has "${text}"`)
