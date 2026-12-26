@@ -203,6 +203,37 @@ try {
   ok('restored from the system trash: the row returns on focus, without a restart', restored, restored ? '' : JSON.stringify({ onDisk: fs.readdirSync(profile.vault), events: await page.evaluate(() => window.__changes), listed: await page.evaluate(async () => (await window.fanotes.getTree()).map((entry) => entry.relativePath)), rows: await treeNames(page) }))
   await shot(page, '27-restore-after')
 
+  // The menu of a row stays while something scrolls that the person did not scroll (a note opening after the one before
+  // it went to the trash, the tree holding its rows still); the wheel closes it.
+  const menu = page.locator('.file-tree__context-menu')
+  await page.locator('.file-tree__row', { hasText: 'Vierte' }).first().click({ button: 'right' })
+  await menu.waitFor({ timeout: 5000 })
+  const scrolled = await page.evaluate(async () => {
+    const seen = new Set()
+    const onScroll = (event) => seen.add(event.target)
+    document.addEventListener('scroll', onScroll, true)
+    const paper = document.createElement('div')
+    paper.style.cssText = 'position:fixed;left:0;top:0;width:20px;height:20px;overflow:auto;opacity:0;pointer-events:none'
+    paper.innerHTML = '<div style="height:400px"></div>'
+    document.body.append(paper)
+    paper.scrollTop = 200
+    const tree = document.querySelector('.file-tree-wrap')
+    const filler = document.createElement('div')
+    filler.style.height = '3000px'
+    tree.append(filler)
+    tree.scrollTop += 30
+    for (let frame = 0; frame < 6; frame += 1) await new Promise((resolve) => requestAnimationFrame(resolve))
+    document.removeEventListener('scroll', onScroll, true)
+    const both = seen.has(paper) && seen.has(tree)
+    paper.remove(); filler.remove()
+    return both
+  })
+  await sleep(200)
+  ok('the menu of a row stays open when a note or the tree scrolls by itself', scrolled && (await menu.count()) === 1 && /Vierte/u.test(await menu.getAttribute('aria-label') ?? ''), JSON.stringify({ scrolled, menus: await menu.count() }))
+  await page.mouse.move(700, 500)
+  await page.mouse.wheel(0, 40)
+  ok('and closes when the person scrolls', await yes(until(async () => (await menu.count()) === 0, 'the menu closes', 5000)))
+
   // 4. Trash and quit within a minute; the next start must not list the ghosts.
   await page.locator('.file-tree__row', { hasText: 'Dritte' }).first().click()
   await sleep(500)
