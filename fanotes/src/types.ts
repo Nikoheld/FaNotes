@@ -500,6 +500,8 @@ export type NoteTab = {
   savedContent: string
   kind?: NoteKind
   pinned?: boolean
+  /** The preview tab: the next note clicked in the sidebar takes its place (lib/workspaceNav.ts, `keepTab`). */
+  preview?: boolean
   /** Id of the note's own window, while it has one (lib/notePopout.ts). */
   popout?: string
   /** Open only in that window: not in the tab bar. */

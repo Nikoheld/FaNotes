@@ -1099,6 +1099,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .note-tab:hover .tab-close, .note-tab.active .tab-close { opacity: 1; }
 .note-tab .tab-close:hover { background: var(--panel-hover); }
 /* Pinned tabs are compact and stay at the front; the pin glyph replaces the file icon. */
+.note-tab.is-preview .note-tab-main > span { font-style: italic; }
 .note-tab.is-pinned { min-width: 0; max-width: 150px; flex: 0 0 auto; padding-right: 8px; }
 .note-tab.is-pinned .note-tab-main > svg:first-child { color: var(--accent-readable); }
 .note-tab.in-split .tab-split-mark { flex: none; color: var(--accent-readable); }
