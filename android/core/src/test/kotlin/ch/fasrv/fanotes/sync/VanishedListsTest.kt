@@ -371,6 +371,47 @@ class VanishedListsTest {
     @TestFactory fun calendarArchive() = matrix(Kind.CALENDAR, Format.ARCHIVE)
     @TestFactory fun calendarArchiveApp() = matrix(Kind.CALENDAR, Format.ARCHIVE_APP)
 
+    // ── Both devices offline: A trashes a small list and starts a new one, B adds to the old one ──
+
+    /**
+     * Agreed with the desktop. A first: B then holds a change to a list whose rows are gone. A calendar without its old events is
+     * a deletion of them, so only the two new events are left; a task needs a mark of its own to go, so every task stays.
+     * B first: the list had grown elsewhere before it was trashed, so everything is there. Never a conflict copy.
+     */
+    @TestFactory
+    fun trashedHereAndAddedToThere(): List<DynamicTest> = Kind.entries.flatMap { kind ->
+        Format.entries.flatMap { format ->
+            listOf(true, false).map { trashFirst ->
+                val name = "offline ${kind.name.lowercase()} ${format.name.lowercase()} ${if (trashFirst) "trash" else "addition"} first"
+                DynamicTest.dynamicTest(name) {
+                    val w = World()
+                    if (format != Format.LOOSE) w.a.convertAccount()
+                    val path = if (format == Format.LOOSE) kind.legacy else twin(kind)
+                    val old = (1..4).map { "old-$it" }
+                    val full = list(kind, old, false)
+                    w.a.put(path, if (format == Format.LOOSE) full.toByteArray() else archive(kind, full, "2026-12-01T08:00:00.000Z"))
+                    w.share()
+                    appTrash(w.a, path)
+                    val text = added(kind, null, "new-1")
+                    if (format == Format.ARCHIVE) w.a.put(path, archive(kind, text, ch.fasrv.fanotes.famd.isoNow())) else appWrite(w.a, kind, text)
+                    appWrite(w.b, kind, added(kind, shownText(w.b, kind), "other-1"))
+                    val failures = ArrayList<String>()
+                    for (device in if (trashFirst) listOf(w.a, w.b) else listOf(w.b, w.a)) runCatching { device.sync() }.onFailure { failures += "${device.name}: ${it.message?.take(160)}" }
+                    w.exchange(failures)
+                    if (format != Format.LOOSE) w.round()
+                    w.exchange(failures)
+                    val expected = ((if (kind == Kind.CALENDAR && trashFirst) emptyList() else old) + "new-1" + "other-1").toSortedSet()
+                    val shown = listOf(w.a, w.b, w.fresh()).map { it.name to entries(kind, shownText(it, kind)).toSortedSet() }
+                    val copies = listOf(w.a, w.b).flatMap { device -> device.files().filter { "Konflikt" in it }.map { "${device.name}: $it" } }
+                    report("$name\t${shown.joinToString(" ") { "${it.first}=${it.second}" }}\tcopies: $copies\tfailed: ${failures.joinToString(" | ")}")
+                    assertEquals(shown.map { it.first to expected }, shown, name)
+                    assertEquals(emptyList<String>(), copies, name)
+                    assertEquals(emptyList<String>(), failures, name)
+                }
+            }
+        }
+    }
+
     // ── Control: one entry deleted in the list itself is a deletion on every device ──
 
     @TestFactory
