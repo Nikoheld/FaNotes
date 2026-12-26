@@ -236,7 +236,8 @@ export const shareStores = async (ctx) => {
   between.state = users.state
   for (const entry of users.entries) {
     if (late(deadline)) break
-    if (!entry.isDirectory()) continue
+    // `<id>.ended-<hex>`: a share that has ended and whose files are being removed.
+    if (!entry.isDirectory() || entry.name.includes('.ended-')) continue
     const directory = below(root(folders.sync), `user-shares/${entry.name}`)
     const record = json(below(directory, 'share.json'), 4 * 1024 * 1024)
     between.total += 1

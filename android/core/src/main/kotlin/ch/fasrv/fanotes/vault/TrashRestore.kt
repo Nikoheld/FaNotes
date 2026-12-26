@@ -248,6 +248,7 @@ internal class TrashRestore(
                 // Already back among the user's files, so this is a rename. What comes out of the bundle was forgotten when it
                 // was trashed, and is found like any new note.
                 changes.moving(path, target) { io.move(path, target) }
+                changes.gone(listOf(path))
                 at[part.file] = target
             }
             for (part in parts) if (part.file in source) moveIn(part.file, destination(part, root, name))

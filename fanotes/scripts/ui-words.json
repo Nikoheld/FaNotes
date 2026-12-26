@@ -1,0 +1,151 @@
+{
+  "comment": "One word for one thing (FN-80, FN-84, FN-85). `old` must not appear in a shown text of these languages; `use` says what to write. Settings keys, commands, file names and texts written into notes keep their old names.",
+  "replaced": [
+    {
+      "old": "Tresor",
+      "languages": [
+        "de"
+      ],
+      "use": "Vault"
+    },
+    {
+      "old": "(?<![\\p{L}#] ?)KI(?![\\p{L}])",
+      "languages": [
+        "de"
+      ],
+      "use": "AI"
+    },
+    {
+      "old": "(?<!\\p{L})AI(?!\\p{L})",
+      "languages": [
+        "fr",
+        "it"
+      ],
+      "use": "IA"
+    },
+    {
+      "old": "Vault-Übersicht|Ordnerübersicht",
+      "languages": [
+        "de"
+      ],
+      "use": "Übersicht"
+    },
+    {
+      "old": "Lernkarten|(?<!## )Lernfragen",
+      "languages": [
+        "de"
+      ],
+      "use": "Karteikarten"
+    },
+    {
+      "old": "\\.famd",
+      "languages": [
+        "de",
+        "en",
+        "fr",
+        "it"
+      ],
+      "use": "say \"in the note\""
+    },
+    {
+      "old": "Syncthing|(?<!\\p{L})Git(?!\\p{L})",
+      "languages": [
+        "de",
+        "en",
+        "fr",
+        "it"
+      ],
+      "use": "Konto & Sync"
+    },
+    {
+      "old": "(?:Hausaufgaben|Kalender)\\.md",
+      "languages": [
+        "de",
+        "en",
+        "fr",
+        "it"
+      ],
+      "use": "Hausaufgaben, Kalender"
+    },
+    {
+      "old": "Markdown-(?:Notiz|Datei)",
+      "languages": [
+        "de"
+      ],
+      "use": "Notiz"
+    },
+    {
+      "old": "Vault overview|Folder overview",
+      "languages": [
+        "en"
+      ],
+      "use": "Overview"
+    },
+    {
+      "old": "(?<!## )[Ss]tudy (?:questions|cards)",
+      "languages": [
+        "en"
+      ],
+      "use": "Flashcards"
+    },
+    {
+      "old": "\\(Abo\\)|mathematical awards|Get Frontmatter",
+      "languages": [
+        "en",
+        "fr",
+        "it"
+      ],
+      "use": "translate it"
+    }
+  ],
+  "allowedTexts": [
+    {
+      "text": "Das ließ sich nicht einstellen. Wähle FaNotes in den Einstellungen deines Systems als Programm für Markdown-Dateien.",
+      "why": "about files outside FaNotes"
+    },
+    {
+      "text": "Markdown-Dateien",
+      "why": "heading of that setting"
+    },
+    {
+      "text": "FaNotes als Standard für Markdown-Dateien",
+      "why": "that setting"
+    },
+    {
+      "text": "Alpha/Alpha.famd",
+      "why": "a path, not a text"
+    },
+    {
+      "text": "Hausaufgaben.md is damaged; FaNotes will not interpret it.",
+      "why": "answer to a program"
+    },
+    {
+      "text": "Hausaufgaben.md is damaged; FaNotes will not overwrite it.",
+      "why": "answer to a program"
+    },
+    {
+      "text": "Notes that contain flashcards (stored cards or a \"Lernfragen\" section) with card and due counts.",
+      "why": "answer to a program"
+    }
+  ],
+  "dateFiles": [
+    {
+      "file": "src/lib/icsCalendar.ts",
+      "why": "reads time zones"
+    },
+    {
+      "file": "src/lib/schulnetz/useSchoolSync.ts",
+      "why": "makes a date key"
+    },
+    {
+      "file": "src/lib/dashboardLayout.ts",
+      "why": "gets getUiDateLocale() handed in"
+    }
+  ],
+  "allowedStarts": [
+    {
+      "text": "Bearbeite die folgende Markdown-Notiz mit allen ausgewählten Aktionen gleichzeitig.",
+      "why": "a prompt"
+    }
+  ]
+}

@@ -21,7 +21,7 @@ import {
 export const BROWSER_INITIAL_FILES: Record<string, string> = {
   'Willkommen.md': `# Willkommen bei FaNotes
 
-Hier treffen **Markdown**, freie Handschrift und schön gesetzte Mathematik auf derselben ruhigen Notizseite zusammen. Deine Notizen bleiben normale Markdown-Dateien und lassen sich jederzeit auch mit anderen Editoren öffnen.
+Hier treffen **Markdown**, freie Handschrift und schön gesetzte Mathematik auf derselben ruhigen Notizseite zusammen. Jede Notiz ist eine eigene Datei in deinem Vault und lässt sich jederzeit als PDF, Word oder Markdown ausgeben.
 
 ## Schnellstart
 
@@ -75,7 +75,7 @@ Viel Freude beim Festhalten deiner Gedanken!
 export const BROWSER_INITIAL_FILES_EN: Record<string, string> = {
   'Welcome.md': `# Welcome to FaNotes
 
-This calm note page brings **Markdown**, free handwriting, and beautifully typeset mathematics together. Your notes remain standard Markdown files and can always be opened in other editors.
+This calm note page brings **Markdown**, free handwriting, and beautifully typeset mathematics together. Every note is a file of its own in your vault and can be exported as PDF, Word or Markdown at any time.
 
 ## Quick start
 

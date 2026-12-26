@@ -56,16 +56,33 @@ class DocumentTree(private val source: DocumentSource, private val rootId: Strin
         }
     }
 
+    /**
+     * A folder that is gone when its turn comes was deleted, or moved with its notes: then the walk starts again, a few
+     * times. A folder that is there and cannot be read fails the walk at once.
+     */
     fun walkFiles(): List<VaultEntry> {
-        val found = ArrayList<VaultEntry>()
-        fun visit(directoryId: String, prefix: String) {
-            for (child in source.children(directoryId)) {
-                val entry = entryOf(child, prefix)
-                if (child.directory) visit(child.id, entry.path) else found += entry
+        repeat(WALKS) {
+            var gone: IOException? = null
+            val found = ArrayList<VaultEntry>()
+            fun visit(children: List<DocumentChild>, directoryId: String, prefix: String) {
+                for (child in children) {
+                    val entry = entryOf(child, prefix)
+                    if (!child.directory) { found += entry; continue }
+                    val below = try {
+                        source.children(child.id)
+                    } catch (error: IOException) {
+                        if (source.children(directoryId).any { it.id == child.id }) throw error
+                        gone = error
+                        return
+                    }
+                    visit(below, child.id, entry.path)
+                    if (gone != null) return
+                }
             }
+            visit(source.children(rootId), rootId, "")
+            if (gone == null) return found
         }
-        visit(rootId, "")
-        return found
+        throw IOException("Der Ordner konnte nicht gelesen werden.")
     }
 
     /** The document at [path], or null. Costs one listing per segment. */
@@ -127,3 +144,6 @@ class DocumentTree(private val source: DocumentSource, private val rootId: Strin
         handle = child.id,
     )
 }
+
+/** How often a walk of a [DocumentTree] is tried when folders go away during it. */
+private const val WALKS = 3

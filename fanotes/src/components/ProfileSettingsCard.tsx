@@ -115,7 +115,7 @@ export function ProfileSettingsCard({
           ? 'Dieser öffentliche Name ist schon vergeben.'
           : error instanceof ProfileRequestError && error.status === 401
             ? 'Bitte melde dich erneut an.'
-            : 'Die Übersicht konnte nicht gespeichert werden.'
+            : 'Die Aktivitätsübersicht konnte nicht gespeichert werden.'
         setNotice({ kind: 'error', text })
       } finally {
         if (toggleGeneration.current === token) setBusy(false)
