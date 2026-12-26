@@ -2522,27 +2522,38 @@ export class SyncEngine {
    * Call it right before the user's rename, move or trash of `path`, and the returned function when that ended, failed or
    * not (after `markGone`). The files go one after the other, and main tells which only at the end. A sync in between sees
    * them missing without a mark. While one is running, no missing file is put back. The names are saved as well: if the app
-   * ends in the middle, the next push finds them (`settleLeaving`).
+   * ends in the middle, the next push finds them (`settleLeaving`). `refused`: no file was touched; then also a vault that was
+   * closed meanwhile keeps no such names.
    */
-  async beginLeaving(path: string): Promise<() => void> {
+  async beginLeaving(path: string): Promise<(refused?: boolean) => void> {
     const normal = path.replace(/^\/+|\/+$/gu, '')
     const archive = archiveOfLogicalPath(normal)
     const side = `${PDF_SIDE_PREFIX}${normal}`
     const change = { state: this.state, names: normal ? [normal, ...noteCompanionPaths(normal), ...(archive ? [archive] : []), side, `${side}.famd`] : [] }
     this.leavingNow.add(change)
     const { state } = change
+    const [host, vaultId] = [this.host, this.vaultId]
     if (state) {
       change.names.push(...await this.pageTextOf(state, normal))
       state.leaving = [...new Set([...(state.leaving ?? []), ...change.names])]
       await this.persistState().catch((error) => this.reportStateFailure(error))
     }
-    return () => {
+    return (refused = false) => {
       if (!this.leavingNow.delete(change) || !state) return
       const others = new Set([...this.leavingNow].flatMap((item) => (item.state === state ? item.names : [])))
       const left = state.leaving?.filter((name) => others.has(name) || !change.names.includes(name))
       if (left?.length) state.leaving = left
       else delete state.leaving
       if (this.state === state) void this.persistState().catch((error) => this.reportStateFailure(error))
+      else if (refused && host && vaultId && vaultId !== this.vaultId) {
+        this.persistChain = this.persistChain.catch(() => undefined).then(async () => {
+          const saved = JSON.parse(await host.readState(vaultId) ?? '{}') as Partial<PersistedState>
+          if (!Array.isArray(saved.leaving)) return
+          const { leaving, ...rest } = saved
+          const kept = leaving.filter((name) => others.has(name) || !change.names.includes(name))
+          await host.writeState(vaultId, JSON.stringify({ ...rest, ...(kept.length ? { leaving: kept } : {}) }))
+        }).catch(() => undefined)
+      }
     }
   }
 

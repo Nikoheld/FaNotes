@@ -332,6 +332,25 @@ try {
       for (const d of [one, two]) assert.deepEqual(await d.files(), all, d.name)
     }
   })
+  await check('another vault is opened before the first file went: the change is refused and leaves nothing in the state of the first', async () => {
+    for (const refused of [true, false]) {
+      const [one] = await pair(fillPdf('Blatt.pdf'))
+      const [{ vaultId }, { syncNow }] = [one.engine.host, one.engine]
+      const first = await vaultId()
+      const saved = async () => JSON.parse(await one.host.readState(first)).leaving
+      const left = await one.engine.beginLeaving('Blatt.pdf')
+      assert.ok((await saved()).includes('Blatt.famd'))
+      one.engine.syncNow = async () => undefined
+      one.engine.host.vaultId = async () => 'b'.repeat(32)
+      await one.engine.switchVault()
+      left(refused)
+      await sleep(50)
+      // Not refused: the files went in the first vault, and its next push settles it.
+      assert.equal((await saved())?.includes('Blatt.famd') ?? false, !refused)
+      Object.assign(one.engine.host, { vaultId })
+      Object.assign(one.engine, { syncNow })
+    }
+  })
   await check('killed after the PDF went and before its ink: the ink stays, the PDF is gone', async () => {
     const [one, two] = await pair(fillPdf('Blatt.pdf'))
     await one.engine.beginLeaving('Blatt.pdf')
