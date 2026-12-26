@@ -11,6 +11,7 @@ on:
       - 'fanotes/electron/inkStrokeMatch.mjs'
       - 'fanotes/scripts/check-share-ink-restart-e2e.mjs'
       - 'fanotes/scripts/check-note-insert-live-e2e.mjs'
+      - 'fanotes/scripts/check-share-first-upload-electron.mjs'
       - 'fanotes/scripts/check-version-restore-live-e2e.mjs'
       - 'fanotes/scripts/lib/share-device.mjs'
       - 'fanotes/src/components/useLiveNote.ts'
@@ -80,6 +81,8 @@ jobs:
         run: npm run check:share-ink-restart
       - name: Undo of an inserted note while the note is open together (both note formats)
         run: npm run check:note-insert-live
+      - name: A note shared while it is open with the pen out reaches the other person (both note formats, a PDF)
+        run: npm run check:share-first-upload
       - name: Restoring an older version of a shared note (read-only and edit, both note formats, started without a connection)
         run: npm run check:version-restore-live
       - name: Account with a password on two profiles, "Sync attachments"
