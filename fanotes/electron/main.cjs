@@ -205,7 +205,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, syncedNoteDates, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
@@ -730,6 +730,10 @@ const IPC = Object.freeze({
   openOutside: 'fanotes:open-outside',
   showFanoteContents: 'fanotes:fanote-show-contents',
   fanoteFlushArchive: 'fanotes:fanote-flush-archive',
+  windowNotes: 'fanotes:read-window-notes',
+  noteReplaced: 'fanotes:note-replaced',
+  takeReplacedNote: 'fanotes:take-replaced-note',
+  showsReplacedNote: 'fanotes:read-replaced-note-shown',
   openExternal: 'fanotes:open-external',
   schoolFetch: 'fanotes:school-fetch',
   schoolNotify: 'fanotes:school-notify',
@@ -2932,6 +2936,9 @@ function fanoteVault() {
     onPacked: (event) => { fanoteDiag('packed', event); fanoteArchiveWritten(event) },
     onReloaded: (event) => { fanoteDiag('reloaded', event); void fanoteArchiveReloaded(event) },
     onConflict: (event) => fanoteArchiveWritten({ ...event, archivePath: event.conflictPath }),
+    onReplaced: (event) => { fanoteDiag('replaced', event); fanoteNoteReplaced(event) },
+    windowCall: () => windowCalls.getStore() ?? null,
+    recordedDates: (root, archivePath) => syncedNoteDates(app.getPath('userData'), root, fanoteArchiveIdentity(root, archivePath) ?? ''),
     renderPreview: (root, session, contentHash) => requestFanotePreview(root, session, contentHash),
     timings: fanoteTestTimings(),
     // A pack reads and replaces the archive in the same per-path queue as saves and sync writes of that path.
@@ -3066,6 +3073,19 @@ function fanoteArchiveWritten(event) {
     const archivePath = fanoteArchiveIdentity(currentVaultPath, event.archivePath)
     if (archivePath) mainWindow.webContents.send(IPC.fanoteArchiveWritten, { archivePath, ...(event.reason ? { reason: event.reason } : {}) })
   }
+}
+
+/** Another note took the place of an open one: the window saves what it has of the old one and then takes the new one. */
+function fanoteNoteReplaced(event) {
+  if (!currentVaultPath || event?.root !== currentVaultPath || !mainWindow || mainWindow.isDestroyed()) return
+  const archivePath = fanoteArchiveIdentity(currentVaultPath, event.archivePath)
+  const notePath = archivePath && fanoteLayout.logicalPathFor(archivePath, event.kind, event.legacyExtension)
+  if (notePath) mainWindow.webContents.send(IPC.noteReplaced, { archivePath, notePath })
+}
+
+/** The window lost all notes it had (reload, crash). Its calls from now on mean what is on the disk now. */
+function fanoteWindowStartsAnew() {
+  void fanoteVaultInstance?.windowStartsAnew(windowCallCount + 1)
 }
 
 /** A working copy was replaced from disk (sync pulled a newer version): the renderer reloads the logical note. */
@@ -3447,6 +3467,7 @@ async function createFanoteArchive(root, parentTarget, occupiedRoots, normalized
       ...(legacyExtension ? { legacyExtension } : {}),
     })
     try {
+      await fanoteVaultInstance?.startAnew(root, absolutePath)
       await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: entries })
     } catch (error) {
       if (error?.code === 'EEXIST') continue
@@ -5489,6 +5510,9 @@ function mutatesVaultStructure(channel) {
 const STRUCTURAL_IPC = /^fanotes:(create-|convert-famd|story-create$|rename-entry$|move-entry$|trash-entry$|restore-trashed$|import-|delete-worksheet$|set-folder-locations$|select-vault$|share-open$)/
 
 const ipcListeners = new Map()
+/** The running number of the window's call that code runs for: a save that set out before the window took another note is refused. */
+const windowCalls = new (require('node:async_hooks').AsyncLocalStorage)()
+let windowCallCount = 0
 
 // Saves of ink and of the layers beside a note's text. Text saves tell the sync themselves (App.tsx); these come from
 // many places and from a second window (a book on its own), so the main window hears of them from here.
@@ -5520,7 +5544,7 @@ function handle(channel, listener) {
     const startedAt = performance.now()
     try {
       const savedIn = currentVaultPath
-      const result = await listener(event, ...args)
+      const result = await windowCalls.run(windowCallCount += 1, () => listener(event, ...args))
       await assertSavedInVault(channel, args, savedIn)
       audit.ipcDone(channel, args, startedAt, result)
       writeCapture.settled(write)
@@ -9760,6 +9784,39 @@ function registerIpcHandlers() {
     return { written: Boolean(result?.written) }
   })
 
+  // Another note at the path of an open one (FanoteSessions.waitsForWindow): which notes the window has, and its two steps.
+  const openArchive = async (archivePath) => fanoteArchiveAbsolute(currentVaultPath, normalizeRelativePath(archivePath).split(path.sep).join('/'), { allowMissing: true })
+  let windowNotesTold = Promise.resolve()
+  const inTurn = (listener) => (...args) => (windowNotesTold = windowNotesTold.catch(() => undefined).then(() => listener(...args)))
+  handle(IPC.windowNotes, inTurn(async (_event, notes) => {
+    await ensureBootstrap()
+    if (!currentVaultPath || !isPlainObject(notes)) return
+    const root = currentVaultPath
+    const open = (await Promise.all((Array.isArray(notes.open) ? notes.open.slice(0, 500) : []).map(async (notePath) => {
+      const archivePath = fanoteOpen().archivePathForLogical(typeof notePath === 'string' ? notePath.replace(/\.markdown$/iu, '.md') : null)
+      return archivePath ? fanoteArchiveAbsolute(root, archivePath, { allowMissing: true }) : null
+    }))).filter(Boolean)
+    // In the order they were sent: a tab that was closed and opened again shows as both.
+    if (root === currentVaultPath) fanoteVault().setWindowNotes(root, open)
+  }))
+  handle(IPC.takeReplacedNote, async (_event, archivePath) => {
+    await ensureBootstrap()
+    if (!fanoteVaultInstance || !currentVaultPath || typeof archivePath !== 'string' || !fanoteLayout.isFanotePath(archivePath)) return { taken: false }
+    const root = currentVaultPath
+    const { taken, conflictPath, current } = await fanoteVaultInstance.takeReplacement(root, await openArchive(archivePath))
+    const copy = conflictPath ? fanoteArchiveIdentity(root, conflictPath) : null
+    return {
+      taken,
+      ...(current ? { current } : {}),
+      notePath: taken ? await fanoteLogicalPathOf(root, normalizeRelativePath(archivePath).split(path.sep).join('/')).catch(() => null) : null,
+      ...(copy ? { copyPath: await fanoteLogicalPathOf(root, copy).catch(() => null) ?? copy } : {}),
+    }
+  })
+  handle(IPC.showsReplacedNote, async (_event, archivePath) => {
+    if (!fanoteVaultInstance || !currentVaultPath || typeof archivePath !== 'string' || !fanoteLayout.isFanotePath(archivePath)) return
+    fanoteVaultInstance.showsReplacement(currentVaultPath, await openArchive(archivePath))
+  })
+
   handle(IPC.openExternal, async (_event, url) => openExternalSafely(url))
   {
     const school = createSchoolBridge({ Notification, getWindow: () => mainWindow, env: process.env, packaged: app.isPackaged })
@@ -10325,6 +10382,8 @@ async function createWindow() {
   mainWindow.webContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) giveUpFanotePreviews()
   })
+  // The new page is there, the last saves of the old one have arrived: it reads every note again.
+  mainWindow.webContents.on('did-navigate', fanoteWindowStartsAnew)
   mainWindow.webContents.on('did-finish-load', () => {
     const factor = shellState.sanitizeZoomFactor(shellStateCache.uiZoom)
     if (factor !== 1 && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(factor)
@@ -10371,6 +10430,7 @@ async function createWindow() {
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     testDiag('render-process-gone', JSON.stringify(details ?? {}))
     giveUpFanotePreviews()
+    fanoteWindowStartsAnew()
     if (!details || details.reason === 'clean-exit') return
     diagnosticsService()?.recordProcessGone('render-process-gone', details)
     audit.processGone('window', details)

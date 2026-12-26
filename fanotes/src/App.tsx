@@ -159,6 +159,9 @@ import { useLiveTextFields } from './components/useLiveTextFields'
 import { readSharedNotePage, writeSharedNotePage } from './lib/collab/sharedNotePage'
 import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
+import { takeReplacedNote, type ReplacedNoteProgress, type TakenNote } from './lib/replacedNote'
+import { forgetHistoryState } from './lib/editorHistoryCache'
+import { forgetTyping } from './lib/editorHandoff'
 import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
@@ -6505,6 +6508,117 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [])
 
+  // Another note took the place of an open one (lib/replacedNote.ts).
+  const openPaths = JSON.stringify(tabs.map((tab) => tab.path))
+  const replacedNotesRef = useRef({ busy: new Set<string>(), told: new Set<string>(), progress: new Map<string, ReplacedNoteProgress>() })
+  useEffect(() => {
+    const open = JSON.parse(openPaths) as string[]
+    // A tab that was closed on the way is opened anew with the note that is there: nothing goes on for it.
+    const { progress, told } = replacedNotesRef.current
+    for (const [path, { taken }] of progress) {
+      if (open.includes(path) || (taken?.notePath && open.includes(taken.notePath))) continue
+      progress.delete(path)
+      told.delete(path)
+      for (const locked of [path, taken?.notePath]) if (locked && tabHoldsRef.current[locked]?.kind === 'resolving') setTabHold(locked, null)
+    }
+    void window.fanotes.reportWindowNotes?.({ open }).catch(() => undefined)
+  }, [openPaths, bootstrap?.vaultPath, setTabHold, tabHoldsRef])
+  const keepBesideRef = useRef<(path: string, text: string) => Promise<string | null>>(async () => null)
+  /** The tab of `path` starts anew with the note that is there now (`notePath`). Fails without a change to the tab, which stays locked. */
+  const loadReplacedNote = useCallback(async (path: string, taken: TakenNote): Promise<void> => {
+    const { notePath } = taken
+    if (!tabsRef.current.some((tab) => tab.path === path)) return
+    const [wasActive, wasSplit] = [activePathRef.current === path, splitPathRef.current === path]
+    if (wasActive) { activePathRef.current = null; setActivePath(null) }
+    if (wasSplit) { splitPathRef.current = null; setSplitPath(null) }
+    // The editor and the board that go still remember their state while they unmount: let that happen first.
+    await new Promise<void>((resolve) => {
+      const timeout = window.setTimeout(resolve, CONFLICT_FRAME_WAIT_MS)
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => { window.clearTimeout(timeout); resolve() }))
+    })
+    let fresh: NoteTab | null = null
+    const old = tabsRef.current.find((tab) => tab.path === path)
+    if (!old) return
+    // Keys pressed while the tab was locked waited in its editor and came out as it closed: they belong to the old note too.
+    try {
+      if (notePath) fresh = await readNoteTab(notePath)
+      const late = pendingWrites.current.get(path)
+      if (late !== undefined && !isPdfNotePath(path) && !sameNoteText(late, old.savedContent)) {
+        if (taken.copyPath) await window.fanotes.writeFile(taken.copyPath, late)
+        else taken.copyPath = await keepBesideRef.current(path, late) ?? undefined
+        if (!taken.copyPath) throw new Error('no copy')
+      }
+    } catch (error) {
+      if (wasActive && !activePathRef.current) await openNote(path).catch(() => undefined)
+      if (wasSplit && !splitPathRef.current && activePathRef.current !== path) { splitPathRef.current = path; setSplitPath(path) }
+      throw error
+    }
+    const timer = saveTimers.current.get(path)
+    if (timer) window.clearTimeout(timer)
+    saveTimers.current.delete(path)
+    pendingWrites.current.delete(path)
+    tabOwnWritesRef.current.delete(path)
+    conflictBoardsRef.current.delete(path)
+    preparedInkRef.current = null
+    preparedCompanionRef.current = null
+    forgetPageStats(path)
+    forgetHistoryState(path)
+    if (isPdfNotePath(path)) await import('./lib/pdfPrepare').then((module) => module.discardPreparedPdfDocument()).catch(() => undefined)
+    const there = tabsRef.current.some((tab) => tab.path !== path && tab.path === notePath)
+    const next = (current: NoteTab[]) => current.flatMap((tab) => (tab.path !== path ? [tab] : fresh && !there ? [{ ...fresh, pinned: tab.pinned, popout: tab.popout, hidden: tab.hidden }] : []))
+    tabsRef.current = next(tabsRef.current)
+    showTabsNow(next)
+    // Locked until the main process knows that the new note is shown.
+    setTabHold(path, null)
+    if (fresh) setTabHold(fresh.path, { kind: 'resolving', at: Date.now() })
+    await refreshTree().catch(() => undefined)
+    if (!fresh) return
+    // Who goes on typing would type into a note they have not seen: the new one waits for a click.
+    forgetTyping()
+    if (wasActive && !activePathRef.current) await openNote(fresh.path).catch(() => undefined)
+    if (wasSplit && !splitPathRef.current && activePathRef.current !== fresh.path) { splitPathRef.current = fresh.path; setSplitPath(fresh.path) }
+  }, [forgetPageStats, openNote, readNoteTab, refreshTree, setTabHold, showTabsNow])
+  const noteReplaced = useCallback(async ({ archivePath, notePath: path }: { archivePath: string; notePath: string }) => {
+    const { busy, told, progress } = replacedNotesRef.current
+    const api = window.fanotes
+    if (busy.has(path) || !api.takeReplacedNote || !api.showsReplacedNote) return
+    if (!progress.has(path) && !tabsRef.current.some((tab) => tab.path === path)) return
+    busy.add(path)
+    const done: ReplacedNoteProgress = progress.get(path) ?? {}
+    try {
+      // The deleted file that this tab waited for is another note now: what the tab has belongs into the old one's copy.
+      if (!done.taken && tabHoldsRef.current[path]?.kind === 'deleted') setTabHold(path, null)
+      const result = await takeReplacedNote({
+        saveAndLock: async () => { await prepareConflictFiles([path], { lock: true }) },
+        unsaved: () => conflictBusyReason(path) !== null,
+        unlock: (taken) => releaseConflictFiles([...new Set([path, taken?.notePath ?? path])]),
+        leaveShares: async () => { userShares.leaveNote(path); await publicShareLive.leaveNote(path) },
+        take: () => api.takeReplacedNote!(archivePath),
+        load: (taken) => loadReplacedNote(path, taken),
+        loaded: () => api.showsReplacedNote!(archivePath),
+      }, done)
+      const name = stripExtension(fileName(path))
+      // Until it worked, the main process asks again every few seconds.
+      const { taken } = done
+      if (result.result === 'locked' && tabsRef.current.some((tab) => tab.path === path || tab.path === taken?.notePath)) progress.set(path, done)
+      else progress.delete(path)
+      if (result.result === 'kept' || result.result === 'locked') {
+        if (!told.has(path)) toast(result.result === 'locked' ? uiFormat('Eine andere Notiz heisst jetzt „{p1}“, liess sich aber noch nicht laden. Solange ist sie gesperrt. FaNotes versucht es weiter.', 'Another note is now called “{p1}”, but it could not be loaded yet. It is locked until then. FaNotes keeps trying.', { p1: name }) : uiFormat('Eine andere Notiz heisst jetzt „{p1}“. Deine Änderungen an der bisherigen liessen sich noch nicht als Kopie sichern. Sie bleiben hier offen.', 'Another note is now called “{p1}”. Your changes to the previous one could not be saved as a copy yet. They stay open here.', { p1: name }), 'error')
+        told.add(path)
+        return
+      }
+      told.delete(path)
+      if (result.result !== 'shown') return
+      const { copyPath } = result
+      if (copyPath) toast(uiFormat('Eine andere Notiz heisst jetzt „{p1}“. Deine bisherige mit deinen Änderungen heisst „{p2}“.', 'Another note is now called “{p1}”. Your previous one with your changes is called “{p2}”.', { p1: name, p2: stripExtension(fileName(copyPath)) }), 'info', { label: uiText('Öffnen', 'Open'), run: () => { void openNote(copyPath) } }, 'notice')
+    } finally {
+      busy.delete(path)
+    }
+  }, [conflictBusyReason, loadReplacedNote, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
+  const noteReplacedRef = useRef(noteReplaced)
+  noteReplacedRef.current = noteReplaced
+  useEffect(() => window.fanotes.onNoteReplaced?.((note) => { void noteReplacedRef.current(note) }), [])
+
   /** The split, the history and the closed-tab stack follow a renamed or moved entry. */
   const remapWorkspacePaths = useCallback((from: string, to: string) => {
     recordNoteMove(from, to)
@@ -6783,6 +6897,7 @@ export default function App({ startupBootstrap }: AppProps) {
     deviceName: () => settingsRef.current.syncDeviceName ?? '',
   })
   parkHeldTabRef.current = externalTabs.parkHeldTab
+  keepBesideRef.current = externalTabs.writeConflictCopy
   checkTabPathRef.current = externalTabs.checkPath
   settleTabPathRef.current = externalTabs.settlePath
   useExternalFilePolling(tabsRef, externalTabs.checkPath)
