@@ -103,7 +103,7 @@ const badTokens = spawnSync('python3', [path.join(root, 'electron', 'qwen-vision
 })
 assert.equal(badTokens.status, 2)
 assert.match(badTokens.stdout, /"ok": false/u)
-assert.match(badTokens.stdout, /Ungültige Tokenanzahl/u)
+assert.match(badTokens.stdout, /"code": "tokens-invalid"/u)
 assert.doesNotMatch(badTokens.stderr, /Traceback/u)
 
 async function assertRecognitionLockClears() {

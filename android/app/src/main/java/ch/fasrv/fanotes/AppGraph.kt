@@ -295,11 +295,16 @@ class AppGraph(context: Context) {
     /** Insertions of notes whose files are not all written yet (see PendingInserts). */
     var pendingInserts: ch.fasrv.fanotes.vault.PendingInserts = pendingInsertsFor(baseVault, fingerprint(defaultRoot.absolutePath))
         private set
-    /** The share links follow what the store does with the user's files (made on first use: the service needs the graph). */
+    /** The share links and the sync follow what the store does with the user's files (made on first use: the service needs the graph). */
     private val noteChanges = object : ch.fasrv.fanotes.vault.NoteChanges {
         override fun moving(from: String, to: String?, move: () -> Unit) = shares.noteChanges.moving(from, to, move)
+        override fun gone(paths: List<String>) = engine.goneHere(paths)
     }
-    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges)
+    /** A rename of a folder does not wait for the histories of its notes (see HistoryMoves). */
+    private fun afterMove(work: () -> Unit) {
+        scope.launch { work() }
+    }
+    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges, afterMove = ::afterMove)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
     /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
@@ -345,7 +350,7 @@ class AppGraph(context: Context) {
             }
         }
         // Every build that reads and writes `.fanote` says so, whatever its flag (FANOTE-SERVER-API.md 1).
-        syncApi = SyncApi(OkHttpSyncTransport(), clientHeader = {
+        syncApi = SyncApi(OkHttpSyncTransport(defaultHeaders = ::languageHeader), clientHeader = {
             ch.fasrv.fanotes.sync.syncClientHeader("tablet", installedAppVersion(appContext), "android", listOf(ch.fasrv.fanotes.sync.FANOTE_CAPABILITY))
         })
         engine = SyncEngine(
@@ -469,6 +474,8 @@ class AppGraph(context: Context) {
                         busyWaitMs = fanoteBusyWaitMs,
                         quietMs = fanoteQuietMs,
                         gate = noteGate,
+                        exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
+                        rename = { path, name -> store.rename(path, name) },
                     )
                 },
                 syncCycle = {
@@ -516,7 +523,7 @@ class AppGraph(context: Context) {
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
         pendingInserts = pendingInsertsFor(io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
-        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges)
+        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges, afterMove = ::afterMove)
     }
 
     private fun bindSafVault(io: VaultIo, treeUri: String) {
@@ -578,6 +585,7 @@ class AppGraph(context: Context) {
         for (path in runCatching { workspace.duePacks() }.getOrDefault(emptyList())) {
             runCatching { workspace.pack(path) }.onFailure { android.util.Log.w("FaNotes", "fanote pack failed: ${it.javaClass.simpleName}") }
         }
+        runCatching { workspace.settleTimes() }
     }
 
     /** Sessions a killed process left behind are packed (or kept, when they cannot be read). */
@@ -628,10 +636,13 @@ class AppGraph(context: Context) {
     )
 
     /** The open vault with its id, as one: a switch cannot come between them. */
-    class BoundVault(val id: String, val io: VaultIo, val store: NoteStore)
+    class BoundVault(val id: String, val io: VaultIo, val store: NoteStore, private val workspace: ch.fasrv.fanotes.vault.FanoteWorkspace) {
+        /** After a write into a folder that is no longer open: nothing else packs its archives any more. */
+        fun pack() { workspace.packAll() }
+    }
 
     @Synchronized
-    fun boundVault() = BoundVault(vaultId, vault, store)
+    fun boundVault() = BoundVault(vaultId, vault, store, fanoteWorkspace)
 
     fun useDirectory(root: File) {
         // The links of the vault being left are tied to it first (see ShareService).
@@ -695,6 +706,10 @@ class AppGraph(context: Context) {
 
     private val deskSealer = KeystoreDeskSealer()
     @Volatile private var deskCache: Pair<String, Map<String, String>>? = null
+
+    /** The app's language for the server, which words its errors in it (else they come in English). */
+    fun languageHeader(): Map<String, String> =
+        ch.fasrv.fanotes.desk.acceptLanguageHeader(readDesk()["ui-language"], listOf(java.util.Locale.getDefault().toLanguageTag()))
 
     /** The desk settings; the AI keys and the homework secret are opened from their keystore-sealed form (B-26). */
     fun readDesk(): Map<String, String> {
@@ -772,14 +787,17 @@ class AppGraph(context: Context) {
     }
 
     /** Bound to the vault of this moment: a cycle that runs while the vault changes finishes on its own vault (B-18). */
-    private fun host(): IoSyncHost {
+    /** The sync's view of the vault (internal for the tests). */
+    internal fun host(): IoSyncHost {
         val boundVault = baseVault
         val boundId = vaultId
+        val boundWorkspace = fanoteWorkspace
         return IoSyncHost(
             io = { boundVault },
             currentVaultId = { boundId },
             stateFile = { ch.fasrv.fanotes.vault.syncStateFile(stateDir, it) },
             secrets = secrets,
+            workspace = { boundWorkspace },
         )
     }
 }

@@ -70,6 +70,8 @@ class FanoteOverlayIo(val base: VaultIo, private val workspace: () -> FanoteWork
     override fun write(path: String, bytes: ByteArray) {
         val normalized = normalize(path)
         val workspace = workspace() ?: return base.write(path, bytes)
+        // A whole archive (a resolved conflict, the task list): not while a pack of its working copy writes it.
+        if (isFanotePath(normalized)) return workspace.locked(normalized) { base.write(path, bytes) }
         sidePagesTarget(normalized, open = true)?.let { side -> return writeInto(workspace, side) { io, at -> io.write(at, bytes) } }
         val targets = sessionFileTargets(normalized)
         if (targets.isEmpty()) return base.write(path, bytes)

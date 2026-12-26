@@ -24,7 +24,7 @@ function TextInputBlock({ block, events, values, onValue }: BlockProps & { block
   }
   return (
     <label className="addon-block addon-block--input">
-      {block.label ? <span>{block.label}</span> : null}
+      {block.label ? <span data-i18n-ignore="">{block.label}</span> : null}
       {block.multiline ? (
         <textarea
           data-i18n-ignore
@@ -89,7 +89,7 @@ function Block({ block, events, values, onValue }: BlockProps) {
       const value = typeof values[block.id] === 'string' ? (values[block.id] as string) : block.value
       return (
         <label className="addon-block addon-block--select">
-          {block.label ? <span>{block.label}</span> : null}
+          {block.label ? <span data-i18n-ignore="">{block.label}</span> : null}
           <select
             data-i18n-ignore
             value={value}
@@ -148,7 +148,7 @@ function Block({ block, events, values, onValue }: BlockProps) {
     case 'progress':
       return (
         <div className="addon-block addon-block--progress" data-i18n-ignore>
-          {block.label ? <span>{block.label}</span> : null}
+          {block.label ? <span data-i18n-ignore="">{block.label}</span> : null}
           <progress value={block.value} max={1} />
         </div>
       )

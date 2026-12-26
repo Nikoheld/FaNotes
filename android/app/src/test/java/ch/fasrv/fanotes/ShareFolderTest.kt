@@ -26,6 +26,7 @@ import ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE
 import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import ch.fasrv.fanotes.vault.placeholderPreviewPdf
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,7 +68,12 @@ class ShareFolderTest {
 
     private val server = Server()
     @Volatile private var later = 0L
-    private val service by lazy { ShareService(app, graph, server, liveDelayMs = 20, clock = { System.currentTimeMillis() + later }) }
+    private fun newService() = ShareService(app, graph, server, liveDelayMs = 20, clock = { System.currentTimeMillis() + later })
+    private var started: ShareService? = null
+    private val service get() = started ?: newService().also { started = it }
+
+    /** The service of a new process: it knows what is stored, no more. */
+    private fun restartService() { started = newService() }
     private val record get() = service.shares.value.single()
     private val store by lazy { NoteStore(graph.vault, fanote = graph.fanoteWorkspace, changes = service.noteChanges) }
 
@@ -349,7 +355,7 @@ class ShareFolderTest {
         nothingGoesOut()
     }
 
-    /** Only the side page is unsaved, so it merges into the PDF that took the name. That one keeps its own date. */
+    /** Only the side page is unsaved. The PDF that took the name is another note: the two are not merged, and neither the folder nor the copy goes out. */
     @Test
     fun anUnsavedSidePageDoesNotMakeAnotherPdfTheSharedOne() {
         server.pages = true
@@ -369,9 +375,22 @@ class ShareFolderTest {
         FanoteOverlayIo(graph.vault) { graph.fanoteWorkspace }.write(".fanotes/pdf-side/Bio/Skript.fanote.famd", "synthetic side page\n".toByteArray())
         assertTrue(file("Bio").renameTo(file("Bio 2025")))
         pdf("PRIVATE", day(6))
+        val private = file("Bio/Skript.fanote").readBytes()
         archive("Bio/Privat.fanote", day(7), "PRIVATE\n")
         graph.fanoteWorkspace.packAll()
-        nothingGoesOut()
+        assertArrayEquals(private, file("Bio/Skript.fanote").readBytes())
+        val copy = "Bio/" + file("Bio").list().orEmpty().single { "(Konflikt " in it }
+        fun check() {
+            nothingGoesOut()
+            nothingGoesOut("Bio/Skript.fanote")
+            nothingGoesOut(copy)
+            settle { record.unrecognised }
+        }
+        check()
+        // The app starts again: the copy says in itself what it is.
+        graph.fanoteWorkspace.recover()
+        restartService()
+        check()
     }
 
     /** A conflict copy as the desktop writes it, or an archive it wrote back: the shared note's date and text, and the mark. */
