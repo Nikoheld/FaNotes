@@ -415,6 +415,57 @@ class VanishedListsTest {
         }
     }
 
+    /**
+     * The mixed case with a desktop on one side: the calendar's archive is trashed, a loose list is written, that device syncs
+     * first, and the other one had added to the archive. Whatever becomes of the old events, both end with the same files and
+     * another two syncs of each change nothing.
+     */
+    @TestFactory
+    fun aDesktopAndAnAndroidDeviceSettleOnOneList(): List<DynamicTest> = listOf(true, false).map { desktopTrashes ->
+        val name = "mixed calendar, ${if (desktopTrashes) "desktop" else "android"} trashes first"
+        DynamicTest.dynamicTest(name) {
+            val w = World()
+            val kind = Kind.CALENDAR
+            w.a.convertAccount()
+            val desk = Desktop(driver!!, "Laptop$worlds", mergeBases = true)
+            desk.login(w.email, password)
+            check(desk.setFanote(true)) { "the driver has no .fanote switch" }
+            val path = twin(kind)
+            val old = (1..4).map { "old-$it" }
+            val full = list(kind, old, false)
+            w.a.put(path, archive(kind, full, "2026-12-01T08:00:00.000Z"))
+            w.a.sync(); desk.sync(); w.a.sync()
+            assertEquals(true, w.a.bytes(path)!!.contentEquals(desk.bytes(path)), "$name: both start with the same archive")
+            val anew = added(kind, null, "new-1")
+            val grown = added(kind, full, "other-1")
+            fun grownArchive(bytes: ByteArray) = ch.fasrv.fanotes.vault.replaceFanoteEntries(bytes, mapOf("note.md" to grown.toByteArray()), generator, ch.fasrv.fanotes.famd.isoNow())!!
+            if (desktopTrashes) {
+                desk.remove(path); desk.put(kind.legacy, anew)
+                w.a.put(path, grownArchive(w.a.bytes(path)!!))
+                desk.sync(); w.a.sync()
+            } else {
+                appTrash(w.a, path); appWrite(w.a, kind, anew)
+                desk.put(path, grownArchive(desk.bytes(path)!!))
+                w.a.sync(); desk.sync()
+            }
+            fun exchange() = repeat(2) { w.a.sync(); desk.sync() }
+            exchange()
+            w.a.convertsSoon(temp.resolve("work$worlds-mixed").toFile())
+            exchange()
+            fun lists(files: List<String>, read: (String) -> ByteArray?) = files.filter { !it.startsWith(".fanotes/") }.sorted().associateWith { sha256Hex(read(it)!!) }
+            val here = lists(w.a.files(), w.a::bytes)
+            val there = lists(desk.files(), desk::bytes)
+            val shown = entries(kind, shownText(w.a, kind)).toSortedSet()
+            report("$name\tA=$shown\tfiles: ${here.keys} | ${there.keys}")
+            assertEquals(here, there, name)
+            assertEquals(setOf(path), here.keys, name)
+            assertEquals(true, shown.containsAll(listOf("new-1", "other-1")), "$name: $shown")
+            exchange()
+            assertEquals(here, lists(w.a.files(), w.a::bytes), "$name: still the same on Android")
+            assertEquals(here, lists(desk.files(), desk::bytes), "$name: still the same on the desktop")
+        }
+    }
+
     // ── Control: one entry deleted in the list itself is a deletion on every device ──
 
     @TestFactory
