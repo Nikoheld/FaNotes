@@ -423,7 +423,7 @@ private fun withoutStandardCalendars(old: ByteArray, current: ByteArray): ByteAr
         if (calendar !in standard) calendar else held.firstOrNull { it.id == calendar.id } ?: calendar.takeIf { it.id in used }
     }.ifEmpty { held }
     if (calendars == mine.calendars) return old
-    val text = serializeCalendarMarkdown(CalendarDocument(calendars, mine.events))
+    val text = serializeCalendarMarkdown(mine.copy(calendars = calendars))
     val block = locateEmbeddedJsonComment(text, ManagedKind.CALENDAR.marker) ?: return old
     return (around.before + text.substring(block.start, block.end) + around.after).encodeToByteArray()
 }
