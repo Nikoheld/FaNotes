@@ -468,7 +468,8 @@ const run = async (format, size) => {
           const rested = await high()
           // A resting pen goes on reporting where it is; one that fell silent would count as lifted.
           let under = rested
-          for (let n = 0; under === before && n < 90; n += 1) { await page.mouse.move(x + 160 + n % 2, y + 1); await sleep(100); under = await high() }
+          // With something unsaved the step first waits up to 10 s for the pen to lift; then its page is written.
+          for (let end = Date.now() + 25_000, n = 0; under === before && Date.now() < end; n += 1) { await page.mouse.move(x + 160 + n % 2, y + 1); await sleep(100); under = await high() }
           const long = size > 100 ? 220 : 160
           for (let step = 170; step <= long; step += 10) await page.mouse.move(x + step, y)
           await page.mouse.up()

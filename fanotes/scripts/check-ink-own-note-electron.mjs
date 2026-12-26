@@ -114,7 +114,8 @@ try {
   }
 
   // ---- 1. the next note is shown while the board of the last one has unsaved strokes --------------------------------
-  await page.evaluate(() => { window.__inkSaveTrace = [] })
+  // A switch waits until the note is saved; taken out here, or no board would save after its note was left.
+  await page.evaluate(() => { window.__inkSaveTrace = []; window.__inkSwitchWithoutWait = true })
   for (const target of NOTES.slice(1)) {
     const before = NOTES.map(drawn)
     await throttle(8)
@@ -126,12 +127,12 @@ try {
     if (!there) await shot(`part1-${target}`)
     ok(`${target} is open after the strokes`, there, there ? '' : await state())
     const after = NOTES.map(drawn)
-    // Without #2269 a stroke made while the next note opens can be lost; it may only be in one of these two notes.
+    // Without that wait a stroke made while the next note opens can be lost; it may only be in one of these two notes.
     const now = NOTES.indexOf(target)
     console.log(`     strokes: ${after.reduce((sum, value, n) => sum + value - before[n], 0)} of 2 kept`)
     ok(`${target}: no stroke is in a third note, none twice`, after.every((value, n) => value === before[n] || n === now || n === now - 1) && after.reduce((sum, value) => sum + value, 0) <= before.reduce((sum, value) => sum + value, 0) + 2, `${before} -> ${after}`)
   }
-  const saves = await page.evaluate(() => window.__inkSaveTrace)
+  const saves = await page.evaluate(() => { window.__inkSwitchWithoutWait = false; return window.__inkSaveTrace })
   ok('a board saved after its note was left', saves.some(({ board, open }) => board && board !== open), `${saves.length} saves`)
   ok('every save writes the note its board was made for', saves.length > 0 && saves.every(({ board, writes }) => board && board === writes), JSON.stringify(saves.filter(({ board, writes }) => board !== writes).slice(0, 3)))
   ok('every note has its own page and nothing of another one', pages() === UNTOUCHED, pages())
