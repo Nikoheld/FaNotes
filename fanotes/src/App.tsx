@@ -6342,16 +6342,17 @@ export default function App({ startupBootstrap }: AppProps) {
     // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
     const syncPath = syncPathOfEntry(treeRef.current, path)
     const inside = filesInFolder(treeRef.current, path)
-    const ready = await change.before(syncPath, inside)
-    if (!ready) return
+    // Before the look: nothing may be waited for between it and the file call.
     const left = await syncEngine.beginLeaving(syncPath)
     let nextPath: string
     try {
+      const ready = await change.before(syncPath, inside)
+      if (!ready) { left(true); return }
       nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
       if (nextPath && nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
+      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
+      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
     } finally { left() }
-    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-    if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
     if (session !== vaultSessionGenerationRef.current) return
     await followRenamedPath(path, nextPath)
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
@@ -6487,16 +6488,16 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const syncPath = syncPathOfEntry(treeRef.current, path)
       const inside = filesInFolder(treeRef.current, path)
-      const ready = await change.before(syncPath, inside)
-      if (!ready) return
       const left = await syncEngine.beginLeaving(syncPath)
       let nextPath: string
       try {
+        const ready = await change.before(syncPath, inside)
+        if (!ready) { left(true); return }
         nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId)
         if (nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
+        if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
+        if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
       } finally { left() }
-      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
       remapNotePaperPaths(path, nextPath)
@@ -6625,7 +6626,7 @@ export default function App({ startupBootstrap }: AppProps) {
     let mutationMarked = false
     let syncPath = path
     let dropShares: (() => ReturnType<typeof dropShareSources>) | null = null
-    let left: () => void = () => undefined
+    let left: (refused?: boolean) => void = () => undefined
     try {
       const active = activePathRef.current
       if (active && (active === path || active.startsWith(`${path}/`)) && !await flushDocumentLayers()) {
@@ -6651,15 +6652,16 @@ export default function App({ startupBootstrap }: AppProps) {
       treeSyncRef.current!.patch(without)
       trashedPathsRef.current.add(path)
       const shareBindings = await publicShareLive.unbindUnder(path, syncPath).catch(() => [])
+      left = await syncEngine.beginLeaving(syncPath)
       const ready = await change.before(syncPath, inside)
       if (!ready) {
+        left(true)
         trashedPathsRef.current.delete(path)
         return
       }
       dropShares = () => dropShareSources(path, syncPath, ready.vaultId, inside, ready.there)
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
       try {
-        left = await syncEngine.beginLeaving(syncPath)
         undoToken = await window.fanotes.trashEntry(path, ready.vaultId)
       } catch (error) {
         if (session === vaultSessionGenerationRef.current && treeRef.current === without) treeSyncRef.current!.patch(shown)
