@@ -441,6 +441,7 @@
     "check:helper-texts": "node scripts/check-helper-texts.mjs",
     "check:ui-wording": "node scripts/check-ui-wording.mjs",
     "check:docs": "node scripts/check-docs.cjs",
+    "check:style-tokens": "node scripts/check-style-tokens.mjs",
     "check:ui-texts-electron": "node scripts/check-ui-texts-electron.mjs",
     "i18n:sort": "node scripts/sort-i18n.cjs",
     "check:fast": "node scripts/run-fast-checks.mjs",

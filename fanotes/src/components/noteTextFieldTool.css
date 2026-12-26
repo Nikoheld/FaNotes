@@ -8,7 +8,7 @@
   height: 2.2em;
   min-width: 48px;
   border: 1.5px dashed var(--paper-accent-readable, var(--accent));
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 7%, transparent);
   font-family: var(--ui-font);
   pointer-events: none;
@@ -30,7 +30,7 @@
   left: 0;
   top: calc(100% + 5px);
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   color: var(--on-accent, var(--bg));
   background: color-mix(in srgb, var(--paper-accent-readable, var(--accent)) 92%, #000);
   font-size: calc(11px * var(--tf-inv, 1));
