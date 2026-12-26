@@ -192,6 +192,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                     graph.busy.set(busyOwner, protected)
                 }
                 note = loaded
+                // Which PDF this is, read once in the background: a save never puts the ink beside another one.
+                loaded.pdf?.let { pdf -> graph.scope.launch { runCatching { pdf.remember(graph.vault, loaded.path) } } }
                 // Read anew: what an earlier reading could not save stays in its own copy.
                 recovery = RecoveryCopy()
                 // Remove only the ink marker, preserving worksheet markers and surrounding prose.
@@ -911,18 +913,29 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     }
 
     /**
-     * Lets a note go that cannot be saved, so that a sign-in need not wait for it. Only when every edit of it is in a
-     * recovery copy that was written completely; the copy is restored by the user alone, never by itself.
+     * Lets a note go that cannot be saved, so that a sign-in or the user need not wait for it. Only when every edit of it
+     * is in a recovery copy that was written completely; the copy is restored by the user alone, never by itself.
      */
     suspend fun leaveInRecovery(): Boolean = mutex.withLock {
-        val copy = recovery
-        if (loading || !saveFailed || overLimit || copy.revision != revision || copy.partial || copy.file?.isFile != true || pendingPlacements.isNotEmpty()) return@withLock false
+        if (!wholeInRecovery()) return@withLock false
         debounce.cancel()
         abandoned = true
         closed = true
         graph.busy.clear(busyOwner)
         true
     }
+
+    /** [leaveInRecovery] would let the note go now. */
+    suspend fun canLeaveInRecovery(): Boolean = mutex.withLock { wholeInRecovery() }
+
+    /** The last save failed, and every edit is in a recovery copy that was written completely. */
+    private fun wholeInRecovery(): Boolean {
+        val copy = recovery
+        return !(loading || !saveFailed || overLimit || copy.revision != revision || copy.partial || copy.file?.isFile != true || pendingPlacements.isNotEmpty())
+    }
+
+    /** The user stays in a note that was about to close: the save that [close] called off is due again. */
+    fun saveLater() { if (dirty) debounce.schedule() }
 
     /** Undoes [leaveInRecovery]: the sign-in it made way for did not happen, so the note is open and unsaved again. */
     fun takeBack() {

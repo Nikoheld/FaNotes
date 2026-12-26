@@ -29,6 +29,13 @@ class NoteRecovery(private val dir: File) {
     fun newFile(path: String): File = File(dir, "${sha1Hex(normalize(path))}-${java.util.UUID.randomUUID()}.json")
 
     /**
+     * The name for the work with the hashes [content] found in the working copy [folder] of [path]. The same work always has the
+     * same one; other work, also of a later working copy in a folder of that name, has its own and never replaces it.
+     */
+    fun keptFile(path: String, folder: String, content: List<String>): File =
+        File(dir, "${sha1Hex(normalize(path))}-${sha1Hex((listOf(folder) + content).joinToString("\n"))}.json")
+
+    /**
      * Writes the edit of [path] to [target]; returns the file. Throws when the device cannot store it. [payload] is the
      * note's payload; the ink in it is left out, [document] holds the current one. What of it cannot be written (too
      * large, no memory) never costs the strokes and the text: the copy then holds only the text boxes, or none of it,

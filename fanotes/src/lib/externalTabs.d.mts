@@ -68,7 +68,6 @@ export function conflictDeviceName(configured: unknown, platform: unknown): stri
 export function decideUntypedSave(facts: {
   content: string
   savedContent: string
-  ownWrites?: readonly string[] | null
   disk: TabDiskState
 }): { action: 'write' | 'skip' }
 
