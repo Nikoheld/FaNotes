@@ -328,10 +328,12 @@ import {
   overlaySessionAfterInkReady,
   overlaySessionAfterNoteSwitch,
   overlaySessionForNote,
+  inkSaveNote,
   savedPageGoesTo,
   type NoteOverlaySession,
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
+import { noteMoveTurn, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk } from './lib/noteMoves'
 import { remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
 import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, startTabSnapshots } from './lib/tabSnapshot'
@@ -3923,6 +3925,22 @@ export default function App({ startupBootstrap }: AppProps) {
     return pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? ''
   }, [])
 
+  /**
+   * Changes the text of one note, whichever note is open by now. `updateContent` writes the open note: after a wait that
+   * is another one, and it got the whole text of the first.
+   */
+  const changeNoteText = useCallback(async (path: string, change: (text: string) => string) => {
+    if (activePathRef.current === path || tabsRef.current.some((tab) => tab.path === path)) {
+      const text = noteContentFlushed(path)
+      const next = change(text)
+      if (next !== text) updateContentFor(path, next)
+      return
+    }
+    const text = await window.fanotes.readFile(path)
+    const next = change(text)
+    if (next !== text) await window.fanotes.writeFile(path, next)
+  }, [noteContentFlushed, updateContentFor])
+
   // The eraser in pen mode also takes PDF text highlights off, undoable with the ink.
   const updateContentForRef = useRef(updateContentFor)
   updateContentForRef.current = updateContentFor
@@ -6252,6 +6270,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** The split, the history and the closed-tab stack follow a renamed or moved entry. */
   const remapWorkspacePaths = useCallback((from: string, to: string) => {
+    recordNoteMove(from, to)
     movedPathsRef.current.delete(to)
     movedPathsRef.current.set(from, { to, at: Date.now() })
     remapSavedPaperViewMemory(from, to)
@@ -6349,7 +6368,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const inside = filesInFolder(treeRef.current, path)
     const ready = await change.before(syncPath, inside)
     if (!ready) return
-    const nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
+    const nextPath = await whileNoteMoves(path, () => window.fanotes.renameEntry(path, nextName, ready.vaultId), (next) => next || undefined)
     if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
     if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
     if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
@@ -6490,7 +6509,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const inside = filesInFolder(treeRef.current, path)
       const ready = await change.before(syncPath, inside)
       if (!ready) return
-      const nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId)
+      const nextPath = await whileNoteMoves(path, () => window.fanotes.moveEntry(path, destFolder, ready.vaultId), (next) => next || undefined)
       if (nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
@@ -6655,7 +6674,7 @@ export default function App({ startupBootstrap }: AppProps) {
       dropShares = () => dropShareSources(path, syncPath, ready.vaultId, inside, ready.there)
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
       try {
-        undoToken = await window.fanotes.trashEntry(path, ready.vaultId)
+        undoToken = await whileNoteMoves(path, () => window.fanotes.trashEntry(path, ready.vaultId), () => null)
       } catch (error) {
         if (session === vaultSessionGenerationRef.current && treeRef.current === without) treeSyncRef.current!.patch(shown)
         if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
@@ -7734,6 +7753,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const selected = await window.fanotes.selectVault()
       if (!selected) return
       vaultSessionGenerationRef.current += 1
+      recordVaultLeft()
       searchRequestRef.current += 1
       pageStatsRef.current = new Map()
       pageStatsUnreadableRef.current = new Set()
@@ -8561,16 +8581,17 @@ export default function App({ startupBootstrap }: AppProps) {
     return inserted
   }, [noteContentFlushed, toast])
 
-  const saveDrawingAssetUntracked = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null) => {
+  const saveDrawingToNote = useCallback(async (payload: DrawingSavePayload, notePath: string | null) => {
     const session = vaultSessionGenerationRef.current
-    const notePath = notePathOverride ?? activePath
     // The note's file is gone: saving the strokes would create its handwriting file again as a note of its own.
     if (notePath && tabHoldsRef.current[notePath]?.kind === 'deleted') {
-      const { inkSummary: _summary, boardKey: _board, ...held } = payload
+      const { inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...held } = payload
       heldInkRef.current.set(notePath, { ...held, noteRelativePath: notePath })
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
-    const { inkSummary, boardKey, ...drawing } = payload
+    const { inkSummary, boardKey, notePath: _boardNote, noteTurn: _boardTurn, ...drawing } = payload
+    const log = (window as unknown as { __inkSaveTrace?: unknown[] }).__inkSaveTrace // test-only
+    if (Array.isArray(log)) log.push({ board: payload.notePath, open: activePathRef.current, writes: notePath, id: payload.id })
     // What an earlier save found in the file: this one finds it again, unless the board has it by now.
     if (notePath === activePathRef.current) arrivedInkTurnRef.current += 1
     const asset = await window.fanotes.saveDrawing({
@@ -8611,7 +8632,7 @@ export default function App({ startupBootstrap }: AppProps) {
       drawingJson: payload.drawingJson,
       ...(asset.inkVersion ? { inkVersion: asset.inkVersion } : {}),
     }
-    const imagePath = activePath ? relativeVaultPath(activePath, asset.imageRelativePath) : asset.imageRelativePath
+    const imagePath = notePath ? relativeVaultPath(notePath, asset.imageRelativePath) : asset.imageRelativePath
     const safeTitle = payload.title.replace(/[\[\]]/g, '') || 'Handschrift'
     const result = { ...asset, markdown: `![${safeTitle}](${imagePath})` }
     if (session !== vaultSessionGenerationRef.current) return result
@@ -8637,7 +8658,12 @@ export default function App({ startupBootstrap }: AppProps) {
     // The file had strokes of another device, and has them beside ours now: the open board takes them in too.
     if (asset.arrivedInk && notePath) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
     return result
-  }, [activePath, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
+  }, [editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
+  /** Every ink save of the app. A board names its note; the note that is open counts only for one that does not. */
+  const saveDrawingAssetUntracked = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null) => {
+    const note = notePathOverride ?? inkSaveNote(payload.notePath, activePath)
+    return note ? writeNoteInk(note, payload.noteTurn ?? noteMoveTurn(), (path) => saveDrawingToNote(payload, path)) : saveDrawingToNote(payload, null)
+  }, [activePath, saveDrawingToNote])
   const saveDrawingAsset = useCallback((payload: DrawingSavePayload, notePathOverride?: string | null) => trackActivity('save', saveDrawingAssetUntracked(payload, notePathOverride)), [saveDrawingAssetUntracked])
 
   // "Leere Seiten daneben" on PDF notes (desktop): while on, the ink board covers the side pages too.
@@ -8754,7 +8780,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const tab = tabsRef.current.find((item) => item.path === targetPath)
         const currentContent = noteContentFlushed(targetPath)
         const nextContent = attachWorksheet(currentContent, document.id)
-        updateContent(nextContent)
+        updateContentFor(targetPath, nextContent)
         setWorksheetSession((current) => current.documents.some((item) => item.id === document.id)
           ? current
           : { key: current.key + 1, documents: [...current.documents, document] })
@@ -8773,7 +8799,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       setWorksheetImportBusy(false)
     }
-  }, [activeTab, noteContentFlushed, openNote, refreshTree, settings.defaultFolder, toast, updateContent, updateContentFor, worksheetImportBusy])
+  }, [activeTab, noteContentFlushed, openNote, refreshTree, settings.defaultFolder, toast, updateContentFor, worksheetImportBusy])
 
   const attachImportedWorksheet = useCallback(async (document: WorksheetDocument) => {
     const targetPath = activePathRef.current
@@ -8784,12 +8810,12 @@ export default function App({ startupBootstrap }: AppProps) {
     const tab = tabsRef.current.find((item) => item.path === targetPath)
     const currentContent = noteContentFlushed(targetPath)
     const nextContent = attachWorksheet(currentContent, document.id)
-    updateContent(nextContent)
+    updateContentFor(targetPath, nextContent)
     setWorksheetSession((current) => current.documents.some((item) => item.id === document.id)
       ? current
       : { key: current.key + 1, documents: [...current.documents, document] })
     toast(/^(bild|image|eingefügt|pasted)(\s|\d|\.|$)/iu.test(document.title.trim()) ? 'Bild eingefügt.' : `„${document.title}“ eingefügt.`, 'success')
-  }, [noteContentFlushed, toast, updateContent])
+  }, [noteContentFlushed, toast, updateContentFor])
 
   /**
    * Where a new picture lands on the sheet: centred on the drop point, or on the middle of what the reader sees.
@@ -8911,9 +8937,7 @@ export default function App({ startupBootstrap }: AppProps) {
         ? { ...created, ...carried, placement: previous.placement, aspect: natural }
         : { ...created, ...carried })
       markFreshSheetImage(saved.id)
-      const tab = tabsRef.current.find((item) => item.path === notePath)
-      const currentContent = noteContentFlushed(notePath)
-      updateContent(retargetWorksheetMarkers(currentContent, new Map([[id, saved.id]])))
+      await changeNoteText(notePath, (text) => retargetWorksheetMarkers(text, new Map([[id, saved.id]])))
       worksheetDirtyIdsRef.current.delete(id)
       worksheetLayerRefs.current.delete(id)
       setWorksheetSession((current) => ({ key: current.key + 1, documents: current.documents.map((item) => item.id === id ? saved : item) }))
@@ -8922,7 +8946,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Das Bild konnte nicht ersetzt werden.', 'error')
     }
-  }, [toast, updateContent, worksheetSession.documents])
+  }, [changeNoteText, toast, worksheetSession.documents])
 
   // The second pane's handwriting, read right before the pane shows it
   // (capped), so the pane's first frame has its ink. Like the main pane's
@@ -9292,10 +9316,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!notePath) return
     const id = document.id
     await worksheetLayerRefs.current.get(id)?.flush().catch(() => undefined)
-    const tab = tabsRef.current.find((item) => item.path === notePath)
-    const currentContent = noteContentFlushed(notePath)
-    const nextContent = detachWorksheet(currentContent, id)
-    if (nextContent !== currentContent) updateContent(nextContent)
+    await changeNoteText(notePath, (text) => detachWorksheet(text, id))
     worksheetDirtyIdsRef.current.delete(id)
     worksheetLayerRefs.current.delete(id)
     setWorksheetSession((current) => ({ key: current.key + 1, documents: current.documents.filter((item) => item.id !== id) }))
@@ -9319,23 +9340,19 @@ export default function App({ startupBootstrap }: AppProps) {
           try {
             const restored = await window.fanotes.readWorksheet(id)
             if (activePathRef.current === notePath) {
-              const latestTab = tabsRef.current.find((item) => item.path === notePath)
-              const latest = noteContentFlushed(notePath)
-              updateContent(attachWorksheet(latest, id))
+              await changeNoteText(notePath, (text) => attachWorksheet(text, id))
               markFreshSheetImage(id)
               setWorksheetSession((current) => current.documents.some((item) => item.id === id)
                 ? current
                 : { key: current.key + 1, documents: [...current.documents, restored] })
-            } else {
-              await window.fanotes.writeFile(notePath, attachWorksheet(await window.fanotes.readFile(notePath), id))
-            }
+            } else await changeNoteText(notePath, (text) => attachWorksheet(text, id))
           } catch {
             toast('Das Bild ließ sich nicht wiederherstellen.', 'error')
           }
         })()
       },
     })
-  }, [toast, updateContent])
+  }, [changeNoteText, toast])
 
   const removeWorksheetFromNote = useCallback(async (id: string) => {
     const document = worksheetSession.documents.find((item) => item.id === id)
@@ -9362,10 +9379,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!notePath) return
     try {
       await window.fanotes.deleteWorksheet(id)
-      const tab = tabsRef.current.find((item) => item.path === notePath)
-      const currentContent = noteContentFlushed(notePath)
-      const nextContent = detachWorksheet(currentContent, id)
-      if (nextContent !== currentContent) updateContent(nextContent)
+      await changeNoteText(notePath, (text) => detachWorksheet(text, id))
       worksheetDirtyIdsRef.current.delete(id)
       worksheetLayerRefs.current.delete(id)
       setWorksheetSession((current) => ({
@@ -9376,7 +9390,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Das Arbeitsblatt konnte nicht entfernt werden.', 'error')
     }
-  }, [removeSheetImageWithUndo, requestConfirm, toast, updateContent, worksheetSession.documents])
+  }, [changeNoteText, removeSheetImageWithUndo, requestConfirm, toast, worksheetSession.documents])
 
   // ---- "PDF einfügen": the pages of another PDF go into the open note (lib/pdfInsertCore.ts) ----
 
@@ -9393,33 +9407,30 @@ export default function App({ startupBootstrap }: AppProps) {
       if (placed.insertText && !editor.insertAtOffset(placed.insertText, placed.insertAt)) {
         // A read-only editor (pen mode): the note text changes through the tab instead.
         text = placed.content
-        updateContent(text)
+        updateContentFor(notePath, text)
       }
       text = placed.content
       offset = placed.insertAt + placed.insertText.length
     }
     return true
-  }, [noteContentFlushed, updateContent])
+  }, [noteContentFlushed, updateContentFor])
 
   /** Takes freshly inserted worksheets out of the note again and deletes their files (the "Rückgängig" of the toast). */
   const undoInsertedWorksheets = useCallback(async (notePath: string, ids: string[]) => {
     try {
       for (const id of ids) await worksheetLayerRefs.current.get(id)?.flush().catch(() => undefined)
       if (activePathRef.current === notePath) {
-        const current = noteContentFlushed(notePath)
-        const next = ids.reduce((text, id) => detachWorksheet(text, id), current)
-        if (next !== current) updateContent(next)
+        await changeNoteText(notePath, (text) => ids.reduce((left, id) => detachWorksheet(left, id), text))
         for (const id of ids) { worksheetDirtyIdsRef.current.delete(id); worksheetLayerRefs.current.delete(id) }
         setWorksheetSession((session) => ({ key: session.key + 1, documents: session.documents.filter((item) => !ids.includes(item.id)) }))
       } else {
-        const current = await window.fanotes.readFile(notePath)
-        await window.fanotes.writeFile(notePath, ids.reduce((text, id) => detachWorksheet(text, id), current))
+        await changeNoteText(notePath, (text) => ids.reduce((left, id) => detachWorksheet(left, id), text))
       }
       for (const id of ids) await window.fanotes.deleteWorksheet(id).catch(() => undefined)
     } catch {
       toast('Das Einfügen ließ sich nicht zurücknehmen.', 'error')
     }
-  }, [noteContentFlushed, toast, updateContent])
+  }, [changeNoteText, toast])
 
   /** Opens the dialog for a PDF (a picked file, a dropped or pasted one) and the open note. */
   const startInsertPdf = useCallback(async (source?: { name: string; bytes: Uint8Array }, at?: { x: number; y: number }) => {
@@ -11412,6 +11423,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         inkVersion={pdfSide.board ? undefined : inkBoard.document ? inkBoard.document.inkVersion : null}
                         externalInkSeq={externalInkSeq}
                         boardKey={pdfSide.board ? undefined : inkBoard.key}
+                        notePath={inkBoard.path}
                         onExternalInkRefused={reloadOpenBoardInk}
                         takeCarriedInk={() => {
                           const carried = carriedInkRef.current

@@ -593,6 +593,7 @@
     "check:ink-loose-arrival": "node scripts/check-ink-loose-arrival-electron.mjs",
     "check:ink-save-echo": "node scripts/check-ink-save-echo-electron.mjs",
     "check:ink-pen-down": "node scripts/check-ink-pen-down-electron.mjs",
+    "check:ink-own-note": "node scripts/check-note-moves.mjs && node scripts/check-ink-own-note-electron.mjs",
     "check:ink-undo-cap": "node scripts/check-ink-undo-cap.mjs",
     "check:ink-board-math": "node scripts/check-ink-board-math.mjs",
     "check:board-lifecycle": "node scripts/check-board-lifecycle.mjs",

@@ -146,6 +146,14 @@ export const savedPageGoesTo = (
   boardKey: number | undefined,
 ): 'board' | 'file' | 'nobody' => (session.path !== notePath ? 'nobody' : boardKey === undefined || session.key === boardKey ? 'board' : 'file')
 
+/**
+ * The note an ink save writes to: the one the board was made for, whatever is open by the time the save runs. `hostNote` is what
+ * the host has open now; it counts only for a board that does not name its note. Before, every save took the host's note. A callback of
+ * the app always runs as the latest render has it (`useContextFreeCallback`), so a board that saved while it closed was given
+ * the note that had just opened, and its whole page replaced that note's handwriting.
+ */
+export const inkSaveNote = (boardNote: string | null | undefined, hostNote: string | null): string | null => boardNote ?? hostNote
+
 export type AuthoredInkSave = { id: string | null; drawingJson: string }
 
 /**
