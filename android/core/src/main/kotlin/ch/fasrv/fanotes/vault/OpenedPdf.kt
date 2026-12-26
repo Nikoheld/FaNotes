@@ -57,7 +57,11 @@ class OpenedPdf(val size: Long, private val openedAt: Long) {
      * handwriting [note] was read with, which moved along. Null when it is not certain.
      */
     fun find(io: VaultIo, note: OpenNote): ByteArray? {
-        if (io.exists(note.path) && !isAnother(io, note.path, note.diskStamp?.famd)) read(io, note.path)?.let { return it }
+        val ink = note.diskStamp?.famd
+        val here = io.exists(note.path) && !isAnother(io, note.path, ink)
+        // Size and time alone may be those of another PDF: with other handwriting beside it, the one that has [note]'s goes first.
+        val sure = hash != null || ink == null || hashOf(io, companionPath(note.path, FAMD_EXTENSION)) == ink
+        if (here && sure) read(io, note.path)?.let { return it }
         val files = io.walkFiles().filter { !it.directory && isVisibleNotePath(it.path) }
         val loose = files.filter { it.path != note.path && it.size == size && it.path.endsWith(".pdf", ignoreCase = true) }.map { it.path }.sorted()
         if (hash != null) {
@@ -72,8 +76,11 @@ class OpenedPdf(val size: Long, private val openedAt: Long) {
             }
             return null
         }
-        val ink = note.diskStamp?.famd ?: return null
-        return loose.singleOrNull { hashOf(io, companionPath(it, FAMD_EXTENSION)) == ink }?.let { read(io, it) }
+        // A duplicated note has the same handwriting: several are certain only when they are all the same PDF.
+        val moved = if (ink == null) emptyList() else loose.filter { hashOf(io, companionPath(it, FAMD_EXTENSION)) == ink }
+        val one = moved.size == 1 || (moved.isNotEmpty() && moved.map { hashOf(io, it) }.let { all -> all[0] != null && all.all { it == all[0] } })
+        if (one) read(io, moved.first())?.let { return it }
+        return if (here) read(io, note.path) else null
     }
 
     private fun read(io: VaultIo, path: String): ByteArray? =

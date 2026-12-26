@@ -84,6 +84,38 @@ class OpenedPdfTest {
         copyHasTheOwnPdf(note, strokes = 2)
     }
 
+    /** Another PDF of the same size and time, before the opened one was read: the handwriting that moved along tells which it was. */
+    @Test
+    fun anotherPdfOfTheSameSizeAndTimeIsNotTakenForTheCopy() {
+        val note = scan(ink = true)
+        replaced()
+        put("Scan.pdf", other, 1_000_000)
+        copyHasTheOwnPdf(note, strokes = 2)
+    }
+
+    /** The note was duplicated: the same handwriting lies beside two PDFs. Only when these are the same it is certain which one it was. */
+    @Test
+    fun aDuplicatedNoteIsCertainOnlyWithTheSamePdf() {
+        for (time in listOf(1_000_000L, 2_000_000L)) for (same in listOf(true, false)) {
+            files().forEach { Files.delete(root.resolve(it)) }
+            val note = scan(ink = true)
+            replaced()
+            put("Scan.pdf", other, time)
+            Files.copy(root.resolve("Weg.famd"), root.resolve("Doppelt.famd"))
+            // First by name, so it would be the one taken.
+            put("Doppelt.pdf", if (same) own else "%PDF-1.7 a third sheet".toByteArray(), 1_000_000)
+            val name = "time=$time same=$same"
+            if (same) copyHasTheOwnPdf(note, strokes = 2)
+            // Not certain: as without the duplicate's help, the PDF at the path when it looks untouched, else nothing is written.
+            else if (time == 1_000_000L) assertContentEquals(other, Files.readAllBytes(root.resolve(assertFailsWith<NoteChangedOnDiskException>(name) { save(note) }.conflictPath)), name)
+            else {
+                val before = files()
+                assertTrue(assertFailsWith<IllegalStateException>(name) { save(note) } !is NoteChangedOnDiskException, name)
+                assertEquals(before, files(), name)
+            }
+        }
+    }
+
     /** No handwriting anywhere yet: the `.famd` tells nothing, only the PDF does. */
     @Test
     fun theFirstStrokeDoesNotLandOnAnotherPdf() {
