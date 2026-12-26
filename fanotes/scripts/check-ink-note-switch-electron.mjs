@@ -194,7 +194,7 @@ try {
     // One stroke at a time, right after the click: the first frames of a PDF have pages but no board yet, and nothing took the pen.
     await throttle(1)
     const lost = []
-    for (const delay of [60, 120, 180, 240, 320, 60, 120, 180]) {
+    for (const delay of [60, 90, 120, 150, 168, 180, 200, 220, 240, 280, 120, 168]) {
       await go('Links'); await sleep(1500)
       const before = sum(counts()) + onPdf()
       await go('Blatt'); await sleep(delay); await stroke(6, 4)

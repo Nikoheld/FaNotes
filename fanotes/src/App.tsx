@@ -422,7 +422,6 @@ import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
 import { useBackgroundReading } from './lib/useBackgroundReading'
-import { paperPagesSized } from './lib/watchPaperPages'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
@@ -2943,6 +2942,14 @@ export default function App({ startupBootstrap }: AppProps) {
       // A PDF that asks for its password or does not open has no pages to write on.
       return pdf && view()?.querySelector('.pdf-note-password, .pdf-note-error') ? null : view()?.getBoundingClientRect() ?? null
     })
+    /**
+     * A board is there before the pen reaches it: it stays hidden while the pages of a PDF get their size, and lets everything
+     * through while the note returns to its remembered place. A stroke replayed before that would stand somewhere else.
+     */
+    const takesPen = () => {
+      const sheet = view()?.querySelector('.lw-drawing-board .lw-canvas-surface')
+      return Boolean(sheet && getComputedStyle(sheet).visibility === 'visible' && !view()?.hasAttribute('data-camera-restoring'))
+    }
     /** The strokes have nowhere to go: their note does not open after all, or was left before it had a board. */
     const drop = () => {
       stop()
@@ -2955,8 +2962,7 @@ export default function App({ startupBootstrap }: AppProps) {
       deliver: () => {
         const look = () => {
           const board = drawingOpenRef.current && renderedActivePathRef.current === path && drawingSessionRef.current.path === path ? drawingBoardRef.current : null
-          // A PDF's board is hidden, also from the pen, until every page has its box.
-          if (board && paperPagesSized(unifiedPaperRef.current)) {
+          if (board && takesPen()) {
             stop()
             board.replay(gestures)
           } else if (activePathRef.current === path) window.requestAnimationFrame(look)
