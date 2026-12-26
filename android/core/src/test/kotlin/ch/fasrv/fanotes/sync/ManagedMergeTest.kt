@@ -230,6 +230,34 @@ class ManagedMergeTest {
         assertTrue(openFanote(joined).has("assets/bild.png"), "the picture of the server's list stays")
     }
 
+    /** The cases the desktop's tests read too, as the text file and as the archive. The entries come in the same order. */
+    @Test
+    fun theSharedCasesOfANewListGiveTheSameResultAsOnTheDesktop() {
+        val cases = (parseJson(File("../../fanotes/scripts/fixtures/new-list-cases.json").readText()) as JsonValue.Obj).array("cases")!!.items.map { it as JsonValue.Obj }
+        assertTrue(cases.size >= 28, "${cases.size} cases")
+        val generator = FanoteGenerator("FaNotes", "1.0.0", "test")
+        val wrong = ArrayList<String>()
+        for (case in cases) for (archived in listOf(false, true)) {
+            val kind = if (case.string("kind") == "calendar") ManagedKind.CALENDAR else ManagedKind.HOMEWORK
+            fun file(side: String) = case.string(side)!!.toByteArray().let { if (archived) newMarkdownFanote("Liste", it, generator, "2026-10-01T08:00:00.000Z") else it }
+            fun read(text: String): Any =
+                if (kind == ManagedKind.CALENDAR) parseCalendarMarkdown(text).copy(around = null) else parseHomeworkMarkdown(text).copy(around = null)
+            val server = file("server")
+            val got = takeListInto(kind, if (archived) ch.fasrv.fanotes.vault.fanoteTwinOf(kind.path) else kind.path, file("local"), server, 1_790_000_000_000L)
+            val same = when (val expected = case["expected"]) {
+                is JsonValue.Obj -> got != null && !got.contentEquals(server) &&
+                    read("${kind.marker}\n${expected.stringify()}\n-->\n") == read((if (archived) openFanote(got).read(ENTRY_NOTE_MD) else got).decodeToString())
+                else -> when (case.string("expected")) {
+                    "server" -> got.contentEquals(server)
+                    "refuse" -> got == null
+                    else -> error("an unknown expectation: $expected")
+                }
+            }
+            if (!same) wrong += "${case.string("id")} ${case.string("title")}${if (archived) " (.fanote)" else ""}: ${if (got == null) "refused" else (if (archived) openFanote(got).read(ENTRY_NOTE_MD) else got).decodeToString()}"
+        }
+        assertEquals(emptyList(), wrong)
+    }
+
     private fun take(kind: ManagedKind, local: String, server: String) = takeListInto(kind, kind.path, local.toByteArray(), server.toByteArray(), 0L)?.decodeToString()
 
     /** The same task on both sides: the later change counts. Without one both files stay. */
