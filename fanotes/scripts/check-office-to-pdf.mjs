@@ -21,6 +21,7 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -662,7 +663,7 @@ if (!builtRenderer || !playwright) {
     let browser = null
     const deadline = Date.now() + 60_000
     while (!browser && Date.now() < deadline) {
-      try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.port}`) } catch { await new Promise((resolve) => setTimeout(resolve, 250)) }
+      try { browser = await connectApp(chromium, app.port) } catch { await new Promise((resolve) => setTimeout(resolve, 250)) }
       if (app.child.exitCode !== null) throw new Error(`Electron exited: ${app.output().slice(-400)}`)
     }
     assert.ok(browser, 'Electron did not open a debugging port')
@@ -703,7 +704,13 @@ if (!builtRenderer || !playwright) {
     if (await diagnostics.isVisible().catch(() => false)) await diagnostics.click()
 
     // Open the docx: converts and opens the PDF note.
+    // The first time it is asked: opening makes a note beside the file. A no leaves everything as it is.
     await row('Bericht.docx').click()
+    await page.locator('.confirm-dialog button', { hasText: 'Abbrechen' }).click()
+    await pause(700)
+    ok('a no to the question creates nothing', !fs.existsSync(v('Bericht.pdf')))
+    await row('Bericht.docx').click()
+    await page.locator('.confirm-dialog button', { hasText: 'PDF-Notiz anlegen' }).click()
     await pdfReady()
     await pause(900)
     ok('opening the docx creates Bericht.pdf next to it', fs.existsSync(v('Bericht.pdf')) && fs.readFileSync(v('Bericht.pdf')).toString('latin1', 0, 5) === '%PDF-')

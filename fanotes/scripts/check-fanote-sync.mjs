@@ -1142,14 +1142,23 @@ try {
     B.host.put(replacedHere, another)
     await syncOk(A, 'A uploads its two')
     await syncOk(B, 'B pulls them and keeps both notes')
-    for (const [name, theirs, mine] of [[replacedThere, another, edited], [replacedHere, edited, another]]) {
-      const copies = conflictCopies(B).filter((copy) => copy.startsWith(`${name.slice(0, -'.fanote'.length)} (`))
-      assert.equal(copies.length, 1, `${name}: one copy beside it`)
-      assert.deepEqual(B.host.bytes(name), theirs, `${name}: the server's note as it is`)
-      assert.deepEqual(B.host.bytes(copies[0]), mine, `${name}: this device's note whole in the copy`)
+    // The new note keeps the name on whichever side it is; the edit of the old one gets a file of its own.
+    const onlyCopy = (device, name) => {
+      const copies = conflictCopies(device).filter((copy) => copy.startsWith(`${name.slice(0, -'.fanote'.length)} (`))
+      assert.equal(copies.length, 1, `${name}: one copy beside it on ${device.name}`)
+      return copies[0]
     }
+    const bothKept = (device, name) => {
+      assert.deepEqual(device.host.bytes(name), another, `${name}: the new note as it is on ${device.name}`)
+      assert.deepEqual(device.host.bytes(onlyCopy(device, name)), edited, `${name}: the edited old note whole in the copy on ${device.name}`)
+    }
+    for (const name of [replacedThere, replacedHere]) bothKept(B, name)
     await syncOk(B, 'B settles')
     await syncOk(A, 'A settles')
+    for (const name of [replacedThere, replacedHere]) {
+      for (const device of [A, B]) bothKept(device, name)
+      assert.equal(onlyCopy(A, name), onlyCopy(B, name), `${name}: the same copy on both computers`)
+    }
   }
 
   A.engine.dispose()
