@@ -607,7 +607,28 @@ await test('page statistics saved beside a stroke are no edit: the next sync tak
   // The way from the window to here: only the save nobody typed says so, and it does not count as typing either.
   const app = await fsp.readFile(new URL('../src/App.tsx', import.meta.url), 'utf8')
   const main = await fsp.readFile(new URL('../electron/main.cjs', import.meta.url), 'utf8')
-  assert.match(app, /const statisticsOnly = Boolean\(options\?\.quiet && options\.untyped && !historyInk\)/u)
+  const { isStatisticsOnlySave } = await import('../src/lib/externalTabs.mjs')
+  const note = { untyped: true, quiet: true, historyInk: false, pdf: false, content: 'Zelle', savedContent: 'Zelle' }
+  const pdf = { ...note, pdf: true }
+  const cases = [
+    [true, 'the 90 s statistics of a note', note],
+    [true, 'the 90 s statistics of a PDF', pdf],
+    [true, 'a PDF nobody typed in, closed or at quit', { ...pdf, quiet: undefined }],
+    [false, 'typed in a note', { ...note, untyped: undefined, quiet: undefined }],
+    [false, 'typed in a PDF', { ...pdf, untyped: undefined, quiet: undefined, content: 'Zelle, Kern' }],
+    [false, 'typed in a PDF back to the saved text', { ...pdf, untyped: undefined, quiet: undefined }],
+    [false, 'the last typed text of a PDF, closed or at quit', { ...pdf, quiet: undefined, content: 'Zelle, Kern' }],
+    [false, 'typed text of a PDF in a quiet save', { ...pdf, content: 'Zelle, Kern' }],
+    [false, 'one more space typed in a PDF', { ...pdf, quiet: undefined, content: 'Zelle ' }],
+    [false, 'the last typed text of a note at quit', { ...note, quiet: undefined, content: 'Zelle, Kern' }],
+    [false, 'a stroke put back in a note', { ...note, historyInk: true }],
+    [false, 'a stroke put back in a PDF', { ...pdf, historyInk: true }],
+    [false, 'a PDF without a tab to compare with', { ...pdf, savedContent: undefined }],
+  ]
+  for (const [expected, name, input] of cases) assert.equal(isStatisticsOnlySave(input), expected, name)
+  // The window asks this rule with what it has at hand, and nothing else decides.
+  assert.match(app, /const statisticsOnly = isStatisticsOnlySave\(\{ untyped: options\?\.untyped, quiet: options\?\.quiet, historyInk: Boolean\(historyInk\), pdf: isPdfNotePath\(path\), content, savedContent: loaded\?\.savedContent \}\)/u)
+  assert.match(app, /const loaded = options\?\.untyped \? tabsRef\.current\.find\(\(candidate\) => candidate\.path === path\) : undefined/u)
   assert.match(app, /\.\.\.\(statisticsOnly \? \{ statisticsOnly \} : \{\}\)/u)
   assert.match(app, /untyped: options\?\.untyped && latest === content,/u, 'a retry with other text is an edit')
   assert.match(main, /channel === IPC\.writeFile && args\[2\]\?\.statisticsOnly !== true\) lastTextSaveAt/u)

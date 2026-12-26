@@ -6625,6 +6625,8 @@ function registerIpcHandlers() {
           if (!existing && allowCreateFamd) {
             const kept = await keepPdfViewStatsLocal(normalizedRelativePath, content)
             if (kept) return kept
+            // Statistics alone make no note: the file is gone, or has another name by now.
+            if (statisticsOnly) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
           }
           // Saving replaces the file through a temporary file in its folder, which would silently
           // bypass a read-only flag (chmod 444 / the Windows read-only attribute): refuse instead.
