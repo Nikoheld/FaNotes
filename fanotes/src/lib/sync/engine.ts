@@ -3841,7 +3841,7 @@ export class SyncEngine {
       // An external tool can restore the modification time after it changed a file (cp -p, restore tools).
       // The status-change time still moves; the file is then read and compared by content.
       const touched = Boolean(base && entry.ctimeMs && ctimes[entry.path] && ctimes[entry.path] !== entry.ctimeMs)
-      if (!base || base.size !== entry.size || base.mtimeMs !== entry.mtimeMs || !entry.mtimeMs || !base.sha256 || touched) {
+      if (!base || base.size !== entry.size || base.mtimeMs !== entry.mtimeMs || !entry.mtimeMs || !base.sha256 || touched || this.isReplaced(entry.path)) {
         if (!base || !this.inkRecordWaits(entry.path)) changed.push(entry)
       } else {
         if (entry.ctimeMs) ctimes[entry.path] ??= entry.ctimeMs
@@ -4946,11 +4946,11 @@ export class SyncEngine {
    * mark is used up after one cycle, while the note can still be open or its upload can fail. The two lists
    * keep their own rule (docs/MANAGED_NOTES_MERGE.md, "A new list in place of a long one").
    */
-  private async noteReplaced(path: string, now: { size: number; mtimeMs: number }) {
+  private async noteReplaced(path: string, now: { size: number; mtimeMs: number; ctimeMs?: number }) {
     const base = this.state?.files[path]
     if (!this.state || !base || this.state.replaced?.includes(path)) return
-    if (base.size === now.size && base.mtimeMs === now.mtimeMs) return
     if (!this.state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return
+    if (base.size === now.size && base.mtimeMs === now.mtimeMs && !(await this.holdsAnotherNote(path, base, now))) return
     if (managedKindOfPath(path) !== null) {
       // The user may also have put the old list back and gone on in it: then it is no other list, and what it lacks was deleted.
       const { state } = this
@@ -4964,10 +4964,34 @@ export class SyncEngine {
       // A list written anew: the synced version is no common version of it. An entry it lacks was not deleted.
       this.dropBase(base.id)
     }
+    if (managedKindOfPath(path) === null) this.unreadLists.delete(path)
     this.state.replaced = [...(this.state.replaced ?? []), path]
   }
 
-  /** Lists under an open mark that could not be read yet, so nobody knows whether they are the old one (see `noteReplaced`). */
+  /**
+   * Two notes can have the same size and time (from one template, on a drive that keeps times in steps of two seconds). Where the
+   * drive has no change time that tells them apart, the file under the mark is read. Not readable now: the mark stays for the next look.
+   */
+  private async holdsAnotherNote(path: string, base: LocalBase, now: { ctimeMs?: number }) {
+    const { state } = this
+    const seen = state?.ctimes?.[path]
+    // A change time that moved: the push compares the file anyway. The lists keep their own rule.
+    if (managedKindOfPath(path) !== null || (seen && now.ctimeMs && seen !== now.ctimeMs)) return false
+    const local = await this.localSnapshot(path)
+    if (this.state !== state || state?.files[path] !== base || state.replaced?.includes(path)) return false
+    if (!local) {
+      this.unreadLists.add(path)
+      return false
+    }
+    this.unreadLists.delete(path)
+    if (local.kind === 'unreadable') return true
+    if (local.rawSha256 === base.sha256 || local.sha256 === base.sha256) return false
+    // The same note with other bytes: converted on two devices, or packed by another writer. An older record knows no date.
+    const known = base.dates ?? (base.created ? [base.created] : null)
+    return local.identity !== base.contentSha256 || Boolean(known && !known.includes(noteDate(path, local.bytes) ?? ''))
+  }
+
+  /** Files under an open mark that could not be read yet, so nobody knows whether they are the old one (see `noteReplaced`). */
   private readonly unreadLists = new Set<string>()
 
   private async noteReplacedNow(path: string) {
