@@ -1,6 +1,6 @@
 package ch.fasrv.fanotes.desk
 
-const val NOTE_DOWNLOAD_REFUSED = "Nur Markdown-Notizen und PDF-Notizen können direkt heruntergeladen werden."
+const val NOTE_DOWNLOAD_REFUSED = "Nur Textnotizen und PDF-Notizen können direkt heruntergeladen werden."
 const val NOTE_DOWNLOAD_MISSING = "Der Eintrag wurde nicht gefunden."
 const val NOTE_DOWNLOAD_SAVED = "Notiz gespeichert."
 

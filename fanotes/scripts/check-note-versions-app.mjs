@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')
 const famd = require('../electron/famd.cjs')
 const { FanoteVault } = require('../electron/fanote-mount.cjs')
-const { connect, createProfile, createReporter, describeApp, dismissNotices, launch, openFile, quit, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
+const { connect, createProfile, createReporter, describeApp, dismissNotices, launch, makePdf, openFile, quit, sleep, stop, until, waitPdfRendered } = await import('./lib/desktop-flow.mjs')
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_000, previewIdleMs: 600_000 })
 const { ok, failed } = createReporter()
@@ -25,8 +25,8 @@ const MARK = '<!-- fanotes-ink:11111111-2222-4333-8444-555555555555 -->'
 const inkOf = (id) => ({ id: '11111111-2222-4333-8444-555555555555', strokes: [{ id, points: [{ x: 0.1, y: 0.1, p: 0.5 }, { x: 0.3, y: 0.2, p: 0.6 }], color: '#112233', width: 2, tool: 'pen' }], sourceWidth: 800, sourceHeight: 1000 })
 const note = (text, stroke, extra = {}) => ({ 'note.md': `${text}\n\n${MARK}\n`, 'note.famd': famd.serializeFamd(`${text}\n\n${MARK}\n`, { ink: inkOf(stroke), updatedAt: '2026-12-01T08:00:00.000Z' }), ...extra })
 const archive = async (created, entries) => (await store.core.writeFanote({
-  kind: 'markdown', title: 'N', created, modified: created, generator: store.generatorFor('2026.12.1'),
-  entries: new Map([...Object.entries(entries).map(([name, data]) => [name, typeof data === 'string' ? utf8(data) : data]), ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+  kind: 'document.pdf' in entries ? 'pdf' : 'markdown', title: 'N', created, modified: created, generator: store.generatorFor('2026.12.1'),
+  entries: new Map([...Object.entries(entries).map(([name, data]) => [name, typeof data === 'string' ? utf8(data) : new Uint8Array(data)]), ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
 })).bytes
 const keeper = Object.assign(Object.create(FanoteVault.prototype), { options: {}, lastSnapshotAt: new Map() })
 const keep = async (relative, created, entries) => {
@@ -47,6 +47,12 @@ await keep('Fach/Alt.fanote', mine, note('Fassung unter dem alten Namen', 'old-s
 await put('Fach/Neu.fanote', mine, note('Fassung von heute', 'new-stroke'))
 await keep('Fach/Weg.fanote', deleted, note('Text der gelöschten Notiz', 'gone-stroke'))
 await put('Fach/Gross.fanote', big, { 'note.md': 'Gross\n', 'note.famd': famd.serializeFamd('Gross\n', { ink: { ...inkOf('big'), title: 'x'.repeat(17 * 1024 * 1024) }, updatedAt: big }) })
+// A PDF note: its versions hold the handwriting and the PDF.
+const paper = makePdf(['[0 0 595 842]'], 'Blatt')
+const pdfNote = (stroke) => ({ 'document.pdf': paper, 'note.famd': famd.serializeFamd(`# Blatt\n\n${MARK}\n`, { ink: inkOf(stroke), updatedAt: '2026-12-01T08:00:00.000Z' }) })
+const sheet = '2026-11-04T08:00:00.000Z'
+await keep('Fach/Blatt.fanote', sheet, pdfNote('old-pdf-stroke'))
+await put('Fach/Blatt.fanote', sheet, pdfNote('new-pdf-stroke'))
 
 let app
 let browser
@@ -100,6 +106,24 @@ try {
   await page.evaluate((value) => window.fanotes.restoreTrashed(value), token)
   const undone = await page.evaluate((target) => window.fanotes.listNoteHistory(target, { archive: true }), renamed)
   ok('and are all there after the undo', undone.length >= after.length, `${after.length} -> ${undone.length}`)
+
+  await dialog.locator('button[aria-label="Schließen"], button[title="Schließen"]').first().click({ timeout: 3_000 }).catch(() => page.keyboard.press('Escape'))
+  await openFile(page, 'Blatt', 'Fach')
+  await waitPdfRendered(page)
+  await page.keyboard.press('Control+p')
+  await page.locator('.command-palette input').first().fill('Versionsverlauf')
+  await page.locator('.palette-results button', { hasText: 'Versionsverlauf' }).first().click()
+  await dialog.locator('.bb-entry').first().waitFor({ state: 'visible', timeout: 20_000 })
+  await dialog.locator('.bb-entry').last().click()
+  await until(async () => await dialog.locator('.bb-ink').count() === 1, 'the preview of the PDF version', 20_000)
+  await dialog.getByText('Wiederherstellen…').click()
+  await dialog.getByText('Ja, wiederherstellen').click()
+  const sheetBack = await until(async () => { const note = await read('Fach/Blatt.fanote'); return note.strokes.includes('old-pdf-stroke') ? note : null }, 'the restored PDF note on disk', 40_000, 500).catch(() => null)
+  ok('a version of a PDF note is restored with its handwriting', Boolean(sheetBack), JSON.stringify(sheetBack ?? await read('Fach/Blatt.fanote')))
+  const { archive: sheetNow } = await store.readFanoteFile(file('Fach/Blatt.fanote'))
+  ok('its PDF is the same, byte for byte, and it is still the same note', paper.equals(Buffer.from(await sheetNow.read('document.pdf'))) && sheetNow.manifest.created === sheet, sheetNow.manifest.created)
+  const sheetKept = await page.evaluate(async () => { const list = await window.fanotes.listNoteHistory('Fach/Blatt.famd'); return Promise.all(list.map(({ id }) => window.fanotes.readNoteHistory('Fach/Blatt.famd', id))) })
+  ok('the handwriting it had before is in the history', sheetKept.some((item) => JSON.stringify(famd.parseFamd(item.companion ?? item.content ?? '').payload?.ink ?? '').includes('new-pdf-stroke')), sheetKept.length)
 
   const large = await page.evaluate(async () => { await window.fanotes.keepNoteHistoryPoint('Fach/Gross.md'); const [first] = await window.fanotes.listNoteHistory('Fach/Gross.md'); return (await window.fanotes.readNoteHistory('Fach/Gross.md', first.id)).companion?.length ?? 0 })
   ok('FN-04: more than 16 MB of handwriting are kept before a restore', large > 17 * 1024 * 1024, large)

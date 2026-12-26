@@ -19,6 +19,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { singleEntryPlugin } from './fixtures/single-entry-plugin.mjs'
+import { connectApp } from './lib/connect-app.mjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const skip = (why) => { console.log(`dialog-shell: skipped (${why})`); process.exit(0) }
@@ -434,7 +435,7 @@ const runHarness = async () => {
         const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, path.join(appRoot, 'scripts/fixtures/harness-main.cjs'), `--remote-debugging-port=${port}`, '--no-sandbox', '--harness', url], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
         let browser
         try {
-          for (let tries = 0; tries < 120 && !browser; tries += 1) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) } }
+          for (let tries = 0; tries < 120 && !browser; tries += 1) { try { browser = await connectApp(chromium, port) } catch { await sleep(250) } }
           if (!browser) { fail(`${name} ${theme}: Electron did not start`); continue }
           let page
           for (let tries = 0; tries < 80 && !page; tries += 1) { page = browser.contexts().flatMap((context) => context.pages()).find((candidate) => candidate.url().includes('index.html')); if (!page) await sleep(200) }

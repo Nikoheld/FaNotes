@@ -14,7 +14,10 @@
 // `.hold-known` (a folder) and `.held-known` do it for a save that is through, or found nothing to write: the app has not yet
 // noted which file it knows.
 // `.hold-gone` and `.held-gone`: a rename, move or trash is through, but the window does not hear yet which files went.
+// `.hold-move` and `.held-move`: the next rename, move or trash has been asked for and does not begin; with the text `refuse` it fails
+// in the end. `.hold-write` and `.held-write` do the same for the next save of a note's text.
 // `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
+// With FANOTES_TEST_BATTERY=<file> the computer runs on battery for as long as that file is there.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -59,6 +62,8 @@ if (process.env.FANOTES_TEST_READ_DELAY) {
     return text
   })
 }
+
+if (process.env.FANOTES_TEST_BATTERY) require('electron').powerMonitor.isOnBatteryPower = () => fs.existsSync(process.env.FANOTES_TEST_BATTERY)
 
 if (process.env.FANOTES_TEST_EXTERNAL) {
   shell.openExternal = async (url) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `${url}\n`) }
@@ -205,7 +210,22 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     }
     return result
   }
-  const HELD_ANSWERS = { 'fanotes:save-drawing': holdAnswer('ink-save'), 'fanotes:files-gone-with': holdAnswer('gone') }
+  /** Held before it begins. */
+  const holdCall = (word) => (listener) => async (...args) => {
+    const [wish, held] = ['hold', 'held'].map((step) => `${process.env.FANOTES_TEST_DIALOGS}.${step}-${word}`)
+    if (fs.existsSync(wish)) {
+      const refuse = fs.readFileSync(wish, 'utf8') === 'refuse'
+      fs.renameSync(wish, held)
+      while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+      if (refuse) throw new Error('test: the move failed')
+    }
+    return listener(...args)
+  }
+  const HELD_ANSWERS = {
+    ...Object.fromEntries(['rename-entry', 'move-entry', 'trash-entry'].map((channel) => [`fanotes:${channel}`, holdCall('move')])),
+    'fanotes:write-file': holdCall('write'),
+    'fanotes:save-drawing': holdAnswer('ink-save'), 'fanotes:files-gone-with': holdAnswer('gone'),
+  }
   ipcMain.handle = (channel, listener) => register(channel, HELD_ANSWERS[channel] ? HELD_ANSWERS[channel](listener) : channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {
     note('called')
     if (inkReader === 'hang') return new Promise(() => {})

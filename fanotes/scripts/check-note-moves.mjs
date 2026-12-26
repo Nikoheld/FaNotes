@@ -4,7 +4,7 @@ import { createServer } from 'vite'
 
 const vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } })
 try {
-  const { noteMoveTurn, notePathNow, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk } = await vite.ssrLoadModule('/src/lib/noteMoves.ts')
+  const { noteAfterMove, noteMoveShown, noteMoveTurn, notePathNow, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } = await vite.ssrLoadModule('/src/lib/noteMoves.ts')
   const start = noteMoveTurn()
   recordNoteMove('Alt.famd', 'Neu.famd')
   assert.equal(notePathNow('Alt.famd', start), 'Neu.famd', 'a rename is followed')
@@ -33,12 +33,58 @@ try {
   const other = writeNoteInk('C.famd', turn, async (path) => { order.push(`save ${path}`) })
   await other
   finishFirst()
-  await Promise.all([first, move, second])
+  await Promise.all([first, move])
+  // The file has moved and the tabs still show the old name: the save has to find the tab, so it waits for that too.
+  await new Promise((resolve) => { setTimeout(resolve, 20) })
+  assert.deepEqual(order, ['save A.famd', 'save C.famd', 'saved', 'move'])
+  noteMoveShown('A.famd')
+  await second
   assert.deepEqual(order, ['save A.famd', 'save C.famd', 'saved', 'move', 'save B.famd'])
   // A move that fails moves nothing, and holds nobody up.
   await assert.rejects(whileNoteMoves('C.famd', async () => { throw new Error('busy') }, () => null), /busy/u)
   assert.equal(await writeNoteInk('C.famd', turn, async (path) => path), 'C.famd')
+
+  // A save of the text goes by the path of its tab. Nothing under way: it writes there.
+  assert.equal(noteAfterMove('Fach/D.md'), undefined)
+  // A write that has begun ends before the folder moves; one that comes later hears the new name once the tabs have followed.
+  const steps = []
+  let finishWrite = () => undefined
+  const written = writingNote('Fach/D.md', new Promise((resolve) => { finishWrite = () => { steps.push('written'); resolve(1) } }))
+  const folder = whileNoteMoves('Fach', async () => { steps.push('moved'); return 'Ordner' }, (to) => to)
+  const later2 = noteAfterMove('Fach/D.md')
+  assert.ok(later2, 'the save waits from the first moment on')
+  void later2.then((path) => { steps.push(path) })
+  finishWrite()
+  await Promise.all([written, folder])
+  await new Promise((resolve) => { setTimeout(resolve, 20) })
+  assert.deepEqual(steps, ['written', 'moved'], 'not before the tabs have followed')
+  // Also a save that begins only now, when the file is at its new place already.
+  const last = noteAfterMove('Fach/D.md')
+  noteMoveShown('Fach')
+  assert.equal(await later2, 'Ordner/D.md')
+  assert.equal(await last, 'Ordner/D.md')
+  assert.equal(noteAfterMove('Fach/D.md'), undefined, 'a new note under the freed name waits for nothing')
+  // Refused, failed, the same name, deleted.
+  for (const [what, call, now] of [['refused', async () => undefined, 'E.md'], ['failed', async () => { throw new Error('busy') }, 'E.md'], ['the same name', async () => 'E.md', 'E.md'], ['deleted', async () => null, null]]) {
+    const run = whileNoteMoves('E.md', call, (to) => to).catch(() => undefined)
+    const save = noteAfterMove('E.md')
+    await run
+    assert.equal(Boolean(noteAfterMove('E.md')), now === null, what)
+    noteMoveShown('E.md')
+    assert.equal(await save, now, what)
+  }
+  // A move that never ends: another vault can be opened, nothing there waits for it, and what it does later says nothing about that vault.
+  let endLate = () => undefined
+  const late = whileNoteMoves('F.md', () => new Promise((resolve) => { endLate = () => resolve('G.md') }), (to) => to)
+  const waiting = noteAfterMove('F.md')
+  await new Promise((resolve) => { setTimeout(resolve, 20) })
   recordVaultLeft()
+  assert.equal(await waiting, null, 'a save of the old vault writes nothing in the new one')
+  assert.equal(noteAfterMove('F.md'), undefined)
+  const newVault = noteMoveTurn()
+  endLate()
+  await late
+  assert.equal(notePathNow('F.md', newVault), 'F.md')
   assert.equal(notePathNow('C.famd', turn), null, 'another vault is open')
   assert.equal(notePathNow('C.famd', noteMoveTurn()), 'C.famd')
   console.log('note-moves: ok')

@@ -14,6 +14,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
 import { compareTreeEntries, entryRecency, touchTreeEntry } from '../src/lib/treeRecency.mjs'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
@@ -142,7 +143,7 @@ let browser = null
 try {
   const deadline = Date.now() + 60_000
   while (!browser && Date.now() < deadline) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await pause(250) }
+    try { browser = await connectApp(chromium, port) } catch { await pause(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited: ${output.slice(-400)}`)
   }
   assert.ok(browser, 'no debugging port')
@@ -243,6 +244,7 @@ try {
 
   // Open it twice: the toast shows once.
   await row('Bericht.docx').click()
+  await page.locator('.confirm-dialog button', { hasText: 'PDF-Notiz anlegen' }).click()
   await page.waitForFunction(() => document.body.innerText.includes('Als PDF-Notiz geöffnet'), null, { timeout: 60_000 })
   await pause(1000)
   await row('Bericht.docx').click()

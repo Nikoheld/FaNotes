@@ -115,6 +115,9 @@ try {
   await page.locator('.lm-studio-header h2').click()
   await sleep(1500)
   const rawConfig = () => fs.readFileSync(configFile, 'utf8')
+  // FN-70: where no keyring encrypts the key, the panel says so; where one does, it does not.
+  const readable = /"openAiApiKey": "fanotes-secret-file-v1:/u.test(rawConfig())
+  ok('1a0 the panel tells the truth about how the key is stored', (await page.locator('[data-keys-readable]').count()) === (readable ? 1 : 0) && (await page.evaluate(() => window.fanotes.secretsEncrypted())) === !readable, `readable=${readable}`)
   ok('1a the key is stored, not in plain text', !rawConfig().includes(KEY) && /fanotes-secret(?:-file)?-v1:/u.test(rawConfig()), rawConfig().match(/fanotes-secret[a-z-]*v1:/u)?.[0])
   await close(page)
 

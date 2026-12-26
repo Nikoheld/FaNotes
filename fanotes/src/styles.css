@@ -3186,6 +3186,12 @@ html.is-printing .pdf-form-layer { display: none !important; }
 .color-swatches button, .color-swatches input { width: 23px; height: 23px; border-radius: 50%; padding: 0; border: 2px solid transparent; background: var(--swatch); display: grid; place-items: center; color: var(--swatch-contrast, #11131a); cursor: pointer; }
 .color-swatches button.active { outline: 2px solid color-mix(in srgb, var(--swatch) 62%, var(--text)); outline-offset: 2px; }
 .color-swatches input { overflow: hidden; }
+/* The free colour: a colour wheel until one is chosen, so the accent in use is not shown twice. */
+.color-swatches input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.color-swatches input[type="color"]::-webkit-color-swatch { border-radius: 50%; }
+.color-swatches input.is-custom { padding: 0; border-width: 0; outline: 2px solid color-mix(in srgb, var(--accent) 62%, var(--text)); outline-offset: 2px; }
+.color-swatches input:not(.is-custom) { border-width: 0; background: conic-gradient(#c4554d, #d9730d, #ba9b4a, #0f7b6c, #2a6f97, #9065b0, #c4554d); } /* theme-ok */
+.color-swatches input:not(.is-custom)::-webkit-color-swatch { opacity: 0; }
 .color-input { width: 36px; height: 28px; padding: 2px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-elevated); }
 .theme-grid { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .visual-theme-card > .setting-row:nth-child(2) { display: block; }

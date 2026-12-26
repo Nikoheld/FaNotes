@@ -131,4 +131,14 @@ class SyncHostLockTest {
         }
         assertFalse(file.exists())
     }
+
+    /** What the sync brings reaches the pause before the next round of the conversion, so a new entry is not hidden for an hour. */
+    @Test
+    fun aListThatArrivesBesideItsArchiveCallsForTheConversion() {
+        for (name in listOf("Kalender.md", "Kalender.fanote")) File(fixture.vault, name).apply { parentFile!!.mkdirs() }.writeBytes(archive("x\n"))
+        val options = ch.fasrv.fanotes.sync.SyncEngine::class.java.getDeclaredField("options").apply { isAccessible = true }.get(graph.engine) as ch.fasrv.fanotes.sync.SyncEngineOptions
+        graph.listsBesideArchives.quietMs = 0
+        options.onApplied(listOf("Kalender.md"), emptyList())
+        runBlocking { withTimeout(5_000) { graph.listsBesideArchives.pause(soon = false) } }
+    }
 }

@@ -15,6 +15,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 // How long after the click the pen goes down depends on the machine: try a few delays until one lands in the restore.
 if (!process.env.FANOTES_INK_OPEN_DRAW_DELAY) {
@@ -103,7 +104,7 @@ const failures = []
 let missed = false
 try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
-    try { browser = await playwright.chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    try { browser = await connectApp(playwright.chromium, port) } catch { await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
   assert.ok(browser, 'Electron did not open a debugging port')

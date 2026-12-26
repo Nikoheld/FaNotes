@@ -1,6 +1,6 @@
 // Readers outside the editor work with .fanote notes (docs/FANOTE_FORMAT.md 11): the ranged entry reader the search
-// index uses, and the local MCP vault (AI access) that lists, reads and searches archives under their logical paths
-// but never writes them (a new Hausaufgaben.md beside Hausaufgaben.fanote would hide the archive). Temp vaults only.
+// index uses, and the local MCP vault (AI access) that lists, reads and searches archives under their logical paths,
+// changes only their text and never writes a file beside one that would hide it. Temp vaults only.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -125,14 +125,100 @@ try {
     assert.ok(tasks.tasks.some((task) => task.title === 'Vokabeln lernen'), JSON.stringify(tasks))
   })
 
-  await test('MCP never writes an archive or a file that would hide one', async () => {
-    await assert.rejects(ai.addTask({ title: 'Neu' }), (error) => error.code === 'unavailable')
+  await test('MCP changes only the text of an archive, keeps the version before, and writes no file that would hide one', async () => {
+    const archiveOf = async (name) => { const { archive } = await store.readFanoteFile(path.join(vault, name)); return { archive, entries: await archive.readAll() } }
+    const tasksBefore = await archiveOf('Hausaufgaben.fanote')
+    assert.equal((await ai.addTask({ title: 'Neu' })).task?.title ?? 'Neu', 'Neu')
+    assert.deepEqual((await ai.listTasks({})).tasks.map((task) => task.title).sort(), ['Neu', 'Vokabeln lernen'])
+    const tasksAfter = await archiveOf('Hausaufgaben.fanote')
+    assert.equal(tasksAfter.archive.manifest.created, tasksBefore.archive.manifest.created, 'it is the same note')
     assert.ok(!fs.existsSync(path.join(vault, 'Hausaufgaben.md')), 'no Hausaufgaben.md beside the archive')
-    await assert.rejects(ai.appendToNote({ path: 'Mathe/Vektoren.md', text: 'mehr' }), (error) => error.code === 'unavailable')
+    const before = await archiveOf('Mathe/Vektoren.fanote')
+    await ai.appendToNote({ path: 'Mathe/Vektoren.md', text: 'Skalarprodukt' })
+    const after = await archiveOf('Mathe/Vektoren.fanote')
+    assert.match((await ai.noteContent('Mathe/Vektoren.md')).text, /Kreuzprodukt[\s\S]*Skalarprodukt/u)
+    assert.deepEqual([...after.entries.keys()].sort(), [...before.entries.keys()].sort())
+    for (const [name, data] of before.entries) if (name !== 'note.md') assert.deepEqual(after.entries.get(name), data, name)
+    const kept = fs.readdirSync(path.join(vault, '.fanotes', 'history'), { recursive: true }).filter((name) => name.endsWith('.fanote-snapshot'))
+    assert.equal(kept.length, 2, 'the version before each change is in the history')
+    const bytes = fs.readFileSync(path.join(vault, 'Mathe', 'Vektoren.fanote'))
     await assert.rejects(ai.createNote({ path: 'Mathe/Vektoren.md', content: 'neu' }), (error) => error.code === 'exists')
     assert.ok(!fs.existsSync(path.join(vault, 'Mathe', 'Vektoren.md')))
-    const before = fs.readFileSync(path.join(vault, 'Mathe', 'Vektoren.fanote'))
-    assert.deepEqual(fs.readFileSync(path.join(vault, 'Mathe', 'Vektoren.fanote')), before)
+    assert.deepEqual(fs.readFileSync(path.join(vault, 'Mathe', 'Vektoren.fanote')), bytes)
+  })
+
+  await test('MCP keeps the state right before its change, however new the last version is, and ten changes in a row add one', async () => {
+    const history = require(path.join(root, 'electron', 'fanote-history.cjs'))
+    const file = path.join(vault, 'Verlauf', 'Notiz.fanote')
+    fs.mkdirSync(path.dirname(file))
+    const write = async (content) => {
+      const { bytes, manifest } = await store.core.writeFanote({
+        kind: 'markdown', title: 'Notiz', created: '2026-05-01T08:00:00.000Z', modified: '2026-05-01T08:00:00.000Z', generator,
+        entries: new Map([['note.md', text(content)], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+      })
+      fs.writeFileSync(file, bytes)
+      return { bytes, manifest }
+    }
+    const versions = async () => {
+      const folder = (await history.catalog(vault)).find((item) => item.path === 'Verlauf/Notiz.fanote')
+      return Promise.all((folder?.entries ?? []).map(async ({ id }) => new TextDecoder().decode((await history.readVersion(vault, folder.folder, id)).entries.get('note.md')).trim()))
+    }
+    // The app kept a version three minutes ago, then the owner wrote on.
+    await history.recordSnapshot({ root: vault, relative: 'Verlauf/Notiz.fanote', ...await write('alt'), force: true })
+    const index = path.join(vault, '.fanotes', 'history', (await history.catalog(vault)).find((item) => item.path === 'Verlauf/Notiz.fanote').folder, 'fanote-index.json')
+    const kept = JSON.parse(fs.readFileSync(index, 'utf8'))
+    kept.snapshots[0].at = new Date(Date.now() - 3 * 60_000).toISOString()
+    fs.writeFileSync(index, JSON.stringify(kept))
+    await write('weitergeschrieben')
+    for (let step = 1; step <= 10; step += 1) await ai.appendToNote({ path: 'Verlauf/Notiz.md', text: `KI ${step}` })
+    assert.deepEqual(await versions(), ['alt', 'weitergeschrieben'])
+    // The owner writes again: that state is kept too.
+    await write('von Hand')
+    await ai.appendToNote({ path: 'Verlauf/Notiz.md', text: 'KI 11' })
+    assert.deepEqual(await versions(), ['alt', 'weitergeschrieben', 'von Hand'])
+  })
+
+  await test('MCP keeps the state right before its change of a loose note and of the task list, for good', async () => {
+    const loose = path.join(vault, 'Lose')
+    fs.mkdirSync(loose)
+    const history = require(path.join(root, 'electron', 'note-history.cjs'))
+    const own = mcp.createVault({ root: loose })
+    const versions = async (name, now) => Promise.all((await history.listNoteHistory(loose, name, now)).reverse().map(async ({ id }) => (await history.readNoteHistory(loose, name, id)).content))
+    const tasks = (title) => mcp.serializeHomework({ ok: true, tasks: [{ id: title, title, notes: '', subject: '', dueDate: null, dueTime: null, done: false, createdAt: '2026-05-01T08:00:00.000Z', updatedAt: '2026-05-01T08:00:00.000Z' }] })
+    const cases = [
+      ['Notiz.md', ['alt\n', 'weitergeschrieben\n', 'von Hand\n'], (step) => own.appendToNote({ path: 'Notiz.md', text: `KI ${step}` })],
+      ['Hausaufgaben.md', ['alt', 'weitergeschrieben', 'von Hand'].map(tasks), (step) => own.addTask({ title: `KI ${step}` })],
+    ]
+    for (const [name, [old, current, byHand], change] of cases) {
+      // The app kept two versions, the last one three minutes ago, then the owner wrote on.
+      await history.recordNoteHistorySnapshot(loose, name, `${old}früher\n`, { now: Date.now() - 13 * 3600_000 })
+      await history.recordNoteHistorySnapshot(loose, name, old, { now: Date.now() - 3 * 60_000 })
+      fs.writeFileSync(path.join(loose, name), current)
+      for (let step = 1; step <= 10; step += 1) await change(step)
+      assert.deepEqual(await versions(name), [`${old}früher\n`, old, current], `${name}: ten changes in a row add one version and replace none`)
+      fs.writeFileSync(path.join(loose, name), byHand)
+      await change(11)
+      assert.deepEqual(await versions(name), [`${old}früher\n`, old, current, byHand], name)
+      // The app saves again, now and much later: its thinning takes its own 12-hour version, never these.
+      await history.recordNoteHistorySnapshot(loose, name, `${byHand}gespeichert\n`)
+      const later = Date.now() + 30 * 24 * 3600_000
+      await history.recordNoteHistorySnapshot(loose, name, `${byHand}später\n`, { now: later })
+      const left = await versions(name, later)
+      assert.ok(left.includes(current) && left.includes(byHand) && !left.includes(old), `${name}: ${left.length} left`)
+    }
+  })
+
+  await test('MCP makes a new note a .fanote where the app does, and a loose file elsewhere', async () => {
+    const own = mcp.createVault({ root: vault, newNotes: { archives: true, excluded: ['Geteilt'] } })
+    assert.deepEqual(await own.createNote({ path: 'Neu/Version 1.2.md', content: 'eins' }), { path: 'Neu/Version 1.2.md', created: true })
+    assert.ok(fs.existsSync(path.join(vault, 'Neu', 'Version 1.2.fanote')) && !fs.existsSync(path.join(vault, 'Neu', 'Version 1.2.md')))
+    await own.appendToNote({ path: 'Neu/Version 1.2.md', text: 'zwei' })
+    assert.equal((await own.noteContent('Neu/Version 1.2.md')).text.trim(), 'eins\n\nzwei')
+    await assert.rejects(own.createNote({ path: 'Neu/Version 1.2.md', content: 'drei' }), (error) => error.code === 'exists')
+    for (const folder of ['Geteilt', 'Mit mir geteilt']) {
+      await own.createNote({ path: `${folder}/Text.md`, content: 'x' })
+      assert.ok(fs.existsSync(path.join(vault, folder, 'Text.md')), folder)
+    }
   })
 
   await test('the stand-alone MCP runtime ships the archive reader', async () => {

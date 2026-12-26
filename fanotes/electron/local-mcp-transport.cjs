@@ -12,10 +12,12 @@ const http = require('node:http')
 const crypto = require('node:crypto')
 const { rpcError } = require('./local-mcp.cjs')
 const { normalizeExcluded } = require('./local-mcp-vault.cjs')
+const { readMapOnly } = require('./folder-locations.cjs')
 
 const MAX_BODY_BYTES = 1024 * 1024
 const MAX_LINE_CHARS = 1024 * 1024
 const TOKEN_FILE = 'mcp-local.json'
+const NEW_NOTES_FILE = 'new-notes.json'
 const DEFAULT_PORT_RANGE = [49200, 49900]
 
 // ── configuration ───────────────────────────────────────────────────────────
@@ -25,6 +27,17 @@ const defaultUserDataDir = () => {
   if (process.platform === 'win32') return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'FaNotes')
   if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', 'FaNotes')
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'FaNotes')
+}
+
+/** Where the app makes new notes `.fanote` files, as it last wrote it for this vault (main.cjs, `rememberNewNotePolicy`). */
+const readNewNotePolicy = (userData, vaultPath) => {
+  try {
+    const { vault, archives, excluded } = JSON.parse(fs.readFileSync(path.join(userData, NEW_NOTES_FILE), 'utf8'))
+    if (path.relative(vault, vaultPath) !== '' || archives !== true || !Array.isArray(excluded)) return null
+    return { archives, excluded: excluded.filter((value) => typeof value === 'string') }
+  } catch {
+    return null
+  }
 }
 
 /** Reads only the few keys the MCP server needs from the app's config.json (never the protected secrets). */
@@ -42,8 +55,10 @@ const contextFromConfigFile = (userData) => {
     enabled: settings.mcpEnabled === true && Boolean(vaultPath),
     writeAccess: settings.mcpWriteAccess === true,
     vaultPath,
+    folders: vaultPath ? readMapOnly(userData, vaultPath) : {},
     excludedFolders: normalizeExcluded(typeof settings.mcpExcludedFolders === 'string' ? settings.mcpExcludedFolders : '', vaultPath),
     httpEnabled: settings.mcpHttpEnabled === true,
+    newNotes: settings.experimentalFanoteFormat === true ? readNewNotePolicy(userData, vaultPath) : null,
   }
 }
 
@@ -288,4 +303,4 @@ const createHttpTransport = ({ server, getToken, port = 0, requestTimeoutMs = 30
   }
 }
 
-module.exports = { defaultUserDataDir, contextFromConfigFile, insertIsUnfinished, loadTokenStore, saveTokenStore, regenerateToken, runStdio, createHttpTransport, TOKEN_FILE }
+module.exports = { NEW_NOTES_FILE, defaultUserDataDir, contextFromConfigFile, insertIsUnfinished, loadTokenStore, saveTokenStore, regenerateToken, runStdio, createHttpTransport, TOKEN_FILE }

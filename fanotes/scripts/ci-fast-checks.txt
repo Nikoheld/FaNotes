@@ -165,6 +165,8 @@ check-theme-contrast.cjs
 check-tool-erase.mjs
 check-tool-memory.mjs
 check-user-surfaces.cjs
+check-docs.cjs
+check-snow-theme.mjs
 check-vault-stats.mjs
 check-viewport-raster.mjs
 check-work-requests.mjs
@@ -253,3 +255,4 @@ check-ink-arrival.cjs
 check-ink-step-carry.mjs
 check-list-names.mjs
 check-vault-watch.cjs
+check-connect-app.mjs

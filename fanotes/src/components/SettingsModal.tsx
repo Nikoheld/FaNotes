@@ -43,6 +43,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Radio,
   TriangleAlert,
   UploadCloud,
   X,
@@ -76,6 +77,8 @@ import { activeProfileId, assignControlAction, resolveControlAction } from '../l
 import { getDetectedTablet, subscribeDetectedTablet } from '../lib/penBindingsRuntime'
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
+import { fanoteMigration } from '../lib/fanote/migrationClient'
+import { StorageSettings } from './StorageSettings'
 import { SyncSettingsSection } from './SyncSettingsSection'
 import { SYNC_PAGE_TITLES, resolveSyncPage, syncPageForTarget, type SyncPage } from '../lib/syncSettingsPages'
 import { schoolStore } from '../lib/schulnetz/schoolStore'
@@ -249,7 +252,6 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Wörterbuch', detail: 'Editor', section: 'editor', target: 'settings-dictionary', keywords: 'eigene wörter wörterbuch rechtschreibung importieren exportieren dictionary' },
   { label: 'Autokorrektur', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'autokorrektur tippfehler korrigieren vorschläge wörterbuch autocorrect' },
   { label: 'Zeilennummern, Wortzahl & Gliederung', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'statusleiste outline struktur markdown werkzeugleiste gliederung anzeigen oben seitlich vertikal' },
-  { label: 'Live-Ansicht', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown vorschau direkt bearbeiten formatiert immer aktiv wysiwyg' },
   { label: 'Werkzeugleisten anpassen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste toolbar symbole ausblenden anordnen profil ordner anpassen menü mehr' },
   { label: 'Markdown-Tasten ausblenden', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste fett kursiv überschrift schaltflächen tippen toolbar' },
   { label: 'Formatierungszeichen anzeigen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown zeichen absatzmarke pilcrow word sup sub quelltext formatting marks' },
@@ -273,6 +275,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Remote Support', detail: 'Experimentell', section: 'experimental', target: 'settings-remote-support', keywords: 'remote support sitzung debug test code token fernwartung' },
   { label: 'Notiz-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-note-backup', keywords: 'backup sichern wiederherstellen snapshot notiz experimentell' },
   { label: 'Laufende Logs senden', detail: 'Experimentell', section: 'experimental', target: 'settings-send-data', keywords: 'send data laufend logs nutzerdaten hyprland telemetry diagnostik server' },
+  { label: 'Speicherplatz', detail: 'Dateien & Vault', section: 'files', target: 'settings-storage', keywords: 'speicher platz grösse größe löschen aufräumen verlauf versionen onenote sicherung backup' },
   { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen markdown nas browser' },
   { label: 'FaNotes als Standard für Markdown-Dateien', detail: 'Dateien & Vault', section: 'files', target: 'settings-markdown-default', keywords: 'markdown md standard programm öffnen mit default app xdg-mime datei' },
   { label: 'Systemsuche (Windows-Suche, GNOME, KRunner, rofi)', detail: 'Dateien & Vault', section: 'files', target: 'settings-os-search', keywords: 'os search windows suche spotlight krunner gnome rofi walker ml4w hyprland tracker baloo recoll ocr' },
@@ -619,7 +622,9 @@ export function SettingsModal({
   const searchResults = useMemo(() => {
     const terms = normalizeSearch(searchQuery).split(/\s+/u).filter(Boolean)
     if (!terms.length) return []
-    return SETTINGS_SEARCH_ITEMS.filter((item) => {
+    // The desktop app has the running logs under "Daten senden", the web app under "Experimentell".
+    const items = isWeb ? SETTINGS_SEARCH_ITEMS : SETTINGS_SEARCH_ITEMS.map((item) => (item.target === 'settings-send-data' ? { ...item, detail: 'Daten senden', section: 'senddata' as const } : item))
+    return items.filter((item) => {
       if (isWeb && (item.section === 'senddata' || item.section === 'addons')) return false
       // The row only exists in the desktop app.
       if (isWeb && item.label === 'Formularfelder in PDFs') return false
@@ -965,6 +970,23 @@ export function SettingsModal({
     }
   }
 
+  // Beside the other diagnostics switches; the web app has no such page and keeps it under "Experimentell".
+  const sendDataRow = (
+    <div id="settings-send-data">
+      <SettingRow
+        title="Laufende Logs senden"
+        description="Schickt laufend gebündelte Logs und Linux/Hyprland-Kontext an fanotes.fasrv.ch. Standard aus; der Vault geht nie ganz mit."
+        more="Eigener Schalter, unabhängig von „Daten senden“. Inklusive Laufzeit-Nutzerdaten. Ist er an, nutzt FaNotes denselben Hyprland-Kontext lokal: Löschfragen bleiben im Fenster. Intervalle und Grösse sind begrenzt, damit der Akku nicht leidet."
+      >
+        <Toggle
+          label="Laufende Logs senden"
+          checked={settings.experimentalSendData}
+          onChange={(value) => update('experimentalSendData', value)}
+        />
+      </SettingRow>
+    </div>
+  )
+
   return (
     <div className="modal-backdrop settings-backdrop" role="presentation" onPointerDown={onClose}>
       <SettingsResetContext.Provider value={resetContext}>
@@ -1130,7 +1152,7 @@ export function SettingsModal({
                           onClick={() => update('accent', color)}
                         >{settings.accent === color && <Check size={13} />}</button>
                       ))}
-                      <input aria-label="Eigene Akzentfarbe" type="color" value={settings.accent} onChange={(event) => update('accent', event.target.value)} />
+                      <input aria-label="Eigene Akzentfarbe" title="Eigene Akzentfarbe" className={ACCENTS.includes(settings.accent) ? '' : 'is-custom'} type="color" value={settings.accent} onChange={(event) => update('accent', event.target.value)} />
                     </div>
                   </SettingRow>
                   <SettingRow title="Zweite Akzentfarbe" keys={['accentSecondary']} description="Für Verläufe und Hervorhebungen in Formeln.">
@@ -1176,7 +1198,6 @@ export function SettingsModal({
               <>
                 <div id="settings-editor" className="setting-card">
                   <div className="setting-card-title"><FileText size={16} /><span>Markdown-Arbeitsbereich</span></div>
-                  <SettingRow title="Live-Ansicht" description="Markdown wird direkt auf der Seite bearbeitet und formatiert – ohne getrennte Vorschau."><span className="setting-static-pill">Immer aktiv</span></SettingRow>
                   <SettingRow title="Lesbare Zeilenlänge" keys={['readableLineLength']} description="Begrenzt lange Textzeilen für angenehmes Lesen.">
                     <Toggle label="Lesbare Zeilenlänge" checked={settings.readableLineLength} onChange={(value) => update('readableLineLength', value)} />
                   </SettingRow>
@@ -1519,6 +1540,7 @@ export function SettingsModal({
                   <div className="vault-path"><code data-i18n-ignore="">{vaultPath}</code><button type="button" className="secondary-button" onClick={onSelectVault}>{isWeb ? 'Vault neu laden' : 'Ordner wechseln'}</button></div>
                   <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Jede Notiz ist eine eigene Datei in diesem Ordner. Du kannst den Ordner sichern oder verschieben. Für mehrere Geräte gibt es „Konto & Sync“.'}</p>
                 </div>
+                {!isWeb && window.fanotes.storageUse && <StorageSettings onOpenBackups={() => openSection('experimental')} />}
                 {!isWeb && <OsSearchSettingsSection settings={settings} update={update} />}
                 {!isWeb && <MarkdownDefaultSettings />}
                 {isWeb ? (
@@ -1614,7 +1636,7 @@ export function SettingsModal({
 
             {active === 'sync' && (
               syncEngine && syncState
-                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} page={syncPage} onPage={setWantedSyncPage} onOpenConflicts={() => openSection('conflicts')} onOpenFormat={() => openSection('experimental')} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
+                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} page={syncPage} onPage={setWantedSyncPage} onOpenConflicts={() => openSection('conflicts')} onOpenFormat={() => { if (settings.experimentalFanoteFormat || window.fanotes.fanoteFormatForced) void fanoteMigration.retry(); openSection('experimental') }} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
                 : (
                   <>
                     <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Konto & Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>
@@ -1640,6 +1662,10 @@ export function SettingsModal({
             {active === 'senddata' && !isWeb && (
               <>
                 <DiagnosticsCard settings={settings} update={update} />
+                <div className="setting-card">
+                  <div className="setting-card-title"><Radio size={16} /><span>Laufende Logs</span></div>
+                  {sendDataRow}
+                </div>
                 <AuditSettingsSection />
                 <AuditAccessSection />
               </>
@@ -1952,19 +1978,7 @@ export function SettingsModal({
                     )}
                   </div>
                 )}
-                <div id="settings-send-data">
-                <SettingRow
-                  title="Laufende Logs senden"
-                  description="Schickt laufend gebündelte Logs und Linux/Hyprland-Kontext an fanotes.fasrv.ch. Standard aus; der Vault geht nie ganz mit."
-                  more="Zusätzlich zu den Diagnosedaten unter „Daten senden“, inklusive Laufzeit-Nutzerdaten. Ist der Schalter an, nutzt FaNotes denselben Hyprland-Kontext lokal: Löschfragen bleiben im Fenster. Intervalle und Grösse sind begrenzt, damit der Akku nicht leidet."
-                >
-                  <Toggle
-                    label="Laufende Logs senden"
-                    checked={settings.experimentalSendData}
-                    onChange={(value) => update('experimentalSendData', value)}
-                  />
-                </SettingRow>
-                </div>
+                {isWeb && sendDataRow}
                 <SettingRow
                   title="Remote Support"
                   description="Erlaubt einer Support-Sitzung, FaNotes auf diesem Gerät zu prüfen und zu steuern. Standard aus; ohne Start gibt es keine Sitzung."

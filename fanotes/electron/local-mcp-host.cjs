@@ -17,10 +17,10 @@ const { normalizeExcluded } = require('./local-mcp-vault.cjs')
 const MCP_RUNTIME_FILES = [
   'fanotes-mcp.cjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'local-mcp-host.cjs',
   'german-search.cjs', 'fs-retry.cjs', 'exclusion-list.cjs', 'note-companions.cjs', 'famd.cjs', 'famdV2.mjs', 'famdPack.mjs', 'noteAnnotation.mjs', 'officeSource.mjs',
-  // .fanote archives are read (never written) by the MCP vault.
-  'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs',
-  // The version history gets the text before a change.
-  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-guard.cjs', 'entry-presence.cjs',
+  // .fanote archives: read, and written with their version history.
+  'fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs', 'fanote-history.cjs', 'fanote-zip-pool.cjs', 'fanote-zip-worker.cjs', 'bitmap-png.cjs',
+  // Every change keeps the version before it; linked folders are found like in the app.
+  'note-history.cjs', 'noteHistoryPolicy.mjs', 'folder-guard.cjs', 'entry-presence.cjs', 'folder-locations.cjs', 'entry-names.cjs',
 ]
 
 /** Copies the stdio server files to `<userData>/mcp`; returns the entry path, or '' when that failed. */
@@ -34,7 +34,11 @@ const syncMcpRuntime = (userData, sourceDir = __dirname) => {
       const data = fs.readFileSync(from)
       let same = false
       try { same = data.equals(fs.readFileSync(to)) } catch { same = false }
-      if (!same) fs.writeFileSync(to, data)
+      if (same) continue
+      // A client may start the copy at any moment: it never finds half a file.
+      const temporary = `${to}.${process.pid}.tmp`
+      fs.writeFileSync(temporary, data)
+      fs.renameSync(temporary, to)
     }
     return path.join(target, 'fanotes-mcp.cjs')
   } catch {
@@ -53,7 +57,9 @@ const createLocalMcpHost = ({ userData, getState, ready = async () => {}, packag
         enabled: state.settings.mcpEnabled === true && Boolean(state.vaultPath),
         writeAccess: state.settings.mcpWriteAccess === true,
         vaultPath: state.vaultPath ?? '',
+        folders: state.folders,
         excludedFolders: normalizeExcluded(state.settings.mcpExcludedFolders, state.vaultPath),
+        newNotes: state.newNotes ? await state.newNotes() : null,
       }
     },
   })
@@ -97,6 +103,11 @@ const createLocalMcpHost = ({ userData, getState, ready = async () => {}, packag
     return starting
   }
 
+  /** After an update, brings the copy an AI program starts up to this version. Makes no copy where there is none. */
+  const refreshRuntime = () => {
+    if (appImage && fs.existsSync(path.join(userData, 'mcp', 'fanotes-mcp.cjs'))) syncMcpRuntime(userData)
+  }
+
   const info = () => {
     const store = loadTokenStore(userData)
     let entry = path.join(__dirname, 'fanotes-mcp.cjs')
@@ -128,7 +139,7 @@ const createLocalMcpHost = ({ userData, getState, ready = async () => {}, packag
   /** One-shot reveal for an explicit "show / copy token" action. */
   const revealToken = () => ({ token: loadTokenStore(userData).token })
 
-  return { apply, info, regenerate, revealToken, stop }
+  return { apply, info, refreshRuntime, regenerate, revealToken, stop }
 }
 
 module.exports = { createLocalMcpHost, syncMcpRuntime, MCP_RUNTIME_FILES }

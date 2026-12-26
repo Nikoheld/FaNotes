@@ -3,6 +3,10 @@
 // `FaNotes --mcp` is the stdio MCP server for AI clients. It must run before
 // any app startup (windows, single-instance lock, profile migration).
 if (process.argv.slice(1).includes('--mcp')) {
+  // Without the launcher (tar.gz) this is a whole Electron with five or six processes per AI program: go on as plain Node.
+  if (process.platform === 'linux' && typeof process.execve === 'function') {
+    try { process.execve(process.execPath, [process.execPath, require('node:path').join(__dirname, 'fanotes-mcp.cjs'), ...process.argv.slice(1)], { ...process.env, ELECTRON_RUN_AS_NODE: '1' }) } catch { /* it answers from here */ }
+  }
   const mcp = require('./fanotes-mcp.cjs')
   mcp.runCli(process.argv.slice(1)).then(() => mcp.exitAfterDrain(0), () => mcp.exitAfterDrain(1))
   return
@@ -81,6 +85,7 @@ const fanoteStore = require('./fanote-store.cjs')
 const fanoteZipPool = require('./fanote-zip-pool.cjs')
 const { lookUpShareSource, savingSeenFile } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
+const { PREVIEW_IS_DOCUMENT } = require('./fanote-sessions.cjs')
 const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
@@ -107,6 +112,7 @@ const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const vaultRecovery = require('./vault-recovery.cjs')
 const unsavedWork = require('./unsaved-work.cjs')
+const { createRememberedState } = require('./remembered-state.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
@@ -204,7 +210,7 @@ const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
 const { createSchoolBridge } = require('./school-notify.cjs')
-const { newNoteAsArchiveFor, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
+const { newNoteAsArchiveFor, newNotePolicyFor, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 const { createForeignInk } = require('./fanote-foreign-ink.cjs')
 const { createLocator, importCandidateFolders, registerFanoteImportIpc, scanImportCandidates } = require('./fanote-import.cjs')
 
@@ -582,6 +588,8 @@ const IPC = Object.freeze({
   selectVault: 'fanotes:select-vault',
   getTree: 'fanotes:get-tree',
   readFile: 'fanotes:read-file',
+  readNoteTagSources: 'fanotes:read-note-tag-sources',
+  rememberNoteTags: 'fanotes:remember-note-tags',
   shareSource: 'fanotes:share-source',
   writeFile: 'fanotes:write-file',
   readRecognitionModel: 'fanotes:read-recognition-model',
@@ -672,6 +680,8 @@ const IPC = Object.freeze({
   keepNoteHistoryPoint: 'fanotes:keep-note-history-point',
   listOtherNoteHistories: 'fanotes:list-other-note-histories',
   copyNoteHistory: 'fanotes:copy-note-history',
+  storageUse: 'fanotes:storage-use',
+  freeStorage: 'fanotes:free-storage',
   restoreNoteHistoryFiles: 'fanotes:restore-note-history-files',
   exportNotePdf: 'fanotes:export-note-pdf',
   renderNoteHtmlPdf: 'fanotes:render-note-html-pdf',
@@ -708,6 +718,7 @@ const IPC = Object.freeze({
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
+  secretsEncrypted: 'fanotes:secrets-encrypted',
   saveSettings: 'fanotes:save-settings',
   resetAppData: 'fanotes:reset-app-data',
   updateGetState: 'fanotes:update-get-state',
@@ -737,6 +748,7 @@ const IPC = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  rememberedWritten: 'fanotes:remembered-written',
   closeCheck: 'fanotes:close-check',
   unsavedReport: 'fanotes:unsaved-report',
   unsavedExport: 'fanotes:unsaved-export',
@@ -778,7 +790,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   showLineNumbers: false,
   spellcheck: true,
   autocorrect: true,
-  vimMode: false,
   autosaveDelay: 750,
   sidebarWidth: 286,
   rightPanelWidth: 286,
@@ -839,7 +850,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   recognitionMode: 'auto',
   lastRecognitionMode: 'text',
   recognitionLanguage: 'de',
-  autoOpenConversion: false,
   keepDrawingAfterInsert: true,
   autoCheckUpdates: true,
   autoDownloadUpdates: true,
@@ -864,7 +874,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   experimentalSendData: false,
   ...diagnostics.DIAGNOSTICS_SETTING_DEFAULTS,
   lastOpenNotePath: '',
-  dashboardLayout: '',
   homeworkApiChannelId: '',
   homeworkApiSecret: '',
   ocrModelKeepAliveSeconds: 120,
@@ -1501,7 +1510,7 @@ let localMcpHostInstance = null
 function localMcpHost() {
   localMcpHostInstance ??= require('./local-mcp-host.cjs').createLocalMcpHost({
     userData: app.getPath('userData'),
-    getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath }),
+    getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath, folders: !currentVaultPath ? {} : folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(currentVaultPath), newNotes: async () => (fanoteFormatEnabled() && currentVaultPath ? newNotePolicyFor(currentVaultPath) : null) }),
     // The AI access never reads or writes half of an inserted note.
     ready: async () => { await repairInterruptedInserts(); await pendingInserts.idle(3000) },
     packaged: app.isPackaged,
@@ -3018,6 +3027,15 @@ function fanoteFormatEnabled() {
   return currentSettings.experimentalFanoteFormat === true || process.env.FANOTES_FANOTE_FORMAT === '1'
 }
 
+/** New notes of this folder are archives (docs/FANOTE_FORMAT.md 11.1); else they are loose files that convert later. */
+const newNotesAreArchives = async (root, parent) => fanoteFormatEnabled() && await newNoteAsArchiveFor(root, parent)
+
+/** The folders whose names a new note of `parent` must not take: all of a linked folder's, else its own. */
+const occupiedRootsOf = (root, parent, parentTarget) => {
+  const contentRoots = folderLocations.contentRoots(folderLocationMap(root), root, parent)
+  return contentRoots.mapped ? contentRoots.roots : parentTarget
+}
+
 /** Logical path of a vault-relative archive path, or null (unknown kind, unreadable). */
 async function fanoteLogicalPathOf(root, archiveRelative) {
   const summary = await fanoteStore.peekFanote(await fanoteArchiveAbsolute(root, archiveRelative))
@@ -3213,7 +3231,7 @@ function fanotePdfEntriesUnmarked(sidePages, famd) {
 async function requestFanotePreview(root, session, contentHash) {
   if (root !== currentVaultPath) return null
   if (session.manifest.kind === 'pdf' && await fanotePdfIsUnmarked(session)) {
-    return new Uint8Array(await fsp.readFile(path.join(session.entriesDir, 'document.pdf')))
+    return PREVIEW_IS_DOCUMENT
   }
   if (session.manifest.kind === 'story') return null
   const archiveRelative = fanoteArchiveIdentity(root, session.archivePath)
@@ -3385,68 +3403,32 @@ async function fanoteFlushArchive(archiveAbsolutePath) {
 
 const nameTakenError = (name) => Object.assign(new Error(`EEXIST: ${name}`), { code: 'EEXIST' })
 
-/** A new text note as `<stem>.fanote` (kind markdown, placeholder preview), returned under its logical path. */
-async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalizedParent, desiredName, initialText = null, exact = false) {
-  const extension = path.extname(desiredName)
-  const legacyExtension = extension.toLocaleLowerCase('en-US') === '.md' ? undefined : extension
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const archiveName = freeFanoteName(desiredName.slice(0, -extension.length), await siblingNames(occupiedRoots), { folder: normalizedParent, kind: 'markdown', legacyExtension })
-    if (exact && archiveName !== `${desiredName.slice(0, -extension.length)}${fanoteLayout.FANOTE_EXTENSION}`) throw nameTakenError(desiredName)
-    const absolutePath = path.join(parentTarget, archiveName)
-    if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
-    const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
-    const now = new Date().toISOString()
-    const entries = new Map([['note.md', new TextEncoder().encode(typeof initialText === 'string' ? initialText : `# ${title}\n\n`)], ['preview.pdf', fanoteStore.placeholderPreviewPdf()]])
-    const { bytes } = await fanoteStore.core.writeFanote({
-      kind: 'markdown',
-      title,
-      created: now,
-      modified: now,
-      generator: fanoteStore.generatorFor(app.getVersion()),
-      entries,
-      preview: { source: fanoteStore.PLACEHOLDER_PREVIEW_SOURCE },
-      legacyExtension,
-    })
-    try {
-      await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: entries })
-    } catch (error) {
-      if (error?.code === 'EEXIST') continue
-      throw error
-    }
-    const info = await fsp.lstat(absolutePath)
-    const archiveEntry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), normalizedParent, archiveName)
-    const logical = fanoteLayout.logicalPathFor(archiveEntry.relativePath, 'markdown', legacyExtension)
-    const entry = { ...archiveEntry, name: path.posix.basename(logical), relativePath: logical, extension: path.posix.extname(logical).slice(1).toLowerCase(), archivePath: archiveEntry.relativePath }
-    return { relativePath: logical, entry }
-  }
-  throw new Error('Es konnte kein eindeutiger Notizname erzeugt werden.')
-}
-
 /**
- * A new PDF note as `<stem>.fanote` (kind pdf: document.pdf and a placeholder preview), returned under its logical
- * `.pdf` path. The handwriting sidecar is created by the first save, as for every archive note.
+ * A new note as `<stem>.fanote` beside what is there, returned under its logical path. `stems` in the order they are taken
+ * (`Name`, `Name (Word)`, ...); the last one gets a number, or with `exact` an EEXIST. `at`: when the note was made and
+ * changed, of an imported one.
  */
-async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalizedParent, desiredStem, source) {
-  // `desiredStem`: one stem, or stems in the order they are taken (`Name`, `Name (Word)`, ...).
-  const stems = Array.isArray(desiredStem) ? desiredStem : [desiredStem]
+async function createFanoteArchive(root, parentTarget, occupiedRoots, normalizedParent, { stems, kind, entriesFor, legacyExtension, at = {}, exact = false }) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const occupied = await siblingNames(occupiedRoots)
-    const note = { folder: normalizedParent, kind: 'pdf' }
-    const exact = stems.find((stem) => freeFanoteName(stem, occupied, note) === `${stem}${fanoteLayout.FANOTE_EXTENSION}`)
-    const archiveName = exact ? `${exact}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied, note)
+    const note = { folder: normalizedParent, kind, legacyExtension }
+    const free = stems.find((stem) => freeFanoteName(stem, occupied, note) === `${stem}${fanoteLayout.FANOTE_EXTENSION}`)
+    if (exact && !free) throw nameTakenError(stems[stems.length - 1])
+    const archiveName = free ? `${free}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied, note)
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
     const now = new Date().toISOString()
-    const entries = new Map([[fanoteLayout.ENTRY.documentPdf, new Uint8Array(source)], [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
+    const entries = new Map([...entriesFor(title), [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
     const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
-      kind: 'pdf',
+      kind,
       title,
-      created: now,
-      modified: now,
+      created: at.created ?? now,
+      modified: at.modified ?? now,
       generator: fanoteStore.generatorFor(app.getVersion()),
       entries,
       preview: { source: fanoteStore.PLACEHOLDER_PREVIEW_SOURCE },
+      ...(legacyExtension ? { legacyExtension } : {}),
     })
     try {
       await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: entries })
@@ -3456,11 +3438,37 @@ async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalized
     }
     const info = await fsp.lstat(absolutePath)
     const archiveEntry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), normalizedParent, archiveName)
-    const logical = fanoteLayout.logicalPathFor(archiveEntry.relativePath, 'pdf')
-    const entry = { ...archiveEntry, name: path.posix.basename(logical), relativePath: logical, extension: 'pdf', archivePath: archiveEntry.relativePath }
-    return { relativePath: logical, entry }
+    const logical = fanoteLayout.logicalPathFor(archiveEntry.relativePath, kind, legacyExtension)
+    const entry = { ...archiveEntry, name: path.posix.basename(logical), relativePath: logical, extension: path.posix.extname(logical).slice(1).toLowerCase(), archivePath: archiveEntry.relativePath }
+    return { relativePath: logical, entry, absolutePath }
   }
   throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
+}
+
+/** A new text note (kind markdown). `famd`: the text of its handwriting, when it comes with some. */
+async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalizedParent, desiredName, initialText = null, { famd = null, at, exact } = {}) {
+  const extension = path.extname(desiredName)
+  const text = (value) => new TextEncoder().encode(value)
+  return createFanoteArchive(root, parentTarget, occupiedRoots, normalizedParent, {
+    stems: [desiredName.slice(0, -extension.length)],
+    kind: 'markdown',
+    legacyExtension: extension.toLocaleLowerCase('en-US') === '.md' ? undefined : extension,
+    entriesFor: (title) => [
+      [fanoteLayout.ENTRY.noteMd, text(typeof initialText === 'string' ? initialText : `# ${title}\n\n`)],
+      ...(famd ? [[fanoteLayout.ENTRY.noteFamd, text(famd)]] : []),
+    ],
+    at,
+    exact,
+  })
+}
+
+/** A new PDF note (kind pdf). The handwriting sidecar is created by the first save, as for every archive note. */
+async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalizedParent, desiredStem, source) {
+  return createFanoteArchive(root, parentTarget, occupiedRoots, normalizedParent, {
+    stems: Array.isArray(desiredStem) ? desiredStem : [desiredStem],
+    kind: 'pdf',
+    entriesFor: () => [[fanoteLayout.ENTRY.documentPdf, new Uint8Array(source)]],
+  })
 }
 
 /**
@@ -3492,26 +3500,9 @@ async function createNoteFromVersion({ kind, legacyExtension, entries, stem }, w
     discardTreeCache(root)
     return { relativePath: logicalIdentity(root, absolutePath) }
   }
-  const now = new Date().toISOString()
-  const all = new Map([...entries, [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    const archiveName = freeFanoteName(desired, await siblingNames(occupiedRoots), { folder: parent, kind, legacyExtension })
-    const absolutePath = path.join(parentTarget, archiveName)
-    if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
-    const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
-      kind, title: archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), created: now, modified: now, generator: fanoteStore.generatorFor(app.getVersion()),
-      entries: all, preview: { source: fanoteStore.PLACEHOLDER_PREVIEW_SOURCE }, ...(legacyExtension ? { legacyExtension } : {}),
-    })
-    try {
-      await fanoteStore.writeFanoteFile(absolutePath, bytes, { exclusive: true, expectedEntries: all })
-    } catch (error) {
-      if (error?.code === 'EEXIST') continue
-      throw error
-    }
-    discardTreeCache(root)
-    return { relativePath: fanoteLayout.logicalPathFor(logicalIdentity(root, absolutePath), kind, legacyExtension) }
-  }
-  throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
+  const created = await createFanoteArchive(root, parentTarget, occupiedRoots, parent, { stems: [desired], kind, legacyExtension, entriesFor: () => entries })
+  discardTreeCache(root)
+  return { relativePath: created.relativePath }
 }
 
 const noteVersions = require('./note-versions.cjs').createNoteVersions({
@@ -3523,6 +3514,14 @@ const noteVersions = require('./note-versions.cjs').createNoteVersions({
     const mounted = await fanoteVault().resolve(relative, resolveFanoteArchiveFile)
     return mounted && { ...mounted, entriesDir: path.dirname(mounted.target) }
   },
+})
+
+const storageUse = require('./storage-use.cjs').createStorageUse({
+  root: () => assertCurrentVaultRoot(),
+  userData: () => app.getPath('userData'),
+  workRoot: (root) => fanoteVault().workRoot(root),
+  archives: async (root) => Promise.all((await fanoteConverter.listArchives(root)).paths.map((relative) => fanoteArchiveAbsolute(root, relative, { allowMissing: true }))),
+  versions: noteVersions,
 })
 
 /** True when nothing exists at the path (a legacy file of that name would win over an archive). */
@@ -4592,6 +4591,36 @@ function discardTreeCache(root, options) {
   try { fs.rmSync(cachePath, { force: true }) } catch { /* the cache is only a first-paint hint */ }
 }
 
+// The tags of the vault's notes for the tag filter (note-tags.cjs): derived data beside the tree cache.
+const noteTagsWriter = createCoalescedWriter({
+  minIntervalMs: 20_000,
+  write: async (file, text) => {
+    await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+    await atomicWrite(file, text, { encoding: 'utf8', mode: 0o600 })
+  },
+  remove: (file) => fsp.rm(file, { force: true }),
+  onError: (error) => console.warn('FaNotes: Tags konnten nicht gemerkt werden:', error?.message ?? error),
+})
+const noteText = (buffer) => toLf(stripFamdPayload(stripBom(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).toString('utf8'))))
+let noteTagsInstance = null
+const noteTags = () => (noteTagsInstance ??= require('./note-tags.cjs').createNoteTags({
+  appVersion: app.getVersion(),
+  fileFor: (root) => path.join(app.getPath('userData'), 'note-tags-v1', `${treeCacheIdentity(root)}.json`),
+  locate: async (relative) => {
+    assertMarkdownPath(relative)
+    const { target, fanote } = await resolveVaultEntry(relative, { expected: 'file' })
+    return { target, archive: Boolean(fanote), live: fanote ? fanoteVaultInstance?.openEntry(currentVaultPath, target, fanoteLayout.ENTRY.noteMd) ?? null : null }
+  },
+  readText: async (file) => noteText(await readRegularFileNoFollow(file, MAX_TEXT_BYTES)),
+  readArchiveText: async (file) => {
+    const { entries, info } = await fanoteStore.readFanoteEntries(file, [fanoteLayout.ENTRY.noteMd])
+    const text = entries.get(fanoteLayout.ENTRY.noteMd)
+    if (!text) throw new Error('no note.md')
+    return { text: noteText(text), info }
+  },
+  save: (file, produce) => noteTagsWriter.request(file, produce),
+}))
+
 /** `epoch`: treeCacheEpoch(root) from before the walk; a list from before a move or deletion is not stored. */
 const treeCacheEpoch = (root) => treeCacheWriter.epoch(treeCachePath(root))
 function writeTreeCache(root, entries, epoch) {
@@ -5434,7 +5463,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
+const READ_ONLY_IPC = /^fanotes:(audit-|remember-note-tags$|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -6108,7 +6137,7 @@ function noteStartAfterUpdate() {
 async function reportAnonymousDesktopAppOpen() {
   if (testRun || !app.isPackaged || !['linux', 'win32'].includes(process.platform)) return
   // The anonymous launch counter is a usage statistic: it follows the "Daten senden" switches.
-  if (!diagnostics.policyFromSettings(currentSettings).usage) return
+  if (!diagnostics.policyFromSettings(currentSettings).usage || !diagnostics.mayReport(currentSettings)) return
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 8000)
   timeout.unref?.()
@@ -6520,6 +6549,16 @@ function registerIpcHandlers() {
     }
   })
 
+  handle(IPC.readNoteTagSources, async (_event, paths) => {
+    await ensureBootstrap()
+    if (!currentVaultPath || !Array.isArray(paths) || paths.length > 64 || !paths.every((item) => typeof item === 'string')) return []
+    return noteTags().sources(currentVaultPath, paths)
+  })
+  handle(IPC.rememberNoteTags, async (_event, records) => {
+    if (!currentVaultPath || !Array.isArray(records) || records.length > 64) return
+    await noteTags().remember(currentVaultPath, records)
+  })
+
   handle(IPC.writeFile, (_event, relativePath, content, guard) => {
     // The versions of the text the window's save was made from (fingerprints): the file must hold one of them.
     const expect = expectedVersions(guard)
@@ -6578,6 +6617,8 @@ function registerIpcHandlers() {
           if (!existing && allowCreateFamd) {
             const kept = await keepPdfViewStatsLocal(normalizedRelativePath, content)
             if (kept) return kept
+            // Statistics alone make no note: the file is gone, or has another name by now.
+            if (statisticsOnly) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
           }
           // Saving replaces the file through a temporary file in its folder, which would silently
           // bypass a read-only flag (chmod 444 / the Windows read-only attribute): refuse instead.
@@ -6694,7 +6735,8 @@ function registerIpcHandlers() {
     })
     let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()))
     const requestedExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
-    if (!requestedExtension) desiredName += '.md'
+    // As for a rename: only a known suffix is an extension; in "1.2 Kinematik" or "Dr. Meier" the dot belongs to the name.
+    if (!TREE_EXTENSIONS.has(requestedExtension)) desiredName += '.md'
     else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Der Name einer neuen Notiz darf nicht auf diese Endung enden.')
 
     const exact = rawOptions?.exact === true
@@ -6702,7 +6744,7 @@ function registerIpcHandlers() {
     if (fanoteFormatEnabled() && await newNoteAsArchiveFor(root, normalizedParent)) {
       // New notes are .fanote archives once the format is on and the vault may hold them (docs/FANOTE_FORMAT.md 11.1;
       // review 2: a local vault or a converted account, never in a share), else legacy files that convert later.
-      return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName, null, exact)
+      return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName, null, { exact })
     }
     let candidate = await availableName(noteRoots.mapped ? noteRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
@@ -6853,14 +6895,41 @@ function registerIpcHandlers() {
     return out
   })
 
-  handle(IPC.storyCreate, async (_event, rawParent, rawName) => {
+  /** The files of a new story, `story.json` last (a story that has it is complete), or null. */
+  const storyFilesOf = (value) => {
+    if (!isPlainObject(value) || typeof value['story.json'] !== 'string') return null
+    const files = Object.entries(value)
+    if (files.length > 20_000) throw new Error('Der Inhalt ist ungültig oder zu gross.')
+    for (const [file, content] of files) {
+      storyFile(`x.story/${file}`)
+      if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > MAX_STORY_FILE_BYTES) throw new Error('Der Inhalt ist ungültig oder zu gross.')
+      if (file.toLowerCase().endsWith('.json')) JSON.parse(content)
+    }
+    return files.sort(([a], [b]) => Number(a === 'story.json') - Number(b === 'story.json')).map(([file, content]) => [file, new TextEncoder().encode(content)])
+  }
+
+  handle(IPC.storyCreate, async (_event, rawParent, rawName, rawFiles) => {
     await ensureBootstrap()
     const parent = typeof rawParent === 'string' && rawParent ? normalizeRelativePath(rawParent, { allowRoot: true }).split(path.sep).join('/') : ''
     const name = safeEntryName(typeof rawName === 'string' ? rawName : '', 'Geschichte.story')
     if (!STORY_FOLDER.test(name)) throw new Error('Ein Geschichten-Ordner endet auf .story.')
     const { target: parentTarget } = await resolveVaultPath(parent, { allowRoot: true, expected: 'directory', asContent: true })
+    // `files`: what the new story holds. An archive is written whole; without them (an older caller) there is nothing to put in one.
+    const files = storyFilesOf(rawFiles)
+    const root = await assertCurrentVaultRoot()
+    if (files && await newNotesAreArchives(root, parent)) {
+      const created = await createFanoteArchive(root, parentTarget, occupiedRootsOf(root, parent, parentTarget), parent, {
+        stems: [name.slice(0, -'.story'.length)], kind: 'story', entriesFor: () => files,
+      })
+      return created.relativePath
+    }
     const candidate = await availableName(parentTarget, name)
-    await fsp.mkdir(path.join(parentTarget, candidate))
+    const target = path.join(parentTarget, candidate)
+    await fsp.mkdir(target)
+    for (const [file, data] of files ?? []) {
+      await makeFolders(path.dirname(path.join(target, file)))
+      await atomicWrite(path.join(target, file), data)
+    }
     return parent ? `${parent}/${candidate}` : candidate
   })
 
@@ -7512,7 +7581,7 @@ function registerIpcHandlers() {
     const root = await assertCurrentVaultRoot()
     // A newer query with the same `supersede` key replaces one still running (typing); that one answers [].
     const supersede = typeof options?.supersede === 'string' ? options.supersede.slice(0, 40) : undefined
-    return getVaultSearchIndex(root).search(query, { supersede })
+    return getVaultSearchIndex(root).search(query, { supersede, quick: options?.quick === true })
   })
 
   handle(IPC.saveDrawing, async (_event, payload) => {
@@ -8059,6 +8128,7 @@ function registerIpcHandlers() {
     validateWorksheetBytes(source, '.pdf')
     const { root, target: parentTarget } = await resolveVaultPath(subjectPath, { expected: 'directory', asContent: true })
     const title = safeEntryName(splitName(path.basename(selectedPath)).stem, localizeText('Buch', currentUiLanguage()), { hidden: 'strip' })
+    if (await newNotesAreArchives(root, subjectPath)) return createFanotePdfNote(root, parentTarget, occupiedRootsOf(root, subjectPath, parentTarget), subjectPath, title, source)
     const desiredName = `${title}.pdf`
     const occupied = await siblingNames(parentTarget)
     let candidate = desiredName
@@ -8802,6 +8872,17 @@ function registerIpcHandlers() {
     return createNoteFromVersion(await noteVersions.contentsOf(normalized, snapshotId), typeof createdAt === 'string' ? createdAt : '')
   })
 
+  handle(IPC.storageUse, async () => {
+    await ensureBootstrap()
+    return storageUse.list()
+  })
+
+  handle(IPC.freeStorage, async (_event, id, before) => {
+    await ensureBootstrap()
+    if (id === 'onenote' && oneNoteSessions.size) throw new Error('Der OneNote-Import läuft noch.')
+    return storageUse.free(id, before)
+  })
+
   // Pictures a version shows and the note has lost since come back with a restore. Nothing the note has is replaced.
   handle(IPC.restoreNoteHistoryFiles, async (_event, relativePath, snapshotId) => {
     await ensureBootstrap()
@@ -8989,6 +9070,15 @@ function registerIpcHandlers() {
       destination: { physical: resolved.target, logical },
       vaultRoot,
       sectionFolders: request.sectionFolders !== false,
+      createNote: async ({ folder, directory, name, markdown, famd, modifiedAt }) => {
+        if (!await newNotesAreArchives(vaultRoot, folder)) return null
+        const when = Number.isFinite(Date.parse(modifiedAt ?? '')) ? new Date(modifiedAt) : null
+        const at = when ? { created: when.toISOString(), modified: when.toISOString() } : {}
+        const created = await createFanoteTextNote(vaultRoot, directory, occupiedRootsOf(vaultRoot, folder, directory), folder, `${name}.md`, markdown, { famd, at })
+        // The list shows the page with its date in OneNote.
+        if (when) await fsp.utimes(created.absolutePath, when, when).catch(() => {})
+        return created.relativePath
+      },
       signal: entry.abort.signal,
       onProgress: (progress) => { if (!sender.isDestroyed()) sender.send(IPC.oneNoteProgress, progress) },
     })
@@ -9485,6 +9575,9 @@ function registerIpcHandlers() {
 
   handle(IPC.loadSecureSettings, async () => loadSecureSettings())
 
+  // Whether the system keyring encrypts the API keys here; without one the AI settings say that they are only encoded.
+  handle(IPC.secretsEncrypted, async () => { await keyringReady(); return secretSettings().encrypted() })
+
   handle(IPC.saveSettings, async (event, settings, options) => {
     await ensureBootstrap()
     return queueConfigMutation(async () => {
@@ -9537,6 +9630,7 @@ function registerIpcHandlers() {
         ...pendingVaultFileWrites(),
         ...folderColorMutationQueues.pending(),
         treeCacheWriter.drop(),
+        noteTagsWriter.drop(),
       ]
       await Promise.allSettled(pendingVaultWrites)
       await configMutationQueue.catch(() => {})
@@ -9699,6 +9793,11 @@ function registerIpcHandlers() {
       return result
     }),
     host: {
+      // For the AI access that runs beside the app (local-mcp-transport.cjs reads it).
+      onNewNotePolicy: async (policy) => {
+        const file = path.join(app.getPath('userData'), require('./local-mcp-transport.cjs').NEW_NOTES_FILE)
+        await atomicWrite(file, JSON.stringify({ vault: currentVaultPath, ...policy }), { encoding: 'utf8', mode: 0o600 }).catch((error) => console.warn('FaNotes: new note policy was not stored:', error?.message ?? error))
+      },
       renderPreview: conversionHooks.renderPreview,
       writeFanote: (input) => fanoteZipPool.writeFanote(fanoteStore.core, input),
       isBusy: conversionHooks.isBusy,
@@ -9714,7 +9813,10 @@ function registerIpcHandlers() {
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       isCurrentVault: (root) => root === currentVaultPath,
       onWriting: (root, paths) => importerFiles.add(root, paths),
-      replaceArchive: (root, archive, write) => fanoteSyncHooks().aroundArchiveWrite(root, archive, write),
+      replaceArchive: async (root, archive, write) => {
+        const file = root === currentVaultPath ? await fanoteArchiveAbsolute(root, archive, { allowMissing: true }).catch(() => null) : null
+        return file ? fanoteVault().writeIntoArchive(root, file, write) : write()
+      },
       onRenamed: (root, moves) => followImportedNote(root, moves),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
@@ -9953,6 +10055,7 @@ function registerIpcHandlers() {
     writeCapture.disarm()
     invalidateCloseWarningState()
   })
+  ipcMain.on(IPC.rememberedWritten, (event) => { if (isTrustedIpcSender(event)) rememberedState.written() })
   ipcMain.on(IPC.requestClose, (event) => {
     if (!isTrustedIpcSender(event)) return
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -10218,6 +10321,7 @@ async function createWindow() {
   // the document is parsed shows no white flash and lets the shell paint right after it renders.
   mainWindow.webContents.once('dom-ready', revealWindow)
   mainWindow.on('focus', () => { vaultWatcher?.nudge(); importWatcher?.nudge() })
+  mainWindow.on('blur', () => rememberedState.now())
   // No periodic rescans while the window is hidden or minimized; showing it rescans at once.
   // A note in its own window counts as a visible window: it shows outside changes too.
   mainWindow.on('minimize', followVisibility)
@@ -10279,6 +10383,7 @@ async function createWindow() {
   mainWindow.on('close', (event) => {
     if (allowWindowClose || !mainWindow || mainWindow.webContents.isDestroyed()) return
     event.preventDefault()
+    rememberedState.now()
     void requestMainWindowClose()
   })
   // Logging off or shutting down saves the way closing the window does: the renderer flushes pending notes and
@@ -10892,6 +10997,7 @@ if (!becomeTheInstance()) {
       void queueFanoteFilesFromArgv(process.argv, process.cwd())
       void queueHtmlFilesFromArgv(process.argv, process.cwd())
       void queueMarkdownFilesFromArgv(process.argv, process.cwd())
+      if (currentSettings.mcpEnabled === true && process.env.APPIMAGE) localMcpHost().refreshRuntime()
       if (currentSettings.mcpEnabled === true && currentSettings.mcpHttpEnabled === true) return localMcpHost().apply(currentSettings)
     }).catch(() => {})
 
@@ -10923,6 +11029,9 @@ app.on('will-quit', () => {
   try { updateLocks?.clearAppRunning() } catch { /* the marker is ignored once this pid is gone */ }
 })
 
+// What the window remembers is on disk soon, not only after a clean quit (remembered-state.cjs).
+const rememberedState = createRememberedState({ flush: () => session.defaultSession.flushStorageData() })
+
 let treeCacheFlushed = false
 app.on('before-quit', (event) => {
   // Ctrl+Q, a tray or menu quit: the window saves first and may stay open (the user cancels). Nothing below may stop
@@ -10945,7 +11054,7 @@ app.on('before-quit', (event) => {
   if (!treeCacheFlushed) {
     treeCacheFlushed = true
     event.preventDefault()
-    void Promise.race([treeCacheWriter.flushAll(), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
+    void Promise.race([Promise.all([treeCacheWriter.flushAll(), noteTagsWriter.flushAll()]), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
     return
   }
   importWatcher?.stop()

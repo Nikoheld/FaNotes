@@ -194,6 +194,9 @@ const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error
 const rpcResult = (id, result) => ({ jsonrpc: '2.0', id, result })
 
 const UNFINISHED = 'FaNotes was closed while it was inserting a note into another one. Open FaNotes once so it can put that note right, then try again.'
+const LINKS_UNREADABLE = 'FaNotes cannot read its list of linked folders right now. Please try again in a few seconds.'
+/** Why an enabled access must wait, or ''. */
+const notNow = (ctx) => (ctx?.unfinished ? UNFINISHED : ctx?.enabled && ctx.folders === null ? LINKS_UNREADABLE : '')
 
 const textResult = (value, isError = false) => {
   let text = typeof value === 'string' ? value : JSON.stringify(value)
@@ -261,10 +264,11 @@ const createLocalMcpServer = ({
 
   const current = async () => {
     const ctx = await context()
-    if (!ctx?.enabled || ctx.unfinished) return { ctx, vault: null }
-    const key = `${ctx.vaultPath}\0${(ctx.excludedFolders ?? []).join('\n')}`
+    // `folders` null: the linked folders cannot be read now, so nobody knows where their notes lie.
+    if (!ctx?.enabled || ctx.unfinished || ctx.folders === null) return { ctx, vault: null }
+    const key = `${ctx.vaultPath}\0${(ctx.excludedFolders ?? []).join('\n')}\0${JSON.stringify([ctx.folders ?? {}, ctx.newNotes ?? null])}`
     if (!state.vault || state.key !== key) {
-      state.vault = createVault({ root: ctx.vaultPath, excluded: ctx.excludedFolders ?? [] })
+      state.vault = createVault({ root: ctx.vaultPath, excluded: ctx.excludedFolders ?? [], folders: ctx.folders ?? {}, newNotes: ctx.newNotes ?? null, version })
       state.key = key
     }
     return { ctx, vault: state.vault }
@@ -337,7 +341,7 @@ const createLocalMcpServer = ({
     }
     if (method === 'tools/call') {
       if (typeof params.name !== 'string') return rpcError(id, -32602, 'Missing tool name.')
-      if (!vault) return rpcResult(id, textResult(ctx?.unfinished ? UNFINISHED : 'AI access is switched off in FaNotes. Turn it on under Settings > MCP Server.', true))
+      if (!vault) return rpcResult(id, textResult(notNow(ctx) || 'AI access is switched off in FaNotes. Turn it on under Settings > MCP Server.', true))
       const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {}
       const known = [...TOOLS, ...WRITE_TOOLS].some((tool) => tool.name === params.name)
       if (!known) return rpcError(id, -32602, `Unknown tool: ${params.name.slice(0, 60)}`)
@@ -370,7 +374,7 @@ const createLocalMcpServer = ({
       return rpcResult(id, { resourceTemplates: [{ uriTemplate: `${NOTE_URI}{+path}`, name: 'note', title: 'FaNotes note', description: 'A note by vault-relative path.', mimeType: 'text/markdown' }] })
     }
     if (method === 'resources/read') {
-      if (!vault) return rpcError(id, -32002, ctx?.unfinished ? UNFINISHED : 'AI access is switched off in FaNotes.')
+      if (!vault) return rpcError(id, -32002, notNow(ctx) || 'AI access is switched off in FaNotes.')
       try {
         const rel = vault.cleanPath(pathFromUri(params.uri))
         const note = await vault.noteContent(rel)

@@ -38,7 +38,9 @@ const fanote = () => {
   return fanoteLibs
 }
 const FANOTE_KIND_TO_MCP = { markdown: 'markdown', famd: 'handwriting', pdf: 'pdf', story: 'story' }
-const ARCHIVE_READ_ONLY = 'This note is stored in a .fanote file. AI tools can read it but not change it yet; open it in FaNotes to edit it.'
+const ARCHIVE_READ_ONLY = 'This note cannot be changed by AI tools: its .fanote file is damaged or was written by a newer FaNotes. Open it in FaNotes.'
+// What other devices share with this account lies here (SHARED_INBOX in fanote-import.cjs).
+const SHARED_INBOX = 'Mit mir geteilt'
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024
 const MAX_WALK_ENTRIES = 30_000
@@ -589,12 +591,20 @@ const badSegment = (segment) => (
   || segment.includes(':') || /[. ]$/u.test(segment) || RESERVED_DEVICE.test(segment) || /~\d/u.test(segment)
 )
 
-const createVault = ({ root, excluded = [], now = () => new Date() }) => {
+/** Real path of a note -> hash of what this access wrote there last (an archive: its contentHash). Outlives a vault object made anew for changed settings. */
+const lastWritten = new Map()
+
+/**
+ * `folders`: the folders the user linked to another place, { vault path: [absolute folders] } (folder-locations.cjs).
+ * Like in the app, such a folder's notes live there, and the folder of that name inside the vault is not shown.
+ * `newNotes` (`{ archives, excluded }`): where the app makes new notes `.fanote` files now; without it they are loose files, which the app converts.
+ */
+const createVault = ({ root, excluded = [], folders = {}, newNotes = null, version, now = () => new Date() }) => {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new McpError('The vault path is not set.', 'unavailable')
   const excludedList = normalizeExcluded(excluded, root)
   const cache = new Map()
   let cacheBytes = 0
-  const cacheDrop = (key) => { const hit = cache.get(key); if (hit) { cacheBytes -= hit.size; cache.delete(key) } }
+  const cacheDrop = (key) => { for (const name of [key, `fanote:${key}`]) { const hit = cache.get(name); if (hit) { cacheBytes -= hit.size; cache.delete(name) } } }
   const cachePut = (key, entry) => {
     cacheDrop(key)
     if (entry.size > MAX_CACHED_FILE_BYTES) return
@@ -607,6 +617,28 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   const realRoot = () => {
     realRootPromise ??= fsp.realpath(root).catch(() => { throw new McpError('The FaNotes vault folder is not reachable.', 'unavailable') })
     return realRootPromise
+  }
+
+  const sameName = (value) => (CASE_INSENSITIVE_FS ? foldPath(value) : value)
+  /** The linked folder that holds `rel` (the longest one), as { folder, bases }, or null. */
+  const linkOf = (rel) => {
+    let best = null
+    for (const [folder, bases] of Object.entries(folders ?? {})) {
+      if (rel !== '' && (sameName(rel) === sameName(folder) || sameName(rel).startsWith(`${sameName(folder)}/`)) && (!best || folder.length > best.folder.length)) best = { folder, bases }
+    }
+    return best
+  }
+  /** Where `rel` can lie on disk, as [{ base, prefix, segments }]: `base` is a real folder that stands for the vault path `prefix`. */
+  const placesOf = async (rel) => {
+    const link = linkOf(rel)
+    if (!link) return [{ base: await realRoot(), prefix: '', segments: rel ? rel.split('/') : [] }]
+    const depth = link.folder.split('/').length
+    const places = []
+    for (const folder of link.bases) {
+      const base = await fsp.realpath(folder).catch(() => null)
+      if (base) places.push({ base, prefix: rel.split('/').slice(0, depth).join('/'), segments: rel.split('/').slice(depth) })
+    }
+    return places
   }
 
   const isExcluded = (rel) => {
@@ -633,21 +665,20 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   }
 
   const resolveReal = async (rel) => {
-    const rootReal = await realRoot()
-    let real
-    try {
-      real = await fsp.realpath(path.join(rootReal, ...rel.split('/')))
-    } catch {
-      throw new McpError('That note was not found.', 'not_found')
+    for (const { base, prefix, segments } of await placesOf(rel)) {
+      const expected = path.join(base, ...segments)
+      const real = await fsp.realpath(expected).catch(() => null)
+      if (!real) continue
+      // The real path must be the lexical path: any symlink on the way (even one that
+      // stays inside the vault) could lead into an excluded folder or .fanotes.
+      const fold = (value) => (CASE_INSENSITIVE_FS ? value.toLowerCase() : value)
+      if (fold(real) !== fold(expected)) continue
+      const below = path.relative(base, real).split(path.sep).join('/')
+      const back = [prefix, below].filter(Boolean).join('/')
+      if (!back || below.startsWith('..') || back.split('/').some(badSegment) || isExcluded(back)) continue
+      return real
     }
-    // The real path must be the lexical path: any symlink on the way (even one that
-    // stays inside the vault) could lead into an excluded folder or .fanotes.
-    const fold = (value) => (CASE_INSENSITIVE_FS ? value.toLowerCase() : value)
-    const expected = path.join(rootReal, ...rel.split('/'))
-    if (fold(real) !== fold(expected)) throw new McpError('That note was not found.', 'not_found')
-    const back = path.relative(rootReal, real).split(path.sep).join('/')
-    if (!back || back.startsWith('..') || back.split('/').some(badSegment) || isExcluded(back)) throw new McpError('That note was not found.', 'not_found')
-    return real
+    throw new McpError('That note was not found.', 'not_found')
   }
 
   /** The archive holding a logical path when no plain file does: { real, archive, entry, summary } or null. */
@@ -734,32 +765,43 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
 
   /** Every note, handwriting note, PDF and story in the vault (not excluded). */
   const walk = async () => {
-    const rootReal = await realRoot()
     const out = []
     const archives = []
-    const visit = async (relDir, depth) => {
+    // `places`: the folders on disk that make up this vault folder (more than one only for a linked folder).
+    const visit = async (relDir, places, depth) => {
       if (depth > MAX_WALK_DEPTH || out.length >= MAX_WALK_ENTRIES) return
-      let entries
-      try {
-        entries = await fsp.readdir(path.join(rootReal, ...(relDir ? relDir.split('/') : [])), { withFileTypes: true })
-      } catch {
-        return
+      const entries = []
+      for (const place of places) {
+        for (const entry of await fsp.readdir(place, { withFileTypes: true }).catch(() => [])) entries.push(Object.assign(entry, { place }))
       }
+      // The same name in two places of a linked folder: the first file counts, folders are merged.
+      const files = new Set()
+      const visited = new Set()
       entries.sort((a, b) => a.name.localeCompare(b.name, 'de'))
       for (const entry of entries) {
         if (badSegment(entry.name) || entry.isSymbolicLink() || entry.name.includes('\\')) continue
         const rel = relDir ? `${relDir}/${entry.name}` : entry.name
         if (isExcluded(rel)) continue
         const kind = kindOfName(entry.name)
-        const abs = path.join(rootReal, ...rel.split('/'))
+        const abs = path.join(entry.place, entry.name)
         if (entry.isDirectory()) {
+          if (visited.has(entry.name)) continue
+          visited.add(entry.name)
           if (kind === 'story') {
             const info = await fsp.stat(path.join(abs, 'story.json')).catch(() => null)
             out.push({ path: rel, kind: 'story', size: info?.size ?? 0, mtimeMs: info?.mtimeMs ?? 0 })
           } else {
-            await visit(rel, depth + 1)
+            const link = linkOf(rel)
+            const inside = link && sameName(link.folder) === sameName(rel)
+              ? (await placesOf(rel)).map((place) => place.base)
+              : entries.filter((other) => other.name === entry.name && other.isDirectory()).map((other) => path.join(other.place, other.name))
+            await visit(rel, inside, depth + 1)
           }
-        } else if (entry.isFile() && kind && kind !== 'story') {
+          continue
+        }
+        if (files.has(entry.name)) continue
+        files.add(entry.name)
+        if (entry.isFile() && kind && kind !== 'story') {
           const info = await fsp.stat(abs).catch(() => null)
           if (info) out.push({ path: rel, kind, size: info.size, mtimeMs: info.mtimeMs })
         } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.fanote') && fanote()) {
@@ -773,7 +815,7 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
         if (out.length >= MAX_WALK_ENTRIES) return
       }
     }
-    await visit('', 0)
+    await visit('', [await realRoot()], 0)
     // A plain file wins its path over an archive of the same name (the app shows the archive under its own name then).
     const taken = new Set(out.map((entry) => entry.path.toLowerCase()))
     for (const entry of archives) if (!taken.has(entry.path.toLowerCase()) && out.length < MAX_WALK_ENTRIES) out.push(entry)
@@ -1246,21 +1288,86 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
     }
   }
 
-  /** Replaces a file only if it still has the size and mtime that were read. */
-  const replaceIfUnchanged = async (rel, expected, data) => {
-    if (expected?.fanoteArchive) throw new McpError(ARCHIVE_READ_ONLY, 'unavailable')
+  const CHANGED = 'The note changed while it was being updated. Nothing was written; try again.'
+
+  /**
+   * The same for the text of a note in a `.fanote`: a new archive with everything else as it was. It replaces the one that
+   * was read and no other; for a note open in the app it is a change like one from another device.
+   */
+  const replaceInArchive = async (rel, expected, data) => {
+    const { store } = fanote()
+    const found = await archiveFor(rel)
+    if (!found || found.archive !== expected.fanoteArchive || !found.summary.entries.includes(found.entry)) throw new McpError(CHANGED, 'conflict')
+    const read = await store.readFanoteFile(found.real).catch(() => { throw new McpError(ARCHIVE_READ_ONLY, 'unavailable') })
+    if (read.info.mtimeMs !== expected.mtimeMs || read.info.size !== expected.size || read.info.ino !== expected.ino) throw new McpError(CHANGED, 'conflict')
+    const { archive, bytes } = read
+    if (archive.readOnly || !archive.kind || archive.warnings.length) throw new McpError(ARCHIVE_READ_ONLY, 'unavailable')
+    const { manifest } = archive
+    const entries = await archive.readAll()
+    entries.set(found.entry, new TextEncoder().encode(data))
+    const next = await store.core.writeFanote({
+      kind: archive.kind, title: manifest.title, created: manifest.created, modified: now().toISOString(), generator: store.generatorFor(version), entries,
+      // The preview still names the text it was made from, so the app sees that it is old.
+      ...(manifest.preview ? { preview: { source: manifest.preview.source } } : {}),
+      ...(manifest.legacyExtension ? { legacyExtension: manifest.legacyExtension } : {}),
+      unknownKeys: archive.unknownKeys,
+    })
+    // What was read goes to the history however new the last version there is, as for a loose note. Only what this access
+    // wrote itself waits for the usual pace: ten changes in a row must not push ten older versions out.
+    const force = lastWritten.get(found.real) !== manifest.contentHash
+    await require('./fanote-history.cjs').recordSnapshot({ root: await realRoot(), relative: found.archive, bytes, manifest, force }).catch(() => {})
+    try {
+      await store.writeFanoteFile(found.real, next.bytes, { expectedEntries: entries, replaces: read, mode: expected.mode & 0o777 })
+    } catch (error) {
+      if (error?.code === 'fanote-archive-changed') throw new McpError(CHANGED, 'conflict')
+      throw error
+    }
+    lastWritten.set(found.real, next.manifest.contentHash)
+    cacheDrop(rel)
+  }
+
+  const newNoteIsArchive = (folder) => Boolean(fanote()) && fanote().layout.newNotesAreArchives(newNotes, folder, SHARED_INBOX)
+
+  /** A new note as `.fanote`; fails if one of that name appeared meanwhile. */
+  const publishNewArchive = async (target, text) => {
+    const { store, layout } = fanote()
+    const extension = path.extname(target)
+    const stem = path.basename(target, extension)
+    const at = now().toISOString()
+    const entries = new Map([[layout.ENTRY.noteMd, new TextEncoder().encode(text)], [layout.ENTRY.preview, store.placeholderPreviewPdf()]])
+    const { bytes } = await store.core.writeFanote({
+      kind: 'markdown', title: stem, created: at, modified: at, generator: store.generatorFor(version), entries,
+      preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE }, ...(extension.toLowerCase() === '.md' ? {} : { legacyExtension: extension }),
+    })
+    try {
+      await store.writeFanoteFile(path.join(path.dirname(target), `${stem}${layout.FANOTE_EXTENSION}`), bytes, { exclusive: true, expectedEntries: entries, mode: 0o644 })
+    } catch (error) {
+      if (error?.code === 'EEXIST') throw new McpError('A note with that path already exists.', 'exists')
+      throw error
+    }
+  }
+
+  const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex')
+
+  /** Replaces a file only if it still has the size and mtime that were read. `before`: its text then, for the version history. */
+  const replaceIfUnchanged = async (rel, expected, data, before) => {
+    if (expected?.fanoteArchive) return replaceInArchive(rel, expected, data)
     const real = await resolveReal(rel)
+    // As in replaceInArchive. A forced version is never thinned out later and replaces none.
+    const force = lastWritten.get(real) !== hashOf(before)
+    await require('./note-history.cjs').recordNoteHistorySnapshot(await realRoot(), rel, before, { force }).catch(() => {})
     const temp = await writeTemp(real, data, expected.mode & 0o777)
     try {
       const current = await fsp.stat(real)
       if (current.mtimeMs !== expected.mtimeMs || current.size !== expected.size || current.ino !== expected.ino) {
-        throw new McpError('The note changed while it was being updated. Nothing was written; try again.', 'conflict')
+        throw new McpError(CHANGED, 'conflict')
       }
       await renameWithRetry(temp, real)
     } catch (error) {
       await fsp.rm(temp, { force: true }).catch(() => {})
       throw error
     }
+    lastWritten.set(real, hashOf(data))
     cacheDrop(rel)
   }
 
@@ -1276,9 +1383,15 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   const createNote = async ({ path: value, content }) => {
     const rel = writablePath(value)
     if (typeof content !== 'string' || content.length > 500_000) throw new McpError('content must be a string of at most 500000 characters.')
-    const rootReal = await realRoot()
-    const segments = rel.split('/')
-    let cursor = rootReal
+    const places = await placesOf(rel)
+    // One of several places missing: it may hold a note of this name, and the first one is where new notes belong.
+    if (places.length < (linkOf(rel)?.bases.length ?? 1)) throw new McpError('The place this folder is linked to is not reachable right now. Nothing was written.', 'unavailable')
+    const isFolder = (folder) => fsp.lstat(folder).then((info) => info.isDirectory(), () => false)
+    let place = places[0]
+    // A subfolder that exists in one of the places of a linked folder is used there, else it is made in the first.
+    for (const other of places) if (await isFolder(path.join(other.base, ...other.segments.slice(0, -1)))) { place = other; break }
+    const { base, segments } = place
+    let cursor = base
     for (const segment of segments.slice(0, -1)) {
       cursor = path.join(cursor, segment)
       const info = await fsp.lstat(cursor).catch(() => null)
@@ -1287,14 +1400,15 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new McpError('That path is not allowed.')
     }
     // Same rule as the app: a prose note must not share its stem with a handwriting note or PDF (they share one .famd).
-    const names = await fsp.readdir(cursor).catch(() => [])
+    const names = (await Promise.all(places.map((other) => fsp.readdir(path.join(other.base, ...other.segments.slice(0, -1))).catch(() => [])))).flat()
     const lowerNames = new Set(names.map((name) => name.normalize('NFC').toLowerCase()))
     const wantedName = segments[segments.length - 1].normalize('NFC').toLowerCase()
     if (lowerNames.has(`${wantedName.replace(/\.(md|markdown)$/u, '')}.fanote`)) throw new McpError('A note with that path already exists.', 'exists')
     if (stemGroupTaken(wantedName, lowerNames)) {
       throw new McpError('A handwriting note, PDF or note with the same name already exists in that folder.', 'conflict')
     }
-    await publishNew(path.join(rootReal, ...segments), content.endsWith('\n') ? content : `${content}\n`)
+    if (lowerNames.has(wantedName)) throw new McpError('A note with that path already exists.', 'exists')
+    await (newNoteIsArchive(folderOf(rel)) ? publishNewArchive : publishNew)(path.join(base, ...segments), content.endsWith('\n') ? content : `${content}\n`)
     cacheDrop(rel)
     return { path: rel, created: true }
   }
@@ -1312,9 +1426,7 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
       const next = `${current.replace(/\s+$/u, '')}${current.trim() ? '\n\n' : ''}${text.trim()}\n`
       if (Buffer.byteLength(next, 'utf8') > MAX_FILE_BYTES) throw new McpError('The note would become too large.', 'too_large')
       try {
-        // The version before the AI change goes into the note's version history, as an app save does.
-        await require('./note-history.cjs').recordNoteHistorySnapshot(await realRoot(), rel, current).catch(() => {})
-        await replaceIfUnchanged(rel, info, next)
+        await replaceIfUnchanged(rel, info, next, current)
         return { path: rel, appended: true }
       } catch (error) {
         if (!(error instanceof McpError) || error.code !== 'conflict' || attempt === 2) throw error
@@ -1332,9 +1444,9 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
       const result = mutate(loaded)
       const data = serializeHomework(loaded, file?.text)
       try {
-        if (file) await replaceIfUnchanged(HOMEWORK_PATH, file.info, data)
+        if (file) await replaceIfUnchanged(HOMEWORK_PATH, file.info, data, file.text)
         else if (await archiveFor(HOMEWORK_PATH)) throw new McpError(ARCHIVE_READ_ONLY, 'unavailable')
-        else await publishNew(path.join(await realRoot(), HOMEWORK_PATH), data)
+        else await (newNoteIsArchive('') ? publishNewArchive : publishNew)(path.join(await realRoot(), HOMEWORK_PATH), data)
         cacheDrop(HOMEWORK_PATH)
         return result
       } catch (error) {
