@@ -292,13 +292,14 @@ try {
       const [one, two] = await pair(fill)
       const { scan } = one.host
       let open, reached, done
+      const old = [...paths, ...paths.map((path) => path.replace(/\.(?:md|pdf)$/u, '.famd'))]
       const gate = new Promise((resolve) => { open = resolve })
       const allWent = new Promise((resolve) => { reached = resolve })
       one.host.scan = async (...args) => {
         one.host.scan = scan
         const before = await scan(...args)
         done = change(one, from, next, { folder, between: async () => {
-          if ([...paths, ...paths.map((path) => path.replace(/\.(?:md|pdf)$/u, '.famd'))].some((path) => existsSync(join(one.root, path)))) return
+          if (old.some((path) => existsSync(join(one.root, path)))) return
           reached()
           await gate
         } })
@@ -310,7 +311,7 @@ try {
       open()
       await done
       const wanted = await one.files()
-      assert.ok(!wanted.some((file) => paths.includes(file) || file.endsWith('Blatt.famd') || file.endsWith('Heft.famd')), wanted.join(', '))
+      assert.ok(!wanted.some((file) => old.includes(file)), wanted.join(', '))
       await settle(one, two)
       for (const d of [one, two]) assert.deepEqual(await d.files(), wanted, d.name)
     })
