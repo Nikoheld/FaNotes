@@ -37,6 +37,10 @@ try {
     assert.equal(htmlToMarkdown('<p><b>Titel</b><br/>Zeile eins<br/>Zeile zwei</p>'), '**Titel**  \nZeile eins  \nZeile zwei')
     assert.equal(htmlToMarkdown('<p><i>a</i><br/><br/>b</p>'), '*a*\n\nb')
   })
+  await test('a copied checklist keeps its ticks', () => {
+    assert.equal(htmlToMarkdown('<ul><li><input type="checkbox" checked="checked"/> fertig</li><li><input type="checkbox"/> offen<ul><li><input type="checkbox" checked="checked"/> innen</li></ul></li><li>ohne<ul><li><input type="checkbox"/> x</li></ul></li></ul>'), '- [x] fertig\n- [ ] offen\n  - [x] innen\n- ohne\n  - [ ] x')
+    assert.equal(htmlToMarkdown('<ul><li role="checkbox" aria-checked="true"><p>Docs</p></li></ul>'), '- [x] Docs')
+  })
   await test('line starts that look like Markdown blocks are escaped', () => {
     assert.equal(htmlToMarkdown('<p><b>x</b></p><p>1. Januar 2026</p><p># 5 Tipps</p><p>- kein Punkt</p><p>---</p><p>2026</p>'), '**x**\n\n1\\. Januar 2026\n\n\\# 5 Tipps\n\n\\- kein Punkt\n\n\\---\n\n2026')
     assert.equal(htmlToMarkdown('<p><b>x</b><br/>3) drei</p>'), '**x**  \n3\\) drei')
