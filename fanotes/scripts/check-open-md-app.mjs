@@ -145,7 +145,7 @@ try {
     if (!await button.count()) continue
     await button.click()
     asked.push(label)
-    await page.locator('.toast', { hasText: 'Tresor' }).first().waitFor({ timeout: 8_000 })
+    await page.locator('.toast', { hasText: 'Vault' }).first().waitFor({ timeout: 8_000 })
     await page.keyboard.press('Escape')
   }
   for (const item of ['Notiz duplizieren', 'Wiki-Link kopieren', 'Versionsverlauf']) {
@@ -154,7 +154,7 @@ try {
     if (!await entry.count()) { await page.keyboard.press('Escape'); continue }
     await entry.click()
     asked.push(item)
-    await page.locator('.toast', { hasText: 'Tresor' }).first().waitFor({ timeout: 8_000 })
+    await page.locator('.toast', { hasText: 'Vault' }).first().waitFor({ timeout: 8_000 })
   }
   const toastTexts = await page.locator('.toast').allInnerTexts()
   ok('vault-only actions answer with a hint, no raw error, no virtual path', asked.length >= 4 && toastTexts.every((text) => !/external:|Error|ENOENT|invoking/u.test(text)), `${asked.join(', ')} | ${toastTexts.join(' | ')}`)

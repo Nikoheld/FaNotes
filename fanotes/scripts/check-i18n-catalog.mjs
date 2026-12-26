@@ -268,7 +268,7 @@ const EXTRA_VISIBLE = [
   'Qwen3-VL konnte nicht auf der NPU ausgeführt werden.',
   'Noch keine älteren Stände. Nach dem nächsten Speichern erscheint hier die vorherige Version.',
   'Die Einstellungen sind abgestürzt',
-  'Add-ons können nur Markdown-Notizen (.md) schreiben.',
+  'Add-ons können nur Textnotizen schreiben.',
   'Nur https:// Links können geöffnet werden.',
   'Befehls-IDs dürfen nur Buchstaben, Ziffern, Punkte, Doppelpunkte und Bindestriche enthalten.',
   'Die Stiftebene ist abgestürzt',
