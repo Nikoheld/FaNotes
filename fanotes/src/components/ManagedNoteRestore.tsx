@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getUiLocale, getUiSourceLanguage } from '../i18n'
+import { getUiDateLocale, localizedCopy } from '../i18n'
 import { lastGoodVersion, type ManagedNoteFormat, type ManagedVersion } from '../lib/managedNoteStore'
 
 const COPY = {
@@ -21,7 +21,7 @@ type Props<T> = { format: ManagedNoteFormat<T>; count: (document: T) => number; 
 
 /** Shown when the task list or the calendar is damaged: brings back the newest saved version that reads, on a click. */
 export function ManagedNoteRestore<T>({ format, count, onRestore }: Props<T>) {
-  const copy = COPY[getUiSourceLanguage()]
+  const copy = localizedCopy(COPY.de, COPY.en)
   const [version, setVersion] = useState<ManagedVersion<T> | null | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -45,7 +45,7 @@ export function ManagedNoteRestore<T>({ format, count, onRestore }: Props<T>) {
       setBusy(false)
     }
   }
-  const when = new Date(version.createdAt).toLocaleString(getUiLocale(), { dateStyle: 'medium', timeStyle: 'short' })
+  const when = new Date(version.createdAt).toLocaleString(getUiDateLocale(), { dateStyle: 'medium', timeStyle: 'short' })
   return (
     <p className="managed-note-restore">
       <button type="button" className="homework-secondary" disabled={busy} onClick={() => void restore()}>{copy.restore(count(version.document), when)}</button>

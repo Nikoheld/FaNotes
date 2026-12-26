@@ -3712,7 +3712,7 @@ try {
       await updated(test, id)
       ok(`person, old share, a plain note beside the archive was meant, ${dir || 'vault folder'}: nothing is sent, it rests and asks`, await got(id) === '' && vaultOf(test, id) === 'ask', `${vaultOf(test, id)} ${await got(id)}`)
       const view = anna.shares.getState().shares.find((item) => item.id === id)
-      ok(`person, old share, ${dir || 'vault folder'}: the doubt is about the note, and names its file`, view.unsent === `${dir}Plan.fanote` && Boolean(restText?.(view).includes(`${dir}Plan.fanote`)) && !/Tresor|vault/u.test(restText?.(view)), restText?.(view))
+      ok(`person, old share, ${dir || 'vault folder'}: the doubt is about the note, and names its file`, view.unsent === `${dir}Plan.fanote` && Boolean(restText?.(view).includes(`${dir}Plan.fanote`)) && !/Tresor|[Vv]ault/u.test(restText?.(view)), restText?.(view))
       end()
     }
     // The name was another note's when it was shared, and the converted one is back under it.

@@ -437,7 +437,7 @@ const requireUsername = (raw: string) => {
 }
 
 const requireOwner = (ownerId: string) => {
-  if (!isProfileOwnerId(ownerId)) throw new ProfileRequestError(400, 'Die Übersicht konnte nicht gespeichert werden.')
+  if (!isProfileOwnerId(ownerId)) throw new ProfileRequestError(400, 'Die Aktivitätsübersicht konnte nicht gespeichert werden.')
   return ownerId
 }
 
@@ -446,7 +446,7 @@ const refuse = (response: ProfileHttpResponse): never => {
   const taken = parsed?.taken === true
   throw new ProfileRequestError(
     response.status,
-    taken ? 'Dieser Benutzername ist schon vergeben.' : 'Die Übersicht konnte nicht gespeichert werden.',
+    taken ? 'Dieser Benutzername ist schon vergeben.' : 'Die Aktivitätsübersicht konnte nicht gespeichert werden.',
     taken,
   )
 }
@@ -488,7 +488,7 @@ export async function claimUsername(input: {
   const parsed = readObject(response.body)
   const path = typeof parsed?.path === 'string' ? parsed.path : ''
   if (!parsed || parsed.username !== username || path !== profilePath(username) || typeof parsed.joinedAt !== 'string') {
-    throw new ProfileRequestError(502, 'Die Übersicht konnte nicht gespeichert werden.')
+    throw new ProfileRequestError(502, 'Die Aktivitätsübersicht konnte nicht gespeichert werden.')
   }
   return {
     username,
@@ -543,7 +543,7 @@ export async function publishProfile(input: {
   if (response.status < 200 || response.status >= 300) refuse(response)
   const parsed = readObject(response.body)
   const overview = parsePublicProfile(parsed)
-  if (!overview || overview.username !== username) throw new ProfileRequestError(502, 'Die Übersicht konnte nicht gespeichert werden.')
+  if (!overview || overview.username !== username) throw new ProfileRequestError(502, 'Die Aktivitätsübersicht konnte nicht gespeichert werden.')
   return overview
 }
 
