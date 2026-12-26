@@ -971,7 +971,7 @@ class SyncEngine(
         val told = paths.mapNotNull(::normalMark)
         // In this order: a path is known as leaving or as gone at every moment.
         gone += told
-        leaving -= told.toSet()
+        goingNow -= told.toSet()
         scope.launch {
             val told = takeGone()
             if (told.isNotEmpty()) editStateOnEngine { table -> markGone(table, told) }
@@ -982,7 +982,7 @@ class SyncEngine(
     private fun takeGone(): List<String> = generateSequence { gone.poll() }.toList()
 
     /** The files and folders a rename, move or deletion is taking away right now ([goingFrom]). */
-    private val leaving: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val goingNow: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     /**
      * These files or folders are about to be taken away ([ch.fasrv.fanotes.vault.NoteChanges.going]). From here to [goneHere]
@@ -991,18 +991,18 @@ class SyncEngine(
      */
     fun goingFrom(paths: List<String>) {
         val told = paths.mapNotNull(::normalMark)
-        leaving += told
-        scope.launch { editStateOnEngine { table -> told.filterTo(table.leaving) { it in leaving } } }
+        goingNow += told
+        scope.launch { editStateOnEngine { table -> told.filterTo(table.leaving) { it in goingNow } } }
     }
 
     /** What of [paths] is not [goneHere] by now stays where it is ([ch.fasrv.fanotes.vault.NoteChanges.stayed]). */
     fun stayedHere(paths: List<String>) {
         val told = paths.mapNotNull(::normalMark).toSet()
-        leaving -= told
+        goingNow -= told
         scope.launch { editStateOnEngine { table -> table.leaving -= told } }
     }
 
-    private fun leavingNow(path: String) = leaving.isNotEmpty() && under(leaving, path)
+    private fun leavingNow(path: String) = goingNow.isNotEmpty() && under(goingNow, path)
 
     private fun under(marks: Collection<String>, path: String) = marks.any { path == it || path.startsWith("$it/") }
 
@@ -1015,7 +1015,7 @@ class SyncEngine(
      */
     private suspend fun settleLeaving(table: EngineState, currentHost: SyncHost) {
         // Before the scan: what ends while it runs is told by [goneHere] and [stayedHere].
-        val left = table.leaving.filter { it !in leaving }
+        val left = table.leaving.filter { it !in goingNow }
         if (left.isEmpty()) return
         val present = currentHost.scan().map { it.path }
         for (path in left) {

@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.sync
 import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
 import java.io.File
 import java.util.Base64
 import kotlin.test.Test
@@ -236,12 +237,14 @@ class FanoteMergeTest {
     }
 
     /** The archive with another manifest text, stored entry by entry as the format wants it. */
+    private fun rawEntry(archive: ByteArray, name: String) = ch.fasrv.fanotes.fanote.extractZipEntry(archive, ch.fasrv.fanotes.fanote.openFanote(archive).directory.byName.getValue(name))
+
     private fun withManifest(archive: ByteArray, change: (String) -> String): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         val opened = ch.fasrv.fanotes.fanote.openFanote(archive)
         java.util.zip.ZipOutputStream(out).use { zip ->
             for (entry in opened.directory.entries) {
-                val bytes = opened.read(entry.name).let { if (entry.name == "manifest.json") change(it.decodeToString()).encodeToByteArray() else it }
+                val bytes = rawEntry(archive, entry.name).let { if (entry.name == "manifest.json") change(it.decodeToString()).encodeToByteArray() else it }
                 zip.putNextEntry(java.util.zip.ZipEntry(entry.name).apply {
                     method = java.util.zip.ZipEntry.STORED
                     size = bytes.size.toLong()
@@ -266,16 +269,16 @@ class FanoteMergeTest {
             val after = ch.fasrv.fanotes.fanote.openFanote(dated)
             assertEquals(other, after.manifest.created)
             assertEquals(before.directory.entries.map { it.name }.toSet(), after.directory.entries.map { it.name }.toSet())
-            for (entry in before.directory.entries) if (entry.name != "manifest.json") assertTrue(before.read(entry.name).contentEquals(after.read(entry.name)), entry.name)
+            for (entry in before.directory.entries) if (entry.name != "manifest.json") assertTrue(rawEntry(archive, entry.name).contentEquals(rawEntry(dated, entry.name)), entry.name)
             assertEquals(before.manifest.copy(created = other).toJson().stringify(), after.manifest.toJson().stringify())
         }
-        assertTrue("\"later\"" in ch.fasrv.fanotes.fanote.openFanote(withDate(unknown, other)!!).read("manifest.json").decodeToString())
+        assertTrue("\"later\"" in rawEntry(withDate(unknown, other)!!, "manifest.json").decodeToString())
         // Written by a newer version: only read here, or with a value this build would lose. Neither is written anew.
         val newer = withManifest(plain) { it.replace(Regex("\"minReaderVersion\"\\s*:\\s*1"), "\"minReaderVersion\":2") }
         assertTrue(ch.fasrv.fanotes.fanote.openFanote(newer).readOnly)
         assertEquals(null, withDate(newer, other))
         val inner = withManifest(plain) { it.replace(Regex("\"app\"\\s*:"), "\"build\":\"7\",\"app\":") }
-        assertTrue("\"build\"" in ch.fasrv.fanotes.fanote.openFanote(inner).read("manifest.json").decodeToString())
+        assertTrue("\"build\"" in rawEntry(inner, "manifest.json").decodeToString())
         assertEquals(null, withDate(inner, other))
     }
 }

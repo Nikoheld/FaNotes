@@ -128,7 +128,8 @@ class VanishedFilesTest {
         fun strokes(path: String): Int = store.readNote(path).document.strokes.size
 
         /** The user's files, without the trash, the device's own records and the drawing copies. */
-        fun files(): List<String> = sync.files().filter { !it.startsWith(".fanotes/") || it.startsWith(".fanotes/pdf-side/") }
+        /** Without `.keep`, which holds a folder of this device open and is never synced. */
+        fun files(): List<String> = sync.files().filter { (!it.startsWith(".fanotes/") || it.startsWith(".fanotes/pdf-side/")) && !it.endsWith("/.keep") }
     }
 
     private inner class World(private val history: Boolean = false) {
@@ -906,27 +907,22 @@ class VanishedFilesTest {
         assertEquals(mine, w.b.versions("Heft.md").first())
     }
 
-    /** An earlier date can be the same note (two devices converted it) or an older one renamed: merged, and kept whole first. */
+    /** A note keeps its date for life: one with an earlier date is another note, as one with a later date. Both are kept. */
     @Test
-    fun anArchiveWithAnEarlierDateIsMergedAndKeptInTheHistory() {
-        for (refused in listOf(false, true)) {
-            val w = World()
-            w.a.sync.convertAccount()
-            w.a.sync.put("Heft.fanote", archive(template))
-            w.share()
-            val theirs = template.replace("line 10 of", "line 10 from A of")
-            w.a.sync.put("Heft.fanote", archive(theirs, "2026-11-01T08:00:00.000Z"))
-            val mine = template.replace("line 60 of", "line 60 from B of")
-            w.b.sync.put("Heft.fanote", archive(mine))
-            w.b.sync.refuseHistory = refused
-            w.exchange()
-            if (refused) {
-                assertEquals(theirs, textOf(w.b, "Heft.fanote"))
-                assertEquals(listOf(mine), w.b.files().filter { it != "Heft.fanote" }.map { textOf(w.b, it) })
-            } else {
-                assertEquals(mine.replace("line 10 of", "line 10 from A of"), textOf(w.b, "Heft.fanote"))
-                assertEquals(mine, w.b.versions("Heft.md").first())
-            }
+    fun anArchiveWithAnEarlierDateIsAnotherNote() {
+        val w = World()
+        w.a.sync.convertAccount()
+        w.a.sync.put("Heft.fanote", archive(template))
+        w.share()
+        val theirs = template.replace("line 10 of", "line 10 from A of")
+        w.a.sync.put("Heft.fanote", archive(theirs, "2026-11-01T08:00:00.000Z"))
+        val mine = template.replace("line 60 of", "line 60 from B of")
+        w.b.sync.put("Heft.fanote", archive(mine))
+        w.exchange()
+        w.exchange()
+        for (device in listOf(w.a, w.b)) {
+            assertEquals(theirs, textOf(device, "Heft.fanote"), device.name)
+            assertEquals(listOf(mine), device.files().filter { it != "Heft.fanote" }.map { textOf(device, it) }, device.name)
         }
     }
 
@@ -1021,19 +1017,43 @@ class VanishedFilesTest {
     @Test
     fun aSyncInTheMiddleOfATrashBringsNothingBack() = syncInTheMiddle({ emptyList() }) { it.trashEntry("Blatt.pdf", "t1", ch.fasrv.fanotes.famd.isoNow()) }
 
-    /** The second file cannot move, so the first goes back: nothing is marked, and nothing is deleted anywhere. */
+    /**
+     * The second file cannot move, so the first goes back: nothing is marked, and nothing is deleted anywhere. The sync in the
+     * middle had sent the first one under its new name: that copy stays, as on the desktop.
+     */
     @Test
     fun aRenameThatFailsTakesItsMarksBack() {
         val w = heft()
+        val text = textOf(w.a, "Heft.md")
         var cycles = 0
         val store = w.a.moving(before = { if (it == 2) { w.a.sync.sync(); cycles += 1; throw java.io.IOException("Test: no room") } })
         assertTrue(runCatching { store.rename("Heft.md", "Neu") }.isFailure)
         assertEquals(1, cycles)
         assertEquals(emptyList<String>(), openMarks(w.a) + w.a.marks())
         w.exchange()
-        assertEquals(listOf("Heft.famd", "Heft.md"), w.a.files())
-        assertEquals(listOf("Heft.famd", "Heft.md"), w.account())
-        assertEquals(1, w.b.strokes("Heft.md"))
+        for (device in listOf(w.a, w.b)) {
+            assertEquals(listOf("Heft.famd", "Heft.md", "Neu.md"), device.files(), device.name)
+            assertEquals(listOf(text, text), listOf("Heft.md", "Neu.md").map { textOf(device, it) }, device.name)
+            assertEquals(1, device.strokes("Heft.md"), device.name)
+        }
+        assertEquals(listOf("Heft.famd", "Heft.md", "Neu.md"), w.account())
+    }
+
+    /** The desktop's case (check-sync-old-name.mjs): the other device's edit arrives in that moment, and the undo does not go over it. */
+    @Test
+    fun anEditThatArrivesWhileARenameFailsIsKept() {
+        val w = heft()
+        val edited = textOf(w.b, "Heft.md") + "\nAdded on B.\n"
+        w.b.sync.put("Heft.md", edited)
+        w.b.sync.sync()
+        val store = w.a.moving(before = { if (it == 2) { w.a.sync.sync(); throw java.io.IOException("Test: no room") } })
+        assertTrue(runCatching { store.rename("Heft.md", "Neu") }.isFailure)
+        w.exchange()
+        w.exchange()
+        for (device in listOf(w.a, w.b)) {
+            assertEquals(edited, textOf(device, "Heft.md"), device.name)
+            assertEquals(1, device.strokes("Heft.md"), device.name)
+        }
     }
 
     @Test

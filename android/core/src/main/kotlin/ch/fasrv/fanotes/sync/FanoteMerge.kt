@@ -11,6 +11,7 @@ import ch.fasrv.fanotes.fanote.FanoteArchive
 import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
+import ch.fasrv.fanotes.fanote.extractZipEntry
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
 import ch.fasrv.fanotes.vault.placeholderPreviewPdf
@@ -252,7 +253,7 @@ fun shorterOnlyByPreview(base: FanoteBase, next: ByteArray): Boolean = try {
 }
 
 /** Every value of a manifest by its place, without the date: what [withDate] must leave as it is. */
-private fun manifestWithoutDate(archive: FanoteArchive): Map<String, String> {
+private fun manifestWithoutDate(archive: ByteArray): Map<String, String> {
     val found = LinkedHashMap<String, String>()
     fun walk(at: String, value: JsonValue) {
         when (value) {
@@ -261,7 +262,7 @@ private fun manifestWithoutDate(archive: FanoteArchive): Map<String, String> {
             else -> found[at] = value.stringify()
         }
     }
-    val root = parseJson(archive.read(ENTRY_MANIFEST).toString(Charsets.UTF_8)) as JsonValue.Obj
+    val root = parseJson(extractZipEntry(archive, openFanote(archive).directory.byName.getValue(ENTRY_MANIFEST)).toString(Charsets.UTF_8)) as JsonValue.Obj
     for ((key, value) in root.fields) if (key != "created") walk(key, value)
     return found
 }
@@ -287,7 +288,7 @@ fun withDate(archive: ByteArray, created: String, maxBytes: Long = syncMaxFileBy
             unknownKeys = left.manifest.unknownKeys,
         ),
     ).also { ch.fasrv.fanotes.vault.verifyArchiveBytes(it.bytes, left.manifest.contentHash) }.bytes
-        .takeIf { it.size <= maxBytes && manifestWithoutDate(openFanote(it)) == manifestWithoutDate(left) }
+        .takeIf { it.size <= maxBytes && manifestWithoutDate(it) == manifestWithoutDate(archive) }
 } catch (error: kotlinx.coroutines.CancellationException) {
     throw error
 } catch (_: Exception) {
