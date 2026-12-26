@@ -177,10 +177,13 @@ class X2288RecoveryTest {
         val said = list.problem?.second.orEmpty()
         var page = "-"
         var shownName = "-"
-        if (made.size != 1) {
-            problems += "RESTORE-MADE ${made.size} notes; says '${said.take(100)}'"
+        // Exactly one new note; anything else the restore wrote is named.
+        val notes = made.filter { it.endsWith(".fanote") && !it.substringAfterLast('/').startsWith(".") }
+        if (made.size != 1) problems += "ALSO-WRITTEN ${made.sorted()}"
+        if (notes.size != 1) {
+            problems += "RESTORE-MADE ${notes.size} notes; says '${said.take(100)}'"
         } else {
-            shownName = made.single()
+            shownName = notes.single()
             val note = X2283.await("read the restored note") { graph.store.readNote(shownName) }
             strokesDiffer(strokes, note.document.strokes)?.let { problems += "RESTORED-INK $it" }
             if (kind != Kind.PDF && prose(note.markdown) != prose(text)) problems += "RESTORED-TEXT"
