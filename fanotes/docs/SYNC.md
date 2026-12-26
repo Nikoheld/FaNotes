@@ -345,6 +345,9 @@ state as `leaving` (older versions ignore it). When an app ended in the middle, 
 lies there and deletes only what is really missing. A file that is being brought back is looked at again right before and
 after it is written.
 
+Limit, as on the desktop: when a rename fails halfway and a sync ran in between, the file that had moved is put back, and the
+copy the sync had sent under the new name stays beside it.
+
 ### The first ink of a note, drawn on two devices
 
 Each device gives new ink its own id and its own page size, so two first drawings used to be two different pages and
