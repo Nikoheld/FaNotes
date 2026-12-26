@@ -14,6 +14,8 @@
 //                     (NOTE_INSERT_INK_CPU): each is in the file once, whole, and where the sheet was under it at the press
 //   rest-undo, rest-redo  (no PDF) a line drawn right after Ctrl+Z (or its redo) and held until it is straight; the sheet changes
 //                     its height under the resting pen; then lifted (small note), or pulled on first (full note)
+//   tidy-redo         (no PDF) handwriting drawn on the new board of a redo and tidied there; the picture comes after that and
+//                     changes the height of the sheet once more
 //   library           (no PDF) the own strokes are only in the drawing library, as the app shows them: an insertion, its undo and
 //                     redo and a second insertion keep them, and the note opened again too
 //   library-outside, library-newer  (small, .fanote) the same for an archive without any copy of them, and with an older one inside
@@ -72,7 +74,7 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'tidy-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
@@ -84,7 +86,7 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'rest-undo', 'rest-redo', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'rest-undo', 'rest-redo', 'tidy-redo', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -398,12 +400,12 @@ const run = async (format, size) => {
           const wrong = lines.flatMap((line) => {
             const long = longOf(line)
             const at = found.findIndex((stroke) => Math.abs(stroke.long - long) < 3)
-            if (at < 0) return [`${long} px at ${line.left.toFixed(0)}: missing or not whole (sheet ${line.width} x ${line.high} at ${line.edge})`]
+            if (at < 0) return [`${long} px at ${line.left.toFixed(0)}: missing or not whole (sheet ${line.width} x ${line.high} at ${line.edge}, moves up to ${Math.round(line.gap)} ms apart)`]
             const [stroke] = found.splice(at, 1)
             const off = [stroke.left - line.left, stroke.top - line.top]
             // Drawn on an inserted PDF page that is gone: it stands at the end of what is left.
             if (format === 'pdf' && line.top > end && stroke.top <= end) off[1] = 0
-            return off.some((value) => Math.abs(value) > 1.5) ? [`${long} px: drawn at ${line.top.toFixed(0)}, off by ${off.map((value) => value.toFixed(1))} (sheet ${line.width} x ${line.high} at ${line.edge})`] : []
+            return off.some((value) => Math.abs(value) > 1.5) ? [`${long} px: drawn at ${line.top.toFixed(0)}, off by ${off.map((value) => value.toFixed(1))} (sheet ${line.width} x ${line.high} at ${line.edge}, moves up to ${Math.round(line.gap)} ms apart)`] : []
           })
           ok(say('every line is whole and where it was drawn'), !wrong.length && !found.length, `${wrong.length} wrong; ${lines.filter(({ held }) => held).length} made while the note was closed; sheets at the presses ${lines.map(({ high }) => high)}; left over ${JSON.stringify(found.map(({ long, left, top }) => [Math.round(long), Math.round(left), Math.round(top)]))}; page ${ink.sourceHeight}, sheet ${(await sheet()).width.toFixed(0)} x ${(await sheet()).height.toFixed(0)}, inserted ${ink.strokes.filter(({ color }) => color === PUT).map(({ points }) => Math.round(points[0].y * ink.sourceHeight))}; ${await page.evaluate(() => JSON.stringify(window.__inkDropTrace.filter((reason) => reason !== 'down')))}; ${wrong.join('; ')}`)
         }
@@ -411,12 +413,15 @@ const run = async (format, size) => {
           window.__inkDropTrace = []; window.__lines = []
           const seen = (event) => {
             const sheet = document.querySelector('.unified-paper')?.getBoundingClientRect() ?? { left: 0, top: 0, width: 0, height: 0 }
-            window.__lines.push({ x: event.clientX, y: event.clientY, held: true, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: Math.round(sheet.width), high: Math.round(sheet.height), edge: Math.round(sheet.left) })
+            window.__lines.push({ x: event.clientX, y: event.clientY, held: true, left: event.clientX - sheet.left, top: event.clientY - sheet.top, width: Math.round(sheet.width), high: Math.round(sheet.height), edge: Math.round(sheet.left), last: event.timeStamp, gap: 0 })
           }
+          // The longest time between two moves as they were sent: past the hold (0.7 s) the app straightens the line, and a move below 2.5 mm after that is no longer drawn.
+          const sent = (event) => { const line = window.__lines.at(-1); if (line && event.buttons + (event.type === 'pointerup')) { line.gap = Math.max(line.gap, event.timeStamp - line.last); line.last = event.timeStamp } }
           // A PDF note being opened again keeps the press for itself (`held`): it never comes this far.
           const reached = (event) => { if (event.target.closest?.('.lw-canvas-surface')) window.__lines.at(-1).held = false }
-          window.__seenLines?.(); window.addEventListener('pointerdown', seen, true); document.addEventListener('pointerdown', reached, true)
-          window.__seenLines = () => { window.removeEventListener('pointerdown', seen, true); document.removeEventListener('pointerdown', reached, true) }
+          window.__seenLines?.(); for (const type of ['pointermove', 'pointerup']) window.addEventListener(type, sent, true)
+          window.addEventListener('pointerdown', seen, true); document.addEventListener('pointerdown', reached, true)
+          window.__seenLines = () => { for (const type of ['pointermove', 'pointerup']) window.removeEventListener(type, sent, true); window.removeEventListener('pointerdown', seen, true); document.removeEventListener('pointerdown', reached, true) }
         })
         if (name === 'press-ready') {
           await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
@@ -473,6 +478,41 @@ const run = async (format, size) => {
           const line = (await inkFile(note)).strokes.find(({ color }) => color !== OWN && color !== PUT)
           const ys = line?.points.map(({ y: down }) => down * under) ?? []
           ok(say('the line was made straight while the pen rested'), ys.length > 1 && Math.max(...ys) - Math.min(...ys) < 0.5, `${ys.length} points, ${(Math.max(...ys) - Math.min(...ys)).toFixed(2)} px high`)
+          await pen()
+          continue
+        }
+        if (name === 'tidy-redo') {
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await sleep(1200)
+          // The step waits for the picture (6 s at most); it comes as soon as the handwriting is tidied.
+          inkWrites({ pictures: true })
+          await page.evaluate(() => { window.__oldBoard = document.querySelector('.lw-drawing-board'); window.__beautifyTest = true })
+          const look = () => page.evaluate(([mineIs, putIs]) => {
+            const board = document.querySelector('.lw-drawing-board')
+            const high = document.querySelector('.unified-paper')?.offsetHeight ?? 0
+            const own = (window.__beautifyStrokes?.() ?? []).filter(({ color }) => color !== mineIs && color !== putIs)
+            return { fresh: Boolean(board && board !== window.__oldBoard && !document.querySelector('[data-ink-restoring]')), high, at: own[0]?.points.map(({ y }) => y * high) ?? [] }
+          }, [OWN, PUT])
+          await watchLines()
+          const view = await page.locator('.unified-note-view').first().boundingBox()
+          const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
+          await history('Control+Shift+Z')
+          await until(async () => (await look()).fresh, 'the new board', 9000, 20)
+          await drag(Array.from({ length: 33 }, (_u, step) => [x + step * 5, y + 9 * Math.sin(step / 32 * 3 * Math.PI)]))
+          const drawn = await look()
+          const far = (a, b) => (a.at.length === b.at.length && a.at.length ? Math.max(...a.at.map((value, n) => Math.abs(value - b.at[n]))) : Infinity)
+          await until(async () => far(drawn, await look()) > 0.01, 'the handwriting is tidied', 5000, 20)
+          await sleep(250)
+          const tidied = await look()
+          inkWrites(null)
+          for (let n = 0; n < 150 && (await look()).high === tidied.high; n += 1) await sleep(50)
+          await sleep(1500)
+          const after = await look()
+          ok(say('the handwriting was tidied before the sheet changed its height'), tidied.high === drawn.high && far(drawn, tidied) > 0.01 && after.high !== tidied.high, `${drawn.high} -> ${tidied.high} -> ${after.high}; moved ${far(drawn, tidied).toFixed(2)} px`)
+          ok(say('tidied, it stays where it was written'), far(tidied, after) < 1, `off by ${far(tidied, after).toFixed(2)} px`)
+          await compare(2, () => 160)
+          await page.evaluate(() => { window.__beautifyTest = false })
+          inkWrites(null)
           await pen()
           continue
         }

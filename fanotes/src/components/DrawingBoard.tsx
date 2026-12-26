@@ -147,7 +147,7 @@ import { carryStepEntries } from '../lib/inkStepCarry'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
 import { snapOrTidy } from '../lib/strokeTidy'
-import { followLineSample, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
+import { followLineSample, keepFollowOnLine, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
 import {
   PAPER_ZOOM_GESTURE_SETTLE_MS,
   VIEW_ROTATE_STEP,
@@ -4949,14 +4949,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const [scaleX, scaleY] = [box.w / w, box.h / h]
       if (Math.abs(scaleX - 1) < 1e-6 && Math.abs(scaleY - 1) < 1e-6) continue
       for (const point of stroke.points) { point.x *= scaleX; point.y *= scaleY }
-      // A held line that still follows the pen is drawn anew from its first point, which moved with it.
-      const follow = stroke === activeStrokeRef.current ? lineFollowRef.current : null
-      if (follow) for (const point of [follow.anchor, follow.anchorNorm, follow.end]) { point.x *= scaleX; point.y *= scaleY }
       Object.assign(box, { w, h })
       moved = true
     }
     return moved
   }, [resolvePaperElement])
+
+  /** `next` takes the place of a stroke (a held figure, tidied handwriting), in a step of an inserted note as well: it stays where that stroke was drawn, too. */
+  const standForStepInk = useCallback((stroke: InkStroke, next: InkStroke) => {
+    const box = stepInkRef.current.get(stroke)
+    if (box) stepInkRef.current.set(next, { ...box })
+    if (insertStep.drawn.has(stroke)) insertStep.drawn.add(next)
+  }, [])
 
   /** A pen stroke joined the page while the app writes it: kept for the next board, where it stands now. */
   const carryStroke = useCallback((stroke: InkStroke) => {
@@ -6511,11 +6515,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     shapeSnappedRef.current = true
     tidiedRawRef.current = snapped.kind === 'figure' ? stroke : null
     heldRawRef.current = { stroke, lastMoveAt: shapeLastMoveAtRef.current }
-    // The clean figure takes the stroke's place during a step of an inserted note, too: it stays where it was drawn
-    // (keepStepInk), and the step knows it as one that was drawn meanwhile.
-    const box = stepInkRef.current.get(stroke)
-    if (box) stepInkRef.current.set(activeStrokeRef.current, { ...box })
-    if (insertStep.drawn.has(stroke)) insertStep.drawn.add(activeStrokeRef.current)
+    standForStepInk(stroke, activeStrokeRef.current)
     const lineEnd = snapped.kind === 'line' ? snapped.stroke.points.at(-1) : null
     const lineStart = snapped.kind === 'line' ? snapped.stroke.points[0] : null
     lineFollowRef.current = lineEnd && lineStart
@@ -6528,7 +6528,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     gestureChangedRef.current = true
     scheduleRedraw()
     return true
-  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth, strokeUsesDraftingTool])
+  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth, standForStepInk, strokeUsesDraftingTool])
 
   /** The sample after a snap: gives the freehand stroke back when the pause was the app standing still, not the pen. */
   const undoFrozenHold = useCallback((event: PointerEvent) => {
@@ -6620,6 +6620,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!pen || !template) return
     const width = sourceWidthRef.current
     const height = sourceHeightRef.current
+    keepFollowOnLine(follow, stroke.points, width, height)
     const dead = (2.5 * width) / 210
     const next = followLineSample(follow, { x: pen.x * width, y: pen.y * height }, readShapeSnapProfile().axisSnapRad, dead)
     if (!next.changed) return
@@ -8491,7 +8492,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const replacement = new Map<InkStroke, InkStroke>()
     list.forEach((stroke, index) => {
       const points = result.points[index]
-      if (points) replacement.set(stroke, { ...stroke, points })
+      if (!points) return
+      const next = { ...stroke, points }
+      replacement.set(stroke, next)
+      standForStepInk(stroke, next)
     })
     const before = snapshotStrokes(strokesRef.current)
     const final = before.map((stroke) => replacement.get(stroke) ?? stroke)
@@ -8533,7 +8537,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       beautifyAnimRef.current = window.requestAnimationFrame(step)
     }
     beautifyAnimRef.current = window.requestAnimationFrame(step)
-  }, [bumpInkRevision, inkMode, scheduleRedraw, setDirty])
+  }, [bumpInkRevision, inkMode, scheduleRedraw, setDirty, standForStepInk])
   const flushBeautifyRef = useRef(flushBeautify)
   flushBeautifyRef.current = flushBeautify
 
@@ -10601,6 +10605,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         await waitForCanvasExport()
         commitPendingSolverTap()
         await saveTextFirst()
+        // Saved where they were drawn, also when the sheet changed its height since the last sample (keepStepInk).
+        if (keepStepInk()) {
+          bumpInkRevision()
+          setDirty(true)
+        }
         // Every stroke so far is in the page written now, or already in the file.
         held.carried = []
         if (inkLoadBlocksSave() || !dirtyRef.current || !inkPagePersists(strokesRef.current.length, inkRecordExists())) return
