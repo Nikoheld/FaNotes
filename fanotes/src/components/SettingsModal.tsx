@@ -1510,7 +1510,7 @@ export function SettingsModal({
                           <span>OpenVINO-Geräte: {qwenVisionState.devices.join(', ')}</span>
                         )}
                         {Array.isArray(qwenVisionState.host?.hints) && qwenVisionState.host.hints.length > 0 && (
-                          <span>{qwenVisionState.host.hints.join(' ')}</span>
+                          qwenVisionState.host.hints.map((hint) => <span key={hint}>{hint}</span>)
                         )}
                       </div>
                     )}
