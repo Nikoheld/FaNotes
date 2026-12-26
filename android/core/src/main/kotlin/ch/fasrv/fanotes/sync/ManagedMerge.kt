@@ -388,7 +388,7 @@ fun lacksRowsOf(local: ByteArray, server: ByteArray, path: String): Boolean {
 /** A task both lists have with different content and no time that says which one is later: the merge would drop one of them. */
 private fun undecidedTask(kind: ManagedKind, local: ByteArray, server: ByteArray): Boolean {
     if (kind != ManagedKind.HOMEWORK) return false
-    fun tasks(bytes: ByteArray) = (readSide(kind, strictText(bytes) ?: return emptyList())?.document as? HomeworkDocument)?.tasks.orEmpty()
+    fun tasks(bytes: ByteArray) = (strictText(bytes)?.let { readSide(kind, it) }?.document as? HomeworkDocument)?.tasks.orEmpty()
     val theirs = tasks(server).associateBy { it.id }
     return tasks(local).any { mine ->
         val other = theirs[mine.id] ?: return@any false
