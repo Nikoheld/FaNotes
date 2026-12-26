@@ -5215,6 +5215,13 @@ const worksheetJournal = createWorksheetJournal({ filePath: worksheetJournalPath
 const readWorksheetJournal = () => worksheetJournal.read()
 /** Serialised read-modify-write of the journal (ids only, in the profile, never in the vault). */
 const mutateWorksheetJournal = (change) => worksheetJournal.mutate(change)
+/**
+ * Pictures removed since this app started: their undo may still be offered, so no sweep of this run touches them or
+ * their entries, not even after a reload. Ids stay in here after an undo: without an entry that means nothing.
+ */
+const worksheetsRemovedInThisRun = new Set()
+const worksheetRunKey = (vault, id) => JSON.stringify([vault, id])
+const removedInThisRun = (entry) => worksheetsRemovedInThisRun.has(worksheetRunKey(entry.vault, entry.id))
 
 /** Whether a note (or its .famd companion) still carries the marker of this worksheet. Unreadable counts as referenced. */
 async function noteStillReferencesWorksheet(notePath, id) {
@@ -5240,13 +5247,13 @@ async function noteStillReferencesWorksheet(notePath, id) {
 
 async function sweepWorksheetJournal() {
   const entries = await readWorksheetJournal()
-  const mine = entries.filter((entry) => entry.vault === currentVaultPath)
+  const mine = entries.filter((entry) => entry.vault === currentVaultPath && !removedInThisRun(entry))
   const deleted = []
   const kept = []
   for (const entry of mine) {
     // A note that is gone or was moved cannot vouch for the files: keep them, forget the entry.
     const referenced = await noteStillReferencesWorksheet(entry.notePath, entry.id)
-    if (referenced === false) {
+    if (referenced === false && !removedInThisRun(entry)) {
       try {
         await deleteWorksheetFiles(entry.id)
         deleted.push(entry.id)
@@ -5258,7 +5265,7 @@ async function sweepWorksheetJournal() {
   if (mine.length) {
     // Only what this sweep looked at: a picture removed while it ran has its entry added meanwhile.
     const handled = new Set(mine.map((entry) => entry.id).filter((id) => !kept.includes(id)))
-    await mutateWorksheetJournal((current) => current.filter((entry) => entry.vault !== currentVaultPath || !handled.has(entry.id)))
+    await mutateWorksheetJournal((current) => current.filter((entry) => entry.vault !== currentVaultPath || !handled.has(entry.id) || removedInThisRun(entry)))
   }
   return { deleted, count: mine.length }
 }
@@ -9104,8 +9111,8 @@ function registerIpcHandlers() {
 
   /**
    * Pictures removed with an undo toast: their ids are journaled until the files are deleted, so a kill or crash inside
-   * the undo window cannot leave them behind. `sweep` (once per start) deletes the journaled files of the open vault
-   * unless the note they were removed from still references them.
+   * the undo window cannot leave them behind. `sweep` (once per start) deletes the files journaled by earlier runs in
+   * the open vault unless the note they were removed from still references them.
    */
   handle(IPC.worksheetJournal, async (_event, request) => {
     await ensureBootstrap()
@@ -9113,6 +9120,8 @@ function registerIpcHandlers() {
     if (op === 'add' || op === 'remove') {
       const id = assertWorksheetId(request.id)
       const notePath = typeof request.notePath === 'string' ? request.notePath : ''
+      // Before the entry is written, so a sweep that reads the entry already knows it.
+      if (op === 'add') worksheetsRemovedInThisRun.add(worksheetRunKey(currentVaultPath, id))
       return mutateWorksheetJournal((entries) => {
         const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
         return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest

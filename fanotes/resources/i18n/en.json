@@ -39,6 +39,7 @@
   ", oder die https-Adresse einer index.json. Standard:": ", or the https address of an index.json. Default:",
   ", optional": ", optional",
   ", unter Linux mit": ", on Linux with",
+  ", Vorschau": ", preview",
   "; dabei geht mindestens eine Lösung verloren oder kommt unzulässig hinzu": "; at least one solution is lost or added improperly",
   "; mindestens ein Zeichen ist mehrdeutig (": "; at least one character is ambiguous (",
   "; zugewiesen:": "; assigned to:",
