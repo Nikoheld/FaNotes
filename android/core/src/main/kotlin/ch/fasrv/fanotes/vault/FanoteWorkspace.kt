@@ -256,6 +256,26 @@ private const val ARCHIVE_TIME_SETTLES_MS = 3_000L
 
 private class WrittenArchive(val contentHash: String, val size: Long, val sha256: String)
 
+/** The files of the working copy [dir] by the entry of the archive each belongs to. [tree] is its folder of that name. */
+internal fun workingCopyEntries(dir: File, tree: DirectoryVault, path: String, legacyExtension: String?): LinkedHashMap<String, File> {
+    val result = LinkedHashMap<String, File>()
+    val folder = folderOf(path)
+    val stem = fanoteStem(path).substringAfterLast('/')
+    for (name in listOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_DOCUMENT_PDF, ENTRY_SIDE_PAGES)) {
+        val file = tree.fileOf(legacyPathOf(name, folder, stem, legacyExtension)!!)
+        if (file.isFile) result[name] = file
+    }
+    for ((from, prefix) in listOf(WORKSHEETS_DIR to ch.fasrv.fanotes.fanote.DIR_PICTURES, INK_ASSETS_DIR to ch.fasrv.fanotes.fanote.DIR_ASSETS)) {
+        val files = File(dir, "tree/$from").listFiles()?.filter { it.isFile && !it.name.startsWith(".") }.orEmpty()
+        for (file in files.sortedBy { it.name }) result[prefix + file.name] = file
+    }
+    val extra = File(dir, "extra")
+    if (extra.isDirectory) {
+        extra.walkTopDown().filter { it.isFile }.forEach { file -> result[file.relativeTo(extra).invariantSeparatorsPath] = file }
+    }
+    return result
+}
+
 /** session.json: what the working copy was opened from. Written atomically after every change. */
 internal data class SessionMeta(
     val path: String,
@@ -715,28 +735,7 @@ class FanoteWorkspace(
     }
 
     /** Entry name -> working-copy file of everything a pack writes (tree mapped back, plus `extra/`). */
-    private fun treeEntries(session: FanoteSession): LinkedHashMap<String, File> {
-        val result = LinkedHashMap<String, File>()
-        val folder = folderOf(session.path)
-        val stem = fanoteStem(session.path).substringAfterLast('/')
-        val legacyExt = session.meta.legacyExtension
-        val tree = session.treeRoot
-        for (name in listOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_DOCUMENT_PDF, ENTRY_SIDE_PAGES)) {
-            val file = session.treeVault.fileOf(legacyPathOf(name, folder, stem, legacyExt)!!)
-            if (file.isFile) result[name] = file
-        }
-        for ((dir, prefix) in listOf(WORKSHEETS_DIR to ch.fasrv.fanotes.fanote.DIR_PICTURES, INK_ASSETS_DIR to ch.fasrv.fanotes.fanote.DIR_ASSETS)) {
-            val files = File(tree, dir).listFiles()?.filter { it.isFile && !it.name.startsWith(".") }.orEmpty()
-            for (file in files.sortedBy { it.name }) result[prefix + file.name] = file
-        }
-        val extra = File(session.dir, "extra")
-        if (extra.isDirectory) {
-            extra.walkTopDown().filter { it.isFile }.forEach { file ->
-                result[file.relativeTo(extra).invariantSeparatorsPath] = file
-            }
-        }
-        return result
-    }
+    private fun treeEntries(session: FanoteSession): LinkedHashMap<String, File> = workingCopyEntries(session.dir, session.treeVault, session.path, session.meta.legacyExtension)
 
     /** SHA-256 of each working-copy entry, re-hashing only files whose size or time changed since the last pass. */
     private fun stampTree(session: FanoteSession): Pair<LinkedHashMap<String, String>, Map<String, String>> {

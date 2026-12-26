@@ -4,6 +4,7 @@ import ch.fasrv.fanotes.fanote.DIR_ASSETS
 import ch.fasrv.fanotes.fanote.DIR_PICTURES
 import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
+import ch.fasrv.fanotes.fanote.fanoteContentHashOf
 import ch.fasrv.fanotes.famd.FAMD_EXTENSION
 import ch.fasrv.fanotes.json.ByteJsonReader
 import ch.fasrv.fanotes.json.JsonValue
@@ -15,7 +16,10 @@ import java.io.FileOutputStream
 private const val LOOKED_AT = "recovered"
 
 /** What can still be read of a session.json that was cut off: its members stand in a fixed order, the path first. */
-private class SessionStart(val path: String?, val created: String?, val baseHashes: Set<String>)
+private class SessionStart(val path: String?, val created: String?, val baseHashes: Set<String>, val contentHash: String?, private val cutHash: String?) {
+    /** What the note was opened with, by what is left of the list: the last hash may be cut off itself. */
+    fun opened(hash: String) = hash in baseHashes || (cutHash != null && hash.startsWith(cutHash))
+}
 
 private fun readSessionStart(bytes: ByteArray): SessionStart {
     val fields = JsonValue.Obj()
@@ -35,10 +39,14 @@ private fun readSessionStart(bytes: ByteArray): SessionStart {
     }
     // Also those of a list that is itself cut off.
     val hashes = if (base < 0) emptySet() else HASH.findAll(bytes.decodeToString(base, bytes.size)).mapTo(HashSet()) { it.groupValues[1] }
-    return SessionStart(fields.string("path")?.takeIf { isFanotePath(it) }, fields.string("created")?.takeIf(String::isNotBlank), hashes)
+    val cutHash = if (base < 0) null else CUT_HASH.find(bytes.decodeToString(base, bytes.size))?.groupValues?.get(1)
+    return SessionStart(fields.string("path")?.takeIf { isFanotePath(it) }, fields.string("created")?.takeIf(String::isNotBlank), hashes, fields.string("baseContentHash"), cutHash)
 }
 
 private val HASH = Regex("\"([0-9a-f]{64})\"")
+
+/** The end of a file cut inside a hash. Shorter pieces could be any other. */
+private val CUT_HASH = Regex(":\\s*\"([0-9a-f]{12,64})$")
 
 /** The main file of the note in the working copy [tree], as a path in it: the PDF, else the text, else the handwriting. */
 private fun mainFileIn(tree: File): String? {
@@ -71,8 +79,11 @@ internal fun keepWorkOf(dir: File, io: VaultIo, recovery: NoteRecovery, readLimi
     val treeIo = DirectoryVault(tree.toPath())
     val parts = listOf(main, main.substringBeforeLast('.') + FAMD_EXTENSION).distinct().filterNot { it.endsWith(".pdf", ignoreCase = true) }
         .map(treeIo::fileOf).filter { it.isFile && !isBlank(it) }
-    val edited = parts.filter { hashOf(it) !in start.baseHashes }
+    val edited = parts.filter { !start.opened(hashOf(it)) }
     if (edited.isEmpty()) return null
+    // The list of hashes is gone, but the one hash of all entries stands before it.
+    val legacy = File(main).extension.takeIf { it.equals("markdown", ignoreCase = true) }?.let { ".$it" }
+    if (start.contentHash != null && start.contentHash == fanoteContentHashOf(workingCopyEntries(dir, treeIo, path, legacy).mapValues { hashOf(it.value) })) return null
     val now = try {
         currentHashes(io, path)
     } catch (error: Exception) {

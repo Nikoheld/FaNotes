@@ -184,6 +184,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                     graph.busy.set(busyOwner, protected)
                 }
                 note = loaded
+                // Which PDF this is, read once in the background: a save never puts the ink beside another one.
+                loaded.pdf?.let { pdf -> graph.scope.launch { runCatching { pdf.remember(graph.vault, loaded.path) } } }
                 // Read anew: what an earlier reading could not save stays in its own copy.
                 recovery = RecoveryCopy()
                 // Remove only the ink marker, preserving worksheet markers and surrounding prose.

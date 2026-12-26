@@ -105,11 +105,17 @@ class KeptWorkTest {
     /** The other device changed the note meanwhile: what the working copy was opened with still tells that nobody edited it. */
     @Test
     fun aNoteChangedElsewhereMakesNoCopyOfAWorkingCopyWithoutEdits() {
-        val app = App()
-        app.store.readNote(text)
-        app.root.resolve(text).toFile().writeBytes(newMarkdownFanote("Säuren", "# Säuren\n\nvon dort\n".toByteArray(), FanoteTestVault.generator, now))
-        cut(app.session(), 0.6)
-        assertEquals(0, app.restart().copies().size)
+        val size = App().let { it.store.readNote(text); it.session().readText() }
+        // From right behind the hash of all entries: in the list, inside a hash of it, and after it.
+        val from = size.indexOf("\"baseHashes\"")
+        assertTrue(from > 0)
+        for (at in from..size.length - 2 step 7) {
+            val app = App()
+            app.store.readNote(text)
+            app.root.resolve(text).toFile().writeBytes(newMarkdownFanote("Säuren", "# Säuren\n\nvon dort\n".toByteArray(), FanoteTestVault.generator, now))
+            app.session().let { file -> file.writeText(file.readText().take(at)) }
+            assertEquals(0, app.restart().copies().size, "cut at $at")
+        }
     }
 
     /** Packed before the file was cut: the note holds it all, there is nothing to keep. */
