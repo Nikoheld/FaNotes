@@ -37,5 +37,8 @@ export function restoreHistoryState(path: string, content: string, extensions: E
   }
 }
 
+/** Another note has this path now: its undo must not lead into the old one. */
+export function forgetHistoryState(path: string): void { historyCache.delete(path) }
+
 export function clearHistoryCacheForTests(): void { historyCache.clear() }
 

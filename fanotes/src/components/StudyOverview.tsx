@@ -69,13 +69,13 @@ export function StudyOverview({
         .study-overview h2{margin:0;font-size:18px}
         .study-overview header p{margin:2px 0 0;color:var(--text-muted);font-size:12px}
         .study-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:8px 22px}
-        .study-grid article,.study-panel{border:1px solid var(--border);border-radius:14px;background:var(--panel);padding:12px 14px}
+        .study-grid article,.study-panel{border:1px solid var(--border);border-radius:var(--radius-panel);background:var(--panel);padding:12px 14px}
         .study-grid strong{display:block;font-size:18px}
         .study-grid span,.study-panel h3{color:var(--text-muted);font-size:12px}
         .study-progress{display:flex;align-items:center;gap:7px;margin:0;padding:4px 22px;color:var(--text-muted);font-size:12px}
         .study-body{display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;min-height:0;padding:8px 22px 22px}
         .study-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;align-items:end;height:120px}
-        .study-week i{display:block;border-radius:7px 7px 3px 3px;background:var(--accent)}
+        .study-week i{display:block;border-radius:var(--radius-md) var(--radius-md) var(--radius-xs) var(--radius-xs);background:var(--accent)}
         .study-week b{display:block;margin-top:4px;color:var(--text-muted);font-size:10px;text-align:center}
         .study-subjects{display:grid;gap:8px}
         .study-subjects div{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(4,minmax(0,.7fr));gap:8px;font-size:13px}

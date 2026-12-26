@@ -175,7 +175,7 @@ class FanoteSession internal constructor(
     internal val edits = java.util.concurrent.atomic.AtomicLong()
 
     /** The working copy as a vault: history snapshots go to the real vault (keyed by the legacy path), the rest stays here. */
-    val treeIo: VaultIo = SessionTreeIo(treeVault, vault, ::touched, { onEdited(this) }) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
+    val treeIo: VaultIo = SessionTreeIo(treeVault, vault, ::touched, { onEdited(this) }, { meta.created }) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
     val kind: FanoteKind get() = FanoteKind.of(meta.kind) ?: FanoteKind.PDF
     val readOnly: Boolean get() = meta.readOnly
 
@@ -214,6 +214,7 @@ private class SessionTreeIo(
     private val vault: VaultIo,
     private val touched: (String) -> Unit,
     private val edited: () -> Unit,
+    private val created: () -> String?,
     private val open: () -> Unit,
 ) : VaultIo by tree {
     private fun history(path: String) = normalize(path).startsWith(".fanotes/history/")
@@ -241,6 +242,7 @@ private class SessionTreeIo(
     override fun readHead(path: String, maxBytes: Int) = if (history(path)) vault.readHead(path, maxBytes) else tree.readHead(path, maxBytes)
     override fun freeBytes(): Long = vault.freeBytes()
     override val historyMoves get() = vault.historyMoves
+    override val noteCreated get() = created()
 }
 
 /** No file has this time: the archive is compared by its content at the next look. */

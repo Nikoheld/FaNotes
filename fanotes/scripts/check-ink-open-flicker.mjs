@@ -31,6 +31,7 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { showSidebar } from './lib/desktop-flow.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -338,7 +339,10 @@ try {
     summarize(label, report, budget)
     noteWrites(label)
   }
-  const fromTree = (name) => () => page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().dblclick()
+  const fromTree = (name) => async () => {
+    await showSidebar(page)
+    await page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().dblclick()
+  }
   const fromTab = (name) => () => page.locator('.note-tab', { hasText: name }).first().click()
   const startup = async (label, name, budget, { record = true } = {}) => {
     await page.reload()

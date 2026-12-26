@@ -267,6 +267,18 @@ async function knownSyncPaths(userDataDirectory, vaultRoot) {
   return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
+/** The dates the sync knows the note at `relativePath` by (docs/SYNC.md, "A new note under a freed name"); none without a record. */
+async function syncedNoteDates(userDataDirectory, vaultRoot, relativePath) {
+  try {
+    const { files } = JSON.parse(await fsp.readFile(path.join(userDataDirectory, 'sync', `state-${vaultIdOf(vaultRoot)}.json`), 'utf8'))
+    const record = files && Object.hasOwn(files, relativePath) ? files[relativePath] : null
+    return [record?.created, ...(Array.isArray(record?.dates) ? record.dates : [])].filter((date) => typeof date === 'string')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+}
+
 /** Whether this vault ever synced on this device (syncHistory.mjs). A state that cannot be read counts as synced. */
 async function vaultHasSyncHistory(userDataDirectory, vaultRoot) {
   try {
@@ -616,4 +628,4 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.writeSecrets, (_event, json, slot) => host.writeSecrets(json, slot))
 }
 
-module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative, vaultHasSyncHistory, vaultIdOf }
+module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative, syncedNoteDates, vaultHasSyncHistory, vaultIdOf }

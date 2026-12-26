@@ -22,7 +22,8 @@ try {
   assert.deepEqual(changedSettingKeys(current, defaults, ['theme', 'smoothing']), ['smoothing'], 'no per-setting reset for the theme')
   console.log('ok   SU1 reset only touches behaviour and tuning')
 
-  const modal = read('src/components/SettingsModal.tsx')
+  assert.match(read('src/components/SettingsModal.tsx'), /<BehaviourResetDialog/u, 'the settings open the dialog')
+  const modal = read('src/components/BehaviourResetDialog.tsx')
   assert.match(modal, /role="alertdialog"/u, 'the reset asks in a dialog')
   assert.match(modal, /FULL_RESET_RESETS_TEXT/u)
   assert.match(modal, /FULL_RESET_KEEPS_TEXT/u)

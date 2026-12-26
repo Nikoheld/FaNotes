@@ -143,6 +143,9 @@ interface VaultIo {
     /** The histories of renamed folders that are still to be moved in this vault; null: they are moved with the folder. */
     val historyMoves: HistoryMoves? get() = null
 
+    /** For the working copy of a `.fanote`: the `created` of the note, which its versions in the history carry. */
+    val noteCreated: String? get() = null
+
     /** Bytes free for the vault, or -1 when unknown. Large history snapshots are only kept with room to spare. */
     fun freeBytes(): Long = -1L
 
@@ -1473,6 +1476,12 @@ class NoteStore(
      * For an archive that is the name the file has in its working copy, not the archive's own.
      */
     fun historyPath(note: OpenNote): String {
+        if (isFanotePath(note.path) && !io.exists(note.path)) {
+            // The note is gone and cannot be opened, but its versions are still there.
+            val stem = fanoteStem(note.path)
+            if (note.kind == NoteKind.PDF) return stem + FAMD_EXTENSION
+            return listOf(".md", ".markdown", FAMD_EXTENSION).map { stem + it }.firstOrNull { io.exists(historyDirectory(it)) } ?: "$stem.md"
+        }
         val main = if (isFanotePath(note.path)) fanote?.editing(normalize(note.path)) { it.mainTreePath } ?: (fanoteStem(note.path) + ".md") else note.path
         return if (note.kind == NoteKind.PDF) companionPath(main, FAMD_EXTENSION) else main
     }
