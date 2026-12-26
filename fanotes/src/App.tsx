@@ -2428,10 +2428,14 @@ export default function App({ startupBootstrap }: AppProps) {
     setToasts((current) => current.filter((item) => item.id !== id))
   }, [])
 
+  // Through a ref: opening a note can ask with this, and the start of the app runs again whenever that function changes. It began
+  // anew with its first answer then: after the first-run page that page was back, after another folder the one before.
+  const linuxRuntimeRef = useRef(bootstrap?.linuxRuntime)
+  linuxRuntimeRef.current = bootstrap?.linuxRuntime
   const requestConfirm = useCallback((message: string, options?: { title?: string; confirmLabel?: string; danger?: boolean }) => {
     const host = deleteConfirmHost({
       sendDataEnabled: settingsRef.current.experimentalSendData,
-      linux: bootstrap?.linuxRuntime ?? linuxHyprlandRuntimeContext({ platform: window.fanotes?.platform }),
+      linux: linuxRuntimeRef.current ?? linuxHyprlandRuntimeContext({ platform: window.fanotes?.platform }),
     })
     if (host !== 'fanotes') return Promise.resolve(false)
     return new Promise<boolean>((resolve) => {
@@ -2443,7 +2447,7 @@ export default function App({ startupBootstrap }: AppProps) {
         resolve,
       })
     })
-  }, [bootstrap?.linuxRuntime])
+  }, [])
 
   // Page statistics are recorded quietly into the .famd payload; nothing here
   // touches React state, so the one-second tick never re-renders the app.

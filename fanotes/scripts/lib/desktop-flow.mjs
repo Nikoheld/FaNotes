@@ -112,7 +112,8 @@ export const describeApp = (app) => {
   return `app ${state}; output tail: ${tail.slice(-1200)}`
 }
 
-export const connect = async (app) => {
+/** `ready`: what is on the screen once the app can be used; another one for the first-run page, which has no list of notes. */
+export const connect = async (app, ready = '.file-tree__row') => {
   const chromium = await loadPlaywright()
   let browser = null
   const deadline = Date.now() + 90_000
@@ -145,7 +146,7 @@ export const connect = async (app) => {
   // every run, with Chromium's GPU-channel teardown (kTransientFailure) in the output tail; printing that each time put
   // ~30 such lines in a job and buried the real ones next to every failure.
   page.on('close', () => { if (!app.ending) console.log(`diagnostics: main page closed outside quit/stop (${page.url().slice(0, 80)}) ${describeApp(app)}`) })
-  await page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
+  await page.waitForFunction((selector) => Boolean(window.fanotes && document.querySelector(selector)), ready, { timeout: 90_000 })
   return { browser, page }
 }
 
