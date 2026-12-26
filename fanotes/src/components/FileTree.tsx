@@ -696,17 +696,18 @@ export const FileTree = memo(function FileTree({
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') close()
     }
-    // A long menu scrolls itself; only scrolling the tree or page closes it.
-    const closeOnScroll = (event: Event) => {
+    // A long menu scrolls itself; only the person scrolling the tree or page closes it. Not every scroll event: a note
+    // that opens goes to its place, and the tree holds its rows still when files come and go, all without the person.
+    const closeOnWheel = (event: Event) => {
       if (event.target instanceof Node && contextMenuRef.current?.contains(event.target)) return
       close()
     }
     document.addEventListener('pointerdown', close)
-    document.addEventListener('scroll', closeOnScroll, true)
+    document.addEventListener('wheel', closeOnWheel, { capture: true, passive: true })
     document.addEventListener('keydown', closeOnEscape)
     return () => {
       document.removeEventListener('pointerdown', close)
-      document.removeEventListener('scroll', closeOnScroll, true)
+      document.removeEventListener('wheel', closeOnWheel, true)
       document.removeEventListener('keydown', closeOnEscape)
     }
   }, [contextMenu])
