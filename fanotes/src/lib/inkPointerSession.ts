@@ -181,3 +181,10 @@ export const shouldAllowNewInkPointer = (
   // Touch stays rejected while the pen session is live (palm).
   return session.pointerType === 'pen' && incoming.pointerType === 'mouse'
 }
+
+/** A touch that lands while the pen is on the sheet (and has not been silent for so long that its lift was missed). */
+export const isPalmBesidePen = (
+  session: InkPointerSessionSnapshot | null,
+  incoming: { pointerId: number; pointerType?: string },
+  now: number,
+): boolean => session?.pointerType === 'pen' && incoming.pointerType === 'touch' && !shouldAllowNewInkPointer(session, incoming, now)

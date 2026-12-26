@@ -286,6 +286,7 @@ import { applyStrokeErase, applyToolErase, type EraserMode } from '../lib/toolEr
 import { holdWasFreeze, inkSampleTime } from '../lib/shapeHold'
 import {
   inkPointerSessionFromSample,
+  isPalmBesidePen,
   resolveInkFinishSample,
   shouldAllowNewInkPointer,
   shouldHardEndInkPointerSession,
@@ -5510,6 +5511,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       sourceHeightRef.current = adopted.pageHeight
       setSourceWidth(adopted.pageWidth)
       setSourceHeight(adopted.pageHeight)
+      // The sheet holds the page from now on, not one render later: when the window or the sidebar made it narrower in
+      // between, a PDF's page height was reckoned from the narrow sheet and all ink was stretched down the pages.
+      applyInkExtentStylesRef.current(adopted.pageHeight, adopted.pageWidth)
     }
     canvasQualityKeyRef.current = ''
     committedCanvasDirtyRef.current = true
@@ -9595,6 +9599,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       if (isInkSurfaceTarget(event.target)) {
         if (activePointerRef.current !== null && event.pointerId !== activePointerRef.current) {
+          // A touch while the pen writes or rests is the palm: ending the stroke here lost whatever the pen wrote after it,
+          // and once the pen had rested for a moment the palm drew.
+          if (isPalmBesidePen(inkSessionRef.current, event, performance.now())) return
           forceEndActivePointer('cross-device')
         }
         return
