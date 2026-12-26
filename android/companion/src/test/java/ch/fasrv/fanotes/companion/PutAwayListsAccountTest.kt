@@ -326,6 +326,42 @@ class PutAwayListsAccountTest {
         assertNotEquals("noted for the first account", slot, graph.beginConnection(SchoolProvider.SCHULNETZ, SCHOOL_B).slot)
     }
 
+    @Test fun aSecondSchoolsListsAreThereAgainAfterSigningInAndOut() {
+        val guest = phone.start()
+        val slot = guestKeptSecondSchool(guest)
+        val graph = signedIn(guest)
+        graph.updateListsQuestion()
+        signOut(graph)
+        phone.signInAtSchool(graph, SCHOOL_A)
+        val again = graph.beginConnection(SchoolProvider.SCHULNETZ, SCHOOL_B)
+        assertEquals(slot, again.slot)
+        assertEquals(listOf("g1"), again.hypothetical().map { it.id })
+    }
+
+    @Test fun anOlderPlaceThatANewerOneReplacesAtTheSignInIsOfferedAsACopy() {
+        val guest = phone.start()
+        val older = guestKeptSecondSchool(guest)
+        val graph = signedIn(guest)
+        graph.updateListsQuestion()
+        assertEquals(emptyList<PutAwayCopy>(), graph.putAwayLists())
+        // Left by a later "Delete my Kanti+ data" while signed out, in another place: the older one was not free then.
+        val newer = "c" + "0".repeat(12)
+        File(graph.root, ".fanotes/schulnetz/connections/$newer").mkdirs()
+        graph.vault.write(".fanotes/schulnetz/connections/$newer/hypothetical.json", """{"version":1,"grades":[]}""".encodeToByteArray())
+        val prefs = phone.app.getSharedPreferences("fanotes-companion", android.content.Context.MODE_PRIVATE)
+        ListsMemory(prefs).keepSlot("", SCHOOL_B, newer)
+        graph.updateListsQuestion()
+        val copy = graph.putAwayLists().single()
+        assertEquals(SCHOOL_B, copy.school)
+        assertTrue(graph.vault.read(copy.path)!!.decodeToString().contains("\"g1\""))
+        assertTrue("the older files are left", graph.vault.exists(".fanotes/schulnetz/connections/$older/hypothetical.json"))
+        graph.updateListsQuestion()
+        assertEquals("written once", listOf(copy), graph.putAwayLists())
+        // The first school has the first place; the second one then gets the newer of its own.
+        phone.signInAtSchool(graph, SCHOOL_A)
+        assertEquals(newer, graph.beginConnection(SchoolProvider.SCHULNETZ, SCHOOL_B).slot)
+    }
+
     private fun putAwayInBackground(graph: CompanionGraph): Triple<kotlinx.coroutines.Deferred<Boolean>, java.util.concurrent.CountDownLatch, java.util.concurrent.CountDownLatch> {
         val sending = java.util.concurrent.CountDownLatch(1)
         val answer = java.util.concurrent.CountDownLatch(1)

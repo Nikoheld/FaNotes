@@ -639,11 +639,12 @@
     <string name="school_data_needs_attention">Les données scolaires requièrent ton attention</string>
     <string name="school_data_stored_for_this_device_is_removed_fr">Les données scolaires de cet appareil sont supprimées du serveur, y compris le lien Schulnetz, l’état et les notifications push. Les tâches et le calendrier de cet appareil sont conservés. Tes listes personnelles restent aussi : notes « et si », notes perso, absences prévues, leçons masquées et couleurs.</string>
     <string name="lists_question_title">Garder tes listes ?</string>
-    <string name="lists_question">Tes listes de %1$s sont encore là. Les garder pour %2$s ?</string>
+    <string name="lists_question">Tes notes perso, notes « et si », leçons masquées et absences prévues de %1$s sont encore là. Les garder pour %2$s ? Tu peux récupérer les listes mises de côté dans les paramètres.</string>
     <string name="lists_keep">Garder</string>
     <string name="lists_put_away">Mettre de côté</string>
     <string name="lists_section">Tes listes</string>
     <string name="lists_put_away_all">Mettre les listes de côté</string>
+    <string name="lists_put_away_what">Notes perso, notes « et si », leçons masquées et absences prévues</string>
     <string name="lists_put_away_body">Une copie est d’abord enregistrée. Puis les notes « et si », les notes perso, les absences prévues et les leçons masquées quittent tes listes. Les couleurs restent.</string>
     <string name="lists_bring_back">Récupérer les listes de %1$s</string>
     <string name="lists_put_away_on">Mises de côté le %1$s</string>

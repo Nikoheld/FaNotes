@@ -637,11 +637,12 @@
     <string name="school_data_needs_attention">Die Schuldaten brauchen Aufmerksamkeit</string>
     <string name="school_data_stored_for_this_device_is_removed_fr">Die Schuldaten dieses Geräts werden vom Server gelöscht, einschliesslich Schulnetz-Verknüpfung, Stand und Push. Aufgaben und Kalender auf diesem Gerät bleiben. Auch deine eigenen Listen bleiben: Was-wäre-wenn-Noten, eigene Noten, geplante Absenzen, ausgeblendete Lektionen und Farben.</string>
     <string name="lists_question_title">Listen behalten?</string>
-    <string name="lists_question">Deine Listen von %1$s sind noch da. Für %2$s behalten?</string>
+    <string name="lists_question">Deine eigenen Noten, Was-wäre-wenn-Noten, ausgeblendeten Lektionen und geplanten Absenzen von %1$s sind noch da. Für %2$s behalten? Weggelegte Listen kannst du in den Einstellungen zurückholen.</string>
     <string name="lists_keep">Behalten</string>
     <string name="lists_put_away">Weglegen</string>
     <string name="lists_section">Deine Listen</string>
     <string name="lists_put_away_all">Listen weglegen</string>
+    <string name="lists_put_away_what">Eigene Noten, Was-wäre-wenn-Noten, ausgeblendete Lektionen und geplante Absenzen</string>
     <string name="lists_put_away_body">Zuerst wird eine Kopie gespeichert. Dann verschwinden Was-wäre-wenn-Noten, eigene Noten, geplante Absenzen und ausgeblendete Lektionen aus deinen Listen. Farben bleiben.</string>
     <string name="lists_bring_back">Listen von %1$s zurückholen</string>
     <string name="lists_put_away_on">Weggelegt am %1$s</string>

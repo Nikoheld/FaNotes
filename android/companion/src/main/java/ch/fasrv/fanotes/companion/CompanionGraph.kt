@@ -938,17 +938,31 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
 
     /**
-     * The further slot whose lists "Delete my Kanti+ data" left for [school]. One noted while signed out also counts
-     * for the account signed in since, while its files are in this vault and the vault is not another account's.
+     * The further slot whose lists "Delete my Kanti+ data" left for [school]. While the vault is not another account's,
+     * one noted under another sign-in also counts while its files are in it: signed out, any account's; signed in, one
+     * noted without an account.
      */
     private fun keptListsSlot(school: String): String? {
         val account = listsAccount() ?: return null
         listsMemory.keptSlot(account, school)?.let { return it }
-        if (account.isEmpty() || engine.state.value.foreignVault != null) return null
-        return listsMemory.keptSlot("", school)?.takeIf(::hasSlotLists)
+        if (engine.state.value.foreignVault != null) return null
+        val others = if (account.isEmpty()) listsMemory.keptSlots(school) else listOfNotNull(listsMemory.keptSlot("", school))
+        return others.firstOrNull(::hasSlotLists)
     }
 
     private fun hasSlotLists(slot: String): Boolean = SLOT_LIST_PATHS.any { vault.exists(slotVaultPath(slot, it)) }
+
+    /** Writes the lists of the further slot [slot] as a copy to bring back. False when they could not be read or written. */
+    private fun copySlotLists(slot: String, school: String): Boolean = runCatching {
+        val slotFiles = object : VaultIo by vault {
+            override fun read(path: String) = vault.read(slotVaultPath(slot, path))
+        }
+        val at = java.time.Instant.now()
+        val copy = copyOfLists(slotFiles, null, school, at) ?: return@runCatching
+        vault.write(newCopyPath(school, at), copy.stringify().encodeToByteArray())
+        engine.notifyLocalChange()
+        listsDidChange()
+    }.onFailure(schulnetzLog::error).isSuccess
 
     /**
      * A school with kept lists connected as the first one, which has its own place for lists: they are offered as a copy
@@ -956,19 +970,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
      */
     private fun copyKeptLists(school: String) {
         val slot = keptListsSlot(school)?.takeIf { connections.value.bySlot(it) == null } ?: return
-        runCatching {
-            val slotFiles = object : VaultIo by vault {
-                override fun read(path: String) = vault.read(slotVaultPath(slot, path))
-            }
-            val at = java.time.Instant.now()
-            val copy = copyOfLists(slotFiles, null, school, at)
-            if (copy != null) vault.write(newCopyPath(school, at), copy.stringify().encodeToByteArray())
-            listsMemory.forgetKept(slot)
-            if (copy != null) {
-                engine.notifyLocalChange()
-                listsDidChange()
-            }
-        }.onFailure(schulnetzLog::error)
+        if (copySlotLists(slot, school)) listsMemory.forgetKept(slot)
     }
 
     /** The user's sign-in at [address] in the first slot worked. */
@@ -985,7 +987,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     fun updateListsQuestion(): Unit = synchronized(schoolFilesLock) {
         // What was noted while signed out is the account's once its first sync is through, and no later account's.
-        if (listsSettled()) listsAccount()?.takeIf { it.isNotEmpty() }?.let { listsMemory.claimKept(it, ::hasSlotLists) }
+        if (listsSettled()) listsAccount()?.takeIf { it.isNotEmpty() }?.let { account ->
+            // Where a newer place takes an older one's, the older lists stay reachable as a copy.
+            listsMemory.claimKept(account, ::hasSlotLists) { older, school ->
+                connections.value.bySlot(older) != null || copySlotLists(older, school)
+            }
+        }
         listsQuestion.value = openListsQuestion()
     }
 

@@ -238,8 +238,13 @@ internal class ListsMemory(private val prefs: SharedPreferences) {
     /** The further slot whose lists "Delete my Kanti+ data" left for [school] and [account], if any. */
     fun keptSlot(account: String, school: String): String? = prefs.getString(keptKey(account, school), null)
 
+    /** The places noted for [school], whatever the account. */
+    fun keptSlots(school: String): List<String> = prefs.all.mapNotNull { (key, value) ->
+        (value as? String)?.takeIf { key.startsWith(KEPT) && key.substringAfterLast(':') == schoolName(school) }
+    }
+
     fun keepSlot(account: String, school: String, slot: String) {
-        prefs.edit().putString(keptKey(account, school), slot).commit()
+        prefs.edit().putString(keptKey(account, school), slot).putString(ADDRESS + schoolName(school), school).commit()
     }
 
     fun forgetKept(slot: String) {
@@ -248,12 +253,19 @@ internal class ListsMemory(private val prefs: SharedPreferences) {
         edit.commit()
     }
 
-    /** What was noted without an account becomes [account]'s, where [there] finds the slot's files. */
-    fun claimKept(account: String, there: (String) -> Boolean) {
+    /**
+     * What was noted without an account becomes [account]'s, where [there] finds the slot's files. An older place of the
+     * account for the same school gives way only once [replacing] has seen to its lists.
+     */
+    fun claimKept(account: String, there: (String) -> Boolean, replacing: (slot: String, school: String) -> Boolean) {
         val unclaimed = "$KEPT:"
         for ((key, value) in prefs.all) {
             if (!key.startsWith(unclaimed) || value !is String || !there(value)) continue
-            prefs.edit().remove(key).putString("$KEPT$account:${key.removePrefix(unclaimed)}", value).commit()
+            val name = key.removePrefix(unclaimed)
+            val claimed = "$KEPT$account:$name"
+            val older = prefs.getString(claimed, null)
+            if (older != null && older != value && there(older) && !replacing(older, prefs.getString(ADDRESS + name, null) ?: name)) continue
+            prefs.edit().remove(key).putString(claimed, value).commit()
         }
     }
 
@@ -266,5 +278,6 @@ internal class ListsMemory(private val prefs: SharedPreferences) {
         const val ASKING = "lists-asking"
         const val ELSEWHERE = "lists-elsewhere"
         const val KEPT = "lists-kept-slot:"
+        const val ADDRESS = "lists-kept-school:"
     }
 }
