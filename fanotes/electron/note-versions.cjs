@@ -128,7 +128,9 @@ const createNoteVersions = (host) => {
     }
     for (const item of await noteHistory.listAllNoteHistories(root)) {
       // An unanswered question about the note leaves its versions out: it may well be there.
-      if (item.path && await isThere(item.path).catch(() => true)) continue
+      // In a folder no path leads to: of a note that is gone, though another one has its name.
+      const apart = item.path && noteHistory.historyFolderName(item.path) !== item.folder
+      if (item.path && !apart && await isThere(item.path).catch(() => true)) continue
       add(item.folder, item.path, item.snapshots.map((entry) => ({ id: `text.${item.folder}.${entry.id}`, createdAt: entry.createdAt, bytes: entry.bytes })))
     }
     for (const row of rows.values()) row.versions.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))

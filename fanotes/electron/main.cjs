@@ -2488,6 +2488,22 @@ function repairInterruptedInserts() {
   return insertRepair.done
 }
 
+/**
+ * The note at a path, for its text versions: `there` only when one is certainly there, `noteCreated` for a `.fanote`. An
+ * open one is what its working copy was made from: that is whose text is saved.
+ */
+async function textNoteAt(root, notePath) {
+  const loose = (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then((found) => found.root === root, () => false)
+  if (await loose(notePath)) return { there: true }
+  for (const candidate of fanoteLayout.archiveCandidates(notePath)) {
+    const file = await fanoteArchiveAbsolute(root, candidate.archive)
+    const summary = await fanoteStore.peekFanote(file)
+    if (summary.error || !summary.kind || !fanoteLayout.candidateMatches(candidate, summary.kind, summary.legacyExtension)) continue
+    return { there: true, noteCreated: fanoteVault().sessions(root).get(file)?.manifest?.created ?? summary.created ?? undefined }
+  }
+  return { there: path.extname(notePath).toLocaleLowerCase('en-US') === '.famd' && await loose(companionNotePath(notePath, '.pdf')) }
+}
+
 async function pruneHistoryOnce() {
   if (!currentVaultPath || historyPrunedGeneration === currentVaultGeneration) return
   const generation = currentVaultGeneration
@@ -2495,7 +2511,7 @@ async function pruneHistoryOnce() {
   historyPrunedGeneration = generation
   try {
     const { pruneVaultHistory } = require('./note-history.cjs')
-    await pruneVaultHistory(vaultPath)
+    await pruneVaultHistory(vaultPath, Date.now(), (notePath) => textNoteAt(vaultPath, notePath))
   } catch (error) {
     if (historyPrunedGeneration === generation) historyPrunedGeneration = -1
     console.warn('FaNotes: Verlauf konnte nicht aufgeräumt werden:', error?.message ?? error)
@@ -3832,7 +3848,7 @@ async function keepOtherRecord(file, notePath) {
       const history = require('./note-history.cjs')
       if (Buffer.byteLength(page, 'utf8') > history.MAX_SNAPSHOT_BYTES) return false
       const own = path.extname(markdownPath).toLocaleLowerCase('en-US') === '.famd'
-      await history.recordNoteHistorySnapshot(currentVaultPath, markdownPath, own ? page : markdown, { force: true, ...(own ? {} : { companion: page }) })
+      await history.recordNoteHistorySnapshot(currentVaultPath, markdownPath, own ? page : markdown, { force: true, ...await textNoteAt(currentVaultPath, markdownPath), ...(own ? {} : { companion: page }) })
     }
     recordsToKeep.delete(file)
     return true
@@ -3875,7 +3891,7 @@ async function snapshotNoteHistory(relativePath, { force = false, strict = false
     if (extension === '.famd') {
       const previous = await readOptionalNoteFile(relativePath)
       if (typeof previous !== 'string') return
-      await recordNoteHistorySnapshot(currentVaultPath, relativePath, previous, { force })
+      await recordNoteHistorySnapshot(currentVaultPath, relativePath, previous, { force, ...await textNoteAt(currentVaultPath, relativePath) })
       return
     }
     const previous = await readOptionalNoteFile(relativePath)
@@ -3885,7 +3901,7 @@ async function snapshotNoteHistory(relativePath, { force = false, strict = false
       currentVaultPath,
       relativePath,
       typeof previous === 'string' ? previous : '',
-      { companion, force },
+      { companion, force, ...await textNoteAt(currentVaultPath, relativePath) },
     )
   } catch (error) {
     if (strict) throw error
@@ -6636,7 +6652,7 @@ function registerIpcHandlers() {
               ? undefined
               : await readNoteInkFile(normalizedRelativePath)
             const { recordNoteHistorySnapshot } = require('./note-history.cjs')
-            await recordNoteHistorySnapshot(requestedVaultPath, normalizedRelativePath, previous.toString('utf8'), { companion })
+            await recordNoteHistorySnapshot(requestedVaultPath, normalizedRelativePath, previous.toString('utf8'), { companion, ...await textNoteAt(requestedVaultPath, normalizedRelativePath) })
           } catch (error) {
             if (error?.code !== 'ENOENT') {
               console.warn('FaNotes: Verlauf konnte nicht gesichert werden:', error?.message ?? error)
@@ -7341,7 +7357,8 @@ function registerIpcHandlers() {
         } catch { /* no side pages to keep */ }
       }
       undoItems.push(...await trashSidecarUndoItems(root, trashedRelativePath, trashedInfo.isDirectory()))
-      const undoMeta = { folderColors: [], fileColors: [], folderLocations: [] }
+      const undoMeta = { folderColors: [], fileColors: [], folderLocations: [], textVersions: null }
+      try { undoMeta.textVersions = { path: trashedRelativePath, folder: trashedInfo.isDirectory(), kept: await require('./note-history.cjs').versionIdsOf(await historyOwnedBy(root, trashedRelativePath, trashedInfo.isDirectory())) } } catch { /* the history stays as it is then */ }
       // A linked (external) folder keeps its mapping through undo.
       if (trashedInfo.isDirectory()) undoMeta.folderLocations = folderLocations.entriesWithin(folderLocationMap(root), trashedRelativePath)
       try {
@@ -7385,15 +7402,8 @@ function registerIpcHandlers() {
       await cleanup('queued writes', async () => { mutationBarrier.invalidateQueuedWrites() })
       await cleanup('companions', async () => { if (trashedInfo.isFile() && companionsFollow) await trashNoteCompanions(trashedRelativePath) })
       await cleanup('side pages', async () => { if (!archived) await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory()) })
-      // The history is dropped with the note only when the undo snapshot above holds a copy of it.
-      await cleanup('history', async () => {
-        if (!undoToken) return
-        const { removeNoteHistory } = require('./note-history.cjs')
-        // The versions of an archive are not in that copy: they stay, for the undo, for a note taken back out of the
-        // system trash, and in the list of histories without a note.
-        const owned = trashedInfo.isDirectory() ? [trashedRelativePath] : [trashedRelativePath, ...companionPaths(trashedRelativePath)]
-        for (const entry of owned) await removeNoteHistory(root, entry, trashedInfo.isDirectory())
-      })
+      // The version history stays: for the undo, for a note taken back out of the system trash, and in the list of histories
+      // without a note. It may also hold versions of an earlier note of that name.
       await cleanup('folder colours', () => mutateFolderColors(root, requestedVaultGeneration, (colors) => {
         let changed = false
         for (const candidate of [...colors.keys()]) {
@@ -7422,6 +7432,15 @@ function registerIpcHandlers() {
       async (relativePath) => (await resolveVaultPathPhysical(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
       async (meta, restoredPaths) => {
         const root = await assertCurrentVaultRoot()
+        // Another note may have had the name meanwhile: its versions are not this note's.
+        if (meta?.textVersions) {
+          const { path: trashed, folder, kept } = meta.textVersions
+          try {
+            for (const { notePath } of await historyOwnedBy(root, trashed, folder)) await require('./note-history.cjs').setLaterApart(root, notePath, kept.find((item) => item.path === notePath)?.ids ?? [])
+          } catch (error) {
+            console.warn('FaNotes: Verlauf konnte nach dem Rückgängigmachen nicht getrennt werden:', error?.message ?? error)
+          }
+        }
         // Restored copies carry a new mtime: bring the OCR sidecars' size/mtime in line with them.
         for (const restoredPath of Array.isArray(restoredPaths) ? restoredPaths : []) {
           if (/\.(md|markdown|famd)$/iu.test(restoredPath)) continue
@@ -8838,7 +8857,8 @@ function registerIpcHandlers() {
     await ensureBootstrap()
     const normalized = historyPathOf(relativePath)
     const { listNoteHistory } = require('./note-history.cjs')
-    const texts = await listNoteHistory(await assertCurrentVaultRoot(), normalized)
+    const root = await assertCurrentVaultRoot()
+    const texts = await listNoteHistory(root, normalized, Date.now(), await textNoteAt(root, normalized))
     return options?.archive === true ? [...texts, ...await noteVersions.list(normalized)] : texts
   })
 

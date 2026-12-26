@@ -1,7 +1,8 @@
 // The version history of `.fanote` notes in the real app: versions of the archive are listed beside the text versions,
 // also those kept under a former name; one is restored with its handwriting and pictures after the current state was
 // kept; versions of a deleted note open as a new note; a rename and a deletion with undo lose none; a note with more than
-// 16 MB of handwriting is kept before a restore. Electron under Xvfb, temp profile, synthetic vault.
+// 16 MB of handwriting is kept before a restore. Text versions: a deleted note keeps all of them over a restart and its
+// clean-up, and they open as a new note; an undo gives them back without those of a note that had the name meanwhile. Electron under Xvfb, temp profile, synthetic vault.
 // Needs `npx vite build` first. FANOTES_SHOTS=<folder> keeps pictures.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -10,6 +11,7 @@ import path from 'node:path'
 
 const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')
+const textHistory = require('../electron/note-history.cjs')
 const famd = require('../electron/famd.cjs')
 const { FanoteVault } = require('../electron/fanote-mount.cjs')
 const { connect, createProfile, createReporter, describeApp, dismissNotices, launch, makePdf, openFile, quit, sleep, stop, until, waitPdfRendered } = await import('./lib/desktop-flow.mjs')
@@ -53,6 +55,14 @@ const pdfNote = (stroke) => ({ 'document.pdf': paper, 'note.famd': famd.serializ
 const sheet = '2026-11-04T08:00:00.000Z'
 await keep('Fach/Blatt.fanote', sheet, pdfNote('old-pdf-stroke'))
 await put('Fach/Blatt.fanote', sheet, pdfNote('new-pdf-stroke'))
+// A note with a weekly and a 12-hour text version; writing in it adds the next one.
+const [short, namesake] = ['2026-11-05T08:00:00.000Z', '2026-11-06T08:00:00.000Z']
+const HOUR = 60 * 60 * 1000
+await put('Fach/Kurz.fanote', short, { 'note.md': 'Stand vom Mittwoch\n' })
+await textHistory.recordNoteHistorySnapshot(profile.vault, 'Fach/Kurz.md', 'Stand vom Montag\n', { now: Date.now() - 30 * HOUR, noteCreated: short })
+await textHistory.recordNoteHistorySnapshot(profile.vault, 'Fach/Kurz.md', 'Stand vom Dienstag\n', { now: Date.now() - 15 * HOUR, noteCreated: short })
+const kurzIndex = path.join(historyOf('Fach/Kurz.md'), 'index.json')
+const kurzVersions = () => { try { return JSON.parse(fs.readFileSync(kurzIndex, 'utf8')).snapshots } catch { return [] } }
 
 let app
 let browser
@@ -127,6 +137,60 @@ try {
 
   const large = await page.evaluate(async () => { await window.fanotes.keepNoteHistoryPoint('Fach/Gross.md'); const [first] = await window.fanotes.listNoteHistory('Fach/Gross.md'); return (await window.fanotes.readNoteHistory('Fach/Gross.md', first.id)).companion?.length ?? 0 })
   ok('FN-04: more than 16 MB of handwriting are kept before a restore', large > 17 * 1024 * 1024, large)
+
+  await dialog.locator('button[aria-label="Schließen"], button[title="Schließen"]').first().click({ timeout: 3_000 }).catch(() => page.keyboard.press('Escape'))
+  await openFile(page, 'Kurz', 'Fach')
+  await until(async () => /Mittwoch/u.test(await page.locator('.cm-content').first().innerText().catch(() => '')), 'the short note', 30_000)
+  await page.locator('.cm-content').first().click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type('und heute geschrieben')
+  await until(async () => /heute geschrieben/u.test((await read('Fach/Kurz.fanote')).text), 'the typed words on disk', 40_000, 500)
+  const written = kurzVersions()
+  ok('writing keeps a text version that names its note', written.length === 3 && written.every(({ noteCreated }) => noteCreated === short), JSON.stringify(written))
+
+  // Deleted, the name taken by another note with a version of its own, that one deleted too, then the undo of the first.
+  const first = await page.evaluate(() => window.fanotes.trashEntry('Fach/Kurz.md'))
+  await put('Fach/Kurz.fanote', namesake, { 'note.md': 'Ganz andere Notiz\n' })
+  await page.evaluate(async () => { await window.fanotes.keepNoteHistoryPoint('Fach/Kurz.md'); await window.fanotes.trashEntry('Fach/Kurz.md') })
+  ok('the other note kept a version under the same name', kurzVersions().some(({ noteCreated }) => noteCreated === namesake), kurzVersions().length)
+  await page.evaluate((value) => window.fanotes.restoreTrashed(value), first)
+  ok('the undo gives the note its own text versions back, and only those', JSON.stringify(kurzVersions().map(({ id }) => id)) === JSON.stringify(written.map(({ id }) => id)), kurzVersions().length)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+
+  const kurz = page.locator('.file-tree__row:not([data-kind="folder"])', { has: page.getByText('Kurz', { exact: true }).and(page.locator('.file-tree__name')) }).first()
+  await kurz.click({ button: 'right', timeout: 20_000 })
+  await page.locator('[role=menuitem], .context-menu button', { hasText: 'In Papierkorb' }).first().click()
+  await page.locator('.confirm-dialog button', { hasText: 'Verschieben' }).click()
+  await until(() => !fs.existsSync(file('Fach/Kurz.fanote')), 'the note in the trash', 20_000)
+  await page.locator('.toast-action', { hasText: 'Rückgängig' }).first().waitFor({ state: 'visible', timeout: 20_000 })
+  await quit(app, page)
+  await stop(app, browser)
+  // Three days later: the 12-hour versions are over their time.
+  if (fs.existsSync(kurzIndex)) fs.writeFileSync(kurzIndex, JSON.stringify({ ...JSON.parse(fs.readFileSync(kurzIndex, 'utf8')), snapshots: kurzVersions().map((entry) => ({ ...entry, createdAt: new Date(Date.parse(entry.createdAt) - 72 * HOUR).toISOString() })) }))
+  app = launch(profile)
+  ;({ browser, page } = await connect(app))
+  await dismissNotices(page)
+  await openFile(page, 'Neu', 'Fach').catch(() => openFile(page, 'Anders', 'Fach'))
+  await sleep(4_000)
+  await page.keyboard.press('Control+p')
+  await page.locator('.command-palette input').first().fill('Versionsverlauf')
+  await page.locator('.palette-results button', { hasText: 'Versionsverlauf' }).first().click()
+  const again = page.locator('.backup-browser')
+  const gone = again.locator('.bb-others .bb-note', { hasText: 'Kurz' })
+  await gone.first().waitFor({ state: 'visible', timeout: 20_000 }).catch(() => undefined)
+  ok('after a restart every text version of the deleted note is there', kurzVersions().length === 3 && await gone.count() === 1, `${kurzVersions().length} ${await again.locator('.bb-others').innerText().catch(() => '')}`)
+  await gone.click()
+  let found = false
+  for (const item of await again.locator('.bb-entry').all()) {
+    await item.click()
+    found = await until(async () => /vom Dienstag/u.test(await again.locator('.bb-text').innerText().catch(() => '')), 'the 12-hour version', 3_000).then(() => true, () => false)
+    if (found) break
+  }
+  ok('its 12-hour version is shown', found)
+  if (shots) await page.screenshot({ path: path.join(shots, 'text-versions.png') })
+  await again.getByText('Als neue Notiz', { exact: true }).click()
+  const reopened = await until(() => fs.readdirSync(file('Fach')).find((name) => /^Kurz \(Version .*\.fanote$/u.test(name)), 'the new note of the text version', 20_000)
+  ok('and opens as a new note', /vom Dienstag/u.test((await read(`Fach/${reopened}`)).text), reopened)
   await quit(app, page)
 } catch (error) {
   ok('ran through', false, String(error?.stack || error))

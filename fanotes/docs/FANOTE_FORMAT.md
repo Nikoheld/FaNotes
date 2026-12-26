@@ -707,6 +707,16 @@ re-uploads of large archives (risk 0.2).
   snapshot file the index does not name (or a damaged index, kept as `fanote-index.unreadable.json`) is found by the
   files. Index entries also carry `created` and `kind` of the note. The limit of 30 counts the versions of this note
   (`created`), not those of another one that had the path before.
+- **Text versions** (`electron/note-history.cjs`, rules in `noteHistoryPolicy.mjs`, cases for the desktop and the tablet in
+  `scripts/fixtures/text-version-cases.json`). An entry of `index.json` may have `noteCreated`: the `created` of the
+  `.fanote` it was saved from, as its manifest writes it. Loose notes and older apps write none; a date that cannot be read
+  counts as none; two dates of the same moment are the same note. Every rewrite keeps the fields it does not know. The
+  clean-up (12-hour versions go after two days, weekly and forced ones stay) never takes the newest version of a note;
+  thins entries without `noteCreated` for themselves and keeps the newest of them; leaves those of another note alone, and
+  they do not count for when this note keeps its next one; and does nothing for a note that is not certainly there.
+  Trashing a note leaves them. When a note comes to a path where versions of a gone one lie (a move, or an undo after
+  another note had the name), those go into a folder of their own: its name is not the hash of the `path` in its index,
+  it is never cleaned up and always listed as "versions without a note".
 - **Whose version it is** (`electron/fanote-history.cjs`). A rename or move in the app takes the folder along. A folder
   left under a former path (older versions, a rename on another device or in a file manager) is shown with the note that
   has the same `created` and kind, when exactly one archive of the vault has it (conflict copies apart) and its own
