@@ -76,6 +76,9 @@ fun isLaterNote(created: String?, common: String?): Boolean = try {
     false
 }
 
+/** Whether two notes were surely made at different times, whichever came first. False when either is no date: that proves nothing. */
+fun madeAtAnotherTime(one: String?, other: String?): Boolean = isLaterNote(one, other) || isLaterNote(other, one)
+
 /** Whether two notes of one name were made at different times. Dates that cannot be read differ when their text does. */
 fun differentDates(one: String?, other: String?): Boolean = one != other && try {
     java.time.OffsetDateTime.parse(one!!).toInstant() != java.time.OffsetDateTime.parse(other!!).toInstant()
