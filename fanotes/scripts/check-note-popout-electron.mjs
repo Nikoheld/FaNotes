@@ -276,8 +276,12 @@ try {
 
   await check('a tab dragged out of the window (the real mouse)', async () => {
     await openTab('Dritte')
-    command('bounds', (await windows()).find((win) => !win.url.includes('#')).title, 0, 0, 900, 900)
-    await sleep(700)
+    // Not by its title: that changes to the new note some 0.2 to 0.6 s after the tab, and a mouse on a window that did not move misses the tab.
+    command('main-bounds', 0, 0, 900, 900)
+    const main = async () => (await windows()).find((win) => !win.url.includes('#')).bounds
+    const placed = await until(async () => { const at = await main(); return at.x === 0 && at.y === 0 && at.height === 900 && at }, 'the main window is in the corner')
+    await until(() => page.evaluate(({ width, height }) => innerWidth === width && innerHeight === height, placed), 'the page has the size of its window')
+    await sleep(300)
     const box = await page.locator('.note-tab', { hasText: 'Dritte' }).boundingBox()
     // The app's X display: xvfb-run picks a free one.
     command('display')
@@ -299,15 +303,9 @@ try {
     drag([450, 600])
     await sleep(900)
     assert.equal((await popouts()).size, 0)
-    await page.evaluate(() => window.dragSeen.splice(0))
+    const inside = await page.evaluate(() => window.dragSeen.splice(0))
+    assert.ok(inside.some((entry) => entry.startsWith('dragstart')), `the tab was dragged at all (seen: ${JSON.stringify(inside)})`)
     drag([1200, 500])
-    // Now and then the X server loses the moves: the page saw the button go down and no drag at all. Then once more, only then.
-    await sleep(900)
-    const seen = await page.evaluate(() => window.dragSeen.splice(0))
-    if (seen.length && seen.every((entry) => entry.startsWith('mousedown')) && !(await popouts()).size) {
-      console.log(`  the mouse moves did not reach the page (seen: ${JSON.stringify(seen)}): the drag is done once more`)
-      drag([1200, 500])
-    } else await page.evaluate((entries) => window.dragSeen.unshift(...entries), seen)
     await popout('Dritte.md').catch(async (error) => {
       throw new Error(`${error.message}; seen: ${JSON.stringify(await page.evaluate(() => window.dragSeen))}; drop point ${JSON.stringify(await page.evaluate(() => window.fanotes.notePopout.dropPoint()))}; windows ${JSON.stringify(await windows())}`)
     })
