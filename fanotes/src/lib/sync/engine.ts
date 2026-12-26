@@ -4218,6 +4218,8 @@ export class SyncEngine {
     // An archive that lost its preview only (a placeholder in its place, or none) is as much of a note as before.
     const previewGone = severeShrink && !lostPdf && !clearing && !trimmed && kind === 'present' && isFanoteSyncPath(entry.path) ? await this.judgePreviewLoss(base!, raw) : 'guard'
     if (previewGone !== 'guard') severeShrink = false
+    // `joinLists` has measured this one already, as the server does.
+    if (severeShrink && this.isNewList(entry.path) && this.joinedLists.get(entry.path) === rawSha256) severeShrink = false
     // The list that got its name back from a PDF (or another note) which is kept under a name of its own.
     let movedAside = (severeShrink || kind === 'blank') && base && !base.blank && !clearing && !trimmed && managedKindOfPath(entry.path) !== null && isFanoteSyncPath(entry.path) ? await this.judgeMovedAside(entry.path, base, raw) : 'guard'
     // Until the other note is on the server, or while the new list is still empty, this one waits.
@@ -4595,7 +4597,9 @@ export class SyncEngine {
     // be made. The note is left alone and meets the next cycle's fresh look.
     if (this.pathBusy(entry.path) || await this.changedSince(entry.path, localBytes)) return 'skipped'
     // Only a list written anew. Any other very short list may be the user's own large deletion: the copy is its only trace.
-    const joined = this.isNewList(entry.path) ? await this.joinLists(entry.path, localBytes, plain) : null
+    // The server refused the joined list itself: joining again would only end the same way.
+    const refused = why === 'guard' && this.joinedLists.get(entry.path) === await sha256Hex(localBytes)
+    const joined = this.isNewList(entry.path) && !refused ? await this.joinLists(entry.path, localBytes, plain) : null
     if (joined) return this.restoreListWith(entry, base.id, download, localBytes, plain, joined, depth)
     const at = new Date(this.options?.now?.() ?? Date.now())
     const copyPath = await this.writeConflictCopy(entry.path, localBytes, at, at.getTime())
@@ -4644,8 +4648,12 @@ export class SyncEngine {
   private async joinLists(path: string, local: Uint8Array, server: Uint8Array): Promise<Uint8Array | null> {
     const { result } = await runNoteWork('joinNewList', { path, local, remote: server, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now(), maxBytes: this.maxFileBytes() })
     if (result?.kind !== 'merged') return result ? server : null
-    return muchSmaller(result.bytes.byteLength, server.byteLength) || (await judgeNote(path, result.bytes)).kind !== 'present' ? null : result.bytes
+    // As the server measures it: encrypted.
+    return muchSmaller(result.bytes.byteLength + ENCRYPTION_OVERHEAD_BYTES, server.byteLength + ENCRYPTION_OVERHEAD_BYTES) || (await judgeNote(path, result.bytes)).kind !== 'present' ? null : result.bytes
   }
+
+  /** SHA-256 of the lists `restoreListWith` joined and that are not on the server yet. */
+  private readonly joinedLists = new Map<string, string>()
 
   /** Writes `joined` (see `joinLists`) over the short list here; entries the server lacks are uploaded in this cycle. */
   private async restoreListWith(entry: SyncScanEntry, id: string, { revision, blob }: { revision: number; blob: Uint8Array }, localBytes: Uint8Array, server: Uint8Array, joined: Uint8Array, depth: number) {
@@ -4661,7 +4669,8 @@ export class SyncEngine {
       throw error
     }
     const more = joined !== server
-    if (!more) this.forgetReplaced(path)
+    if (more) this.joinedLists.set(path, await sha256Hex(joined))
+    else this.forgetReplaced(path)
     const [sha256, identity] = [canonicalHashOf(judged), isUnreadable(judged) ? '' : identityOf(judged)]
     // With entries of its own: the server's size and no mtime, so the push sees the list as changed.
     this.state.files[path] = { id, revision, sha256, size: more ? server.byteLength : stat.size, mtimeMs: more ? 0 : stat.mtimeMs, ...(identity ? { contentSha256: identity } : {}), ...fanoteFacts(path, server) }
@@ -5034,6 +5043,7 @@ export class SyncEngine {
   }
 
   private forgetReplaced(path: string) {
+    this.joinedLists.delete(path)
     if (!this.state?.replaced) return
     const rest = this.state.replaced.filter((item) => item !== path)
     if (rest.length) this.state.replaced = rest

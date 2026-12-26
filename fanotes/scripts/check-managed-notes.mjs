@@ -207,14 +207,16 @@ const makeDevice = (id, name) => {
   const files = new Map()
   const store = { state: new Map(), secrets: new Map() }
   let clock = 1_700_000_000_000
-  /** `beforeUpload`: runs once, right before the next upload reaches the server. `refused`: uploads answered with 409. */
-  const wire = { beforeUpload: null, refused: 0, puts: 0, fail: null, unreadable: null }
+  /** `beforeUpload`: runs once, right before the next upload reaches the server. `refused`: uploads answered with 409. `guard`: true, the server refuses the file sent next as much too short, every time. */
+  const wire = { beforeUpload: null, refused: 0, puts: 0, fail: null, unreadable: null, guard: false }
   let engine
   const open = () => {
     engine = new SyncEngine(new SyncApi(ORIGIN, async (input, init = {}) => {
       const hook = init.method === 'PUT' ? wire.beforeUpload : null
       if (hook) { wire.beforeUpload = null; await hook() }
-      if (init.method === 'PUT' && wire.fail) return new Response(JSON.stringify({ error: 'refused' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      if (init.method === 'PUT' && wire.guard === true) wire.guard = String(input)
+    if (init.method === 'PUT' && wire.guard === String(input)) { wire.puts += 1; return new Response(JSON.stringify({ error: 'refused', reason: 'guard' }), { status: 409, headers: { 'content-type': 'application/json' } }) }
+    if (init.method === 'PUT' && wire.fail) return new Response(JSON.stringify({ error: 'refused' }), { status: 400, headers: { 'content-type': 'application/json' } })
       const response = await fetch(input, init)
       if (init.method === 'PUT') wire.puts += 1
       if (init.method === 'PUT' && response.status === 409) wire.refused += 1
@@ -877,6 +879,60 @@ for (const list of Object.values(LISTS)) for (const extension of ['md', 'fanote'
     await a.put(path, doc([...ids, 'mine']), list.name)
     await settle(a, b)
     for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [[...ids.slice(1), 'mine'].sort(), []])
+  })
+}
+
+// ── The edge of the server's size guard ─────────────────────────────────────
+// The server measures the encrypted list, 28 bytes more: at least 4096 before, and at most 1024 or less than a quarter after. A task
+// list that was put back and emptied goes there with its deletion marks. Whatever the server says, it must come to an end.
+{
+  const path = 'Hausaufgaben.md'
+  const sized = (size, make) => {
+    const text = make(size - encoder.encode(make(0)).byteLength)
+    assert.equal(encoder.encode(text).byteLength, size)
+    return text
+  }
+  /** Six tasks whose ids are so long that the list with nothing but their marks has `after` bytes. */
+  const marks = (ids) => tasksText([], { deletedTasks: ids.map((id) => ({ id, deletedAt: at(1) })) })
+  const idsFor = (after) => {
+    const make = (pad) => Array.from({ length: 6 }, (_, index) => `t${index}${'x'.repeat(Math.floor(pad / 6) + (index < pad % 6 ? 1 : 0))}`)
+    let ids = []
+    sized(after, (pad) => marks(ids = make(pad)))
+    return ids
+  }
+  const long = (size, ids) => sized(size, (pad) => tasksText(ids.map((id, index) => task(id, { title: `A${index}`, notes: 'x'.repeat(Math.floor(pad / 6) + (index < pad % 6 ? 1 : 0)) }))))
+  const emptiedAll = async (before, after, guard = false) => {
+    const ids = idsFor(after)
+    const [a, b] = await pair()
+    await a.put(path, long(before, ids))
+    await settle(a, b)
+    const file = a.files.get(path)
+    a.files.delete(path)
+    a.engine.markGone(path, [])
+    a.files.set(path, file)
+    await a.put(path, marks(ids))
+    a.wire.guard = guard
+    await a.sync()
+    // The second sync may send a new conflict copy; then it is over.
+    await a.sync()
+    const sent = a.wire.puts
+    await a.sync()
+    assert.equal(a.wire.puts, sent, 'nothing is sent any more')
+    assert.deepEqual([a.engine.state.replaced, a.engine.getState().failed], [undefined, []], 'it is settled, not given up')
+    a.wire.guard = false
+    await settle(a, b)
+    assert.equal(a.engine.state.replaced, undefined)
+    return [a, b].map((device) => [LISTS.homework.ids(device.text(path)).length, device.copies().map((copy) => LISTS.homework.ids(device.text(copy)).length)])
+  }
+  for (const before of [4067, 4068, 4095, 4096]) for (const after of [996, 997, 1024]) await check(`size guard: a task list of ${before} bytes put back and emptied to ${after}: it settles (${path})`, async () => {
+    const [was, now] = [before + 28, after + 28]
+    const refused = was >= 4096 && (now <= 1024 || now * 4 < was)
+    // Refused: the whole list again, and the emptied one in a copy. Else it is empty on both.
+    const expected = refused ? [6, [0]] : [0, []]
+    assert.deepEqual(await emptiedAll(before, after), [expected, expected])
+  })
+  await check(`size guard: a server that refuses the joined list as well gets it once, then it is a copy (${path})`, async () => {
+    assert.deepEqual(await emptiedAll(3000, 1024, true), [[6, [0]], [6, [0]]])
   })
 }
 
