@@ -8,6 +8,7 @@ declare module '@shared/schulnetz-logic' {
   export function absenceNoticeBody(absence: SchoolAbsence, tally: AbsenceTally): string
   export interface Mark { mark: number; weight: number }
   export interface WishResult { achievable: boolean; alreadyMet: boolean; needed: number | null; neededHalf?: number }
+  export function sameSchool(a: string, b: string): boolean
   export function isLesson(event: Partial<AgendaEvent>): boolean
   export function isExamLike(event: Partial<AgendaEvent>): boolean
   export function isCancelled(event: Partial<AgendaEvent>): boolean

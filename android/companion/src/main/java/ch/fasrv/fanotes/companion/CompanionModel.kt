@@ -497,6 +497,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         viewModelScope.launch { graph.engine.state.collect { syncOffline.onStatus(it.status) } }
         viewModelScope.launch { graph.lastSyncOk.collect { lastSyncOk = it } }
         viewModelScope.launch { graph.connections.collect { connections = it } }
+        // The record of the lists' school came with a sync: the lists are read from where they now are.
+        viewModelScope.launch(Dispatchers.Main) { graph.listOwnerShown.collect { if (it.isNotEmpty()) showLists(runCatching { graph.schoolLists() }.getOrElse { return@collect }) } }
         // A switch or removal made without the screens. Dispatched, not at once: the graph is done with it by then.
         viewModelScope.launch(Dispatchers.Main) { graph.connections.collect { if (!graph.schoolView().sameSchools(listView)) { connections = it; reloadShownConnection() } } }
         // Settings or hidden grades changed in the browser and were taken over.

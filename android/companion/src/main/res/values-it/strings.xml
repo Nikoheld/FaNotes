@@ -637,7 +637,7 @@
     <string name="school_connection_needs_attention">La connessione scolastica richiede attenzione</string>
     <string name="school_data_cached_on_this_device">Dati scolastici salvati su questo dispositivo</string>
     <string name="school_data_needs_attention">I dati scolastici richiedono attenzione</string>
-    <string name="school_data_stored_for_this_device_is_removed_fr">I dati scolastici di questo dispositivo vengono eliminati dal server, inclusi collegamento a Schulnetz, stato e push. Attività e calendario su questo dispositivo restano.</string>
+    <string name="school_data_stored_for_this_device_is_removed_fr">I dati scolastici di questo dispositivo vengono eliminati dal server, inclusi collegamento a Schulnetz, stato e push. Attività e calendario su questo dispositivo restano. Restano anche i tuoi elenchi: voti simulati, voti personali, assenze pianificate, lezioni nascoste e colori.</string>
     <string name="school_data_updated">Dati scolastici aggiornati %1$s</string>
     <string name="school_events">Appuntamenti scolastici</string>
     <string name="school_features_work_without_an_account_notes_sy">Le funzioni scolastiche funzionano senza account. La sincronizzazione delle note è facoltativa.</string>

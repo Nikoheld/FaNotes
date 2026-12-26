@@ -11,6 +11,7 @@ import {
   serializeCalendar, serializeGradeBook, serializeHiddenLessons, serializeHomework, serializeHypothetical, serializePlannedAbsences, slotVaultPath, textOf,
   type CalendarDocument, type CalendarEvent, type CollectiveGrade, type GradeAdjustment, type GradeBook, type HomeworkDocument, type OwnGrade,
 } from './files'
+import { claimListSchool, LIST_PATHS, listPath, recordedListSchool } from './listOwner'
 import { addExam, deleteEvent, saveOccurrence, skipOccurrence, type EventSession } from './calendar'
 import type { OwnData } from './own'
 import { hideOnce, hideSeries, planAbsence } from './school'
@@ -19,7 +20,8 @@ import { saveCollectiveGrade, saveGradeAdjustment, saveMark, type CollectiveSess
 import type { FormSession, SaveProblem } from './edits'
 import type { AgendaEvent } from '../types'
 
-export interface ActionContext { slot: string | null; onFailure?: (problem: unknown) => void }
+/** `school`: the shown connection's school (see listOwner.ts); it decides where the first slot's lists are. */
+export interface ActionContext { slot: string | null; school?: string; onFailure?: (problem: unknown) => void }
 
 export interface OwnActions {
   /** Changes can be written (the vault is open). */
@@ -78,6 +80,14 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
     if (context.slot === null) throw new VaultError('failed', 'This connection has no own data here.')
     return slotVaultPath(context.slot, path)
   }
+  /** Where `path` is written right now: the first slot's lists are those of one school (listOwner.ts). */
+  const targetOf = async (backend: VaultBackend, path: string): Promise<string> => {
+    const school = context.slot === '' ? context.school || '' : ''
+    if (!school || !LIST_PATHS.includes(path)) return path
+    await backend.sync?.()
+    await claimListSchool(backend, school)
+    return listPath('', school, path, await recordedListSchool(backend))
+  }
   const run = async (task: () => Promise<void>): Promise<boolean> => {
     try { await task(); return true } catch (problem) { fail(problem); return false }
   }
@@ -89,7 +99,8 @@ export const createOwnActions = (getBackend: () => VaultBackend | null, setOwn: 
    */
   const edit = async <T>(path: string, read: (text: string | null) => T, write: (value: T, previous: string | null) => string, op: (value: T) => T | null, show: (own: OwnData, value: T) => OwnData, apply = plain) => {
     let unchanged = null as T | null
-    const written = await apply(need(), path, (text) => {
+    const backend = need()
+    const written = await apply(backend, await targetOf(backend, path), (text) => {
       const value = read(text)
       const next = op(value)
       unchanged = next === null ? value : null

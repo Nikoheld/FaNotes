@@ -851,6 +851,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     suspend fun removeConnection(id: String, history: UnlinkHistory) {
         val connection = connections.value.byId(id) ?: return
         val session = sessionFor(connection.slot)
+        if (connection.slot == PRIMARY_SLOT) recordListOwnerNow()
         gate.exclusive("remove-connection") { session.forgetEverything(history) }
         saveRegistry(connections.value.remove(id))
         scheduleDisconnectResend()
@@ -969,13 +970,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         // A school removed a moment ago may still be in the combined snapshot: it is none of them any more.
         val schools = shown?.parts?.mapNotNull { part -> connections.value.bySlot(part.slot)?.let { part.slot to it.id } }
             ?: current().let { listOf(it.slot to it.id) }
-        return SchoolView(shown != null, schools, shown)
+        return SchoolView(shown != null, schools, shown, listSchool = firstSlotSchool(prefs))
     }
 
     /** [view] with the ids of the newest snapshot, while the same schools are shown. */
     fun refreshed(view: SchoolView): SchoolView {
         val now = schoolView()
-        return if (now.sameSchools(view)) SchoolView(view.together, view.schools, now.translation, view.read) else view
+        return if (now.sameSchools(view)) SchoolView(view.together, view.schools, now.translation, view.read, view.listSchool) else view
     }
 
     /** A school of a view that is still there. A removed one's files are not written again, by itself or for another. */
@@ -986,7 +987,62 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
 
     private fun there(view: SchoolView): Map<String, SchoolSession> =
-        view.schools.filter { (slot, id) -> stillThere(slot, id) }.associate { (slot) -> slot to sessionFor(slot) }
+        view.schools.filter { (slot, id) -> stillThere(slot, id) && !otherSchoolSince(view, slot) }.associate { (slot) -> slot to sessionFor(slot) }
+
+    /** The first connection names another school than the one [view]'s lists were read from: its files are another set. */
+    private fun otherSchoolSince(view: SchoolView, slot: String) =
+        slot == PRIMARY_SLOT && view.listSchool.isNotEmpty() && view.listSchool != firstSlotSchool(prefs)
+
+    /** Changes when the school lists of the first connection are looked for somewhere else. */
+    val listOwnerShown = MutableStateFlow("")
+
+    /** Signed in to FaNotes and no sync has finished yet: the record of the lists' school may still be on its way. */
+    private fun listRecordUnsettled() = engine.state.value.let { it.account != null && it.lastSyncAt == null }
+
+    /** Where the list at [path] lies for [slot] right now (see [schoolListPath]). */
+    internal fun listPath(slot: String, path: String): String =
+        if (demoActive()) slotVaultPath(slot, path) else schoolListPath(prefs, root, slot, path, listRecordUnsettled())
+
+    /** The first school connected owns the lists. Remembered on the phone, so it is known after the connection has gone. */
+    private fun noteListSchool(slot: String) {
+        if (slot != PRIMARY_SLOT || demoActive() || listRecordUnsettled() || prefs.contains(LIST_SCHOOL_PREF)) return
+        val school = firstSlotSchool(prefs)
+        if (school.isNotEmpty()) prefs.edit().putString(LIST_SCHOOL_PREF, school).apply()
+    }
+
+    /**
+     * Writes the record of the lists' school, once a sync has finished and there is none. Nothing is written without a
+     * FaNotes account or before its first sync.
+     */
+    internal fun settleListOwner(): Unit = synchronized(schoolFilesLock) {
+        if (demoActive()) return
+        val account = engine.state.value.account?.accountId
+        if (!listRecordUnsettled()) {
+            val known = prefs.getString(LIST_ACCOUNT_PREF, null)
+            if (account != null && known != null && known != account) prefs.edit().remove(LIST_SCHOOL_PREF).commit()
+            if (sessionFor(PRIMARY_SLOT).schoolConnected()) noteListSchool(PRIMARY_SLOT)
+            if (account != null) {
+                val school = prefs.getString(LIST_SCHOOL_PREF, null)
+                if (school != null && recordedListSchool(root) == null) {
+                    vault.write("$LIST_OWNER_DIR$school.json", "{\"version\":1,\"since\":${System.currentTimeMillis()}}".encodeToByteArray())
+                    engine.notifyLocalChange()
+                }
+                prefs.edit().putString(LIST_ACCOUNT_PREF, account).apply()
+            }
+        }
+        val shown = listOwner(prefs, root).orEmpty()
+        // The widget leaves out the hidden lessons, which are now read from somewhere else.
+        if (shown != listOwnerShown.value) { listOwnerShown.value = shown; NextLessonWidget.update(context) }
+    }
+
+    /**
+     * The last moment before the school's address leaves the phone: its lists are recorded now, if a sync has finished
+     * and the school is certain (see [settleListOwner]). Without it, another school connected later would get them.
+     */
+    private suspend fun recordListOwnerNow() = withContext(Dispatchers.IO) {
+        runCatching { settleListOwner() }.onFailure(schulnetzLog::error)
+        Unit
+    }
 
     internal fun schoolLists(): SchoolLists {
         val view = schoolView()
@@ -995,7 +1051,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val shown = view.translation
         val own = read.values.firstOrNull() ?: SchoolFiles()
         return SchoolLists(
-            view = SchoolView(view.together, view.schools, shown, read),
+            view = SchoolView(view.together, view.schools, shown, read, view.listSchool),
             hypothetical = shown?.guesses(read.mapValues { it.value.hypothetical }) ?: own.hypothetical,
             gradeBook = shown?.book(read.mapValues { it.value.gradeBook }) ?: own.gradeBook,
             hidden = shown?.hidden(read.mapValues { it.value.hidden }) ?: own.hidden,
@@ -1301,6 +1357,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     /** "Delete my Kanti+ data": every connection's server identity and data, and the device copies. */
     suspend fun deleteKantiData() {
+        recordListOwnerNow()
         commute.discardWaiting()
         val listed = connections.value.connections
         // Hidden on any of the schools stays hidden: the next connection does not ask, and a mark seen cannot be hidden again.
@@ -1408,11 +1465,24 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             }
         }
         connections.value = loadRegistry()
+        // Once, on the first start of this version: the school the phone still knows is the one its lists were made at.
+        if (!prefs.getBoolean(LIST_CHECKED_PREF, false)) {
+            val school = prefs.getString("schulnetz-base", null)?.let(::schoolFolder).orEmpty()
+            val edit = prefs.edit().putBoolean(LIST_CHECKED_PREF, true)
+            if (school.isNotEmpty() && !prefs.contains(LIST_SCHOOL_PREF)) edit.putString(LIST_SCHOOL_PREF, school)
+            edit.commit()
+        }
         scope.launch {
             try {
                 // The shown connection is one of the registered ones: each cache is read and parsed once, not twice.
                 for (session in (sessions() + current()).distinct()) session.loadCache()
                 mirrorShown()
+                // Every finished sync may have brought the record, or be the first one that lets this device write it.
+                scope.launch {
+                    engine.state.map { it.account?.accountId to it.lastSyncAt }.distinctUntilChanged().collect {
+                        runCatching { settleListOwner() }.onFailure(schulnetzLog::error)
+                    }
+                }
                 if (demoActive()) showDemo()
             } finally {
                 snapshotReady.value = true
@@ -1940,6 +2010,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }.getOrDefault("")
         fun snapshotFile(context: Context, slot: String = PRIMARY_SLOT) = slotFile(context, slot, "schulnetz-snapshot.json")
         const val CONNECTIONS_PREF = "school-connections"
+        private const val LIST_CHECKED_PREF = "first-lists-checked"
         /** Marker in the "web-session" preference: the session itself is in ConnectionSecrets. */
         const val SEALED = "sealed"
         /** The shown connection's slot, for the widget and notifications outside the graph. */
@@ -2004,7 +2075,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val link = MutableStateFlow(SchulnetzLinkState())
         val alerts: AlertScope get() = alertScopeOf(this)
         private val browser: SchulnetzBrowser get() = browserFor(slot)
-        private fun sp(path: String) = slotVaultPath(slot, path)
+        private fun sp(path: String) = listPath(slot, path)
         private val guestLock = Mutex()
 
         private val guestFile: File get() = slotFile(context, slot, "kanti-guest.json")
@@ -2058,6 +2129,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val account = (if (slot == PRIMARY_SLOT) engine.currentSession()?.accountId else null) ?: readGuestFile()?.accountId
             return account?.let(::connectionRouteKey)
         }
+
+        /** Signed in at this school at some time: its address is more than something typed. */
+        internal fun schoolConnected(): Boolean =
+            prefs.getBoolean("school-linked", false) || prefs.contains("tam-signed-in-at") || snapshot.value.fetchedAt.isNotBlank()
 
         /** True when this connection is linked and not disconnected. */
         fun schoolLinked(): Boolean = when (connection.provider) {
@@ -2649,7 +2724,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         if (next != null) { publishSnapshot(previous, next, notifySettings()); serverDataOk = true }
                     }
                 }
-                if (remote.linked) prefs.edit().putBoolean("school-linked", true).remove("push-topic").remove("push-server").apply()
+                if (remote.linked) {
+                    prefs.edit().putBoolean("school-linked", true).remove("push-topic").remove("push-server").apply()
+                    noteListSchool(slot)
+                }
                 configurePushDelivery(context)
                 NextLessonWidget.update(context)
                 // A signed-out server's copy is old: taking it is not a check.
@@ -2658,6 +2736,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (remote.linked) {
                 deleteLocalToken()
                 prefs.edit().putBoolean("school-linked", true).remove("push-topic").remove("push-server").apply()
+                noteListSchool(slot)
                 var next = previous
                 // Another school's copy is not this phone's to take.
                 val elsewhere = onOtherSchool(remote)
@@ -3646,6 +3725,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 TamPasswordOutcome.SIGNED_IN -> {
                     runCatching { SchoolCookies.manager(slot).flush() }
                     prefs.edit().putString("tam-signed-in-at", isoNow()).remove(TAM_PASSWORD_UNCLEAR_PREF).apply()
+                    noteListSchool(slot)
                     signedOut = false
                     saveSilentState(afterSilentAttempt(state, SilentOutcome.SIGNED_IN, now))
                     SilentOutcome.SIGNED_IN
@@ -3702,6 +3782,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (outcome != SilentOutcome.SIGNED_IN) return SilentAttempt(outcome)
             runCatching { SchoolCookies.manager(slot).flush() }
             prefs.edit().putString("tam-signed-in-at", isoNow()).apply()
+            noteListSchool(slot)
             signedOut = false
             saveSilentState(afterSilentAttempt(state, SilentOutcome.SIGNED_IN, now))
             return SilentAttempt(SilentOutcome.SIGNED_IN)

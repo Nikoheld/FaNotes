@@ -25,8 +25,10 @@ class SchoolView internal constructor(
     /** Translates the ids of the combined view to each school's own; null for one school. */
     internal val translation: CombinedSchools?,
     internal val read: Map<String, SchoolFiles> = emptyMap(),
+    /** The first connection's school when this was taken: another school there has other lists. */
+    internal val listSchool: String = "",
 ) {
-    fun sameSchools(other: SchoolView): Boolean = together == other.together && schools == other.schools
+    fun sameSchools(other: SchoolView): Boolean = together == other.together && schools == other.schools && listSchool == other.listSchool
 
     /** The planned absences as this view showed them when it was read. */
     internal fun planned(): List<PlannedAbsence> = translation?.planned(read.mapValues { it.value.planned })

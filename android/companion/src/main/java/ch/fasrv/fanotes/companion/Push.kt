@@ -9,7 +9,6 @@ import ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT
 import ch.fasrv.fanotes.schulnetz.SchoolProvider
 import ch.fasrv.fanotes.schulnetz.parseConnectionRegistry
 import ch.fasrv.fanotes.schulnetz.slotChangeId
-import ch.fasrv.fanotes.schulnetz.slotVaultPath
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -290,7 +289,7 @@ object CompanionAlerts {
             return
         }
         val hidden = runCatching {
-            val file = java.io.File(context.filesDir, "vault/${slotVaultPath(scope.slot, CompanionGraph.HIDDEN_PATH)}")
+            val file = hiddenLessonsFile(context, scope.slot)
             if (!file.isFile) emptyList() else parseHiddenLessons(file.readText())
         }.getOrDefault(emptyList())
         val prefs = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
@@ -950,7 +949,7 @@ class NextLessonWidget : android.appwidget.AppWidgetProvider() {
         }
 
         private fun hiddenOf(context: Context, slot: String): List<ch.fasrv.fanotes.schulnetz.HiddenLesson> =
-            java.io.File(context.filesDir, "vault/${slotVaultPath(slot, CompanionGraph.HIDDEN_PATH)}").takeIf { it.isFile }?.readText()?.let { parseHiddenLessons(it) }.orEmpty()
+            hiddenLessonsFile(context, slot).takeIf { it.isFile }?.readText()?.let { parseHiddenLessons(it) }.orEmpty()
 
         private fun compact(context: Context): Boolean =
             java.io.File(context.filesDir, "vault/${CompanionGraph.DESK_PATH}").takeIf { it.isFile }?.readText()?.let { parseDeskPrefs(it) }?.widgetCompact == true

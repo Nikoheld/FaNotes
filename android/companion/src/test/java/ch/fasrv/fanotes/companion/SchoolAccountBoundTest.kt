@@ -29,6 +29,46 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
+/** The repository's own sync server and the desktop's sync client, driven line by line. */
+internal class DesktopDriver(root: File) : AutoCloseable {
+    private val process = ProcessBuilder("node", "scripts/cross-client-sync-driver.mjs")
+        .directory(File(root, "fanotes"))
+        .redirectError(ProcessBuilder.Redirect.INHERIT)
+        .start()
+    private val lines = LinkedBlockingQueue<String>()
+    private var next = 1
+    val origin: String
+
+    init {
+        Thread { process.inputStream.bufferedReader().forEachLine { lines.put(it) } }.apply { isDaemon = true }.start()
+        origin = read { it.optBoolean("ready") }.getString("origin")
+    }
+
+    private fun read(wanted: (JSONObject) -> Boolean): JSONObject {
+        while (true) {
+            val line = lines.poll(120, TimeUnit.SECONDS) ?: error("the desktop driver did not answer")
+            val parsed = runCatching { JSONObject(line) }.getOrNull() ?: continue
+            if (wanted(parsed)) return parsed
+        }
+    }
+
+    fun call(op: String, vararg args: Pair<String, Any?>): JSONObject {
+        val id = next++
+        val request = JSONObject().put("id", id).put("op", op)
+        for ((key, value) in args) request.put(key, value)
+        process.outputStream.write((request.toString() + "\n").toByteArray())
+        process.outputStream.flush()
+        val answer = read { it.optInt("id", -1) == id && it.has("ok") }
+        check(answer.getBoolean("ok")) { "desktop $op failed: ${answer.optString("error")}" }
+        return answer.optJSONObject("result") ?: JSONObject()
+    }
+
+    override fun close() {
+        runCatching { call("exit") }
+        if (!process.waitFor(20, TimeUnit.SECONDS)) process.destroyForcibly()
+    }
+}
+
 /**
  * An edit belongs to the account in which it was made: still waiting at sign-out, it is neither written as the next
  * account's nor uploaded to it, and it is not lost. Two invented accounts on the repository's own sync server, run by
@@ -38,45 +78,6 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], application = Application::class)
 class SchoolAccountBoundTest {
     private val apps = OpenedApps()
-    private class Driver(root: File) : AutoCloseable {
-        private val process = ProcessBuilder("node", "scripts/cross-client-sync-driver.mjs")
-            .directory(File(root, "fanotes"))
-            .redirectError(ProcessBuilder.Redirect.INHERIT)
-            .start()
-        private val lines = LinkedBlockingQueue<String>()
-        private var next = 1
-        val origin: String
-
-        init {
-            Thread { process.inputStream.bufferedReader().forEachLine { lines.put(it) } }.apply { isDaemon = true }.start()
-            origin = read { it.optBoolean("ready") }.getString("origin")
-        }
-
-        private fun read(wanted: (JSONObject) -> Boolean): JSONObject {
-            while (true) {
-                val line = lines.poll(120, TimeUnit.SECONDS) ?: error("the desktop driver did not answer")
-                val parsed = runCatching { JSONObject(line) }.getOrNull() ?: continue
-                if (wanted(parsed)) return parsed
-            }
-        }
-
-        fun call(op: String, vararg args: Pair<String, Any?>): JSONObject {
-            val id = next++
-            val request = JSONObject().put("id", id).put("op", op)
-            for ((key, value) in args) request.put(key, value)
-            process.outputStream.write((request.toString() + "\n").toByteArray())
-            process.outputStream.flush()
-            val answer = read { it.optInt("id", -1) == id && it.has("ok") }
-            check(answer.getBoolean("ok")) { "desktop $op failed: ${answer.optString("error")}" }
-            return answer.optJSONObject("result") ?: JSONObject()
-        }
-
-        override fun close() {
-            runCatching { call("exit") }
-            if (!process.waitFor(20, TimeUnit.SECONDS)) process.destroyForcibly()
-        }
-    }
-
     private val app: Application get() = ApplicationProvider.getApplicationContext()
     private val stamp = "2026-12-01T10:00:00.000Z"
     private val run = System.nanoTime() % 1_000_000_000
@@ -86,7 +87,7 @@ class SchoolAccountBoundTest {
     private val guesses = CompanionGraph.HYPOTHETICAL_PATH
     private val book = CompanionGraph.GRADE_BOOK_PATH
     @Volatile private var secrets: String? = null
-    private lateinit var desktop: Driver
+    private lateinit var desktop: DesktopDriver
 
     /** The route list the made-up commute server holds, by the token that asks; and what was saved to it. */
     private val routeLists = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -136,7 +137,7 @@ class SchoolAccountBoundTest {
         if (!androidx.work.WorkManager.isInitialized()) {
             androidx.work.WorkManager.initialize(app, androidx.work.Configuration.Builder().setExecutor(java.util.concurrent.Executors.newSingleThreadExecutor()).build())
         }
-        desktop = Driver(root!!)
+        desktop = DesktopDriver(root!!)
         desktop.call("device", "name" to "A", "platform" to "linux")
         desktop.call("register", "device" to "A", "email" to first, "password" to password)
         desktop.call("device", "name" to "B", "platform" to "linux")

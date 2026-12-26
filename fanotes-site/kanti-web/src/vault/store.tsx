@@ -13,6 +13,7 @@ import { emptyOwn, loadOwn, type OwnData } from './own'
 import { isSlot, slotsInVault } from './files'
 import { demoVaultFiles } from './demo'
 import { createOwnActions, type OwnActions } from './actions'
+import { schoolFolder } from './listOwner'
 
 /**
  * off: demo or signed out; pair: signed in by a pairing code (no password, so no vault);
@@ -138,6 +139,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
 
   // The first connection of the account is the app's original storage slot; others need a choice.
   const slot: string | null = !active ? null : active.id in slotMap ? (isSlot(slotMap[active.id]) ? slotMap[active.id] : null) : connections[0]?.id === active.id ? '' : null
+  const school = schoolFolder(active?.baseUrl || '')
   const setSlot = useCallback((value: string | null) => {
     if (!active) return
     setSlotMap((current) => {
@@ -198,7 +200,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
   const reload = useCallback(async () => {
     if (!backend) return
     try {
-      const next = await loadOwn(backend, slot)
+      const next = await loadOwn(backend, slot, school)
       setStamp(await backend.formatStamp?.() ?? '')
       setOwn(next)
       setLoaded(true)
@@ -208,7 +210,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
       const paths = (await backend.list().catch(() => [])).map((entry) => entry.path)
       setSlots(slotsInVault(paths))
     } catch (failure) { fail(failure) }
-  }, [backend, slot, fail])
+  }, [backend, slot, school, fail])
 
   const ready = Boolean(backend) && (demo || phase === 'ready')
   useEffect(() => {
@@ -265,7 +267,7 @@ export const VaultProvider = ({ children, backend: injected }: { children: React
     if (problem instanceof VaultError && problem.code === 'calendar') { setWriteError(kanti.t.vaultCalendarGone); return }
     setWriteError(problem instanceof Error ? problem.message : String(problem))
   }, [fail, reload, kanti.t])
-  const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn({ ...next, savingBlocked: false }); setWriteError(''); saved() }, () => ownRef.current, { slot, onFailure: onWriteFailure }), [backend, slot, saved, onWriteFailure])
+  const actions = useMemo(() => createOwnActions(() => backend, (next) => { setOwn({ ...next, savingBlocked: false }); setWriteError(''); saved() }, () => ownRef.current, { slot, school, onFailure: onWriteFailure }), [backend, slot, school, saved, onWriteFailure])
 
   const mode: VaultMode = demo || injected ? 'ready'
     : phase !== 'ready' ? 'off'
