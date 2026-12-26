@@ -276,6 +276,8 @@ try {
   await until(async () => (await textOf('Gemerkt.md')).includes(' Danach.'), 'later words in the file', 8000).catch(() => undefined)
   ok('and so are later words, with nothing under the old name', (await textOf('Gemerkt.md')).trimEnd() === `${TEXT('Merker').trimEnd()} Dazwischen. Danach.` && !there('Merker.md') && !there('Merker.famd'), JSON.stringify(await textOf('Gemerkt.md')))
 
+  await alarms()
+
   await open('Zeichen.pdf')
   hold('gone')
   await rename('Zeichen.pdf', 'Gezeichnet')
@@ -290,13 +292,16 @@ try {
       throw new Error('test: the mark failed')
     }
   })
+  // Its save comes a moment after the failure, and before the watcher would lead the tab to the new place.
+  await highlight()
   go('gone')
   await until(() => page.evaluate(() => window.__trapped === 'sync'), 'the sync could not take note of it', 8000).catch(() => undefined)
-  await highlight()
   await sleep(AUTOSAVE)
-  await cover()
   await until(() => quotes('Gezeichnet.famd') === 'Elektrische,Impuls', 'the mark in the file', 8000).catch(() => undefined)
-  ok('the sync cannot take note of a renamed PDF: its next mark is under the new name, and no file under the old one', await page.evaluate(() => window.__trapped === 'sync') && quotes('Gezeichnet.famd') === 'Elektrische,Impuls' && !there('Zeichen.famd'), `${await page.evaluate(() => window.__trapped)}; ${quotes('Gezeichnet.famd')}; old: ${quotes('Zeichen.famd')}`)
+  ok('the sync cannot take note of a renamed PDF: a mark made right then is under the new name, and no file under the old one', await page.evaluate(() => window.__trapped === 'sync') && quotes('Gezeichnet.famd') === 'Elektrische,Impuls' && !there('Zeichen.famd'), `${await page.evaluate(() => window.__trapped)}; ${quotes('Gezeichnet.famd')}; old: ${quotes('Zeichen.famd')}`)
+  // Left to the watcher, the tab would follow a moment later or be called deleted, by chance.
+  const lost = await alarms()
+  ok('and the app did not take its own rename for one from outside', lost.length === 0, lost.join(' | '))
   if (await page.locator('.file-tree__rename-input').count()) await page.locator('.file-tree__rename-input').press('Escape')
   await alarms()
 
