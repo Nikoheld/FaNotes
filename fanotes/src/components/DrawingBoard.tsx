@@ -250,6 +250,7 @@ import { isBriefHint } from '../lib/briefHint'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, padInkRect, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, tightBoundsOfInkIndexes, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
+import { holdInk, type HeldInk } from '../lib/heldInk'
 import { followPointerAngle, normalizeTurnSnap, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
 import { SelectionBar } from './SelectionBar'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
@@ -492,6 +493,7 @@ import {
   INK_WIDTH_ANCHOR_CLASS,
   clearInkExtentStyles,
   inkExtentStyleValues,
+  inkWidthExtentFactor,
   inkOverlayPixelSize,
   INK_MAX_VIEW_QUALITY_ZOOM,
   INK_MIN_INLINE_QUALITY,
@@ -1887,6 +1889,9 @@ const wheelScrollsSideways = (node: HTMLElement | null) => {
   }, { passive: false })
 }
 
+/** The longest a lasso drag or the eraser keeps a growing page waiting. */
+const GESTURE_HOLDS_PAGE_MS = 60_000
+
 export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProps>(function DrawingBoard({
   settings,
   drawingId,
@@ -2751,7 +2756,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     observer.observe(document.body, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [inline, inputActive])
-  const selectedStrokeIndexesRef = useRef<number[]>([])
+  const heldInkRef = useRef<HeldInk<InkStroke>>(null as unknown as HeldInk<InkStroke>)
+  heldInkRef.current ??= holdInk<InkStroke>(() => strokesRef.current)
+  /** Where the strokes the lasso holds are in the list now (`current` can be read and set like the ref of a list). */
+  const selectedStrokeIndexesRef = heldInkRef.current
   const inkDragRef = useRef<{
     kind: 'move' | 'scale' | 'rotate'
     /** The pointer that owns the drag; events from any other pointer are ignored. */
@@ -2996,6 +3004,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // The page the strokes are 0–1 of right now, its room for strokes of a page that reaches further, and the way from another PDF layout.
   const livePageFrameRef = useRef<() => PageFrame | null>(() => null)
   const fitLivePageRef = useRef<() => boolean>(() => false)
+  /** A lasso drag or the eraser is under the pen: a page that grows from outside (a friend's stroke, typed text, the window) waits for its end. */
+  const gestureHoldsPageRef = useRef<() => boolean>(() => false)
+  /** Ends a lasso drag where it is on screen; the eraser goes on from its next point. */
+  const letGoOfPageRef = useRef<() => void>(() => {})
   const moveLiveInkRef = useRef<(stroke: InkStroke, from: PageFrame) => boolean>(() => false)
 
   useEffect(() => {
@@ -3031,7 +3043,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           return entry ? entry.to : stroke
         })
       }
-      const next = [...patch(strokesRef.current), ...change.added]
+      const drag = inkDragRef.current
+      // In a drag the selected strokes are new objects every frame; the erased one is known by the stroke it was at the start.
+      const erased = drag && live ? live.locate(drag.base, change.removed) : null
+      const before = erased?.size ? strokesRef.current.filter((_, index) => !erased.has(drag!.base[index])) : strokesRef.current
+      if (erased?.size) drag!.base = drag!.base.filter((stroke) => !erased.has(stroke))
+      const next = [...patch(before), ...change.added]
+      // A stroke the other person moved is a new object in the same place of the list, a lasso here keeps holding it.
+      if (change.replaced.length) heldInkRef.current.follow(before, before.map((stroke) => patch([stroke])[0] ?? stroke))
+      if (drag) {
+        drag.base = [...before.flatMap((stroke, index) => (patch([stroke]).length ? [drag.base[index] ?? stroke] : [])), ...change.added]
+        if (drag.session) drag.session = { ...drag.session, base: drag.base }
+      }
+      // The page before the gesture under the pen, and before a dot that may become a calculation: undo, a scribble that erases
+      // and a cancelled gesture go back to it, and took the other person's new strokes away again, for everybody.
+      beforeGestureRef.current = [...patch(beforeGestureRef.current), ...change.added]
+      if (pendingSolverTapRef.current) pendingSolverTapRef.current.snapshot = [...patch(pendingSolverTapRef.current.snapshot), ...change.added]
       undoRef.current = undoRef.current.map((snapshot) => carryStepEntries(snapshot, [...patch(snapshot), ...change.added], stepMapsRef.current))
       redoRef.current = redoRef.current.map((snapshot) => carryStepEntries(snapshot, [...patch(snapshot), ...change.added], stepMapsRef.current))
       strokesRef.current = next
@@ -3046,7 +3073,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (!arrived.some(offPage)) return
       window.clearTimeout(fitTimer)
       const fit = () => {
-        if (activeStrokeRef.current || exportingCanvasRef.current || restoringCanvasRef.current) { fitTimer = window.setTimeout(fit, 250); return }
+        if (activeStrokeRef.current || gestureHoldsPageRef.current() || exportingCanvasRef.current || restoringCanvasRef.current) { fitTimer = window.setTimeout(fit, 250); return }
         if (fitLivePageRef.current()) liveBumpRef.current()
       }
       fit()
@@ -3125,6 +3152,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   // This person's committed strokes go out as adds, erases and moves (one cheap diff per change).
   useEffect(() => {
+    // A lasso drag under way is not sent half done (a friend's stroke arriving in it brings a new revision too): its end sends it.
+    if (inkDragRef.current?.committed) return
     if (liveAttachedRef.current && liveInkRef.current && liveNoteRef.current?.canWrite) liveInkRef.current.push(strokesRef.current)
   }, [revision])
 
@@ -4441,6 +4470,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const current = strokesRef.current
       const edited = waited || boardEditedSince(snapshot, current)
       strokesRef.current = [...current, ...added]
+      beforeGestureRef.current = [...beforeGestureRef.current, ...added]
       // A step back must not take the other device's strokes with it: every earlier state holds them too, with what the
       // step carries (a section resize, the layers, a foreign erase) moved to the new state.
       undoRef.current = undoRef.current.map((step) => carryStepEntries(step, [...step, ...added], stepMapsRef.current))
@@ -4480,6 +4510,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // PDF: the other window may have saved with another sheet width or page column.
         movePdfInkIntoFrameRef.current(initialDrawingJson, normalized)
         strokesRef.current = [...strokesRef.current, ...normalized]
+        beforeGestureRef.current = [...beforeGestureRef.current, ...normalized]
         bumpInkRevision({ updateTranscript: false })
       }
       loadedDrawingJsonRef.current = initialDrawingJson
@@ -4655,8 +4686,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!document || typeof document !== 'object') throw new Error('Kein Zeichnungsobjekt')
         const raw = document as Partial<DrawingDocument>
         // Ink beyond the page edge stays where it is: pinned to the edge, the next save would have flattened it for good.
-        // The page grows around it on screen (fitLoadedPageRef). A PDF's sheet is its pages and cannot grow.
-        const bounds = { clampToSheet: Boolean(raw.pdfLayout) || Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')) }
+        // The page grows around it on screen (fitLoadedPageRef). A PDF's sheet is its pages and does not grow for it.
+        const bounds = { clampToSheet: false }
         const strokes = safeInkStrokes(raw.strokes, initialColorRef.current, bounds)
         const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => safeInkStrokes(value, initialColorRef.current, { clampToSheet: false }))
         const history = decodeInkHistory(strokes, raw.inkHistory, (entry) => {
@@ -4690,14 +4721,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     // The restore, written once: it yields where a restore across frames
     // waits for the next frame, and an open in one pass runs straight through.
-    function* readChunk(list: unknown, clampToSheet: boolean): Generator<void, InkStroke[]> {
+    function* readChunk(list: unknown): Generator<void, InkStroke[]> {
       if (!Array.isArray(list)) return []
       const out: InkStroke[] = []
       let points = 0
       let started = performance.now()
       let finished = 0
       for (const entry of list) {
-        const safe = safeInkStrokes([expandPackedStroke(entry, columns)], initialColorRef.current, { clampToSheet })
+        const safe = safeInkStrokes([expandPackedStroke(entry, columns)], initialColorRef.current, { clampToSheet: false })
         for (const stroke of safe) {
           out.push(stroke)
           points += stroke.points.length
@@ -4718,12 +4749,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!entry || typeof entry !== 'object') continue
         const section = entry as { collapsed?: unknown; hidden?: { strokes?: unknown; sections?: unknown } }
         if (section.collapsed !== true || !section.hidden || typeof section.hidden !== 'object') continue
-        section.hidden.strokes = yield* readChunk(section.hidden.strokes, false)
+        section.hidden.strokes = yield* readChunk(section.hidden.strokes)
         yield* expandHidden(section.hidden.sections)
       }
     }
     function* restorePacked(raw: Partial<DrawingDocument>): Generator<void, void> {
-      const strokes = yield* readChunk(raw.strokes, true)
+      const strokes = yield* readChunk(raw.strokes)
       yield* expandHidden(raw.sections)
       const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => (
         Array.isArray(value) ? value as InkStroke[] : []
@@ -4731,7 +4762,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const encoded = raw.inkHistory
       let history = { undo: [] as InkStroke[][], redo: [] as InkStroke[][] }
       if (encoded && typeof encoded === 'object' && Array.isArray(encoded.extras)) {
-        const extras = yield* readChunk(encoded.extras, true)
+        const extras = yield* readChunk(encoded.extras)
         history = extras.length === encoded.extras.length
           ? decodeInkHistory(strokes, { ...encoded, extras }, (entry) => (
             entry && typeof entry === 'object' ? entry as InkStroke : null
@@ -4767,6 +4798,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           await yieldFrame()
           if (cancelled || token !== inkOpenTokenRef.current) return
         }
+        // The page was fitted to its ink before that was read (the effect below).
+        fitLoadedPageRef.current()
       } catch {
         failLoad()
       }
@@ -5452,6 +5485,24 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!paperPagesSized(paper)) return false
     let nextW = paper.offsetWidth
     let nextH = paper.offsetHeight
+    // The tablet stores a page of 2390.8 px, the sheet is painted 2391 px. Read as fractions of the painted sheet, every
+    // reopening moved all ink by that rest: the ink takes the painted size once, and keeps its paper pixel.
+    if (!pendingGrowRemapRef.current && !activeStrokeRef.current && !inkHydratingRef.current && !inkLoadPendingRef.current && !inkLoadFailedRef.current) {
+      const whole = (source: number, painted: number) => (Number.isInteger(source) || Math.abs(source - painted) >= 1 ? source : painted)
+      const page = { w: whole(sourceWidthRef.current, nextW), h: whole(sourceHeightRef.current, nextH) }
+      if (page.w !== sourceWidthRef.current || page.h !== sourceHeightRef.current) {
+        scaleNormalizedSpace(sourceWidthRef.current / page.w, sourceHeightRef.current / page.h)
+        paintedLayoutRef.current = {
+          w: page.w === sourceWidthRef.current ? paintedLayoutRef.current.w : page.w,
+          h: page.h === sourceHeightRef.current ? paintedLayoutRef.current.h : page.h,
+        }
+        sourceWidthRef.current = page.w
+        sourceHeightRef.current = page.h
+        setSourceWidth(page.w)
+        setSourceHeight(page.h)
+        committedCanvasDirtyRef.current = true
+      }
+    }
     const prevW = paintedLayoutRef.current.w
     const prevH = paintedLayoutRef.current.h
     if (nextW === prevW && nextH === prevH && !pendingGrowRemapRef.current) return false
@@ -5569,7 +5620,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         return
       }
       if (resizeDebounceRef.current !== null) window.clearTimeout(resizeDebounceRef.current)
-      resizeDebounceRef.current = window.setTimeout(() => {
+      const measure = () => {
         resizeDebounceRef.current = null
         flushPaintedLayoutGrow()
         settleBlankSheetRef.current()
@@ -5577,7 +5628,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // slice when needed, and the redraw below paints it in the same task.
         planInkWindowNow()
         redraw(true)
-      }, 90)
+      }
+      // The sheet has its new size already, so a lasso drag or the eraser cannot keep it waiting: its points would be read
+      // on the new sheet and the ink on the old one. It lets go, and the ink follows in this frame.
+      const sheet = resolvePaperElement()
+      if (sheet && (sheet.offsetWidth !== paintedLayoutRef.current.w || sheet.offsetHeight !== paintedLayoutRef.current.h) && gestureHoldsPageRef.current()) {
+        letGoOfPageRef.current()
+        measure()
+        return
+      }
+      resizeDebounceRef.current = window.setTimeout(measure, 90)
     }
     const observer = new ResizeObserver(scheduleMeasure)
     if (surfaceRef.current) observer.observe(surfaceRef.current)
@@ -5676,18 +5736,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const applyInkExtentStyles = useCallback((height: number, width: number = sourceWidthRef.current) => {
     const paper = resolvePaperElement()
     if (!paper) return
+    // The width first: the height ratio read off the sheet of the old width was corrected one render later, and when that render
+    // ran in a resize observer, the sheet changed once more in the same frame ("ResizeObserver loop").
+    const widthExtent = inkWidthExtentFactor(Math.max(SOURCE_WIDTH, width))
+    paper.style.setProperty('--ink-width-extent', String(widthExtent))
+    paper.style.setProperty('--ink-page-width', `${Math.max(1, Math.round(width))}px`)
+    paper.classList.add(HAS_INK_EXTENT_CLASS)
+    paper.classList.toggle(INK_WIDTH_ANCHOR_CLASS, inkWidthNeedsAnchor(widthExtent))
     const styles = inkExtentStyleValues(height, Math.max(SOURCE_WIDTH, width), Math.max(1, paper.clientWidth))
     paper.style.setProperty('--ink-extent-ratio', String(styles.extentRatio))
-    paper.style.setProperty('--ink-width-extent', String(styles.widthExtent))
-    paper.style.setProperty('--ink-page-width', `${Math.max(1, Math.round(width))}px`)
     paper.style.setProperty('--ink-page-height', `${Math.max(1, Math.round(height))}px`)
     if (strokesRef.current.length || sectionsRef.current.length || activeStrokeRef.current) inkHeldRef.current = true
     holdInkSheet(paper, inkHeldRef.current ? height : null)
     const origin = textOriginCssPx(sourceOriginXRef.current, sourceOriginYRef.current)
     paper.style.setProperty('--text-origin-x', origin.x)
     paper.style.setProperty('--text-origin-y', origin.y)
-    paper.classList.add(HAS_INK_EXTENT_CLASS)
-    paper.classList.toggle(INK_WIDTH_ANCHOR_CLASS, inkWidthNeedsAnchor(styles.widthExtent))
     const plane = paper.closest('.paper-sheet-plane') as HTMLElement | null
     plane?.style.setProperty('--paper-scroll-room', `${SCROLL_ROOM}px`)
     plane?.style.setProperty('--text-origin-x', origin.x)
@@ -6039,15 +6102,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return false
   }, [resolvePaperElement, setPageExtent])
 
-  const fitPageToInk = useCallback(() => {
+  /** `written`: the strokes just drawn. On a PDF only they make room. */
+  const fitPageToInk = useCallback((written: readonly InkStroke[] = []) => {
     if (activeStrokeRef.current) return false
     const prevH = sourceHeightRef.current
     const prevW = sourceWidthRef.current
-    const box = inkAbsoluteBounds(strokesRef.current, prevW, prevH)
+    const onPdf = Boolean(resolvePaperElement()?.classList.contains('is-pdf-note'))
+    // Ink beside or below a PDF's pages (written on the tablet) makes no room: the pages stand in the middle of the sheet,
+    // so they and that ink moved half of every growth to the side, and each save made the sheet wider again.
+    if (onPdf && !written.length) return false
+    const box = inkAbsoluteBounds(onPdf ? [...written] : strokesRef.current, prevW, prevH)
     if (openingFitRef.current && box.maxX <= prevW + 0.5 && box.maxY <= prevH + 0.5) return false
     const extent = writeExtentFromContent({ minX: 0, minY: 0, maxX: box.maxX, maxY: box.maxY })
     return setPageExtent(Math.max(prevH, extent.height), Math.max(prevW, extent.width))
-  }, [setPageExtent])
+  }, [resolvePaperElement, setPageExtent])
 
   const clearViewTransformTargets = useCallback(() => {
     const surface = surfaceRef.current
@@ -6410,7 +6478,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // grows it. Ink beyond the edge gets its room now, on screen only (setPageExtent, `held`).
     openingFitRef.current = true
     try {
-      if (!packedInk?.columns) fitPageToInk()
+      fitPageToInk()
       absorbPaintedOneCanvas()
     } finally {
       openingFitRef.current = false
@@ -8558,6 +8626,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     pushInkUndoStep(undoRef.current, before)
     endInkRedo()
     const apply = (next: InkStroke[]) => {
+      selectedStrokeIndexesRef.follow(strokesRef.current, next)
       strokesRef.current = next
       bumpInkRevision({ updateTranscript: false })
       setDirty(true)
@@ -8903,7 +8972,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const roomGrown = activeStroke && gestureToolRef.current === 'pen' && !scribbleDeleted && strokesRef.current.includes(activeStroke)
         ? ensureSectionRoom(activeStroke)
         : false
-      if (!roomGrown) fitPageToInk()
+      if (!roomGrown) fitPageToInk(activeStroke && strokesRef.current.includes(activeStroke) ? [activeStroke] : [])
     }
     scheduleRedraw()
   }, [analyzeMathCorrectionSelection, appendPointerEvent, bumpInkRevision, carryStroke, clearShapeDwellTimer, commitPendingSolverTap, commitStrokeToCanvas, ensureSectionRoom, fitPageToInk, inkExtentOf, flushPaintedLayoutGrow, inkMode, keepStepInk, mathSolverEnabled, mode, openMathSolverAtPoint, pointFromEvent, readShapeSnapProfile, planInkWindowNow, redraw, releaseTabletPan, scheduleRedraw, selectionPurpose, setDirty, settings.scribbleEraseSensitivity, sourceHeight, sourceWidth, trySnapActiveShape, undoFrozenHold, queueBeautify, updateHistoryState, wipeLiveInk])
@@ -9019,7 +9088,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: ready.some((stroke) => stroke.purpose !== 'art') })
       setDirty(true)
       updateHistoryState()
-      fitPageToInk()
+      fitPageToInk(ready)
       scheduleRedraw()
     }
 
@@ -9677,9 +9746,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const onWindowBlur = () => {
       pausedInkRef.current = null
       forceEndActivePointer('blur')
+      letGoOfPageRef.current()
     }
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') forceEndActivePointer('blur')
+      if (document.visibilityState !== 'hidden') return
+      forceEndActivePointer('blur')
+      letGoOfPageRef.current()
     }
     /** Ends the silent pointer like a lift and keeps what is needed if it turns out to have rested on the sheet. */
     const endSilentPointer = () => {
@@ -10271,6 +10343,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreign: foreignStepsRef.current.get(entry),
       conversion: conversionStepsRef.current.get(entry),
     }))
+    const heldInk = selectedStrokeIndexesRef.current
     const undoSteps = stepsOf(undoRef.current)
     const redoSteps = stepsOf(redoRef.current)
     const saved = (() => {
@@ -10333,6 +10406,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       cancelInkPaint()
       inkBufferRef.current?.release()
       strokesRef.current = saved.strokes
+      selectedStrokeIndexesRef.current = heldInk
       sectionsRef.current = saved.sections
       undoRef.current = saved.undo
       redoRef.current = saved.redo
@@ -11276,6 +11350,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * revision, which starts the autosave and refreshes the export cache. Frames of a drag skip it.
    */
   const commitTransformedInk = useCallback((next: InkStroke[], settled = false) => {
+    selectedStrokeIndexesRef.follow(strokesRef.current, next)
     strokesRef.current = next
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
@@ -11534,6 +11609,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (inkProxyFrameRef.current) { cancelAnimationFrame(inkProxyFrameRef.current); inkProxyFrameRef.current = 0 }
     inkMovePendingRef.current = { dx: 0, dy: 0 }
     const hadProxy = dragProxyRef.current !== null || dragHideRef.current !== null
+    const half = Boolean(inkDragRef.current?.committed)
     const aborted = inkDragRef.current?.box ?? null
     if (aborted) delete aborted.dataset.dragging
     showInkSize(aborted, null)
@@ -11543,10 +11619,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     dragProxyRef.current?.dispose()
     dragProxyRef.current = null
     if (hadProxy) { committedCanvasDirtyRef.current = true; scheduleRedraw() }
-  }, [scheduleRedraw, showInkTurn])
+    // What the frames of the drag changed stays, and is sent and saved now.
+    if (half) bumpInkRevision()
+  }, [bumpInkRevision, scheduleRedraw, showInkTurn])
   useEffect(() => {
     if (!selectionRect) abortInkDrag()
   }, [selectionRect, abortInkDrag])
+  // The page changed under a selection and none of its strokes is left (erased by another person, another version): no box around nothing.
+  useEffect(() => {
+    if (selectionRect && selectionPurpose === 'edit' && !selectionMode && !selectedStrokeIndexesRef.current.length) setSelectionRect(null)
+  }, [revision, selectionMode, selectionPurpose, selectionRect])
 
   /** After a turn drag: the run goes on from the array the turn left, so the next turn counts from the same original. */
   const keepInkTurnSession = useCallback((drag: NonNullable<typeof inkDragRef.current>) => {
@@ -11606,6 +11688,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     fitPageToInk()
   }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, inkExtentOf, keepInkTurnSession, releaseInkDragProxy, scheduleRedraw, showInkTurn])
+
+  // Both keep places of the page as it was at pen-down: the page grown in between, the ink was saved beside where the screen
+  // showed it, and the eraser cut lines it never touched. A drag that lost its pointer, or one of over a minute, ends here.
+  const gestureHeldSinceRef = useRef(0)
+  gestureHoldsPageRef.current = () => {
+    const drag = inkDragRef.current
+    const dragging = Boolean(drag?.box?.isConnected && drag.box.hasPointerCapture(drag.pointerId))
+    const erasing = activePointerRef.current !== null && gestureToolRef.current === 'eraser'
+    const now = performance.now()
+    if (dragging || erasing) {
+      gestureHeldSinceRef.current ||= now
+      if (now - gestureHeldSinceRef.current < GESTURE_HOLDS_PAGE_MS) return true
+    }
+    letGoOfPageRef.current()
+    return false
+  }
+  letGoOfPageRef.current = () => {
+    gestureHeldSinceRef.current = 0
+    eraserAnchorRef.current = null
+    const box = inkDragRef.current?.box
+    if (box) endInkDrag(box)
+  }
 
   const beginInkEdit = useCallback(() => {
     restoreUnmovedSelection()
@@ -11772,7 +11876,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
-    strokesRef.current = assignStrokesToLayer(strokesRef.current, indexes, layerId, layerColorOf(layerId))
+    const assigned = assignStrokesToLayer(strokesRef.current, indexes, layerId, layerColorOf(layerId))
+    selectedStrokeIndexesRef.follow(strokesRef.current, assigned)
+    strokesRef.current = assigned
     if (layersRef.current.find((layer) => layer.id === layerId)?.visible === false) setLayerVisible(layerId, true)
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
@@ -14432,6 +14538,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             ))
             if (next.some((stroke, index) => stroke !== strokesRef.current[index])) {
               pushInkUndo()
+              selectedStrokeIndexesRef.follow(strokesRef.current, next)
               strokesRef.current = next
               committedCanvasDirtyRef.current = true
               scheduleRedraw()
