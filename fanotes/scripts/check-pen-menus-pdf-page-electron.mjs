@@ -1,0 +1,140 @@
+// Real Electron, real key, wheel and pointer events:
+//   - Escape closes "Mehr Werkzeuge" and "Strichbreite" (their panels kept the key to themselves) and pen mode stays
+//   - "Werkzeugleiste anpassen" opens on the toolbar it was asked from; Escape closes the dialog and pen mode stays
+//   - the panel of the figures leaves the note's toolbar free
+//   - PDF: the page number follows the pages while the wheel turns; the page box still names the page it jumped to
+//   - PDF with blank pages beside it: finding a word that is in view sideways does not push the sheet to the side
+//   - the page organizer says that ink stays in the original; its close button is on the right
+// Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+
+const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
+const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
+  : !xvfb ? 'no xvfb-run'
+    : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
+      : !fs.existsSync(electronBinary) ? 'no electron' : ''
+if (skipReason) { console.log(`pen menus and pdf page: skipped (${skipReason})`); process.exit(0) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('pen menus and pdf page: skipped (no playwright-core)'); process.exit(0) }
+const { ok, failed, count } = createReporter()
+const shots = process.env.PEN_MENUS_SHOTS || ''
+
+const profile = createProfile('pen-menus-')
+fs.writeFileSync(path.join(profile.vault, 'Text.md'), '# Physik\n\nEin Absatz.\n')
+fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf(Array.from({ length: 5 }, () => '[0 0 595 842]')))
+const app = launch(profile)
+let browser = null
+try {
+  const connected = await connect(app)
+  browser = connected.browser
+  const { page } = connected
+  page.setDefaultTimeout(8000)
+  await dismissNotices(page)
+  const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
+  const penOn = () => page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))
+  const usePen = async () => { if (!await penOn()) { await page.keyboard.press('Control+d'); await until(penOn, 'pen mode') } }
+  const button = (label) => page.locator(`button[aria-label="${label}"]:visible`).first()
+  const menus = () => page.locator('.ftb-popover').count()
+  const menuItem = (text) => page.locator('.ftb-popover').getByText(text).first()
+
+  // ---- Menus of the pen toolbar ----
+  await openFile(page, 'Text')
+  await sleep(600)
+  await usePen()
+  for (const label of ['Mehr Werkzeuge', 'Strichbreite']) {
+    await button(label).click()
+    await until(() => page.evaluate(() => Boolean(document.activeElement?.closest('.ftb-popover'))), `${label}: focus in the menu`)
+    await page.keyboard.press('Escape')
+    await sleep(250)
+    const closed = await menus() === 0
+    ok(`Escape closes "${label}"`, closed)
+    ok('and pen mode stays', await penOn())
+    if (!closed) await button('Schreiben').click()
+  }
+  await button('Mehr Werkzeuge').click()
+  await menuItem('Werkzeugleiste anpassen').click()
+  await page.locator('.toolbar-dialog').waitFor()
+  ok('"Werkzeugleiste anpassen" opens on the pen toolbar', await page.locator('.tbd-tabs [aria-selected="true"]').innerText() === 'Stift und Zeichnen', await page.locator('.tbd-tabs [aria-selected="true"]').innerText())
+  await page.keyboard.press('Escape')
+  await page.locator('.toolbar-dialog').waitFor({ state: 'detached' })
+  await sleep(300)
+  ok('Escape closes the dialog and leaves pen mode on', await penOn())
+  await usePen()
+  await button('Figuren').click()
+  await sleep(500)
+  const room = await page.evaluate(() => document.querySelector('.lw-figure-library').getBoundingClientRect().top - document.querySelector('.editor-toolbar').getBoundingClientRect().bottom)
+  ok('the figures leave the toolbar free', room >= 0, Math.round(room))
+  await shot('figures')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+d')
+
+  // ---- PDF ----
+  await openFile(page, 'Blatt')
+  await waitPdfRendered(page)
+  await sleep(1200)
+  const number = () => page.locator('input[aria-label="Seitennummer"]').inputValue()
+  /** The page that fills most of the window, measured on the screen. */
+  const seen = () => page.evaluate(() => {
+    const view = document.querySelector('.unified-note-view').getBoundingClientRect()
+    const shown = [...document.querySelectorAll('.pdf-note-page')].map((node) => { const box = node.getBoundingClientRect(); return Math.min(box.bottom, view.bottom) - Math.max(box.top, view.top) })
+    const most = Math.max(...shown)
+    return { page: shown.indexOf(most) + 1, clear: [...shown].sort((a, b) => b - a)[1] < most * 0.7 }
+  })
+  const wrong = []
+  const passed = new Set()
+  await page.mouse.move(800, 600)
+  for (let step = 0; step < 24; step += 1) {
+    await page.mouse.wheel(0, 260)
+    await sleep(180)
+    const now = await seen()
+    if (!now.clear) continue
+    passed.add(now.page)
+    if (await number() !== String(now.page)) wrong.push(`${await number()} instead of ${now.page}`)
+  }
+  ok('the page number follows the wheel', wrong.length === 0 && passed.size >= 4, wrong.join(', ') || [...passed].join(' '))
+  await page.locator('input[aria-label="Seitennummer"]').fill('2')
+  await page.keyboard.press('Enter')
+  await sleep(1500)
+  ok('the page box goes to page 2 and says so', await number() === '2' && (await seen()).page === 2, `${await number()} ${JSON.stringify(await seen())}`)
+
+  await button('Leere Seiten daneben').click()
+  await page.locator('.pdf-side-page').first().waitFor()
+  await sleep(1200)
+  const left = () => page.evaluate(() => document.querySelector('.pdf-note-page').getBoundingClientRect().left)
+  // Zoomed in, the sheet is wider than the window. The left edge of the PDF page, where its text stands, is in view.
+  for (let step = 0; step < 3; step += 1) { await button('Vergrößern').click(); await sleep(500) }
+  await page.evaluate(() => {
+    const view = document.querySelector('.unified-note-view')
+    view.scrollLeft += document.querySelector('.pdf-note-page').getBoundingClientRect().left - view.getBoundingClientRect().left - 20
+  })
+  await sleep(600)
+  const before = await left()
+  await button('Im PDF suchen').click()
+  await sleep(300)
+  await page.keyboard.type('Seite')
+  await sleep(1200)
+  await page.keyboard.press('Enter')
+  await sleep(1000)
+  ok('finding a word leaves the sheet where it is sideways', Math.abs(await left() - before) < 2, `${Math.round(before)} -> ${Math.round(await left())}`)
+  await shot('find-beside')
+  await page.keyboard.press('Escape')
+
+  await button('Weitere PDF-Aktionen').click()
+  await menuItem('Seiten verwalten').click()
+  const organizer = page.locator('.pdf-organizer')
+  await organizer.waitFor()
+  await sleep(500)
+  ok('the page organizer says what does not come along', /Handschrift, Markierungen und Textfelder bleiben im Original/u.test(await organizer.innerText()))
+  const gap = await organizer.evaluate((node) => node.getBoundingClientRect().right - node.querySelector('header button').getBoundingClientRect().right)
+  ok('its close button is on the right', gap < 40, Math.round(gap))
+  await shot('organizer')
+} catch (error) {
+  ok('the run came to its end', false, error.message)
+} finally {
+  await stop(app, browser)
+  profile.dispose()
+}
+console.log(failed() ? `${failed()} of ${count()} failed` : `pen menus and pdf page: all ${count()} checks passed`)
+process.exit(failed() ? 1 : 0)
