@@ -218,6 +218,25 @@ class PalmOnTheSheetTest {
         }
     }
 
+    /** A stroke from elsewhere arrives while a palm lies there as the eraser: it stays, and so does the last own one. */
+    @Test fun aPalmThatRubsTakesNoOtherWorkAway() {
+        for (rubs in listOf(false, true)) {
+            val own = SectionFixtures.stroke(0.2)
+            val sheet = Sheet(zoomed = false, penBefore = false, notes = listOf(SectionFixtures.stroke(0.1)))
+            val session = sheet.view.session
+            session.placeStrokes(listOf(own), "2026-12-26T10:00:00.000Z")
+            val before = session.document.strokes
+            assertEquals(2, before.size)
+            sheet.view.eraser = true
+            sheet.fingerOver(if (rubs) before[1] else SectionFixtures.stroke(0.38))
+            assertEquals("the palm rubs", rubs, before != session.document.strokes)
+            val foreign = SectionFixtures.stroke(0.3)
+            session.updateDocument(session.document.copy(strokes = session.document.strokes + foreign))
+            sheet.cancelAll(0)
+            assertEquals("rubs $rubs", before + foreign, session.document.strokes)
+        }
+    }
+
     /** The other ways a running stroke ends without the pen lifting. */
     @Test fun thePenIsInNoEventAnyMore() = check("the pen vanishes, a finger is still there") { penLands(); palmLands(); write(24); penVanishes(); stray() }
     @Test fun twoFingersWithoutThePen() = check("the pen vanishes, two fingers") { penLands(); palmLands(); write(24); secondFinger(); rest(900); penVanishes(); stray() }

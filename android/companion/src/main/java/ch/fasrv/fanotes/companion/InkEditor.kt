@@ -118,8 +118,6 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     private var sawStylus = false
     private var drawing = false
     private var erasing = false
-    /** The strokes before the running erase: rubbed out by a finger that turns out to be a palm, they come back. */
-    private var beforeErase: List<InkStroke>? = null
     private var navigating = false
     private var penPointer = -1
     /** Committed ink in background-rendered tiles; this view only blits them. */
@@ -695,7 +693,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                     val at = pdfInkPageAt(pages, nx * doc.sourceWidth, ny * doc.sourceHeight)
                     if (at < 0) clipBlocked = true else clip = PdfPageStrokeClip(pages[at])
                 }
-                if (erasing) { beforeErase = session.document.strokes; session.beginErase() } else if (clip == null && !clipBlocked) session.beginStroke()
+                if (erasing) session.beginErase() else if (clip == null && !clipBlocked) session.beginStroke()
                 drawSample(event, index)
             }
             MotionEvent.ACTION_MOVE -> if (drawing) {
@@ -991,15 +989,14 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     private fun cancelInk() {
         if (!drawing && !erasing) return
         session.cancelStroke()
-        session.endErase()
-        if (erasing && beforeErase !== session.document.strokes && session.undo()) onChange()
-        beforeErase = null
+        val back = session.cancelErase(isoNow())
         drawing = false
         erasing = false
         clip = null
         clipBlocked = false
         pieceOpen = false
         live.clear()
+        if (back) { onChange(); invalidate() }
         onPenDown?.invoke(false)
         showWholeWidthAgain()
     }
