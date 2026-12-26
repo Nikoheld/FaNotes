@@ -394,7 +394,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
           <div className="bb-pane-head">
             <button type="button" className="icon-button bb-back" aria-label="Zurück zu den Notizen" onClick={() => setPane('notes')}><ChevronLeft size={16} /></button>
             <div className="bb-head-title">
-              <strong data-i18n-ignore={title ? '' : undefined}>{title || 'Verlauf'}</strong>
+              <strong key={title ? 'note' : 'none'} data-i18n-ignore={title ? '' : undefined}>{title || 'Verlauf'}</strong>
             </div>
             {isActive && (
               <button type="button" className="secondary-button" disabled={busy} onClick={() => void run(onSnapshotActive, refreshAll)}>
