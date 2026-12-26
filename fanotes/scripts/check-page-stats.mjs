@@ -263,7 +263,7 @@ const runOnce = () => {
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
 assert.equal(app.includes('Auf der Seite {formatPageDwell('), false, 'the status bar must not show the dwell time')
 assert.equal(app.includes('setActivePageStats'), false, 'page stats never live in React state (the tick would re-render the app every second)')
-for (const needle of ['recordEditActivityFor(activeTab.path', 'recordEditActivityFor(splitTab.path', 'onInkActivity={handleInkActivity}', 'recordInkSnapshotFor(notePath, inkSummary)', 'recordDocumentSaved(session, body, now)', 'persistPageStatsQuietly(', 'queuePageStatsWrite(tab.path)']) {
+for (const needle of ['recordEditActivityFor(activeTab.path', 'recordEditActivityFor(splitTab.path', 'onInkActivity={handleInkActivity}', 'recordInkSnapshotFor(notePath, inkSummary)', 'recordDocumentSaved(session, body, now)', 'persistPageStatsQuietly(', 'of tabsWithNewStats()']) {
   assert.ok(app.includes(needle), `App.tsx must contain ${needle}`)
 }
 const inspector = readFileSync(new URL('../src/components/RightInspector.tsx', import.meta.url), 'utf8')
