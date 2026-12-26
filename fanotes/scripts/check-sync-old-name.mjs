@@ -239,6 +239,17 @@ const convertedTwice = async (d, path, created, trashed = false) => {
   await d.launch()
 }
 
+/** The state as an older version left it: no dates. */
+const withoutDates = async (d) => {
+  d.engine.dispose()
+  await sleep(30)
+  const vaultId = await d.host.vaultId()
+  const state = JSON.parse(await d.host.readState(vaultId))
+  for (const record of Object.values(state.files)) { delete record.created; delete record.dates }
+  await d.host.writeState(vaultId, JSON.stringify(state))
+}
+const datedNotes = async (d) => Object.values(JSON.parse(await d.host.readState(await d.host.vaultId())).files).filter((record) => record.created).length
+
 const OLD_TEXT = `# Heft\n\n${randomBytes(3000).toString('base64')}\n`
 const NEW_NOTE = '# Heft\n\nNeu.\n'
 try {
@@ -568,6 +579,58 @@ try {
         assert.equal(copies.length, 1, copies.join(', '))
         assert.equal(await archiveText(d, copies[0]), edited)
       }
+    })
+    for (const saved of ['notifyLocalChange', 'notifyInkSaved']) {
+      await check(`adding the dates an older version did not record ends when the user writes (${saved}), and goes on later`, async () => {
+        const [one] = await pair(async (d) => { for (let at = 0; at < 6; at += 1) await d.put(`Heft ${at}.fanote`, await archive(`# Heft\n\n${at}\n`)) }, true)
+        await withoutDates(one)
+        // Every sync lists the vault first: the reads in between belong to one.
+        const { read, scan } = one.host
+        const reads = []
+        let [round, written] = [0, 0]
+        one.host.scan = async () => { round += 1; return scan() }
+        one.host.read = async (path) => {
+          reads.push({ path, round })
+          if (reads.length === 2) { written = round; one.engine[saved]() }
+          return read(path)
+        }
+        await one.launch()
+        await one.sync()
+        await one.sync()
+        await one.sync()
+        assert.ok(written, 'the archives are read')
+        assert.equal(reads.findLastIndex((item) => item.round === written), 1, 'the file in hand is finished, no other is begun')
+        assert.deepEqual([reads.length, new Set(reads.map((item) => item.path)).size, await datedNotes(one)], [6, 6, 6], 'every archive is read once')
+      })
+    }
+    // What the app puts back is the note it was: the archive keeps its date.
+    for (const synced of [true, false]) {
+      await check(`a note back from the trash ${synced ? 'after' : 'before'} a sync is the same note, and edits on both computers are merged afterwards`, async () => {
+        const body = `# Heft\n\n${['eins', 'zwei', 'drei'].map((word) => `${word} ${randomBytes(600).toString('base64')}`).join('\n\n')}\n`
+        const [one, two] = await pair(async (d) => d.put('Heft.fanote', await archive(body)), true)
+        const [file, date] = [await fsp.readFile(join(one.root, 'Heft.fanote')), await archiveDate(one, 'Heft.fanote')]
+        await change(one, 'Heft.fanote', null)
+        if (synced) { await settle(one, two); assert.deepEqual(await two.files(), []) }
+        await one.put('Heft.fanote', file)
+        await settle(one, two)
+        for (const d of [one, two]) { assert.deepEqual(await d.files(), ['Heft.fanote'], d.name); assert.deepEqual([await archiveText(d, 'Heft.fanote'), await archiveDate(d, 'Heft.fanote')], [body, date]) }
+        await one.put('Heft.fanote', await sameNote(one, 'Heft.fanote', body.replace('eins', 'EINS')))
+        await two.put('Heft.fanote', await sameNote(two, 'Heft.fanote', body.replace('drei', 'DREI')))
+        await settle(one, two)
+        for (const d of [one, two]) { assert.deepEqual(await d.files(), ['Heft.fanote'], d.name); assert.equal(await archiveText(d, 'Heft.fanote'), body.replace('eins', 'EINS').replace('drei', 'DREI')) }
+      })
+    }
+    await check('an earlier version from the history is the same note: it goes to the other computer and is merged with its edit', async () => {
+      const lines = ['eins', 'zwei', 'drei', 'vier'].map((word) => `${word} ${randomBytes(600).toString('base64')}`)
+      const text = (...items) => `# Heft\n\n${items.join('\n\n')}\n`
+      const [first, second] = [text(...lines), text(lines[0], 'ZWEI', lines[2], lines[3])]
+      const [one, two] = await pair(async (d) => d.put('Heft.fanote', await archive(first)), true)
+      await one.put('Heft.fanote', await sameNote(one, 'Heft.fanote', second))
+      await settle(one, two)
+      await one.put('Heft.fanote', await sameNote(one, 'Heft.fanote', first))
+      await two.put('Heft.fanote', await sameNote(two, 'Heft.fanote', text(lines[0], 'ZWEI', lines[2], 'VIER')))
+      await settle(one, two)
+      for (const d of [one, two]) { assert.deepEqual(await d.files(), ['Heft.fanote'], d.name); assert.equal(await archiveText(d, 'Heft.fanote'), text(lines[0], lines[1], lines[2], 'VIER')) }
     })
     // One note, converted on both computers: one text, two dates. `at once`: the first the new version hears of is the other's change.
     const lines = ['eins', 'zwei', 'drei', 'vier', 'fuenf'].map((word) => `${word} ${randomBytes(600).toString('base64')}`)

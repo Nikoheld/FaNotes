@@ -314,7 +314,9 @@ const MAX_FREED_NAMES = 500
 /** How many dates one note is known by at most (converted again and again). */
 const MAX_NOTE_DATES = 4
 /** How much is read per cycle to add the dates an older version did not record. */
-const DATES_PER_CYCLE_BYTES = 48 * 1024 * 1024
+const DATES_PER_CYCLE_BYTES = 16 * 1024 * 1024
+/** Larger archives are not read for it; their date is added when a change arrives while the file is unchanged. */
+const MAX_DATE_FILE_BYTES = 48 * 1024 * 1024
 const TOMBSTONE_REFUSED_MESSAGE = 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.'
 const TOMBSTONE_CORRUPT_MESSAGE = 'Auf den anderen Geräten gelöscht. Diese Fassung ist hier beschädigt oder unvollständig und bleibt nur auf diesem Gerät.'
 const UPLOAD_REFUSED_MESSAGE = 'Der Sync-Server lehnt diese Fassung wiederholt ab (Konflikt mit der Fassung auf dem Server). Sie bleibt auf diesem Gerät und wird erst nach der nächsten Änderung oder neuen Fassung vom Server erneut gesendet.'
@@ -2399,11 +2401,15 @@ export class SyncEngine {
 
   /** The app calls this after every local write; a short debounce batches bursts of autosaves. */
   notifyLocalChange() {
+    this.localWrites += 1
     this.tellLocalChange()
     if (!this.session || !this.options?.automatic()) return
     if (this.debounce !== null) window.clearTimeout(this.debounce)
     this.debounce = window.setTimeout(() => { this.debounce = null; void this.syncNow('local-change') }, LOCAL_DEBOUNCE_MS)
   }
+
+  /** How often the app has said that it wrote something: work that can wait stops when it grows. */
+  private localWrites = 0
 
   private tellLocalChange() {
     for (const listener of [...this.localChangeListeners]) {
@@ -2434,6 +2440,7 @@ export class SyncEngine {
    */
   notifyInkSaved() {
     const now = Date.now()
+    this.localWrites += 1
     this.inkWaiting = { since: this.inkWaiting?.since ?? now, savedAt: now }
     this.armInk()
   }
@@ -3834,8 +3841,6 @@ export class SyncEngine {
       }
     }
     for (const path of Object.keys(ctimes)) if (!present.has(path)) delete ctimes[path]
-    const touchedNow = new Set(changed)
-    await this.addMissingDates(entries.filter((entry) => !this.twinLosers.has(entry.path) && !touchedNow.has(entry)))
     // A chunked upload of a file that is gone here (deleted, renamed, no longer synced) is dropped on the server.
     for (const path of Object.keys(this.state.uploads ?? {})) if (!present.has(path) || !this.acceptsPath(path)) await this.dropPendingUpload(path)
     // A file in a linked folder that is offline is not missing: it is neither restored (that would write a second
@@ -4025,6 +4030,8 @@ export class SyncEngine {
     }
     await this.settlePendingDeletes(consideredDeletes)
     if (uploads || deletes) this.accountStale = true
+    const looked = new Set(changed)
+    await this.addMissingDates(entries.filter((entry) => !this.twinLosers.has(entry.path) && !looked.has(entry)))
     this.scanCache = null
     this.publishFailures()
     await this.persistState()
@@ -4972,16 +4979,21 @@ export class SyncEngine {
 
   /**
    * Records of an older version know no date of the file here. It is added while the file is unchanged, a part of them in every
-   * cycle, because every archive has to be read for it once.
+   * cycle, because every archive has to be read for it once. After everything else, and only until the user writes: the rest is
+   * for a later cycle.
    */
   private async addMissingDates(entries: readonly SyncScanEntry[]) {
     let left = DATES_PER_CYCLE_BYTES
+    const writes = this.localWrites
     for (const entry of entries) {
       const base = this.state?.files[entry.path]
       if (!base || base.created || !base.sha256 || !entry.mtimeMs || base.size !== entry.size || base.mtimeMs !== entry.mtimeMs) continue
-      if (!isFanoteSyncPath(entry.path) || managedKindOfPath(entry.path) !== null || entry.size > DATES_PER_CYCLE_BYTES || this.datesLookedAt.has(entry.path) || this.isMarked(entry.path) || this.pathBusy(entry.path)) continue
-      if (left < entry.size) return
-      this.checkStop()
+      if (!isFanoteSyncPath(entry.path) || managedKindOfPath(entry.path) !== null || entry.size > MAX_DATE_FILE_BYTES || this.datesLookedAt.has(entry.path) || this.isMarked(entry.path) || this.pathBusy(entry.path)) continue
+      // One large file has a cycle for itself.
+      if (left < entry.size && left < DATES_PER_CYCLE_BYTES) return
+      // Room for the window between two files, however small they are.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (this.stopRequested || this.queued || this.localWrites !== writes) return
       left -= entry.size
       const raw = await this.host?.read(entry.path).catch(() => null)
       if (!raw || raw.byteLength !== entry.size) continue
