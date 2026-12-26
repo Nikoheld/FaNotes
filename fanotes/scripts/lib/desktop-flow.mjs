@@ -112,7 +112,7 @@ export const describeApp = (app) => {
   return `app ${state}; output tail: ${tail.slice(-1200)}`
 }
 
-/** `ready`: what is on the screen once the app can be used; another one for a start that is held before the list of notes. */
+/** `ready`: what is on the screen once the app can be used; another one for the first-run page, which has no list of notes. */
 export const connect = async (app, ready = '.file-tree__row') => {
   const chromium = await loadPlaywright()
   let browser = null

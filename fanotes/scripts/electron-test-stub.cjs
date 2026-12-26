@@ -237,10 +237,15 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
     return listener(...args)
   }
+  /** One line in `<FANOTES_TEST_DIALOGS>.startups` each time a window begins its start: it asks for the kept list of the notes then. */
+  const countStart = (listener) => (...args) => {
+    fs.appendFileSync(`${process.env.FANOTES_TEST_DIALOGS}.startups`, `${Date.now()}\n`)
+    return listener(...args)
+  }
   const HELD_ANSWERS = {
+    'fanotes:get-cached-tree': (listener) => countStart(holdList(listener)), 'fanotes:get-tree': holdList,
     ...Object.fromEntries(['rename-entry', 'move-entry', 'trash-entry'].map((channel) => [`fanotes:${channel}`, holdCall('move')])),
     'fanotes:write-file': holdCall('write'),
-    ...Object.fromEntries(['get-cached-tree', 'get-tree'].map((channel) => [`fanotes:${channel}`, holdList])),
     'fanotes:save-drawing': holdAnswer('ink-save'), 'fanotes:files-gone-with': holdAnswer('gone'),
   }
   ipcMain.handle = (channel, listener) => register(channel, HELD_ANSWERS[channel] ? HELD_ANSWERS[channel](listener) : channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {

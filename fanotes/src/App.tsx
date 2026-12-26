@@ -2428,8 +2428,8 @@ export default function App({ startupBootstrap }: AppProps) {
     setToasts((current) => current.filter((item) => item.id !== id))
   }, [])
 
-  // Through a ref: opening a note asks with this, and the start runs again whenever that changes. After the first-run page it
-  // then began anew with the answer from before, and the page was back.
+  // Through a ref: opening a note can ask with this, and the start of the app runs again whenever that function changes. It began
+  // anew with its first answer then: after the first-run page that page was back, after another folder the one before.
   const linuxRuntimeRef = useRef(bootstrap?.linuxRuntime)
   linuxRuntimeRef.current = bootstrap?.linuxRuntime
   const requestConfirm = useCallback((message: string, options?: { title?: string; confirmLabel?: string; danger?: boolean }) => {
