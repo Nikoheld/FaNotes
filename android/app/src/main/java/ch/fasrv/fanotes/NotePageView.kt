@@ -966,12 +966,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     var onTool: (InkTool) -> Unit = {}
     var onSync: () -> Unit = {}
-    var onMarkdown: (String) -> Unit = {}
     var onPasteImage: (String, ByteArray, String) -> Unit = { _, _, _ -> }
     var onFollowLink: (String, Boolean, String?) -> Unit = { _, _, _ -> }
     /** A tap on a drawn study block: kind id and the block's position in the note. */
     var onStudyBlock: (String, Int, Int) -> Unit = { _, _, _ -> }
-    var onVisibleMarkdown: (String, String) -> Unit = { _, next -> onMarkdown(next) }
+    var onVisibleMarkdown: (String, String) -> Unit = { _, _ -> }
     var onRememberCamera: (
         String,
         Double,
@@ -1569,10 +1568,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
         previewReady = true
         ink.onTogglePaperTask = { line ->
             val next = ch.fasrv.fanotes.desk.toggleTask(ink.markdown, line)
-            if (next != ink.markdown) {
+            val shown = ink.markdown
+            if (next != shown) {
                 ink.markdown = next
                 ink.invalidate()
-                onMarkdown(next)
+                // The paper shows the text without its folded parts: they stay in the note.
+                onVisibleMarkdown(shown, next)
             }
         }
         ink.onFollowMarkdown = { target, web, anchor -> onFollowLink(target, web, anchor) }

@@ -119,6 +119,15 @@ for (const [kind, list] of [['calendar', cases], ['homework', homeworkCases]]) f
     })
   }
 }
+await check('rule: a list archive made anew still merges as the same list, any other note of that name does not', async () => {
+  const sha = 'a'.repeat(64)
+  const base = await archive('Hausaufgaben', tasksText([task('x')]))
+  const local = await archive('Hausaufgaben', tasksText([task('a'), task('x')]))
+  const anew = (await fanote.writeFanote({ kind: 'markdown', title: 'Hausaufgaben', created: at(1), modified: at(1), generator: GENERATOR, entries: new Map([['note.md', encoder.encode(tasksText([task('b'), task('x')]))]]) })).bytes
+  const merge = (managed) => mergeFanote({ base: parseFanoteBase(buildFanoteBase(base, sha), sha), managed, local, remote: anew, generator: GENERATOR, now: new Date(T0) })
+  assert.deepEqual(LISTS.homework.ids(textIn('.fanote', (await merge(true)).bytes)).sort(), ['a', 'b', 'x'])
+  assert.equal(await merge(false), null)
+})
 await check('rule: the task list keeps both new tasks, a deletion with its mark, and refuses what it cannot be sure of', () => {
   const base = tasksText([task('x'), task('y')])
   const merge = (l, r, b = base) => mergeManagedText('homework', b, l, r)

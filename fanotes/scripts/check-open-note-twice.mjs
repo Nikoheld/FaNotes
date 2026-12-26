@@ -12,7 +12,7 @@ const profile = createProfile('twice-')
 for (const name of ['Anfang', 'Biologie', 'Chemie', 'Deutsch', 'Englisch', 'Franz']) fs.writeFileSync(path.join(profile.vault, `${name}.md`), `# ${name}\n\nText von ${name}.\n`)
 process.env.FANOTES_TEST_READ_DELAY = path.join(profile.temporary, 'read-delay')
 const hold = (ms) => fs.writeFileSync(process.env.FANOTES_TEST_READ_DELAY, String(ms))
-hold(15_000) // long enough to be there before it ends, on a busy computer too
+hold('hold') // until the click below is made, however slow the computer is
 const app = launch(profile)
 let browser
 try {
@@ -23,6 +23,8 @@ try {
 
   ok('the start is still opening its note', await page.locator('.cm-content').count() === 0)
   await openFile(page, 'Anfang')
+  await sleep(150)
+  hold(0)
   ok('a click on the note the start is opening: it opens', await shows('Anfang', 20_000))
 
   hold(LATE)

@@ -229,7 +229,7 @@ const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root
  * @param {() => Record<string, string[]>} [deps.folderLocations]  linked folders of the active vault (logical folder -> real folders)
  * @param {(root: string, relativePath: string, operation: () => Promise<any>) => Promise<any>} [deps.serialize]
  *   runs a sync write or removal in the app's per-note write queue, so it never interleaves with the user's own save
- * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeReplace]
+ * @param {(root: string, relativePath: string, next?: Uint8Array) => Promise<void>} [deps.beforeReplace]
  *   called before sync overwrites or removes an existing file (the app keeps a version-history snapshot of notes)
  * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeRename]
  *   awaited when the new bytes are complete in the temporary file, right before it takes the name of the vault file. A
@@ -488,7 +488,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
             throw new Error(`SYNC_STALE: ${normalized} changed since it was read.`)
           }
         }
-        if (exists) await beforeReplace(root, normalized)
+        if (exists) await beforeReplace(root, normalized, bytes)
         await atomicWriteBytes(target, bytes, Number(mtimeMs), base, beforeRename && (() => beforeRename(root, normalized)))
         const info = await fsp.lstat(target)
         return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
