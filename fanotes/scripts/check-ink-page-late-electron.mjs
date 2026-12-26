@@ -6,6 +6,8 @@
 //   quit     the app is closed before the page is there: it asks, and after the next start old ink and stroke are in the note
 //   fails    the page cannot be read at all: a message says so, nothing is written, closing asks, the next start brings the stroke back
 //   again    the page can be read again later: the stroke is saved by itself
+//   preview  FaNotes is in the background and makes the picture of the open note: a stroke drawn meanwhile was dropped without a word
+// It keeps its place, order, pressure and time, goes into its own note, and an eraser never works later (preview-away, preview-close: another note, the end of the app).
 // LATE_ONLY=synced,quit runs some. Real Electron under Xvfb, temp profile, made-up notes. Needs `vite build` (dist/), xvfb-run, playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -222,6 +224,85 @@ await run('again', async ({ OLD, open, stroke, lands, reads, says }) => {
   reads(null)
   await lands('once it can be read the stroke is saved with the old ink', OLD, 1, 20_000)
 })
+
+/**
+ * The picture of the open note, held where it waits for the fonts. `work` runs meanwhile. `free` false: this picture never ends.
+ * Says whether the press met the picture at all: without that a case proves nothing.
+ */
+const inPicture = async (page, work, free = true) => {
+  await page.evaluate(() => {
+    window.__inkDropTrace = []
+    window.__pictures = 0
+    const held = new Promise((resolve) => { window.__letGo = resolve })
+    Object.defineProperty(document.fonts, 'ready', { configurable: true, get: () => { window.__pictures += 1; return held } })
+    document.hasFocus = () => false
+  })
+  await until(() => page.evaluate(() => window.__pictures > 0), 'the picture of the note is being made', 60_000)
+  const result = await work()
+  const met = await page.evaluate((letGo) => {
+    delete document.fonts.ready
+    document.hasFocus = () => true
+    if (letGo) window.__letGo()
+    return window.__inkDropTrace.includes('sheet-borrowed')
+  }, free)
+  ok('the press met the picture', met)
+  return { result }
+}
+const good = (list) => list.every(({ off, rises, time, took }) => off < 0.5 && rises && time > 150 && time < took + 120)
+await run('preview', async ({ OLD, open, stroke, compare, lands, page, says }) => {
+  await open(null)
+  await sleep(2500)
+  console.log(`preview: the window ${await page().evaluate(() => document.hasFocus()) ? 'has' : 'does not have'} the focus by itself`)
+  await page().evaluate(() => { document.hasFocus = () => true })
+  const live = await stroke()
+  await lands('the first stroke is saved', OLD, 1)
+  const measure = await compare([live])
+  ok('preview: a stroke on the free sheet lies where the pen was', good(measure), JSON.stringify(measure))
+
+  const one = await inPicture(page(), () => stroke(1))
+  await lands('a stroke drawn while the picture is made is in the file', OLD, 2)
+  const single = await compare([one.result])
+  ok('preview: it lies where the pen was, with its pressure and time', good(single), JSON.stringify(single))
+
+  await page().keyboard.press('Control+=')
+  await page().keyboard.press('Control+=')
+  await sleep(600)
+  await page().evaluate(() => { document.querySelector('.unified-note-view').scrollTop += 700 })
+  await sleep(600)
+  const several = await inPicture(page(), async () => [await stroke(0), await stroke(2), await stroke(1)])
+  await lands('three strokes during one picture are in the file', OLD, 5)
+  const three = await compare(several.result)
+  ok('preview: zoomed and scrolled down they lie where the pen was, in their order', good(three), JSON.stringify(three))
+
+  await inPicture(page(), async () => { await stroke(4); await page().locator('button[data-ink-tool="eraser"]').first().click() })
+  await lands('the eraser picked before the picture is done: the stroke is still a stroke and nothing is erased', OLD, 6)
+  await inPicture(page(), () => stroke(4))
+  await sleep(3000)
+  ok('preview: a press of the eraser during a picture erases nothing later', await says('Blatt') === `{"known":"${OLD}","own":6}`, await says('Blatt'))
+  await page().locator('button[data-ink-tool="write"]').first().click()
+  // The picture is only made of a changed note.
+  await stroke(5)
+  await lands('writing goes on', OLD, 7)
+  await inPicture(page(), () => stroke(6), false)
+  await lands('a picture that never ends gives the sheet back, and the stroke is saved', OLD, 8)
+}, true)
+// The window goes on to another note, or closes, before the kept stroke is on the sheet.
+for (const how of ['away', 'close']) await run(`preview-${how}`, async ({ OLD, open, stroke, lands, shown, page, close }) => {
+  await open(null)
+  await sleep(2500)
+  await page().evaluate(() => { document.hasFocus = () => true })
+  await stroke()
+  await lands('the first stroke is saved', OLD, 1)
+  await inPicture(page(), async () => {
+    await stroke(1)
+    if (how === 'close') return page().evaluate(() => { void window.fanotes.requestClose() })
+    await openFile(page(), 'Zweites')
+    return sleep(700)
+  }).catch((error) => { if (how !== 'close' || !/closed/u.test(error.message)) throw error })
+  if (how === 'away') await shown('Anderes.')
+  else ok('preview-close: the app closes', await close())
+  await lands('the stroke is in the note it was drawn in', OLD, 2)
+}, true)
 
 console.log(`\n${count() - failed()}/${count()} passed`)
 process.exit(failed() ? 1 : 0)

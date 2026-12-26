@@ -290,6 +290,7 @@ try {
   part: {
   if (part !== 'rest') await round('copy-open', true)
   if (part !== 'rest') await round('late-page', true, { latePage: true })
+  if (part !== 'rest') await round('in-picture', true, { inPicture: true })
   if (part === 'late') break part
 
   /** Starts a resolution with a slow copy delete and runs `during` while it waits; returns the chosen version. */
