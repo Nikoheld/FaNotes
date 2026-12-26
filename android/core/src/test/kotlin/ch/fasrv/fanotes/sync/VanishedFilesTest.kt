@@ -323,6 +323,42 @@ class VanishedFilesTest {
         assertEquals(listOf(".fanotes/pdf-side/Kurs/Blatt.pdf.famd", "Kurs/Blatt.famd", "Kurs/Blatt.pdf"), w.account())
     }
 
+    // ── The scan lists the names of a folder first and looks at each entry after that: taken away between the two ──
+
+    /** [change] runs in the scan of the sync of A, when [path] was listed and is about to be looked at. */
+    private fun betweenListingAndLooking(case: String, w: World, path: String, expected: List<String>, change: (Device) -> Unit) {
+        var done = false
+        val before = w.a.sync.downloads.get()
+        w.a.sync.vault.beforeLook = { if (!done && it == w.a.sync.vaultDir.resolve(path)) { done = true; change(w.a) } }
+        try { w.a.sync.sync() } finally { w.a.sync.vault.beforeLook = null }
+        assertEquals(true, done, "the change came in the middle of the scan")
+        assertEquals(0, w.a.sync.downloads.get() - before, "nothing comes back from the account")
+        assertEquals(expected, w.a.files(), "after that sync")
+        w.exchange()
+        report("$case between listing and looking", outcome(w))
+        for (device in listOf(w.a, w.b, w.fresh())) assertEquals(expected, device.files(), device.name)
+    }
+
+    @Test
+    fun aNoteRenamedBetweenListingAndLooking() = betweenListingAndLooking("rename note", heft(), "Heft.md", listOf("Neu.famd", "Neu.md")) { it.rename("Heft.md", "Neu") }
+
+    @Test
+    fun aNoteTrashedBetweenListingAndLooking() = betweenListingAndLooking("trash note", heft(), "Heft.md", emptyList()) { it.trash("Heft.md") }
+
+    @Test
+    fun aPdfRenamedBetweenListingAndLooking() =
+        betweenListingAndLooking("rename pdf", blatt(side = true), "Blatt.pdf", listOf(".fanotes/pdf-side/Alt.pdf.famd", "Alt.famd", "Alt.pdf")) { it.rename("Blatt.pdf", "Alt") }
+
+    @Test
+    fun aPdfTrashedBetweenListingAndLooking() = betweenListingAndLooking("trash pdf", blatt(side = true), "Blatt.pdf", emptyList()) { it.trash("Blatt.pdf") }
+
+    @Test
+    fun aFolderRenamedBetweenListingAndLooking() =
+        betweenListingAndLooking("rename folder", blatt(side = true, folder = "Fach"), "Fach", listOf(".fanotes/pdf-side/Kurs/Blatt.pdf.famd", "Kurs/Blatt.famd", "Kurs/Blatt.pdf")) { it.rename("Fach", "Kurs") }
+
+    @Test
+    fun aFolderTrashedBetweenListingAndLooking() = betweenListingAndLooking("trash folder", blatt(side = true, folder = "Fach"), "Fach", emptyList()) { it.trash("Fach") }
+
     @Test
     fun aRenamedPdfTakesItsSidePagesAlong() {
         val w = blatt(side = true)
