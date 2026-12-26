@@ -1296,7 +1296,7 @@ export type DrawingBoardProps = {
   onNoteLinksExtent?: (links: readonly NoteLinkRecord[], held?: HeldPlaces, page?: { width: number; height: number }) => void
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
-  onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces) => void
+  onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces, page?: { width: number; height: number }) => void
   /** A page was loaded, or this board goes: held places (HeldPlaces) end. Hands back the boxes and links as the note's file has them. */
   onPlacesOfFile?: () => { fields: readonly NoteTextField[]; links: readonly NoteLinkRecord[] } | null
   /** The saved page box (size, origin pad) of the opened drawing is on the sheet now. */
@@ -2952,7 +2952,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // The first real change saves the grown page, so the boxes and links are saved as they stand on it too.
       viewGrownRef.current = false
       onNoteLinksExtentRef.current?.(noteLinksRef.current, undefined, { width: sourceWidthRef.current, height: sourceHeightRef.current })
-      onTextFieldsExtentRef.current?.(textFieldsRef.current)
+      onTextFieldsExtentRef.current?.(textFieldsRef.current, undefined, { width: sourceWidthRef.current, height: sourceHeightRef.current })
     }
     if (!dirty) dirtySinceRef.current = null
     else dirtySinceRef.current ??= performance.now()
@@ -5890,7 +5890,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const remappedFields = placedFollowInk ? noteTextFieldsAfterOriginGrow(textFieldsRef.current, placedFrom, placedTo) : textFieldsRef.current
     if (remappedFields !== textFieldsRef.current || held) {
       textFieldsRef.current = remappedFields
-      onTextFieldsExtentRef.current?.(remappedFields, held)
+      onTextFieldsExtentRef.current?.(remappedFields, held, { width: sourceWidthRef.current, height: sourceHeightRef.current })
     }
     // Placed pictures (WorksheetLayer) keep their paper pixel the same way.
     if (placedFollowInk && paper) paper.dispatchEvent(new CustomEvent(SHEET_ORIGIN_GROW_EVENT, { detail: { padX: addX, padY: addY } }))

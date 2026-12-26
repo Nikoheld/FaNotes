@@ -291,6 +291,9 @@ import {
   patchNoteTextField,
   placeNoteTextField,
   takeNoteTextFieldPlaces,
+  grownPlaces,
+  rememberGrownPlaces,
+  samePlace,
   type HeldPlaces,
   type NoteTextField,
 } from './lib/noteTextField'
@@ -465,10 +468,6 @@ const savePageOfHeldPlaces = (ref: { current: HeldPlaces | null }) => {
   ref.current = null
   held?.savePage()
 }
-
-const sameLinkPlaces = (left: readonly NoteLinkRecord[], right: readonly NoteLinkRecord[]) => (
-  sameMarkIds(left, right) && left.every((link, index) => Math.abs(link.x - right[index].x) < 1e-6 && Math.abs(link.y - right[index].y) < 1e-6)
-)
 
 /** Same marks (text boxes or note links), by id and order: a remap of these, not of another note's. */
 const sameMarkIds = (left: readonly { id: string }[], right: readonly { id: string }[]) => (
@@ -1495,11 +1494,17 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The links as the file has them while `heldLinkPlacesRef` is set (the boxes: `textFieldBasesRef`). */
   const linksOfFileRef = useRef<readonly NoteLinkRecord[]>([])
   /**
-   * The links as they were before the ink board grew the page here, and that page. A version of another device that still has
-   * the page as it was can replace the file between the write of their new places and that of the ink: the ink is put together,
-   * the links stood at the old places on the grown page. `check`: the next save of the ink looks once.
+   * Where the links and boxes were before the ink board grew the page here (id -> places), and that page. A version of another
+   * device that still has the page as it was can replace the file between the write of their new places and that of the ink:
+   * the ink is put together, the links stood at the old places on the grown page. `check`: the next save of the ink sets them
+   * right in the same write (GrownMarks).
    */
-  const grownLinksRef = useRef<{ path: string; before: (readonly NoteLinkRecord[])[]; page: { width: number; height: number }; check: boolean } | null>(null)
+  const grownLinksRef = useRef<{ path: string; links: Map<string, { x: number; y: number }[]>; fields: Map<string, { x: number; y: number }[]>; page: { width: number; height: number }; check: boolean } | null>(null)
+  const grownMarksOf = (path: string, page: { width: number; height: number }) => {
+    const grown = grownLinksRef.current?.path === path ? grownLinksRef.current : { path, links: new Map(), fields: new Map(), page, check: true }
+    grownLinksRef.current = Object.assign(grown, { page, check: true })
+    return grown
+  }
   const keepGrownLinksRef = useRef<(path: string, stored: readonly NoteLinkRecord[]) => boolean>(() => false)
   /** Writes of links under way: a list read meanwhile may be older. */
   const linkWritesRef = useRef(0)
@@ -5664,8 +5669,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const keepGrownLinks = useCallback((path: string, stored: readonly NoteLinkRecord[]) => {
     const grown = grownLinksRef.current
     if (grown?.path !== path || activePathRef.current !== path || noteLinksPathRef.current !== path) return false
-    const old = (links: readonly NoteLinkRecord[]) => grown.before.some((before) => sameLinkPlaces(before, links))
-    if (!old(stored) || old(noteLinksRef.current) || !sameMarkIds(stored, noteLinksRef.current)) return false
+    const isOld = (link: NoteLinkRecord) => Boolean(grown.links.get(link.id)?.some((place) => samePlace(place, link)))
+    if (!stored.length || !stored.every(isOld) || noteLinksRef.current.some(isOld) || !sameMarkIds(stored, noteLinksRef.current)) return false
     void persistNoteLinks(path, noteLinksRef.current).catch(() => undefined)
     return true
   }, [persistNoteLinks])
@@ -5691,14 +5696,12 @@ export default function App({ startupBootstrap }: AppProps) {
     if (noteLinksPathRef.current !== path || !sameMarkIds(links, noteLinksRef.current)) return
     if (!links.length) return
     if (page) {
-      const before = heldLinkPlacesRef.current ? linksOfFileRef.current : noteLinksRef.current
-      const earlier = grownLinksRef.current?.path === path ? grownLinksRef.current.before : []
-      if (!sameLinkPlaces(before, links)) grownLinksRef.current = { path, before: [...earlier, before], page, check: true }
+      rememberGrownPlaces(grownMarksOf(path, page).links, heldLinkPlacesRef.current ? linksOfFileRef.current : noteLinksRef.current, links)
     }
     void persistNoteLinks(path, links).catch(() => undefined)
   }, [activeTab?.path, isPdfActive, persistNoteLinks])
 
-  const remapPlacedTextFields = useCallback((fields: readonly NoteTextField[], held?: HeldPlaces) => {
+  const remapPlacedTextFields = useCallback((fields: readonly NoteTextField[], held?: HeldPlaces, page?: { width: number; height: number }) => {
     if (isPdfActive) return
     const path = activeTab?.path
     if (held) {
@@ -5719,6 +5722,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // taken, by id, onto the newest boxes: a remap built from a list a keystroke older cannot undo that keystroke,
     // and a box added meanwhile neither blocks it nor is touched.
     const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, fields)
+    if (page) rememberGrownPlaces(grownMarksOf(path, page).fields, heldFieldPlacesRef.current ? textFieldBasesRef.current.get(path) ?? [] : noteTextFieldsRef.current, next)
     if (next !== noteTextFieldsRef.current || heldFieldPlacesRef.current) rememberNoteTextFields(path, next, true, true)
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
   /** The ink board loaded a page (or goes): places that were only on screen end, the boxes and links stand as in the file. */
@@ -9340,13 +9344,19 @@ export default function App({ startupBootstrap }: AppProps) {
     if (Array.isArray(log)) log.push({ board: payload.notePath, open: activePathRef.current, writes: notePath, id: payload.id })
     // What an earlier save found in the file: this one finds it again, unless the board has it by now.
     if (notePath === activePathRef.current) arrivedInkTurnRef.current += 1
+    const grown = notePath && grownLinksRef.current?.path === notePath && grownLinksRef.current.check ? grownLinksRef.current : null
+    if (grown) grown.check = false
     const asset = await window.fanotes.saveDrawing({
       ...drawing,
       noteRelativePath: notePath ?? undefined,
+      ...(grown ? { grownMarks: { links: grownPlaces(grown.links, noteLinksRef.current), fields: grownPlaces(grown.fields, noteTextFieldsRef.current) } } : {}),
+    }).catch((error: unknown) => {
+      if (grown) grown.check = true
+      throw error
     })
     if (notePath) heldInkRef.current.delete(notePath)
-    if (notePath && grownLinksRef.current?.path === notePath && grownLinksRef.current.check) {
-      grownLinksRef.current.check = false
+    if (notePath && grown) {
+      // Where the save cannot place them itself (the web app), the links are looked at after it.
       void window.fanotes.readNoteLinks?.(notePath).then((stored) => { keepGrownLinksRef.current(notePath, stored) }, () => undefined)
     }
     // Both reads below parse the whole drawing on this thread (about 0.3 s each

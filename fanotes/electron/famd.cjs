@@ -551,6 +551,35 @@ function composeFamdCompanion(existingSource, markdown, ink, settingsPaperStyle)
   return serializeFamd(body, payload, encoding)
 }
 
+/**
+ * The window grew the page of its ink, and the note's links and text boxes got new places with that (fractions of the page).
+ * A version of another device that still has the page as it was can replace the file before the grown ink is saved. `marks`
+ * comes with that ink: links and boxes that stand at a place from before get the one on the grown page, in the same write.
+ * A mark that stands anywhere else was moved by somebody and is left alone. Returns the text itself when nothing is to do.
+ */
+function placeGrownMarks(source, marks) {
+  const lists = [['noteLinks', marks?.links], ['textFields', marks?.fields]].map(([key, list]) => [key, (Array.isArray(list) ? list : []).filter((mark) => (
+    typeof mark?.id === 'string' && Array.isArray(mark.from) && mark.from.every((place) => Number.isFinite(place?.x) && Number.isFinite(place?.y)) && Number.isFinite(mark.to?.x) && Number.isFinite(mark.to?.y)
+  ))])
+  // A large page is parsed only when one of the old places is in the text at all.
+  if (!lists.some(([, list]) => list.some((mark) => mark.from.some((place) => source.includes(`"x":${place.x}`))))) return source
+  const parsed = parseFamd(source, { unpack: false })
+  if (!parsed.payload) return source
+  const near = (left, right) => Math.abs(left.x - right.x) < 1e-6 && Math.abs(left.y - right.y) < 1e-6
+  let changed = false
+  const payload = { ...parsed.payload }
+  for (const [key, list] of lists) {
+    if (!Array.isArray(payload[key])) continue
+    payload[key] = payload[key].map((stored) => {
+      const mark = list.find((candidate) => candidate.id === stored.id)
+      if (!mark || near(stored, mark.to) || !mark.from.some((place) => near(stored, place))) return stored
+      changed = true
+      return { ...stored, x: mark.to.x, y: mark.to.y, ...(Number.isFinite(mark.to.width) ? { width: mark.to.width } : {}), ...(Number.isFinite(mark.to.aspect) ? { aspect: mark.to.aspect } : {}) }
+    })
+  }
+  return changed ? serializeFamd(parsed.markdown, payload, v2codec.famdEncodingForSave(source)) : source
+}
+
 function serializeFamd(markdown, payload, encoding) {
   const body = stripFamdPayload(markdown)
   const next = {
@@ -805,6 +834,7 @@ function convertFamdDirectory(root) {
 module.exports = {
   FamdTooLargeError: v2codec.FamdTooLargeError,
   FAMD_SCHEMA,
+  placeGrownMarks,
   MAX_FAMD_JSON_CHARS,
   MARKDOWN_NOTE_EXTENSIONS,
   NOTE_FILE_EXTENSIONS,
