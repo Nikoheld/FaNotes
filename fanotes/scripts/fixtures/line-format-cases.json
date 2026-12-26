@@ -1,0 +1,29 @@
+{
+  "marks": "¦ is the caret, « and » the ends of a selection",
+  "cases": [
+    {"from": "Titel¦", "action": "heading1", "to": "# Titel¦"},
+    {"from": "Ti¦tel", "action": "bulletList", "to": "- Ti¦tel"},
+    {"from": "¦Titel", "action": "quote", "to": "> ¦Titel"},
+    {"from": "¦", "action": "checklist", "to": "- [ ] ¦"},
+    {"from": "a\nTi¦tel\nb", "action": "numberedList", "to": "a\n1. Ti¦tel\nb"},
+    {"from": "ein «Wort» hier", "action": "bulletList", "to": "- ein «Wort» hier"},
+    {"from": "«a\n»b", "action": "bulletList", "to": "- «a\n»b"},
+    {"from": "«Eins\nZwei\nDrei»", "action": "numberedList", "to": "1. «Eins\n2. Zwei\n3. Drei»"},
+    {"from": "## Titel¦", "action": "heading2", "to": "Titel¦"},
+    {"from": "## Titel¦", "action": "heading3", "to": "### Titel¦"},
+    {"from": "- a¦", "action": "bulletList", "to": "a¦"},
+    {"from": "- [x] a¦", "action": "checklist", "to": "a¦"},
+    {"from": "«- a\n- b»", "action": "bulletList", "to": "«a\nb»"},
+    {"from": "«- a\nb»", "action": "bulletList", "to": "- «a\n- b»"},
+    {"from": "> a¦", "action": "quote", "to": "a¦"},
+    {"from": "- a¦", "action": "checklist", "to": "- [ ] a¦"},
+    {"from": "«- a\n  - b\n  - c\n    - d\n- e»", "action": "numberedList", "to": "1. «a\n   1. b\n   2. c\n      1. d\n2. e»"},
+    {"from": "«1. a\n   1. b\n2. c»", "action": "bulletList", "to": "- «a\n  - b\n- c»"},
+    {"from": "- a\n  - b¦", "action": "checklist", "to": "- a\n  - [ ] b¦"},
+    {"from": "«- [x] a\nb»", "action": "checklist", "to": "- [x] «a\n- [ ] b»"},
+    {"from": "«a\n\nb»", "action": "numberedList", "to": "1. «a\n\n2. b»"},
+    {"from": "«a\n| x | y |\n| --- | --- |\n| 1 | 2 |\nb»", "action": "bulletList", "to": "- «a\n| x | y |\n| --- | --- |\n| 1 | 2 |\n- b»"},
+    {"from": "«a\n```\ncode\n```\nb»", "action": "quote", "to": "> «a\n```\ncode\n```\n> b»"},
+    {"from": "«a\n<!-- fanotes-ink:abc -->\nb»", "action": "heading1", "to": "# «a\n<!-- fanotes-ink:abc -->\n# b»"}
+  ]
+}

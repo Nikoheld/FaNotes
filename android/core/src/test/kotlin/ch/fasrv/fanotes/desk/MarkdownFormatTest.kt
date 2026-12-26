@@ -1,5 +1,8 @@
 package ch.fasrv.fanotes.desk
 
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.parseJson
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -47,5 +50,36 @@ class MarkdownFormatTest {
         assertEquals("#### Wort", applyMarkdownFormat("Wort", 0, 4, "heading4").text)
         assertEquals("###### Wort", applyMarkdownFormat("- Wort", 0, 6, "heading6").text)
         assertEquals("Wort", applyMarkdownFormat("Wort", 0, 4, "unknown").text)
+    }
+
+    /** `¦` marks the caret, `«` and `»` a selection. */
+    private fun press(marked: String, action: String): String {
+        val start = marked.indexOfFirst { it in "¦«" }
+        val plain = marked.replace(Regex("[¦«»]"), "")
+        val out = applyMarkdownFormat(plain, start, if ('»' in marked) marked.indexOf('»') - 1 else start, action)
+        val (from, to) = out.selectionStart to out.selectionEnd
+        return if (from == to) out.text.take(from) + "¦" + out.text.drop(from)
+        else out.text.take(from) + "«" + out.text.substring(from, to) + "»" + out.text.drop(to)
+    }
+
+    private fun check(from: String, action: String, to: String) = assertEquals(to, press(from, action), "$action on $from")
+
+    /**
+     * The block buttons: the caret stays at its letter (the whole line was selected, and the next key replaced it), a second
+     * press takes the format off, lists keep their levels. The cases are shared with the desktop.
+     */
+    @Test
+    fun theBlockButtonsDoWhatTheyDoOnTheDesktop() {
+        val file = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "fanotes/scripts/fixtures/line-format-cases.json") }.first { it.isFile }
+        val cases = (parseJson(file.readText()) as JsonValue.Obj).array("cases")!!.items.map { it as JsonValue.Obj }
+        assertTrue(cases.size >= 24)
+        for (case in cases) check(case.string("from")!!, case.string("action")!!, case.string("to")!!)
+    }
+
+    /** A word that is also in the template (`N` of `Notiz`) was selected there, not in its cell. */
+    @Test
+    fun aTemplateSelectsTheTextItTookIn() {
+        check("«N»", "table", "\n| Thema | Notiz |\n| --- | --- |\n| «N» |  |\n")
     }
 }
