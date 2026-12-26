@@ -144,7 +144,7 @@ async function launch(profile) {
 }
 const shot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
 const openFromTree = async (page, stem) => {
-  await page.locator('.file-tree__row', { hasText: stem }).first().locator('.file-tree__entry-button').click()
+  await page.locator('.file-tree__row', { hasText: stem }).first().locator('.file-tree__entry-button').dblclick()
   await page.locator('.note-tab.active .note-tab-main', { hasText: stem }).waitFor({ timeout: 20_000 })
   await sleep(2500)
 }
