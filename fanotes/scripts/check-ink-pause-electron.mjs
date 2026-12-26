@@ -7,6 +7,7 @@
 //      A finger that draws after a long silence: the pen that writes on has its ink all the same
 //   3. samples that arrive late carry their own time: a freeze is no hold, the curve stays a curve; a real hold still
 //      straightens the line
+//   4. a line held at the bottom of the page, which grows under it: it starts and stays where the pen drew it
 // Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -150,6 +151,27 @@ try {
     const [drawn] = await added(before, 1, 'the arc')
     if (frozen) ok('a freeze of 1.1 s: the curve stays as it was drawn', drawn?.length >= 40 && bend(drawn) > 4, `${drawn?.length} points, bend ${drawn ? bend(drawn).toFixed(1) : '-'}`)
     else ok('a real hold of 1.1 s still makes the line straight', Boolean(drawn) && bend(drawn) < 1, `${drawn?.length} points, bend ${drawn ? bend(drawn).toFixed(1) : '-'}`)
+  }
+
+  // ---- 4. held where the page grows ----------------------------------------------------------------------------
+  {
+    const paper = () => page.evaluate(() => { const at = document.querySelector('.unified-paper').getBoundingClientRect(); const view = document.querySelector('.unified-note-view').getBoundingClientRect(); return { bottom: at.bottom, view: view.bottom, height: document.querySelector('.unified-paper').offsetHeight } })
+    await page.evaluate(() => { const view = document.querySelector('.unified-note-view'); view.scrollTop = view.scrollHeight })
+    await sleep(600)
+    const before = (await strokes()).length
+    const sheet = await paper()
+    const y = Math.min(sheet.bottom, sheet.view) - 70
+    const x = Math.max(box.x, 0) + 160
+    await send('mousePressed', x, y, { pointerType: 'pen' })
+    for (let i = 1; i <= 12; i += 1) { await send('mouseMoved', x + i * 6, y, { pointerType: 'pen' }); await sleep(8) }
+    // The pen rests, but goes on telling where it is.
+    for (let i = 0; i < 14; i += 1) { await sleep(90); await send('mouseMoved', x + 72, y, { pointerType: 'pen' }) }
+    await send('mouseReleased', x + 72, y, { pointerType: 'pen' })
+    const [line] = await added(before, 1, 'the line at the bottom')
+    const tall = Math.max(...(line ?? [[0, 0]]).map(([, at]) => at)) - Math.min(...(line ?? [[0, 0]]).map(([, at]) => at))
+    const grown = (await paper()).height - sheet.height
+    ok('forced: the page grows under the held line', grown > 0, `${grown} px`)
+    ok('a line held where the page grows is as flat as it was drawn', Boolean(line) && tall < 2 && Math.abs(width(line) - 72) < 4, `${line?.length} points, height ${tall.toFixed(1)}, width ${line ? width(line).toFixed(1) : '-'}`)
   }
   await quit(app, page)
 } catch (error) {

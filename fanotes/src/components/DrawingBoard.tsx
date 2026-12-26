@@ -6505,7 +6505,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return false
     if (strokeUsesDraftingTool(stroke.points)) return false
-    const snapped = snapOrTidy(stroke, sourceWidth, sourceHeight, settings.shapeSnapSensitivity ?? 50, penDownRef.current)
+    // The page as it is now: this can run from a timer set before the page grew.
+    const width = sourceWidthRef.current
+    const height = sourceHeightRef.current
+    const snapped = snapOrTidy(stroke, width, height, settings.shapeSnapSensitivity ?? 50, penDownRef.current)
     if (!snapped || snapped.confidence < profile.minConfidence) return false
     activeStrokeRef.current = {
       ...stroke,
@@ -6523,15 +6526,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const lineStart = snapped.kind === 'line' ? snapped.stroke.points[0] : null
     lineFollowRef.current = lineEnd && lineStart
       ? startLineFollow(
-        { x: lineStart.x * sourceWidth, y: lineStart.y * sourceHeight },
+        { x: lineStart.x * width, y: lineStart.y * height },
         { x: lineStart.x, y: lineStart.y },
-        { x: lineEnd.x * sourceWidth, y: lineEnd.y * sourceHeight },
+        { x: lineEnd.x * width, y: lineEnd.y * height },
       )
       : null
     gestureChangedRef.current = true
     scheduleRedraw()
     return true
-  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth, standForStepInk, strokeUsesDraftingTool])
+  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, standForStepInk, strokeUsesDraftingTool])
 
   /** The sample after a snap: gives the freehand stroke back when the pause was the app standing still, not the pen. */
   const undoFrozenHold = useCallback((event: PointerEvent) => {
@@ -6702,7 +6705,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       keepStepInk()
     }
     point = { ...point, x: continued.current.x, y: continued.current.y }
-    if (existingCount === 0) penDownRef.current = { x: point.x, y: point.y }
+    // The point itself, not a copy: it moves with the stroke when the page grows, or a held line starts beside the pen.
+    if (existingCount === 0) penDownRef.current = point
     const jump = continued.action
     const scroller = originEl?.closest('.unified-note-view') as HTMLElement | null
     const diagnosticNow = performance.now()
