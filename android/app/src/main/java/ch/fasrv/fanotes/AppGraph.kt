@@ -585,6 +585,7 @@ class AppGraph(context: Context) {
         for (path in runCatching { workspace.duePacks() }.getOrDefault(emptyList())) {
             runCatching { workspace.pack(path) }.onFailure { android.util.Log.w("FaNotes", "fanote pack failed: ${it.javaClass.simpleName}") }
         }
+        runCatching { workspace.settleTimes() }
     }
 
     /** Sessions a killed process left behind are packed (or kept, when they cannot be read). */
@@ -786,14 +787,17 @@ class AppGraph(context: Context) {
     }
 
     /** Bound to the vault of this moment: a cycle that runs while the vault changes finishes on its own vault (B-18). */
-    private fun host(): IoSyncHost {
+    /** The sync's view of the vault (internal for the tests). */
+    internal fun host(): IoSyncHost {
         val boundVault = baseVault
         val boundId = vaultId
+        val boundWorkspace = fanoteWorkspace
         return IoSyncHost(
             io = { boundVault },
             currentVaultId = { boundId },
             stateFile = { ch.fasrv.fanotes.vault.syncStateFile(stateDir, it) },
             secrets = secrets,
+            workspace = { boundWorkspace },
         )
     }
 }

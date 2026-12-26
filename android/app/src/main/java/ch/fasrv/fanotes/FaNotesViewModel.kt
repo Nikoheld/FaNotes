@@ -2304,6 +2304,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private inner class WorkCopy {
         private var file: File? = null
+        private var pdfHash: String? = null
+        private var hashing: Job? = null
 
         /** The last copy holds the strokes and the text, but not all of the note's other data. */
         var partial = false
@@ -2316,9 +2318,21 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
                 val target = file ?: graph.noteRecovery.newFile(note.path)
                 partial = false
-                runCatching { graph.noteRecovery.write(note.path, text, document, isoNow(), note.payload, target) { partial = true } }
-                    .onSuccess { file = target }.isSuccess && !partial
+                runCatching { graph.noteRecovery.write(note.path, text, document, isoNow(), note.payload, target, ch.fasrv.fanotes.vault.NoteMark.of(note, pdfHash)) { partial = true } }
+                    .onSuccess { file = target; addPdfHash(note, target) }.isSuccess && !partial
             }
+
+        /** Which PDF the ink belongs to. The copy is whole already, and nothing waits for this. */
+        private fun addPdfHash(note: OpenNote, target: File) {
+            if (note.kind != NoteKind.PDF) return
+            val earlier = hashing
+            hashing = viewModelScope.launch(Dispatchers.IO) {
+                earlier?.join()
+                val hash = ch.fasrv.fanotes.vault.notePdfHash(graph.vault, note) ?: return@launch
+                pdfHash = hash
+                graph.noteRecovery.addPdfHash(target, hash)
+            }
+        }
 
         /** All of the work is in the note: only the copy written for this opening goes. */
         suspend fun saved() {

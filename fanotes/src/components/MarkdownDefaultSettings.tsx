@@ -39,8 +39,8 @@ export function MarkdownDefaultSettings() {
         <div className="setting-copy">
           <span>FaNotes als Standard für Markdown-Dateien</span>
           <small>{windows
-            ? 'FaNotes steht schon unter „Öffnen mit“ für .md und .markdown. Windows erlaubt es Programmen nicht, sich selbst zum Standard zu machen; der Knopf öffnet die Windows-Einstellungen bei FaNotes. Dateien außerhalb deines Tresors werden dort an Ort und Stelle bearbeitet, nichts wird kopiert.'
-            : 'FaNotes steht schon unter „Öffnen mit“ für .md und .markdown. Der Knopf setzt FaNotes als Standardprogramm für diese Dateien. Dateien außerhalb deines Tresors werden dort an Ort und Stelle bearbeitet, nichts wird kopiert.'}</small>
+            ? 'FaNotes steht schon unter „Öffnen mit“ für .md und .markdown. Windows erlaubt es Programmen nicht, sich selbst zum Standard zu machen; der Knopf öffnet die Windows-Einstellungen bei FaNotes. Dateien außerhalb deines Vaults werden dort an Ort und Stelle bearbeitet, nichts wird kopiert.'
+            : 'FaNotes steht schon unter „Öffnen mit“ für .md und .markdown. Der Knopf setzt FaNotes als Standardprogramm für diese Dateien. Dateien außerhalb deines Vaults werden dort an Ort und Stelle bearbeitet, nichts wird kopiert.'}</small>
         </div>
         <div className="setting-control">
           <button type="button" className="secondary-button" disabled={busy || (!windows && status.isDefault)} onClick={choose}>

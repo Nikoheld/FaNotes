@@ -17,6 +17,9 @@ export const TOUCH_DRAG_ARM_MS = 250
 const CLICK_SWALLOW_MS = 400
 /** A trusted `contextmenu` this soon after a finger touch (with no mouse or pen in between) came from the finger. */
 const NATIVE_TOUCH_MENU_MS = 1500
+/** Two short taps this close in time and place are a double tap. */
+const DOUBLE_TAP_MS = 500
+const DOUBLE_TAP_TOLERANCE_PX = 40
 /** A palm resting while a pen or mouse was just in use must not switch the layout. */
 const POINTER_QUIET_MS = 2000
 export const TOUCH_INPUT_CLASS = 'is-touch-input'
@@ -140,6 +143,19 @@ export function installTouchInput(doc: Document = document): () => void {
   let finePointerAt = -Infinity
   let touchAt = -Infinity
   let touchModeTimer = 0
+  let touchDown = { id: -1, at: -Infinity, x: 0, y: 0 }
+  let lastTap: { at: number; x: number; y: number } | null = null
+  /** The last touch was one short tap: not the second of a double tap, not a long press and not a drag. */
+  let singleTap = false
+
+  const noteTap = (event: PointerEvent): void => {
+    if (event.pointerType !== 'touch' || event.pointerId !== touchDown.id) return
+    const { at, x, y } = touchDown
+    const tapped = event.type === 'pointerup' && event.timeStamp - at < LONG_PRESS_MS && Math.hypot(event.clientX - x, event.clientY - y) <= LONG_PRESS_TOLERANCE_PX
+    const second = tapped && lastTap !== null && at - lastTap.at < DOUBLE_TAP_MS && Math.hypot(x - lastTap.x, y - lastTap.y) <= DOUBLE_TAP_TOLERANCE_PX
+    singleTap = tapped && !second
+    lastTap = tapped ? { at: event.timeStamp, x, y } : null
+  }
 
   /**
    * The note chrome is dense. While a finger is the active input it gets
@@ -192,6 +208,8 @@ export function installTouchInput(doc: Document = document): () => void {
     noteFinePointer(event)
     if (event.pointerType !== 'touch') return
     touchAt = performance.now()
+    touchDown = { id: event.pointerId, at: event.timeStamp, x: event.clientX, y: event.clientY }
+    singleTap = false
     if (followRangeFinger(event)) return
     if (press) { clear(); return }
     if (!(event.target instanceof Element)) return
@@ -274,6 +292,7 @@ export function installTouchInput(doc: Document = document): () => void {
 
   const onEnd = (event: PointerEvent): void => {
     noteTouchUp(event)
+    noteTap(event)
     const state = press
     if (!state || event.pointerId !== state.id) return
     if (state.dragging) endDrag(state, event.type === 'pointerup')
@@ -306,9 +325,11 @@ export function installTouchInput(doc: Document = document): () => void {
     } else if (touchAt > finePointerAt && performance.now() - touchAt < NATIVE_TOUCH_MENU_MS) {
       // Chromium raises its own contextmenu when a finger selects a word (double tap) or lifts after a long press. It
       // must not open a second menu next to ours: swallow it and answer with our own touch menu, exactly once.
+      // It also raises one for a single tap that lands on selected text. That tap closes the menu and must not open it again.
       event.stopImmediatePropagation()
       event.preventDefault()
       touchAt = -Infinity
+      if (singleTap) return
       const target = doc.elementFromPoint(event.clientX, event.clientY) ?? (event.target instanceof Element ? event.target : null)
       if (target && !target.closest(IGNORED_FOR_PRESS) && dispatchTouchContextMenu(target, event.clientX, event.clientY, true)) swallowClickUntil = performance.now() + CLICK_SWALLOW_MS
     }
