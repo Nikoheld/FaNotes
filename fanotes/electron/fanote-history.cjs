@@ -230,8 +230,13 @@ const dropOldest = async (directory, index, created, log) => {
     const about = item.created === undefined ? await lookInto(snapshotPath(directory, item.id)).catch(() => null) : item
     if (about && about.created === created) own.push(item)
   }
+  return takeOut(directory, index, own.slice(0, Math.max(0, own.length - HISTORY_KEEP)), log)
+}
+
+/** Takes these versions out of the index; answers those whose files may go. */
+const takeOut = async (directory, index, items, log) => {
   const dropped = []
-  for (const item of own.slice(0, Math.max(0, own.length - HISTORY_KEEP))) {
+  for (const item of items) {
     // A dropped snapshot that carries the PDF hands it on to the oldest later one that needs it, so the PDF is stored once.
     const others = index.snapshots.filter((other) => other !== item)
     const dependent = item.documentIncluded ? others.find((other) => other.documentSha256 === item.documentSha256 && !other.documentIncluded) : null
@@ -249,6 +254,24 @@ const dropOldest = async (directory, index, created, log) => {
     dropped.push(item)
   }
   return dropped
+}
+
+/**
+ * Deletes these versions of a folder. The newest one always stays, and so does one whose PDF others need and cannot get.
+ * `isStill` is asked once nothing else writes there: without a yes nothing goes. Answers the ids that are gone.
+ */
+const removeVersions = (root, folder, ids, isStill, log) => {
+  if (!FOLDER.test(folder)) throw new Error('Ungültiger Verlaufseintrag.')
+  const directory = path.join(historyRoot(root), folder)
+  return exclusive(directory, async () => {
+    const { index, damaged } = await loadHistory(directory)
+    if (!await isStill()) return []
+    const dropped = await takeOut(directory, index, index.snapshots.slice(0, -1).filter((item) => ids.includes(item.id)), log)
+    if (!dropped.length) return []
+    await writeIndex(directory, index, damaged)
+    for (const item of dropped) await fsp.rm(snapshotPath(directory, item.id), { force: true })
+    return dropped.map((item) => item.id)
+  })
 }
 
 /** Every history folder with versions of an archive: `{ folder, path, entries: [{ id, at, created, kind, bytes }] }`, oldest entry first. */
@@ -286,7 +309,8 @@ const alternate = (a, b) => {
 /**
  * Whose versions they are. `notes`: every archive of the vault as `{ relative, created, kind }`, or null when they could
  * not all be read: then nothing is proven, and only the path counts. Returns `byNote` (archive path -> versions with
- * their folder, and `formerPath` for those of a folder left behind) and `others` (folders of no note that is there).
+ * their folder, and `formerPath` for those of a folder left behind) and `others` (folders of no note that is there, and the
+ * versions under a note's path that are surely another one's: both dates readable and different).
  */
 const attribute = (folders, notes) => {
   const byNote = new Map()
@@ -299,7 +323,7 @@ const attribute = (folders, notes) => {
     owners.set(note.created, owners.has(note.created) ? null : note)
   }
   const version = (folder, entry, extra) => ({ folder: folder.folder, ...entry, ...extra })
-  for (const [name, note] of homes) byNote.set(note.relative, (byFolder.get(name)?.entries ?? []).map((entry) => version(byFolder.get(name), entry)))
+  for (const [name, note] of homes) byNote.set(note.relative, (byFolder.get(name)?.entries ?? []).filter((entry) => !core.madeAtAnotherTime(entry.created, note.created)).map((entry) => version(byFolder.get(name), entry)))
   const claims = new Map()
   for (const folder of folders) {
     const home = homes.get(folder.folder)
@@ -324,8 +348,8 @@ const attribute = (folders, notes) => {
   }
   if (notes) {
     for (const folder of folders) {
-      if (homes.has(folder.folder)) continue
-      const entries = folder.entries.filter((entry) => !claimed.has(entry))
+      const home = homes.get(folder.folder)
+      const entries = folder.entries.filter((entry) => !claimed.has(entry) && (!home || core.madeAtAnotherTime(entry.created, home.created)))
       if (entries.length) others.push({ ...folder, entries })
     }
   }
@@ -363,4 +387,4 @@ const readVersion = async (root, folder, id, { only = null, documentIn = null } 
   })
 }
 
-module.exports = { HISTORY_KEEP, SNAPSHOT_ID, FOLDER, attribute, catalog, readVersion, recordSnapshot }
+module.exports = { HISTORY_KEEP, SNAPSHOT_ID, FOLDER, attribute, catalog, readVersion, recordSnapshot, removeVersions }

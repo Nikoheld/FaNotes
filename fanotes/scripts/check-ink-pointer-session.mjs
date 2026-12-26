@@ -11,6 +11,7 @@ const server = await createServer({
 const {
   INK_POINTER_IDLE_MS,
   inkPointerSessionFromSample,
+  isPalmBesidePen,
   isInkTipDown,
   isInkTipUp,
   resolveInkFinishSample,
@@ -97,6 +98,11 @@ try {
     true,
     'after idle, another pointer is allowed',
   )
+  assert.equal(isPalmBesidePen(penDown, { pointerId: 9, pointerType: 'touch' }, now + 700), true, 'a touch beside a pen that rests is a palm')
+  assert.equal(isPalmBesidePen(penDown, { pointerId: 9, pointerType: 'touch' }, now + INK_POINTER_IDLE_MS + 5), false, 'a pen whose lift was missed blocks no finger')
+  assert.equal(isPalmBesidePen(penDown, { pointerId: 3, pointerType: 'mouse' }, now + 80), false, 'the mouse still frees a stuck pen')
+  assert.equal(isPalmBesidePen({ ...penDown, pointerType: 'touch' }, { pointerId: 9, pointerType: 'touch' }, now + 80), false, 'a second finger beside a finger is no palm')
+  assert.equal(isPalmBesidePen(null, { pointerId: 9, pointerType: 'touch' }, now), false)
 
   const hovered = touchInkPointerSession(penDown, { pointerId: 7, pointerType: 'pen', buttons: 1, pressure: 0 }, now + 12)
   assert.equal(hovered.lastContactAt, now, 'hover must not refresh contact time')

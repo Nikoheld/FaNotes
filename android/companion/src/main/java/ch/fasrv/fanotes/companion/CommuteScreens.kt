@@ -37,7 +37,12 @@ fun CommuteCard(
     ui: CommuteUi, nowMs: Long, showInvite: Boolean, onOpen: (String) -> Unit, onAdd: () -> Unit, modifier: Modifier = Modifier, onRepick: (String) -> Unit = {},
     /** When set, a tap on the card opens the connection detail of the trip it shows instead of the route. */
     onOpenTrip: ((String, Trip) -> Unit)? = null,
+    onRetry: () -> Unit = {},
 ) {
+    if (ui.moving) {
+        InfoBanner(t(R.string.commute_moving_title), t(R.string.commute_moving_body), t(R.string.try_again), onAction = onRetry)
+        return
+    }
     if (ui.routes.isEmpty()) {
         if (showInvite) CommuteInvite(onAdd, modifier)
         return

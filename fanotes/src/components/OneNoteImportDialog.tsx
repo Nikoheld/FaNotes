@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { DialogFrame } from './DialogFrame'
 import { uiFormat, uiText } from '../i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -81,7 +82,7 @@ export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
       setStage('pick')
     }).catch((reason) => {
       if (!live) return
-      setError(reason instanceof Error ? reason.message : 'Das OneNote-Notizbuch konnte nicht gelesen werden.')
+      setError(readableError(reason, 'Das OneNote-Notizbuch konnte nicht gelesen werden.'))
       setStage('error')
     })
     return () => { live = false }
@@ -116,7 +117,7 @@ export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
       setStage('done')
       if (outcome.imported.length) onImported(outcome)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Der OneNote-Import ist fehlgeschlagen.')
+      setError(readableError(reason, 'Der OneNote-Import ist fehlgeschlagen.'))
       setStage('error')
     }
   }

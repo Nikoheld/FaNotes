@@ -130,6 +130,8 @@ const CHANNELS = Object.freeze({
   keepNoteHistoryPoint: 'fanotes:keep-note-history-point',
   listOtherNoteHistories: 'fanotes:list-other-note-histories',
   copyNoteHistory: 'fanotes:copy-note-history',
+  storageUse: 'fanotes:storage-use',
+  freeStorage: 'fanotes:free-storage',
   restoreNoteHistoryFiles: 'fanotes:restore-note-history-files',
   exportNotePdf: 'fanotes:export-note-pdf',
   renderNoteHtmlPdf: 'fanotes:render-note-html-pdf',
@@ -177,6 +179,10 @@ const CHANNELS = Object.freeze({
   openOutside: 'fanotes:open-outside',
   showFanoteContents: 'fanotes:fanote-show-contents',
   fanoteFlushArchive: 'fanotes:fanote-flush-archive',
+  windowNotes: 'fanotes:read-window-notes',
+  noteReplaced: 'fanotes:note-replaced',
+  takeReplacedNote: 'fanotes:take-replaced-note',
+  showsReplacedNote: 'fanotes:read-replaced-note-shown',
   openExternal: 'fanotes:open-external',
   schoolFetch: 'fanotes:school-fetch',
   schoolNotify: 'fanotes:school-notify',
@@ -340,7 +346,7 @@ const api = Object.freeze({
   storyRead: (relativePath) => invoke(CHANNELS.storyRead, relativePath),
   storyWrite: (relativePath, content) => invoke(CHANNELS.storyWrite, relativePath, content),
   storyList: (storyPath) => invoke(CHANNELS.storyList, storyPath),
-  storyCreate: (parent, name) => invoke(CHANNELS.storyCreate, parent, name),
+  storyCreate: (parent, name, files) => invoke(CHANNELS.storyCreate, parent, name, files),
   setFileColor: (relativePath, color) => invoke(CHANNELS.setFileColor, relativePath, color),
   getFolderLocations: (relativePath) => invoke(CHANNELS.getFolderLocations, relativePath),
   pickFolderLocation: () => invoke(CHANNELS.pickFolderLocation),
@@ -445,6 +451,8 @@ const api = Object.freeze({
   keepNoteHistoryPoint: (relativePath) => invoke(CHANNELS.keepNoteHistoryPoint, relativePath),
   listOtherNoteHistories: () => invoke(CHANNELS.listOtherNoteHistories),
   copyNoteHistory: (relativePath, snapshotId, createdAt) => invoke(CHANNELS.copyNoteHistory, relativePath, snapshotId, createdAt),
+  storageUse: () => invoke(CHANNELS.storageUse),
+  freeStorage: (id, before) => invoke(CHANNELS.freeStorage, id, before),
   restoreNoteHistoryFiles: (relativePath, snapshotId) => invoke(CHANNELS.restoreNoteHistoryFiles, relativePath, snapshotId),
   exportNotePdf: () => invoke(CHANNELS.exportNotePdf),
   renderNoteHtmlToPdf: (payload) => invoke(CHANNELS.renderNoteHtmlPdf, payload),
@@ -521,6 +529,15 @@ const api = Object.freeze({
   openOutside: (relativePath) => invoke(CHANNELS.openOutside, relativePath),
   showFanoteContents: (relativePath) => invoke(CHANNELS.showFanoteContents, relativePath),
   flushFanoteArchive: (archivePath) => invoke(CHANNELS.fanoteFlushArchive, archivePath),
+  reportWindowNotes: (notes) => invoke(CHANNELS.windowNotes, notes),
+  takeReplacedNote: (archivePath) => invoke(CHANNELS.takeReplacedNote, archivePath),
+  showsReplacedNote: (archivePath) => invoke(CHANNELS.showsReplacedNote, archivePath),
+  onNoteReplaced: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, note) => callback(note)
+    ipcRenderer.on(CHANNELS.noteReplaced, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.noteReplaced, listener)
+  },
   openExternal: (url) => invoke(CHANNELS.openExternal, url),
   schoolFetch: (route, headers) => invoke(CHANNELS.schoolFetch, route, headers),
   schoolNotify: (payload) => invoke(CHANNELS.schoolNotify, payload),

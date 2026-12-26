@@ -61,6 +61,7 @@ import {
 } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import type { VaultEntry } from '../types'
+import { readableError } from '../lib/fileErrors'
 import { bestContrastText } from '../lib/colorContrast'
 import { folderPathsIn, nextExpandedFolders } from '../lib/noteQoL'
 import { compareTreeEntries, entryRecency } from '../lib/treeRecency.mjs'
@@ -108,6 +109,8 @@ export type FileTreeProps = {
   onEditFolderPath?: (relativePath: string) => MaybePromise
   /** Opens the toolbar profile choice of a folder (desktop). */
   onToolbarForFolder?: (relativePath: string) => void
+  /** Shows what went wrong when the row itself cannot (its name field is closed). */
+  onError?: (message: string) => void
   /** Double click: the note stays open in a tab of its own (a single click shows it in the preview tab). */
   onKeepOpen?: (relativePath: string) => void
   /** Resolves to the entry's new path when it was renamed. */
@@ -261,7 +264,7 @@ function isForeignEntry(entry: VaultEntry) {
 }
 
 function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : 'Umbenennen fehlgeschlagen.'
+  return readableError(error, 'Umbenennen fehlgeschlagen.')
 }
 
 export const FANOTES_DRAG_TYPE = 'application/x-fanotes-entry'
@@ -506,6 +509,7 @@ export const FileTree = memo(function FileTree({
   onSetFileColor,
   onEditFolderPath,
   onToolbarForFolder,
+  onError,
   onKeepOpen,
   onRename,
   onMove,
@@ -814,7 +818,8 @@ export const FileTree = memo(function FileTree({
     if (!renaming || renameBusy) return
     const nextName = renaming.value.trim()
     if (!nextName) {
-      setRenaming({ ...renaming, error: 'Der Name darf nicht leer sein.' })
+      if (restoreFocus) setRenaming({ ...renaming, error: 'Der Name darf nicht leer sein.' })
+      else setRenaming(null)
       return
     }
     if (nextName === renaming.entry.name) {
@@ -844,9 +849,12 @@ export const FileTree = memo(function FileTree({
       setRenaming(null)
       if (restoreFocus) focusRowByPath(typeof nextPath === 'string' && nextPath ? nextPath : oldPath)
     } catch (error) {
-      setRenaming((current) =>
-        current ? { ...current, error: errorMessage(error) } : current,
-      )
+      // The person went on somewhere else: the row takes its old name back and the reason shows in a message, not over the next row.
+      if (!restoreFocus && onError) { setRenaming(null); onError(errorMessage(error)) } else {
+        setRenaming((current) =>
+          current ? { ...current, error: errorMessage(error) } : current,
+        )
+      }
     } finally {
       setRenameBusy(false)
     }

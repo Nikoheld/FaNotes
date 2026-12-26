@@ -130,3 +130,101 @@ test('a version that takes much of a note away is kept at once, not after 12 hou
     assert.ok(files.some((name) => fs.readFileSync(path.join(onlyHistoryDir(root), name), 'utf8') === edited), 'what was typed is in the history, whole')
   })
 })
+
+const A = '2026-01-01T08:00:00.000Z'
+const B = '2026-03-01T08:00:00.000Z'
+const HOUR = 60 * 60 * 1000
+const texts = async (root, folder) => Promise.all((await history.listAllNoteHistories(root)).filter((item) => item.folder === folder).flatMap((item) => item.snapshots).map(async ({ id }) => (await history.readNoteHistoryIn(root, folder, id)).content))
+
+const shared = require('../scripts/fixtures/text-version-cases.json')
+for (const item of shared.cases) {
+  test(`clean-up, shared with the tablet: ${item.name}`, async () => {
+    await withVault(async (root) => {
+      const now = Date.parse(shared.now)
+      const directory = path.join(root, '.fanotes', 'history', history.historyFolderName('X.md'))
+      const read = () => JSON.parse(fs.readFileSync(path.join(directory, 'index.json'), 'utf8')).snapshots
+      const reset = () => {
+        fs.mkdirSync(directory, { recursive: true })
+        for (const { id } of item.versions) fs.writeFileSync(path.join(directory, `${id}.md`), id)
+        fs.writeFileSync(path.join(directory, 'index.json'), JSON.stringify({ format: 'fanotes-history-v1', path: 'X.md', snapshots: item.versions }))
+      }
+      const right = (what) => {
+        const left = read()
+        assert.deepEqual(left.map(({ id }) => id).sort(), [...item.kept].sort(), what)
+        for (const entry of left) {
+          const { tier, ...before } = item.versions.find(({ id }) => id === entry.id)
+          for (const [name, value] of Object.entries(before)) assert.deepEqual(entry[name], value, `${what}: ${entry.id}.${name}`)
+          if (tier) assert.equal(entry.tier, tier)
+        }
+        assert.deepEqual(fs.readdirSync(directory).filter((name) => name.endsWith('.md')).sort(), item.kept.map((id) => `${id}.md`).sort())
+      }
+      reset()
+      await history.pruneVaultHistory(root, now, async (notePath) => ({ there: notePath === 'X.md' && item.note !== null, noteCreated: item.note?.created }))
+      right('at the start')
+      reset()
+      const shown = await history.listNoteHistory(root, 'X.md', now, { there: item.note !== null, noteCreated: item.note?.created })
+      assert.deepEqual(shown.map(({ id }) => id).sort(), item.kept.filter((id) => !item.elsewhere?.includes(id)).sort(), 'in the history of the note')
+      right('when it is listed')
+      if (item.next === undefined) return
+      await history.recordNoteHistorySnapshot(root, 'X.md', 'something new', { now, noteCreated: item.note.created })
+      const added = read().filter(({ id }) => !item.versions.some((version) => version.id === id))
+      assert.deepEqual(added.map(({ tier }) => tier), item.next ? [item.next] : [])
+      if (added.length) assert.equal(added[0].noteCreated, item.note.created === 'gestern' ? undefined : item.note.created)
+    })
+  })
+}
+
+test('a gone note keeps every text version, whoever cleans up', async () => {
+  await withVault(async (root) => {
+    const now = Date.now()
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'Montag', { now: now - 9 * DAY })
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'Dienstag', { now: now - 8 * DAY })
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'Mittwoch', { now: now - 7 * DAY - 4 * HOUR })
+    await history.pruneVaultHistory(root)
+    await history.pruneVaultHistory(root, now, async () => { throw new Error('the drive does not answer') })
+    assert.deepEqual(await texts(root, history.historyFolderName('A.md')), ['Montag', 'Dienstag', 'Mittwoch'])
+  })
+})
+
+test('a version saved while the note cannot be read thins out nothing', async () => {
+  await withVault(async (root) => {
+    const now = Date.now()
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'Montag', { now: now - 9 * DAY })
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'Dienstag', { now: now - 8 * DAY })
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'Mittwoch', { now: now - 7 * DAY })
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'heute', { now, there: false })
+    assert.equal((await texts(root, history.historyFolderName('A.md'))).length, 4)
+  })
+})
+
+test('undo: what another note kept under the name meanwhile goes into a folder of its own', async () => {
+  await withVault(async (root) => {
+    const now = Date.now()
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'A alt', { now: now - 3 * HOUR, companion: 'A Tinte' })
+    const [{ ids }] = await history.versionIdsOf(await history.historyFoldersFor(root, 'A.md'))
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'B alt', { now, force: true, companion: 'B Tinte', noteCreated: B })
+    await history.setLaterApart(root, 'A.md', ids)
+    const own = history.historyFolderName('A.md')
+    assert.deepEqual(await texts(root, own), ['A alt'])
+    const [apart] = (await history.listAllNoteHistories(root)).filter((item) => item.folder !== own)
+    assert.deepEqual([apart.path, await texts(root, apart.folder)], ['A.md', ['B alt']])
+    assert.equal((await history.readNoteHistoryIn(root, apart.folder, apart.snapshots[0].id)).companion, 'B Tinte')
+    await history.setLaterApart(root, 'A.md', ids)
+    assert.equal((await history.listAllNoteHistories(root)).length, 2, 'nothing more to set apart')
+    await history.pruneVaultHistory(root, now + 40 * DAY, async () => ({}))
+    assert.deepEqual(await texts(root, apart.folder), ['B alt'], 'a folder set apart is never cleaned up')
+  })
+})
+
+test('a note that gets the name of a gone one brings its versions; those of the gone one stay in a folder of their own', async () => {
+  await withVault(async (root) => {
+    await history.recordNoteHistorySnapshot(root, 'A.md', 'A alt')
+    await history.recordNoteHistorySnapshot(root, 'B.md', 'B alt')
+    assert.equal(await history.relocateNoteHistory(root, 'B.md', 'A.md'), 1)
+    const own = history.historyFolderName('A.md')
+    assert.deepEqual(await texts(root, own), ['B alt'])
+    const others = (await history.listAllNoteHistories(root)).filter((item) => item.folder !== own)
+    assert.deepEqual(others.map((item) => item.path), ['A.md'])
+    assert.deepEqual(await texts(root, others[0].folder), ['A alt'])
+  })
+})

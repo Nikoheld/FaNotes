@@ -80,6 +80,9 @@ android {
                 test.dependsOn(syncRobolectricAndroidAll)
                 test.systemProperty("robolectric.offline", "true")
                 test.systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
+                // No test reaches a real host: HTTP for anything but this machine goes to a proxy that is not there.
+                for (scheme in listOf("http", "https")) { test.systemProperty("$scheme.proxyHost", "127.0.0.1"); test.systemProperty("$scheme.proxyPort", "9") }
+                test.systemProperty("http.nonProxyHosts", "localhost|127.0.0.1")
             }
         }
     }
