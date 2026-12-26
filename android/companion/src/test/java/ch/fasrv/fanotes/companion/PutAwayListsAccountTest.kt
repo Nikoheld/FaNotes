@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.companion
 
 import android.app.Application
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.schulnetz.PRIMARY_SLOT
 import ch.fasrv.fanotes.schulnetz.SchoolProvider
 import ch.fasrv.fanotes.sync.SyncApi
 import java.io.File
@@ -205,6 +206,8 @@ class PutAwayListsAccountTest {
         val guest = phone.start()
         phone.signInAtSchool(guest, SCHOOL_A)
         guest.writeLists()
+        // Gone before the account: nothing can be noted under it at school A.
+        phone.await { guest.removeConnection(guest.connections.value.bySlot(PRIMARY_SLOT)!!.id, UnlinkHistory.KEEP) }
         val graph = signedIn(guest)
         phone.signInAtSchool(graph, SCHOOL_B)
         assertNull(graph.question())
