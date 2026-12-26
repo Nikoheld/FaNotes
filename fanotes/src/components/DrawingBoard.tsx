@@ -10758,13 +10758,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // Queued behind an earlier write: a new page may have started loading since.
         if (inkLoadBlocksSave()) return
         const payload = drawingPayload(insertAfterSave)
-        const textAfter = textAfterRef.current
-        const titlesAfter = titlesAfterRef.current
+        const [texts, titles] = [textAfterRef.current, titlesAfterRef.current]
         // Changes after this point belong to the next write: its wait starts now.
         dirtySinceRef.current = null
         const result = await writeInkPage(payload)
-        takeTextOut(textAfter)
-        takeTitlesOut(titlesAfter)
+        takeTextOut(texts)
+        takeTitlesOut(titles)
         if (!mountedRef.current) {
           // The unmount save of a closing board: no state left to set, but the
           // host must learn the page is clean or it keeps guarding a saved page.
