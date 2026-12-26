@@ -33,7 +33,7 @@ const famd = require('../electron/famd.cjs')
 const { createLocalMcpServer } = require('../electron/local-mcp.cjs')
 const { contextFromConfigFile, createHttpTransport, loadTokenStore, regenerateToken } = require('../electron/local-mcp-transport.cjs')
 const { createVault, normalizeExcluded } = require('../electron/local-mcp-vault.cjs')
-const { createLocalMcpHost, syncMcpRuntime } = require('../electron/local-mcp-host.cjs')
+const { createLocalMcpHost, syncMcpRuntime, MCP_RUNTIME_FILES } = require('../electron/local-mcp-host.cjs')
 const net = require('node:net')
 
 const put = (relative, content) => {
@@ -110,8 +110,8 @@ writeConfig(SETTINGS)
 
 // ── clients ──
 class StdioClient {
-  constructor() {
-    this.child = spawn(process.execPath, [join(appRoot, 'electron/fanotes-mcp.cjs'), '--user-data', userData], { stdio: ['pipe', 'pipe', 'pipe'] })
+  constructor(entry = join(appRoot, 'electron/fanotes-mcp.cjs')) {
+    this.child = spawn(process.execPath, [entry, '--user-data', userData], { stdio: ['pipe', 'pipe', 'pipe'] })
     this.next = 1
     this.waiting = new Map()
     this.stderr = ''
@@ -730,6 +730,80 @@ try {
     child.stdin.end(`${JSON.stringify(rpc('tools/list', {}, 1))}\n`)
     await new Promise((resolve) => child.once('exit', resolve))
     assert.ok(JSON.parse(out.trim()).result.tools.length > 5)
+    // FN-36: every file the copied program loads is in the copy, also those it only loads for one tool.
+    for (const name of MCP_RUNTIME_FILES) {
+      for (const [, wanted] of readFileSync(join(appRoot, 'electron', name), 'utf8').matchAll(/(?:require\(|\bfrom )['"]\.\/([\w./-]+)['"]/gu)) assert.ok(MCP_RUNTIME_FILES.includes(wanted), `${name} needs ${wanted}`)
+    }
+    writeConfig({ ...SETTINGS, mcpWriteAccess: true })
+    put('Kopie.md', 'alt')
+    const writer = new StdioClient(entry)
+    try {
+      assert.equal(toolData(await writer.request('tools/call', { name: 'append_to_note', arguments: { path: 'Kopie.md', text: 'neu' } })).appended, true)
+    } finally { writer.child.kill() }
+    assert.equal(readFileSync(join(vault, 'Kopie.md'), 'utf8'), 'alt\n\nneu\n')
+    writeConfig(SETTINGS)
+    // The copy follows an update of the app without a visit to the settings, but is never made on its own.
+    writeFileSync(join(copyRoot, 'mcp', 'local-mcp.cjs'), 'older version')
+    host.refreshRuntime()
+    assert.ok(readFileSync(join(copyRoot, 'mcp', 'local-mcp.cjs')).equals(readFileSync(join(appRoot, 'electron', 'local-mcp.cjs'))))
+    const unused = join(base, 'never-asked')
+    createLocalMcpHost({ userData: unused, getState: () => ({ settings: SETTINGS, vaultPath: vault }), packaged: true, appImage: '/opt/FaNotes.AppImage' }).refreshRuntime()
+    assert.ok(!existsSync(join(unused, 'mcp')))
+  })
+  await check('linked folders: notes are seen, read, searched and written where the app has them (FN-34)', async () => {
+    const root = join(base, 'linked-vault'), away = join(base, 'linked-a'), second = join(base, 'linked-b'), deep = join(base, 'linked-deep')
+    const file = (folder, name, text) => { mkdirSync(join(folder, name, '..'), { recursive: true }); writeFileSync(join(folder, name), text) }
+    file(root, 'Daheim.md', 'zuhause')
+    // The folders of the same name inside the vault are what the app hides.
+    file(root, 'Schule/Versteckt.md', 'versteckt Kolibri')
+    file(away, 'Physik/Optik.md', 'Linse Kolibri')
+    file(away, 'Doppelt.md', 'erster Ort')
+    file(second, 'Doppelt.md', 'zweiter Ort')
+    file(second, 'Chemie/Salz.md', 'NaCl')
+    file(second, 'Privat/Geheim.md', 'Kolibri geheim')
+    file(away, 'Physik/Labor/Alt.md', 'versteckt')
+    file(deep, 'Versuch.md', 'Pendel')
+    file(away, '.versteckt/x.md', 'x')
+    try { symlinkSync(outside, join(away, 'link.md')); symlinkSync(root, join(away, 'Zurueck')) } catch { /* symlinks may be unavailable */ }
+    const folders = { Schule: [away, second], 'Schule/Physik/Labor': [deep], Weg: [join(base, 'not-mounted')] }
+    mkdirSync(join(root, 'Weg'))
+    const linked = createVault({ root, excluded: ['Schule/Privat'], folders })
+    assert.deepEqual((await linked.listNotes({ sort: 'path' })).notes.map((note) => note.path).sort(), ['Daheim.md', 'Schule/Chemie/Salz.md', 'Schule/Doppelt.md', 'Schule/Physik/Labor/Versuch.md', 'Schule/Physik/Optik.md'])
+    assert.equal((await linked.noteContent('Schule/Physik/Optik.md')).text, 'Linse Kolibri')
+    assert.equal((await linked.noteContent('Schule/Doppelt.md')).text, 'erster Ort', 'the first place counts, like in the app')
+    assert.equal((await linked.noteContent('Schule/Physik/Labor/Versuch.md')).text, 'Pendel')
+    assert.deepEqual((await linked.searchNotes({ query: 'Kolibri' })).matches.map((hit) => hit.path), ['Schule/Physik/Optik.md'])
+    for (const hidden of ['Schule/Versteckt.md', 'Schule/Privat/Geheim.md', 'Schule/link.md', 'Schule/Zurueck/Daheim.md', 'Schule/Physik/Labor/Alt.md', 'Weg/x.md']) await assert.rejects(linked.noteContent(hidden), (error) => error.code === 'not_found', hidden)
+    for (const path of ['Schule/../Daheim.md', 'Schule/.versteckt/x.md']) { assert.throws(() => linked.cleanPath(path), /not allowed/u, path); await assert.rejects(linked.noteContent(path), (error) => error.code === 'not_found', path) }
+    // Writing: into the linked folder, never into the hidden one, and never where the drive is missing.
+    await linked.createNote({ path: 'Schule/Neu.md', content: 'neu' })
+    await linked.createNote({ path: 'Schule/Chemie/Base.md', content: 'pH' })
+    await linked.createNote({ path: 'Schule/Bio/Zelle.md', content: 'Kern' })
+    assert.deepEqual([join(away, 'Neu.md'), join(second, 'Chemie/Base.md'), join(away, 'Bio/Zelle.md')].map((path) => existsSync(path)), [true, true, true])
+    assert.deepEqual(readdirSync(join(root, 'Schule')), ['Versteckt.md'])
+    await assert.rejects(linked.createNote({ path: 'Schule/Chemie/Salz.md', content: 'x' }), (error) => ['exists', 'conflict'].includes(error.code))
+    await assert.rejects(linked.createNote({ path: 'Weg/Neu.md', content: 'x' }), (error) => error.code === 'unavailable')
+    assert.deepEqual(readdirSync(join(root, 'Weg')), [])
+    const half = createVault({ root, folders: { Schule: [join(base, 'not-mounted'), second] } })
+    await assert.rejects(half.createNote({ path: 'Schule/Halb.md', content: 'x' }), (error) => error.code === 'unavailable')
+    assert.ok(!existsSync(join(second, 'Halb.md')), 'a new note never lands in the second place because the first is away')
+    await linked.appendToNote({ path: 'Schule/Physik/Optik.md', text: 'Spiegel' })
+    assert.equal(readFileSync(join(away, 'Physik/Optik.md'), 'utf8'), 'Linse Kolibri\n\nSpiegel\n')
+    // The program an AI client starts takes the links from the app's own list; a list it cannot read is no "no links".
+    const data = join(base, 'linked-data'), list = join(data, 'folder-locations.json')
+    mkdirSync(data)
+    writeFileSync(join(data, 'config.json'), JSON.stringify({ version: 2, vaultPath: root, settings: { ...SETTINGS, mcpWriteAccess: true } }))
+    assert.deepEqual(contextFromConfigFile(data).folders, {})
+    writeFileSync(list, JSON.stringify({ version: 1, vaults: { [root]: folders, [vault]: { Mathe: [deep] } } }))
+    assert.deepEqual(contextFromConfigFile(data).folders, folders)
+    const server = createLocalMcpServer({ context: () => contextFromConfigFile(data) })
+    const call = (name, args) => server.handle(rpc('tools/call', { name, arguments: args }))
+    assert.equal(toolData(await call('read_note', { path: 'Schule/Neu.md' })).markdown.trim(), 'neu')
+    writeFileSync(list, '{"version":1,"vau')
+    assert.match(toolError(await call('create_note', { path: 'Schule/Falsch.md', content: 'x' })), /linked folders/u)
+    assert.deepEqual(readdirSync(data).sort(), ['config.json', 'folder-locations.json'], 'the app alone deals with a damaged list')
+    writeFileSync(list, JSON.stringify({ version: 1, vaults: { [root]: { Schule: [second] } } }))
+    assert.equal(toolData(await call('read_note', { path: 'Schule/Doppelt.md' })).markdown, 'zweiter Ort', 'a changed link counts at once')
   })
   await check('an inserted note that is half written is neither read nor written: the app repairs first, the stdio server waits', async () => {
     put('Halb.md', 'halb')

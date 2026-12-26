@@ -121,12 +121,33 @@ const run = async (format, size) => {
     const text = format === 'fanote' ? Buffer.from(await (await store.readFanoteFile(file(note))).archive.read('note.famd').catch(() => '')).toString('utf8') : fs.readFileSync(file(note), 'utf8')
     return parseFamd(text).payload?.ink ?? null
   }
+  /**
+   * A `.fanote` follows some seconds after the last change of its note: until then the file in the vault is the note from before.
+   * The app is at rest when everything it was told is in its working copy, packed. Null: no working copy is open.
+   */
+  const workOf = (note) => {
+    const base = path.join(profile.userData, 'fanote-work')
+    const records = fs.existsSync(base) ? fs.readdirSync(base, { recursive: true }).map(String).filter((entry) => path.basename(entry) === 'session.json') : []
+    for (const entry of records) {
+      const record = JSON.parse(fs.readFileSync(path.join(base, entry), 'utf8'))
+      if (path.basename(record.archivePath) === `${note}.fanote`) return { dirty: record.dirty, ink: parseFamd(fs.readFileSync(path.join(base, path.dirname(entry), 'entries', 'note.famd'), 'utf8')).payload?.ink?.strokes ?? [] }
+    }
+    return null
+  }
   const strokes = async (note) => (await inkFile(note))?.strokes ?? []
   const inserted = async (note) => (await strokes(note).catch(() => [])).filter(({ color }) => color === PUT).length
   /** own/inserted/drawn */
-  const tally = async (note) => { const list = await strokes(note); const n = (color) => list.filter((stroke) => stroke.color === color).length; return `${n(OWN)}/${n(PUT)}/${list.length - n(OWN) - n(PUT)}` }
+  const tallyOf = (list) => { const n = (color) => list.filter((stroke) => stroke.color === color).length; return `${n(OWN)}/${n(PUT)}/${list.length - n(OWN) - n(PUT)}` }
+  const tally = async (note) => tallyOf(await strokes(note))
+  /** Everything the app wrote of the note says `want`: its working copy, with nothing left to pack, and the file. */
+  const rests = async (note, want) => {
+    if (format === 'fanote') {
+      try { const work = workOf(note); if (work && (work.dirty || tallyOf(work.ink) !== want)) return false } catch { return false }
+    }
+    return await tally(note).catch(() => '') === want
+  }
   /**
-   * The file has the strokes `want`. A `.fanote` is packed 10 s after the last change of its note, however fast the app was: a
+   * The file has the strokes `want`. A `.fanote` is packed 4 s after the last change of its note, however fast the app was: a
    * wait of 15 s was too short on a slow machine. With what the app knew of its steps when the file never came.
    */
   const untilTally = (note, want, what) => until(async () => await tally(note).catch(() => '') === want, what, 40_000).catch(async (error) => {
@@ -295,9 +316,9 @@ const run = async (format, size) => {
         const seenLines = app.output().length
         fs.rmSync(calls, { force: true })
         await page.evaluate(() => { window.__inkExternalTrace.length = 0 })
-        /** The file says this, and still does after every late save. */
+        /** The file says this once the app is at rest, and still does after every late save. */
         const holds = async (what, want) => {
-          const came = await until(async () => await tally(note).catch(() => '') === want, what, 40_000, 60).then(() => true, () => false)
+          const came = await until(() => rests(note, want), what, 40_000, 60).then(() => true, () => false)
           await sleep(2600)
           const [now, extra] = [await tally(note), copies().filter((entry) => entry.startsWith(note))]
           const good = ok(say(what), came && now === want && !extra.length, `want ${want}; file ${now}${extra.length ? `, ${extra}` : ''}`)

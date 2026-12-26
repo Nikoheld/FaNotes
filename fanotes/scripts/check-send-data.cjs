@@ -9,7 +9,7 @@ const zlib = require('node:zlib')
 const d = require('../electron/diagnostics.cjs')
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-senddata-'))
-const ON = { diagnosticsEnabled: true, diagnosticsCrashes: true, diagnosticsLogs: true, diagnosticsPerf: true, diagnosticsUsage: true, diagnosticsSettingsVersion: 1 }
+const ON = { diagnosticsEnabled: true, diagnosticsCrashes: true, diagnosticsLogs: true, diagnosticsPerf: true, diagnosticsUsage: true, diagnosticsSettingsVersion: 1, diagnosticsNoticeSeen: true }
 const OFF = { ...ON, diagnosticsEnabled: false }
 const HASH = '0123456789ab'
 const FORBIDDEN = /anna|M\u00fcller|Notizen|Scheidung|Krankheit|hunter2|secret-vault|\/home\/|C:\\|Users/u
@@ -106,6 +106,34 @@ const main = async () => {
   assert.equal(loaded.diagnosticsEnabled, false)
   assert.equal(loaded.diagnosticsSettingsVersion, 1)
   assert.equal(d.migrateDiagnosticsSettings(loaded).diagnosticsEnabled, false)
+}
+
+// ---- 2a. Nothing leaves the device before the notice is answered; then what was collected goes, or is deleted ------
+{
+  const unanswered = { ...ON, diagnosticsNoticeSeen: false }
+  for (const settings of [unanswered, { ...ON, diagnosticsNoticeSeen: undefined }]) {
+    const s = makeService(settings)
+    s.service.recordProcessGone('render-process-gone', { reason: 'crashed', exitCode: 11 })
+    s.service.applySettings(settings)
+    assert.equal(s.tick().filter((timer) => timer.ms >= 1000 && /send\(/u.test(String(timer.fn))).length, 0, 'no sending is planned')
+    assert.deepEqual(await s.service.send({ ignoreIdle: true }), { sent: false, reason: 'notice' })
+    s.advance(40 * 86_400_000)
+    assert.deepEqual(await s.service.send(), { sent: false, reason: 'notice' }, 'not after weeks either')
+    assert.equal(s.calls.length, 0)
+    assert.equal(s.service.preview().crashes.length, 1, 'it is kept on this device')
+    s.service.applySettings(ON)
+    assert.equal((await s.service.send({ ignoreIdle: true })).sent, true, 'after "OK" it goes')
+    assert.equal(s.calls.length, 1)
+  }
+  const refused = makeService(unanswered)
+  refused.service.recordProcessGone('render-process-gone', { reason: 'crashed', exitCode: 11 })
+  refused.service.applySettings({ ...OFF, diagnosticsNoticeSeen: true })
+  assert.deepEqual(await refused.service.send({ ignoreIdle: true }), { sent: false, reason: 'off' })
+  assert.equal(refused.calls.length, 0, 'after "Ausschalten" nothing was ever sent')
+  // The launch counter waits for the same answer.
+  const counter = /async function reportAnonymousDesktopAppOpen\(\) \{[\s\S]*?await fetch\(/u.exec(fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.cjs'), 'utf8'))?.[0] ?? ''
+  assert.match(counter, /if \([^\n]*!diagnostics\.mayReport\(currentSettings\)\) return\n/u)
+  assert.deepEqual([d.mayReport(ON), d.mayReport(unanswered), d.mayReport(null)], [true, false, false])
 }
 
 // ---- 2b. D-4: an unreadable config must not re-enable sending the user had switched off ---------------------
