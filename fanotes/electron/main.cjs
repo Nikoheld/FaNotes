@@ -3,6 +3,10 @@
 // `FaNotes --mcp` is the stdio MCP server for AI clients. It must run before
 // any app startup (windows, single-instance lock, profile migration).
 if (process.argv.slice(1).includes('--mcp')) {
+  // Without the launcher (tar.gz) this is a whole Electron with five or six processes per AI program: go on as plain Node.
+  if (process.platform === 'linux' && typeof process.execve === 'function') {
+    try { process.execve(process.execPath, [process.execPath, require('node:path').join(__dirname, 'fanotes-mcp.cjs'), ...process.argv.slice(1)], { ...process.env, ELECTRON_RUN_AS_NODE: '1' }) } catch { /* it answers from here */ }
+  }
   const mcp = require('./fanotes-mcp.cjs')
   mcp.runCli(process.argv.slice(1)).then(() => mcp.exitAfterDrain(0), () => mcp.exitAfterDrain(1))
   return
@@ -81,6 +85,7 @@ const fanoteStore = require('./fanote-store.cjs')
 const fanoteZipPool = require('./fanote-zip-pool.cjs')
 const { lookUpShareSource, savingSeenFile } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
+const { PREVIEW_IS_DOCUMENT } = require('./fanote-sessions.cjs')
 const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
@@ -107,6 +112,7 @@ const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const vaultRecovery = require('./vault-recovery.cjs')
 const unsavedWork = require('./unsaved-work.cjs')
+const { createRememberedState } = require('./remembered-state.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
@@ -582,6 +588,8 @@ const IPC = Object.freeze({
   selectVault: 'fanotes:select-vault',
   getTree: 'fanotes:get-tree',
   readFile: 'fanotes:read-file',
+  readNoteTagSources: 'fanotes:read-note-tag-sources',
+  rememberNoteTags: 'fanotes:remember-note-tags',
   shareSource: 'fanotes:share-source',
   writeFile: 'fanotes:write-file',
   readRecognitionModel: 'fanotes:read-recognition-model',
@@ -708,6 +716,7 @@ const IPC = Object.freeze({
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
+  secretsEncrypted: 'fanotes:secrets-encrypted',
   saveSettings: 'fanotes:save-settings',
   resetAppData: 'fanotes:reset-app-data',
   updateGetState: 'fanotes:update-get-state',
@@ -737,6 +746,7 @@ const IPC = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  rememberedWritten: 'fanotes:remembered-written',
   closeCheck: 'fanotes:close-check',
   unsavedReport: 'fanotes:unsaved-report',
   unsavedExport: 'fanotes:unsaved-export',
@@ -778,7 +788,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   showLineNumbers: false,
   spellcheck: true,
   autocorrect: true,
-  vimMode: false,
   autosaveDelay: 750,
   sidebarWidth: 286,
   rightPanelWidth: 286,
@@ -839,7 +848,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   recognitionMode: 'auto',
   lastRecognitionMode: 'text',
   recognitionLanguage: 'de',
-  autoOpenConversion: false,
   keepDrawingAfterInsert: true,
   autoCheckUpdates: true,
   autoDownloadUpdates: true,
@@ -864,7 +872,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   experimentalSendData: false,
   ...diagnostics.DIAGNOSTICS_SETTING_DEFAULTS,
   lastOpenNotePath: '',
-  dashboardLayout: '',
   homeworkApiChannelId: '',
   homeworkApiSecret: '',
   ocrModelKeepAliveSeconds: 120,
@@ -1501,7 +1508,7 @@ let localMcpHostInstance = null
 function localMcpHost() {
   localMcpHostInstance ??= require('./local-mcp-host.cjs').createLocalMcpHost({
     userData: app.getPath('userData'),
-    getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath }),
+    getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath, folders: !currentVaultPath ? {} : folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(currentVaultPath) }),
     // The AI access never reads or writes half of an inserted note.
     ready: async () => { await repairInterruptedInserts(); await pendingInserts.idle(3000) },
     packaged: app.isPackaged,
@@ -3213,7 +3220,7 @@ function fanotePdfEntriesUnmarked(sidePages, famd) {
 async function requestFanotePreview(root, session, contentHash) {
   if (root !== currentVaultPath) return null
   if (session.manifest.kind === 'pdf' && await fanotePdfIsUnmarked(session)) {
-    return new Uint8Array(await fsp.readFile(path.join(session.entriesDir, 'document.pdf')))
+    return PREVIEW_IS_DOCUMENT
   }
   if (session.manifest.kind === 'story') return null
   const archiveRelative = fanoteArchiveIdentity(root, session.archivePath)
@@ -4592,6 +4599,36 @@ function discardTreeCache(root, options) {
   try { fs.rmSync(cachePath, { force: true }) } catch { /* the cache is only a first-paint hint */ }
 }
 
+// The tags of the vault's notes for the tag filter (note-tags.cjs): derived data beside the tree cache.
+const noteTagsWriter = createCoalescedWriter({
+  minIntervalMs: 20_000,
+  write: async (file, text) => {
+    await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+    await atomicWrite(file, text, { encoding: 'utf8', mode: 0o600 })
+  },
+  remove: (file) => fsp.rm(file, { force: true }),
+  onError: (error) => console.warn('FaNotes: Tags konnten nicht gemerkt werden:', error?.message ?? error),
+})
+const noteText = (buffer) => toLf(stripFamdPayload(stripBom(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).toString('utf8'))))
+let noteTagsInstance = null
+const noteTags = () => (noteTagsInstance ??= require('./note-tags.cjs').createNoteTags({
+  appVersion: app.getVersion(),
+  fileFor: (root) => path.join(app.getPath('userData'), 'note-tags-v1', `${treeCacheIdentity(root)}.json`),
+  locate: async (relative) => {
+    assertMarkdownPath(relative)
+    const { target, fanote } = await resolveVaultEntry(relative, { expected: 'file' })
+    return { target, archive: Boolean(fanote), live: fanote ? fanoteVaultInstance?.openEntry(currentVaultPath, target, fanoteLayout.ENTRY.noteMd) ?? null : null }
+  },
+  readText: async (file) => noteText(await readRegularFileNoFollow(file, MAX_TEXT_BYTES)),
+  readArchiveText: async (file) => {
+    const { entries, info } = await fanoteStore.readFanoteEntries(file, [fanoteLayout.ENTRY.noteMd])
+    const text = entries.get(fanoteLayout.ENTRY.noteMd)
+    if (!text) throw new Error('no note.md')
+    return { text: noteText(text), info }
+  },
+  save: (file, produce) => noteTagsWriter.request(file, produce),
+}))
+
 /** `epoch`: treeCacheEpoch(root) from before the walk; a list from before a move or deletion is not stored. */
 const treeCacheEpoch = (root) => treeCacheWriter.epoch(treeCachePath(root))
 function writeTreeCache(root, entries, epoch) {
@@ -5434,7 +5471,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
+const READ_ONLY_IPC = /^fanotes:(audit-|remember-note-tags$|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -6108,7 +6145,7 @@ function noteStartAfterUpdate() {
 async function reportAnonymousDesktopAppOpen() {
   if (testRun || !app.isPackaged || !['linux', 'win32'].includes(process.platform)) return
   // The anonymous launch counter is a usage statistic: it follows the "Daten senden" switches.
-  if (!diagnostics.policyFromSettings(currentSettings).usage) return
+  if (!diagnostics.policyFromSettings(currentSettings).usage || !diagnostics.mayReport(currentSettings)) return
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 8000)
   timeout.unref?.()
@@ -6518,6 +6555,16 @@ function registerIpcHandlers() {
       }
       throw error
     }
+  })
+
+  handle(IPC.readNoteTagSources, async (_event, paths) => {
+    await ensureBootstrap()
+    if (!currentVaultPath || !Array.isArray(paths) || paths.length > 64 || !paths.every((item) => typeof item === 'string')) return []
+    return noteTags().sources(currentVaultPath, paths)
+  })
+  handle(IPC.rememberNoteTags, async (_event, records) => {
+    if (!currentVaultPath || !Array.isArray(records) || records.length > 64) return
+    await noteTags().remember(currentVaultPath, records)
   })
 
   handle(IPC.writeFile, (_event, relativePath, content, guard) => {
@@ -9487,6 +9534,9 @@ function registerIpcHandlers() {
 
   handle(IPC.loadSecureSettings, async () => loadSecureSettings())
 
+  // Whether the system keyring encrypts the API keys here; without one the AI settings say that they are only encoded.
+  handle(IPC.secretsEncrypted, async () => { await keyringReady(); return secretSettings().encrypted() })
+
   handle(IPC.saveSettings, async (event, settings, options) => {
     await ensureBootstrap()
     return queueConfigMutation(async () => {
@@ -9539,6 +9589,7 @@ function registerIpcHandlers() {
         ...pendingVaultFileWrites(),
         ...folderColorMutationQueues.pending(),
         treeCacheWriter.drop(),
+        noteTagsWriter.drop(),
       ]
       await Promise.allSettled(pendingVaultWrites)
       await configMutationQueue.catch(() => {})
@@ -9955,6 +10006,7 @@ function registerIpcHandlers() {
     writeCapture.disarm()
     invalidateCloseWarningState()
   })
+  ipcMain.on(IPC.rememberedWritten, (event) => { if (isTrustedIpcSender(event)) rememberedState.written() })
   ipcMain.on(IPC.requestClose, (event) => {
     if (!isTrustedIpcSender(event)) return
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -10220,6 +10272,7 @@ async function createWindow() {
   // the document is parsed shows no white flash and lets the shell paint right after it renders.
   mainWindow.webContents.once('dom-ready', revealWindow)
   mainWindow.on('focus', () => { vaultWatcher?.nudge(); importWatcher?.nudge() })
+  mainWindow.on('blur', () => rememberedState.now())
   // No periodic rescans while the window is hidden or minimized; showing it rescans at once.
   // A note in its own window counts as a visible window: it shows outside changes too.
   mainWindow.on('minimize', followVisibility)
@@ -10281,6 +10334,7 @@ async function createWindow() {
   mainWindow.on('close', (event) => {
     if (allowWindowClose || !mainWindow || mainWindow.webContents.isDestroyed()) return
     event.preventDefault()
+    rememberedState.now()
     void requestMainWindowClose()
   })
   // Logging off or shutting down saves the way closing the window does: the renderer flushes pending notes and
@@ -10894,6 +10948,7 @@ if (!becomeTheInstance()) {
       void queueFanoteFilesFromArgv(process.argv, process.cwd())
       void queueHtmlFilesFromArgv(process.argv, process.cwd())
       void queueMarkdownFilesFromArgv(process.argv, process.cwd())
+      if (currentSettings.mcpEnabled === true && process.env.APPIMAGE) localMcpHost().refreshRuntime()
       if (currentSettings.mcpEnabled === true && currentSettings.mcpHttpEnabled === true) return localMcpHost().apply(currentSettings)
     }).catch(() => {})
 
@@ -10925,6 +10980,9 @@ app.on('will-quit', () => {
   try { updateLocks?.clearAppRunning() } catch { /* the marker is ignored once this pid is gone */ }
 })
 
+// What the window remembers is on disk soon, not only after a clean quit (remembered-state.cjs).
+const rememberedState = createRememberedState({ flush: () => session.defaultSession.flushStorageData() })
+
 let treeCacheFlushed = false
 app.on('before-quit', (event) => {
   // Ctrl+Q, a tray or menu quit: the window saves first and may stay open (the user cancels). Nothing below may stop
@@ -10947,7 +11005,7 @@ app.on('before-quit', (event) => {
   if (!treeCacheFlushed) {
     treeCacheFlushed = true
     event.preventDefault()
-    void Promise.race([treeCacheWriter.flushAll(), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
+    void Promise.race([Promise.all([treeCacheWriter.flushAll(), noteTagsWriter.flushAll()]), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
     return
   }
   importWatcher?.stop()

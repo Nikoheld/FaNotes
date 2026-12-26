@@ -7,8 +7,9 @@ import type { MergeWhy } from './conflictInfo'
 import { mergeManagedNote, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
-import { fanoteKindOf, mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
-import type { FanoteGenerator } from '../fanote'
+import { fanoteKindOf, mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withNoteText, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
+import { extractZipEntry, openFanote, type FanoteGenerator } from '../fanote'
+import { hasUndecidedTask, isWrittenAnew, managedKindOfPath, withoutStandardCalendars } from './managedMerge'
 import { canonicalMetaBytes, mergeMetaJson, type MetaMergeTie } from './metaMerge'
 
 /** An error that can cross to another thread. */
@@ -113,6 +114,35 @@ export const noteWork = {
     const why: MergeWhy = {}
     const result = await mergeFanote({ base: record, managed, local, remote, generator, now: new Date(now), maxBytes }, why)
     return { result, reason: why.reason }
+  },
+
+  /** Whether `local`, a task list or calendar, was written anew or is the old one put back (`isWrittenAnew`). Null: it cannot be read. */
+  listWrittenAnew({ path, base, baseSha256, local }: { path: string; base: Uint8Array | null; baseSha256: string; local: Uint8Array }): boolean | null {
+    const kind = managedKindOfPath(path)
+    if (!kind) return null
+    if (!path.endsWith('.fanote')) return isWrittenAnew(kind, base && text(base), text(local))
+    const stored = (base && parseFanoteBase(base, baseSha256))?.texts['note.md']
+    let mine = ''
+    try { if (local.byteLength) mine = text(extractZipEntry(local, openFanote(local).directory.byName.get('note.md')!)) } catch { return null }
+    return isWrittenAnew(kind, stored === undefined ? null : text(fromBase64(stored)), mine)
+  },
+
+  /**
+   * The server's task list or calendar with the entries of `local`, a list written anew under the same name (docs/MANAGED_NOTES_MERGE.md,
+   * "A new list in place of a long one"). No common version, so an entry `local` lacks is not deleted. Null: not certain.
+   */
+  async joinNewList({ path, local, remote, generator, now, maxBytes }: { path: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number; maxBytes?: number }): Promise<Merged> {
+    const kind = managedKindOfPath(path)
+    if (!kind) return { result: null, reason: undefined }
+    if (!local.byteLength) return { result: { kind: 'remote' }, reason: undefined }
+    const archived = path.endsWith('.fanote')
+    let mine: string, theirs: string
+    try { [mine, theirs] = [local, remote].map((bytes) => text(archived ? extractZipEntry(bytes, openFanote(bytes).directory.byName.get('note.md')!) : bytes)) } catch { return { result: null, reason: 'archive-unreadable' } }
+    if (hasUndecidedTask(kind, mine, theirs)) return { result: null, reason: 'archive-entry' }
+    const fresh = withoutStandardCalendars(kind, mine, theirs)
+    const bytes = fresh === mine ? local : archived ? await withNoteText(local, fresh, generator) : new TextEncoder().encode(fresh)
+    if (!bytes) return { result: null, reason: 'archive-unreadable' }
+    return archived ? noteWork.mergeFanote({ base: null, baseSha256: '', managed: true, local: bytes, remote, generator, now, maxBytes }) : noteWork.mergeNote({ base: null, local: bytes, remote, raw: bytes })
   },
 
   /** This device's archive with the rendered preview of the server's; null when it has one, or there is none. */

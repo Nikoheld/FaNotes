@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { Stroke } from '../../../src/types'
+import { ocrPowerAllowed, waitForOcrPower } from './docSearch/ocrShared'
 import { waitForQuietInput } from './inputQuiet'
 import { RecognitionCancelled } from './recognitionGate'
 import { formatTranscriptLine } from './searchInkAnchor'
@@ -44,6 +45,9 @@ export const useBackgroundReading = (enabled: boolean, language: 'de' | 'en') =>
       await rest(START_MS)
       while (!ended && inARow < FAILURES) {
         await waitForQuietInput(stopped, QUIET_MS)
+        if (ended) return
+        // On battery nothing is read, unless a search is waiting; then the user has to be at rest again.
+        if (!await ocrPowerAllowed()) { await waitForOcrPower(stopped); continue }
         if (ended) return
         const next = await api.nextUnreadInk?.(failed).catch(() => null)
         if (ended) return

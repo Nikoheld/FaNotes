@@ -10,6 +10,8 @@ import {
   interactSnow,
   obstaclesFromRects,
   snowLayerActive,
+  snowRuns,
+  SNOW_OUTLINE_DEPTH,
   snowWind,
   stepSnowWorld,
   syncSnowObstacles,
@@ -150,6 +152,16 @@ assert.doesNotMatch(settings, /Anpassung · /)
 const appearance = settings.slice(settings.indexOf("active === 'appearance'"), settings.indexOf("active === 'editor'"))
 const appearanceRows = appearance.match(/<SettingRow\b/g)?.length ?? 0
 assert.equal(appearanceRows, 12)
+
+// FN-90: only the stretch where snow lies is painted, never the bare ledge around it.
+assert.deepEqual(snowRuns({ left: 0, right: 40, top: 10, heights: new Float32Array(10) }), [])
+assert.deepEqual(snowRuns({ left: 0, right: 40, top: 10, heights: Float32Array.from([0, 0, 3, 4, 0.1, 0, 0, 2, 2, 2]) }), [[2, 3], [7, 9]])
+assert.match(read('src/components/SnowLayer.tsx'), /for \(const \[first, last\] of runs\)/)
+// A thin layer gets no outline (it looked like loose dashes), and a full ledge leaves the words of the bar above it free.
+assert.deepEqual(snowRuns({ left: 0, right: 24, top: 10, heights: Float32Array.from([0.5, 1.5, 3, 4, 1, 0]) }, SNOW_OUTLINE_DEPTH), [[2, 3]])
+assert.match(read('src/components/SnowLayer.tsx'), /of snowRuns\(pile, SNOW_OUTLINE_DEPTH\)\) \{[\s\S]*?ctx\.stroke\(outline\)/)
+assert.equal(read('src/components/SnowLayer.tsx').match(/ctx\.stroke\(/gu)?.length, 1)
+assert.ok(SNOW_LEDGE_DEPTH <= 8, `${SNOW_LEDGE_DEPTH} px of snow cover the labels of the top bar`)
 
 const css = read('src/styles.css')
 const blockFor = (selector) => {
