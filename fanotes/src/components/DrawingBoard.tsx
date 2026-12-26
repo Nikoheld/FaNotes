@@ -4627,8 +4627,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!document || typeof document !== 'object') throw new Error('Kein Zeichnungsobjekt')
         const raw = document as Partial<DrawingDocument>
         // Ink beyond the page edge stays where it is: pinned to the edge, the next save would have flattened it for good.
-        // The page grows around it on screen (fitLoadedPageRef). A PDF's sheet is its pages and cannot grow.
-        const bounds = { clampToSheet: Boolean(raw.pdfLayout) || Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')) }
+        // The page grows around it on screen (fitLoadedPageRef). A PDF's sheet is its pages and does not grow for it.
+        const bounds = { clampToSheet: false }
         const strokes = safeInkStrokes(raw.strokes, initialColorRef.current, bounds)
         const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => safeInkStrokes(value, initialColorRef.current, { clampToSheet: false }))
         const history = decodeInkHistory(strokes, raw.inkHistory, (entry) => {
@@ -4662,14 +4662,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     // The restore, written once: it yields where a restore across frames
     // waits for the next frame, and an open in one pass runs straight through.
-    function* readChunk(list: unknown, clampToSheet: boolean): Generator<void, InkStroke[]> {
+    function* readChunk(list: unknown): Generator<void, InkStroke[]> {
       if (!Array.isArray(list)) return []
       const out: InkStroke[] = []
       let points = 0
       let started = performance.now()
       let finished = 0
       for (const entry of list) {
-        const safe = safeInkStrokes([expandPackedStroke(entry, columns)], initialColorRef.current, { clampToSheet })
+        const safe = safeInkStrokes([expandPackedStroke(entry, columns)], initialColorRef.current, { clampToSheet: false })
         for (const stroke of safe) {
           out.push(stroke)
           points += stroke.points.length
@@ -4690,12 +4690,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!entry || typeof entry !== 'object') continue
         const section = entry as { collapsed?: unknown; hidden?: { strokes?: unknown; sections?: unknown } }
         if (section.collapsed !== true || !section.hidden || typeof section.hidden !== 'object') continue
-        section.hidden.strokes = yield* readChunk(section.hidden.strokes, false)
+        section.hidden.strokes = yield* readChunk(section.hidden.strokes)
         yield* expandHidden(section.hidden.sections)
       }
     }
     function* restorePacked(raw: Partial<DrawingDocument>): Generator<void, void> {
-      const strokes = yield* readChunk(raw.strokes, true)
+      const strokes = yield* readChunk(raw.strokes)
       yield* expandHidden(raw.sections)
       const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => (
         Array.isArray(value) ? value as InkStroke[] : []
@@ -4703,7 +4703,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const encoded = raw.inkHistory
       let history = { undo: [] as InkStroke[][], redo: [] as InkStroke[][] }
       if (encoded && typeof encoded === 'object' && Array.isArray(encoded.extras)) {
-        const extras = yield* readChunk(encoded.extras, true)
+        const extras = yield* readChunk(encoded.extras)
         history = extras.length === encoded.extras.length
           ? decodeInkHistory(strokes, { ...encoded, extras }, (entry) => (
             entry && typeof entry === 'object' ? entry as InkStroke : null
@@ -4739,6 +4739,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           await yieldFrame()
           if (cancelled || token !== inkOpenTokenRef.current) return
         }
+        // The page was fitted to its ink before that was read (the effect below).
+        fitLoadedPageRef.current()
       } catch {
         failLoad()
       }
@@ -6005,10 +6007,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const prevH = sourceHeightRef.current
     const prevW = sourceWidthRef.current
     const box = inkAbsoluteBounds(strokesRef.current, prevW, prevH)
+    if (resolvePaperElement()?.classList.contains('is-pdf-note')) {
+      // Ink beside or below a PDF's pages (written on the tablet) stays there; it makes no room.
+      box.maxX = Math.min(box.maxX, prevW)
+      box.maxY = Math.min(box.maxY, prevH)
+    }
     if (openingFitRef.current && box.maxX <= prevW + 0.5 && box.maxY <= prevH + 0.5) return false
     const extent = writeExtentFromContent({ minX: 0, minY: 0, maxX: box.maxX, maxY: box.maxY })
     return setPageExtent(Math.max(prevH, extent.height), Math.max(prevW, extent.width))
-  }, [setPageExtent])
+  }, [resolvePaperElement, setPageExtent])
 
   const clearViewTransformTargets = useCallback(() => {
     const surface = surfaceRef.current
@@ -6371,7 +6378,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // grows it. Ink beyond the edge gets its room now, on screen only (setPageExtent, `held`).
     openingFitRef.current = true
     try {
-      if (!packedInk?.columns) fitPageToInk()
+      fitPageToInk()
       absorbPaintedOneCanvas()
     } finally {
       openingFitRef.current = false

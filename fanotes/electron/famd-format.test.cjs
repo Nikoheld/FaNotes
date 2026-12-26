@@ -37,6 +37,17 @@ for (const encoding of ['v1', 'v2']) {
   }
 }
 
+test('v2 keeps the places of ink beyond the page, and packs all other strokes', () => {
+  const stroke = (points) => ({ color: '#000000', baseWidth: 4, points: points.map(([x, y], k) => ({ x, y, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) })
+  const strokes = [stroke([[0.1, 0.2], [1, 0]]), stroke([[0.9, 0.5], [1.245, 0.5123]]), stroke([[0.5, 0.98], [0.5, 1.0617]]), stroke([[-0.031, 0.4], [0.1, -0.2]])]
+  const text = famd.serializeFamd('hello', { updatedAt: STAMP, ink: { sourceWidth: 900, sourceHeight: 1273, strokes }, worksheets: [] }, 'v2')
+  assert.equal(famd.famdEncodingForSave(text), 'v2')
+  assert.equal(text.split('"famdPts"').length - 1, 1)
+  const read = famd.parseFamd(text).payload.ink.strokes
+  assert.deepEqual(read.slice(1), strokes.slice(1))
+  assert.ok(Math.abs(read[0].points[0].x - 0.1) < 1 / 65535)
+})
+
 test('a truncated v2 header is still corrupt, not a v1 note', () => {
   const good = famd.serializeFamd('hello', { updatedAt: STAMP, ink: null, worksheets: [] }, 'v2')
   const cut = good.slice(0, good.indexOf('crc='))

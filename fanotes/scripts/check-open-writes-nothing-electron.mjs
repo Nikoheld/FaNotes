@@ -35,7 +35,7 @@ const store = require('../electron/fanote-store.cjs')
 const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
 
 const { ok, failed, count } = createReporter()
-const parts = new Set((process.env.OPEN_WRITES_PARTS || 'read,edge,again').split(','))
+const parts = new Set((process.env.OPEN_WRITES_PARTS || 'read,edge,again,keep').split(','))
 const AT = '2026-11-01T00:00:00.000Z'
 const [W, H] = [900, 1273]
 const RIGHT = '#ff00ff'
@@ -337,6 +337,7 @@ const againPart = async () => {
   writeNotes(profile.vault, ['Mitte', 'Anfang'])
   const content = (name, { strokes = beyond, fields = boxes(name.toLowerCase()), ink = page(strokes), marks = links(name) } = {}) => serializeFamd(text(name), { ...emptyFamdPayload(AT), ink, paperStyle: 'lines', textFields: fields, noteLinks: marks })
   for (const name of cases) fs.writeFileSync(at(name), content(name))
+  fs.writeFileSync(at('Vergleich'), content('Vergleich', { strokes: inside }))
   const put = (name, raw) => {
     const temporary = path.join(profile.temporary, `${name}.new`)
     fs.writeFileSync(temporary, raw)
@@ -384,14 +385,15 @@ const againPart = async () => {
   }
   const only = new Set((process.env.OPEN_WRITES_CASES || cases.join()).split(','))
   const run = async (name, body) => { if (only.has(name)) try { await body() } catch (error) { ok(`again, ${name}: ran to its end`, false, String(error?.stack ?? error)) } }
-  // Where they stand on the stored page: the boxes by their corner, the link by its middle.
+  // The same boxes and link on a page whose ink stays inside: where they belong.
   const opened = async (name) => {
     await openNote(view, name)
     const shown = await marksOf(view)
-    const [x, y] = await view.evaluate(() => { const sheet = document.querySelector('.unified-paper'); const paper = sheet.getBoundingClientRect(); const zoom = paper.width / sheet.offsetWidth; const rect = sheet.querySelector('.note-link-marker').getBoundingClientRect(); return [(rect.left + rect.width / 2 - paper.left) / zoom, (rect.top + rect.height / 2 - paper.top) / zoom] })
-    ok(`again, ${name}: opened with boxes and link on their stored spot`, Math.abs(x - 0.7 * W) < 3 && Math.abs(y - 0.4 * H) < 3 && marksApart({ 'Textfeld:': shown['Textfeld:'], 'Mit Bezug': shown['Mit Bezug'] }, { 'Textfeld:': [0.12 * W, 0.62 * H], 'Mit Bezug': [0.5 * W, 0.3 * H] }) < 1, JSON.stringify([shown, x, y]))
+    ok(`again, ${name}: opened with boxes and link where they belong`, Object.keys(shown).length === 3 && marksApart(shown, right) < 1, `${marksApart(shown, right).toFixed(2)} px ${JSON.stringify(shown)}`)
     return shown
   }
+  await openNote(view, 'Vergleich')
+  const right = await marksOf(view)
   try {
     await run('Mehr', async () => {
       const wanted = await opened('Mehr')
@@ -474,9 +476,56 @@ const againPart = async () => {
   } finally { await stop(app, browser); profile.dispose() }
 }
 
+/** Ink with places outside 0..1 of the stored page, on a PDF note (its sheet does not grow) and on a page opened packed (thousands of points). */
+const keepPart = async () => {
+  const profile = createProfile('open-writes-keep-', { shapeSnapSensitivity: 0, beautifyHandwriting: false })
+  const at = (name) => path.join(profile.vault, `${name}.famd`)
+  writeNotes(profile.vault, ['Anfang'])
+  const many = Array.from({ length: 300 }, (_, k) => line(60 + (k % 5) * 160, 300 + Math.floor(k / 5) * 12, { length: 120 }))
+  const outside = line(860, 700, { color: RIGHT, length: 240 })
+  const cases = { Blatt: [...inside, outside, line(120, 1420, { color: BELOW })], Viel: [...many, outside, line(120, 1420, { color: BELOW })], Neuform: [...many, outside, line(120, 1420, { color: BELOW })] }
+  fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf(['[0 0 595 842]'], 'Blatt'))
+  for (const [name, strokes] of Object.entries(cases)) fs.writeFileSync(at(name), serializeFamd(name === 'Blatt' ? '' : text(name), { ...emptyFamdPayload(AT), ink: page(strokes), paperStyle: 'lines' }, name === 'Neuform' ? 'v2' : 'v1'))
+  const { app, browser, page: view, cdp } = await start(profile, [1040, 820])
+  try {
+    for (const name of Object.keys(cases)) {
+      const before = famdContent(fs.readFileSync(at(name)))
+      const { ink: old } = inkOf(at(name))
+      await openNote(view, name)
+      ok(`keep, ${name}: opening writes nothing`, famdContent(fs.readFileSync(at(name))) === before)
+      const shown = [await inkAt(view, RIGHT, { x: 980, y: 700 }), await inkAt(view, BELOW, { x: 200, y: 1420 })]
+      console.log(`keep, ${name}: shown ${shown.map(place).join(' | ')}`)
+      if (name !== 'Blatt') ok(`keep, ${name}: the ink beyond the edges is shown where it was written`, Math.abs(shown[0].right - 1102) < 6 && Math.abs(shown[1].top - 1413) < 6, shown.map(place).join(' | '))
+      await inkAt(view, '#010203', { x: 300, y: 1000 })
+      await view.keyboard.press('Control+d')
+      await view.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+      await sleep(900)
+      const spot = await view.evaluate(() => { const paper = document.querySelector('.unified-paper'); const rect = paper.getBoundingClientRect(); const zoom = rect.width / paper.offsetWidth; return { x: rect.left + 300 * zoom, y: rect.top + 1050 * zoom } })
+      const pen = { button: 'left', pointerType: 'pen', force: 0.5 }
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...spot, pointerType: 'pen' })
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...spot, buttons: 1, clickCount: 1, ...pen })
+      for (let step = 1; step <= 20; step += 1) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: spot.x + step * 4, y: spot.y + Math.sin(step / 4) * 8, buttons: 1, ...pen })
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: spot.x + 80, y: spot.y, buttons: 0, clickCount: 1, ...pen })
+      await until(() => inkOf(at(name)).ink.strokes.length === old.strokes.length + 1, 'the stroke is saved', 20_000).catch(() => {})
+      await sleep(1500)
+      const { ink: now } = inkOf(at(name))
+      // The page of a PDF can be laid out anew on this screen: every place then moves with it. What may not change is the shape of all ink together.
+      const spots = (ink) => ink.strokes.slice(0, old.strokes.length).flatMap((stroke) => stroke.points.map((point) => [point.x * ink.sourceWidth, point.y * ink.sourceHeight]))
+      const [was, is] = [spots(old), spots(now)]
+      const scale = name === 'Blatt' ? (is[29][0] - is[0][0]) / (was[29][0] - was[0][0]) : 1
+      const off = Math.max(...was.map(([x, y], k) => (is[k] ? Math.max(Math.abs((is[k][0] - is[0][0]) / scale - (x - was[0][0])), Math.abs((is[k][1] - is[0][1]) / scale - (y - was[0][1]))) : Infinity)))
+      ok(`keep, ${name}: after the first stroke here all ink is saved where it was`, now.strokes.length === old.strokes.length + 1 && off < 0.6, `${old.strokes.length} -> ${now.strokes.length} strokes, ${off.toFixed(2)} px apart, page ${now.sourceWidth} x ${now.sourceHeight}`)
+      await view.keyboard.press('Control+d')
+      await openNote(view, 'Anfang')
+    }
+    await quit(app, view)
+  } finally { await stop(app, browser); profile.dispose() }
+}
+
 // Independent apps with their own profiles: two at a time.
 if (parts.has('read')) { await readPart('.md and .famd', false); await readPart('.fanote', true) }
 if (parts.has('edge')) await Promise.all([edgePart('edge, narrow window', [1040, 820], '1'), edgePart('edge, wide window', [1440, 900], '1')])
 if (parts.has('again')) await againPart()
+if (parts.has('keep')) await keepPart()
 console.log(`open writes nothing electron: ${count() - failed()}/${count()} checks passed`)
 process.exit(failed() ? 1 : 0)
