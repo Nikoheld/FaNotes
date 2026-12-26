@@ -553,7 +553,7 @@ export const FileTree = memo(function FileTree({
   const [moveBusy, setMoveBusy] = useState(false)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const treeRef = useRef<HTMLElement>(null)
-  /** The row the pointer went down on last. */
+  /** The row the pointer is down on; forgotten when the press ends or its drag begins (`dragstart` comes before `pointercancel`). */
   const pressedPathRef = useRef<string | null>(null)
   const rowsInView = useRowsInView(() => treeRef.current?.closest('.file-tree-wrap') ?? null)
   const treeScrollTop = useRef<number | null>(null)
@@ -1256,6 +1256,7 @@ export const FileTree = memo(function FileTree({
       // The browser drags the row that is under the pointer now. If the rows moved since the press (a list shorter than
       // the window cannot hold them), the pressed note is still the one that goes along; if it is gone, nothing does.
       const pressed = pressedPathRef.current ?? path
+      pressedPathRef.current = null
       const entry = entryOf(pressed)
       if (!entry) { event.preventDefault(); return }
       beginDrag(entry, event)
@@ -1486,6 +1487,8 @@ export const FileTree = memo(function FileTree({
     <section
       ref={treeRef}
       onPointerDownCapture={(event) => { pressedPathRef.current = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-path]')?.dataset.path ?? null : null }}
+      onPointerUpCapture={() => { pressedPathRef.current = null }}
+      onPointerCancelCapture={() => { pressedPathRef.current = null }}
       className={`file-tree ${className} ${dropFolder === '' ? 'is-drop-root' : ''}`.trim()}
       aria-label={rootLabel}
       onDragOver={(event) => handleDragOver(event, 'root')}
