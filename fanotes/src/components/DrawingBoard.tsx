@@ -371,6 +371,7 @@ import {
 import { mapClientToSheet } from '../lib/paperCanvas'
 import { watchPointerLift } from '../lib/tapLift'
 import { autosaveDelayMs } from '../lib/inkAutosave'
+import { noteMoveTurn } from '../lib/noteMoves'
 import {
   fingerPanReleaseVelocity,
   pushFingerPanSample,
@@ -1126,8 +1127,9 @@ export type DrawingSavePayload = {
   inkSummary?: InkSummary
   /** The board that saves (`boardKey`), for a host that can have made another one for the same note since. */
   boardKey?: number
-  /** The note whose page this board was made for. The save goes there and nowhere else (`inkSaveNote`). */
+  /** The note whose page this board was made for, and when (`noteMoveTurn`). The save goes there and nowhere else (`inkSaveNote`, `writeNoteInk`). */
   notePath?: string
+  noteTurn?: number
 }
 
 export type InkActivity =
@@ -2008,7 +2010,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** False while a packed page is still becoming strokes, and until its first paint finishes. */
   const inkReadyRef = useRef(!inkPending)
   const inkPendingRef = useRef(inkPending)
-  const boardNoteRef = useRef(notePath)
+  const [boardNote] = useState(() => (notePath === null ? {} : { notePath, noteTurn: noteMoveTurn() }))
   inkPendingRef.current = inkPending
   const inkHydratingRef = useRef(false)
   /**
@@ -10092,9 +10094,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       ...(inkVersionRef.current === undefined ? {} : { inkBase: inkVersionRef.current }),
       inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
       ...(boardKey === undefined ? {} : { boardKey }),
-      ...(boardNoteRef.current === null ? {} : { notePath: boardNoteRef.current }),
+      ...boardNote,
     }
-  }, [activeMode, boardKey, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
+  }, [activeMode, boardKey, boardNote, mathSolverEnabled, mode, paperStyle, settings.paperSquareMm, settings.smoothing, title])
 
   /** A record exists once the page was loaded from the note or written by this board. */
   const inkRecordExists = useCallback(() => (
@@ -14005,7 +14007,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         <div className="live-pen-layer" aria-hidden="true">
           {livePeople.filter((person) => person.pen).map((person) => (
             <div key={person.id} className="live-pen" style={{ left: `${person.pen!.x * 100}%`, top: `${person.pen!.y * 100}%`, ['--live-color' as string]: person.color }}>
-              <span>{person.name}</span>
+              <span data-i18n-ignore="">{person.name}</span>
             </div>
           ))}
         </div>,
@@ -15086,7 +15088,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           </div>
           <div className="lw-canvas-meta">
             <span><i className="lw-pressure-dot" />{settings.pressureEnabled ? 'Druckdynamik aktiv' : 'Konstante Strichbreite'}</span>
-            <span>{handwritingCount ? `${handwritingCount} Handschrift` : ''}{handwritingCount && artCount ? ' · ' : ''}{artCount ? `${artCount} Zeichnung` : ''}{!inkCount ? 'Noch leer' : ''} · {sourceHeight === SOURCE_HEIGHT && sourceWidth === SOURCE_WIDTH ? 'A4-Seite' : 'Zeichenfläche'}</span>
+            <span>{handwritingCount ? <>{handwritingCount} <span>Handschrift</span></> : ''}{handwritingCount && artCount ? ' · ' : ''}{artCount ? <>{artCount} <span>Zeichnung</span></> : ''}{!inkCount ? 'Noch leer' : ''} · {sourceHeight === SOURCE_HEIGHT && sourceWidth === SOURCE_WIDTH ? 'A4-Seite' : 'Zeichenfläche'}</span>
           </div>
         </div>
 

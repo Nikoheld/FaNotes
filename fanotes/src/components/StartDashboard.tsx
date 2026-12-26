@@ -1,5 +1,5 @@
 import { useEffect, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { getUiLocale } from '../i18n'
+import { getUiDateLocale, uiFormat } from '../i18n'
 import {
   activateDashboardNote,
   addDashboardCard,
@@ -63,7 +63,7 @@ export function StartDashboard({
   const layout = override ?? parseDashboardLayout(layoutPayload, notes, subjects)
   const clock = formatDashboardClock(now)
   const date = formatDashboardDate(now)
-  const longDate = formatDashboardLongDate(now, getUiLocale())
+  const longDate = formatDashboardLongDate(now, getUiDateLocale())
   const boardHeight = Math.max(640, ...layout.cards.map((card) => card.y + card.height + 48), 640)
 
   const commit = (next: DashboardLayout) => {
@@ -142,12 +142,12 @@ export function StartDashboard({
           const noteTitle = note?.title || ''
           const subjectName = subject?.name || ''
           const accessibleName = card.kind === 'clock'
-            ? `Uhr ${clock}`
+            ? uiFormat('Uhr {p1}', 'Clock {p1}', { p1: clock })
             : card.kind === 'date'
-              ? `Datum ${date}`
+              ? uiFormat('Datum {p1}', 'Date {p1}', { p1: date })
               : card.kind === 'note'
-                ? `Notiz ${noteTitle}`
-                : `Fach ${subjectName}`
+                ? uiFormat('Notiz {p1}', 'Note {p1}', { p1: noteTitle })
+                : uiFormat('Fach {p1}', 'Subject {p1}', { p1: subjectName })
           return (
             <article
               key={card.id}

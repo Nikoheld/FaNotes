@@ -52,7 +52,6 @@ import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
-import kotlin.io.path.relativeTo
 
 /**
  * The note text of a Markdown file. A file with an embedded FaNotes payload is cut at it, as before; a plain
@@ -84,6 +83,13 @@ private fun readStoredFamd(bytes: ByteArray, title: String, sha256: String?): Ed
 interface NoteChanges {
     /** [move] takes the note or folder at [from] to [to], or trashes or deletes it (null). */
     fun moving(from: String, to: String?, move: () -> Unit) = move()
+
+    /**
+     * What the store really took from its place: the picked file, the files that went with it, a folder as a whole. The sync
+     * deletes exactly these in the account; a file that is missing for another reason is brought back. The history of a note
+     * follows when it has moved, which can be later and from another thread. Called while the caller may hold locks: must not wait.
+     */
+    fun gone(paths: List<String>) = Unit
 }
 
 interface VaultIo {
@@ -1329,7 +1335,9 @@ class NoteStore(
         if (io.exists(next) || (!folder && companionDestinationTaken(path, next))) {
             throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
         }
-        changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else moveNoteFiles(path, next) }
+        var gone = listOf(path)
+        changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else gone = moveNoteFiles(path, next) }
+        reportGone(path, gone)
         relocatePdfSide(path, next, folder)
         relocateHistory(path, next, folder)
         return next
@@ -1363,7 +1371,9 @@ class NoteStore(
         val wanted = joinLeaf(dest, path.trim('/').substringAfterLast('/'))
         val next = besideTheLists(path, wanted, folder).takeIf { it != wanted } ?: movedVaultPath(path, dest) { io.exists(it) }
         if (next == path) return path
-        changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else moveNoteFiles(path, next) }
+        var gone = listOf(path)
+        changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else gone = moveNoteFiles(path, next) }
+        reportGone(path, gone)
         relocatePdfSide(path, next, folder)
         relocateHistory(path, next, folder)
         return next
@@ -1388,7 +1398,7 @@ class NoteStore(
         val moves = io.historyMoves
         if (folder) {
             val work = moves ?: HistoryMoves(io)
-            work.moved(from, to)
+            work.moved(from, to) { changes.gone(listOf(it)) }
             if (moves == null) work.finish() else afterMove(work::finish)
             return
         }
@@ -1396,7 +1406,7 @@ class NoteStore(
             val next = companionPath(fanoteStem(to), extensionOf(name))
             moves?.settle(name)
             moves?.settle(next)
-            relocateNoteHistory(io, name, next)
+            relocateNoteHistory(io, name, next)?.let { changes.gone(listOf(it)) }
         }
     }
 
@@ -1439,7 +1449,7 @@ class NoteStore(
         val source = pdfSidePath(from, folder) ?: return
         val destination = pdfSidePath(to, folder) ?: return
         if (source == destination || !io.exists(source) || io.exists(destination)) return
-        runCatching { io.move(source, destination) }
+        if (runCatching { io.move(source, destination) }.isSuccess) changes.gone(listOf(source))
     }
 
     private fun isDirectory(path: String): Boolean {
@@ -1463,7 +1473,7 @@ class NoteStore(
      * Every destination is checked before the first move, and a move that fails halfway puts the moved files back,
      * so a failure never leaves the ink behind under the old name while the prose has gone to the new one.
      */
-    private fun moveNoteFiles(path: String, next: String) {
+    private fun moveNoteFiles(path: String, next: String): List<String> {
         val pairs = listOf(path to next) + companionFiles(path).filter { io.exists(it) }
             .map { it to companionPath(next, extensionOf(it)) }
         for ((_, to) in pairs) {
@@ -1479,17 +1489,31 @@ class NoteStore(
             for ((from, to) in done.asReversed()) runCatching { io.move(to, from) }
             throw failure
         }
+        return done.map { it.first }
+    }
+
+    /**
+     * Tells what went when [path] was moved, trashed or deleted. The `.famd` a text took along from beside a PDF of its name
+     * may hold the PDF's annotations: it is left out, so that the sync brings it back.
+     */
+    private fun reportGone(path: String, files: List<String>) {
+        val besidePdf = extensionOf(path) in setOf(".md", ".markdown") && runCatching { io.exists(companionPath(path, ".pdf")) }.getOrDefault(true)
+        val certain = if (besidePdf) files.filter { extensionOf(it) != FAMD_EXTENSION } else files
+        if (certain.isNotEmpty()) changes.gone(certain.map(::normalize))
     }
 
     fun delete(path: String) {
         fanote?.closeUnder(normalize(path))
         val folder = isDirectory(path)
         settleHistory(path, folder)
+        val gone = ArrayList<String>()
         changes.moving(normalize(path), null) {
             io.delete(path)
-            for (companion in companionFiles(path)) if (io.exists(companion)) io.delete(companion)
+            gone += path
+            for (companion in companionFiles(path)) if (io.exists(companion)) { io.delete(companion); gone += companion }
         }
-        pdfSidePath(path, folder)?.takeIf { io.exists(it) }?.let { io.delete(it) }
+        pdfSidePath(path, folder)?.takeIf { io.exists(it) }?.let { io.delete(it); gone += it }
+        reportGone(path, gone)
     }
 
     /**
@@ -1525,8 +1549,8 @@ class NoteStore(
         // A failure half way (an asset that cannot move, a full disk for the index) puts every moved file back. The bundle
         // is deleted only when it holds nothing any more: a file that could not go back stays in the trash, listed there.
         // The share links are told only when the whole of it went: put back, it is still where they know it.
+        val moved = ArrayList<Pair<String, String>>()
         changes.moving(normalized, null) {
-            val moved = ArrayList<Pair<String, String>>()
             val copied = ArrayList<String>()
             try {
                 if (folder) {
@@ -1556,6 +1580,8 @@ class NoteStore(
                 throw failure
             }
         }
+        // Not the histories: they stay where they are, for the note that comes back.
+        reportGone(normalized, moved.map { it.first })
         return item
     }
 
@@ -2152,8 +2178,7 @@ class DirectoryVault(val root: Path) : VaultIo {
     override fun delete(path: String) {
         val target = resolve(path)
         if (Files.isDirectory(target)) {
-            // The walk holds an open directory handle per level until it is closed.
-            Files.walk(target).use { walk -> walk.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+            deleteTree(target)
         } else {
             Files.deleteIfExists(target)
         }
@@ -2186,32 +2211,13 @@ class DirectoryVault(val root: Path) : VaultIo {
         return if (Files.exists(target)) Files.getLastModifiedTime(target).toMillis() else 0L
     }
 
-    override fun list(directory: String): List<VaultEntry> {
-        val dir = if (directory.isBlank()) root else resolve(directory)
-        if (!Files.isDirectory(dir)) return emptyList()
-        return Files.list(dir).use { stream ->
-            // A file deleted between the listing and its attributes (a conflict resolved, a sync delete) is gone: skip it,
-            // or one vanished file fails the whole listing and the vault looks unreachable.
-            stream.map { child ->
-                val relative = child.relativeTo(root).toString().replace('\\', '/')
-                try {
-                    VaultEntry(relative, Files.isDirectory(child), if (Files.isRegularFile(child)) Files.size(child) else 0L, Files.getLastModifiedTime(child).toMillis())
-                } catch (_: java.nio.file.NoSuchFileException) { null }
-            }.filter { it != null }.map { it!! }.collect(java.util.stream.Collectors.toList()) // Stream.toList() is API 34
-        }
-    }
+    /** Test seam of [DirectoryLook]: runs before an entry is looked at, so that a test can move it away right then. */
+    internal var beforeLook: ((Path) -> Unit)? = null
 
-    override fun walkFiles(): List<VaultEntry> {
-        if (!Files.isDirectory(root)) throw java.nio.file.NoSuchFileException(root.toString())
-        return Files.walk(root).use { stream ->
-            stream.filter { Files.isRegularFile(it) }.map { file ->
-                val relative = file.relativeTo(root).toString().replace('\\', '/')
-                try {
-                    VaultEntry(relative, false, Files.size(file), Files.getLastModifiedTime(file).toMillis())
-                } catch (_: java.nio.file.NoSuchFileException) { null }
-            }.filter { it != null }.map { it!! }.collect(java.util.stream.Collectors.toList())
-        }
-    }
+    override fun list(directory: String): List<VaultEntry> =
+        DirectoryLook(root, beforeLook).entries(if (directory.isBlank()) root else resolve(directory))
+
+    override fun walkFiles(): List<VaultEntry> = DirectoryLook(root, beforeLook).files()
 
     private fun resolve(path: String): Path {
         val normal = normalize(path)

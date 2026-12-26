@@ -4,10 +4,10 @@ import type { SearchHit } from '../types'
 import type { SearchResult } from '../lib/docSearch/docIndex'
 import type { IndexerProgress } from '../lib/docSearch/indexer'
 import { docSearch } from '../lib/docSearch/service'
-import { getUiLanguage } from '../i18n'
+import { uiSentence } from '../i18n'
 
 /** German or English, picked at render time (the DOM catalogue cannot map strings with counts). */
-const L = (de: string, en: string) => (getUiLanguage() === 'en' ? en : de)
+const L = uiSentence
 
 export const hitLabel = (hit: Pick<SearchHit, 'unit' | 'page' | 'source' | 'confidence'>) => {
   const where = hit.unit === 'pdf-page' ? `${L('Seite', 'Page')} ${hit.page ?? '?'}`
@@ -81,7 +81,7 @@ const docReason = (reason = '') => {
     'Beschädigte oder ungültige PDF': 'damaged or invalid PDF',
     'Keine Fortschritte beim Lesen': 'no progress while reading',
   }
-  return getUiLanguage() === 'en' ? known[reason] ?? reason.replace(/^Mehr als (\d+) Seiten$/u, 'more than $1 pages') : reason
+  return L(reason, known[reason] ?? reason.replace(/^Mehr als (\d+) Seiten$/u, 'more than $1 pages'))
 }
 const unitName = (kind: string, page?: number) => (kind === 'pdf-page' ? `${L('Seite', 'Page')} ${page}` : kind === 'worksheet' ? `${L('Arbeitsblatt', 'Worksheet')} ${page}` : kind)
 
@@ -143,7 +143,7 @@ export function DocSearchStatus({ onIndexChanged }: { onIndexChanged: () => void
           <ul>
             {problems.slice(0, 50).map((doc) => (
               <li key={doc.path}>
-                <strong>{doc.title}</strong>
+                <strong data-i18n-ignore="">{doc.title}</strong>
                 {doc.status === 'unsupported' ? <span> — {L('nicht lesbar', 'not readable')}: {docReason(doc.reason)}</span> : null}
                 {doc.status === 'failed' ? <span> — {L('Fehler, neuer Versuch später', 'error, will retry later')}: {docReason(doc.reason)}</span> : null}
                 {doc.issues.length ? <span> — {doc.issues.slice(0, 6).map((issue) => `${unitName(issue.kind, issue.page)}: ${reasonText(issue.reason)}`).join(', ')}{doc.issues.length > 6 ? ` … (+${doc.issues.length - 6})` : ''}</span> : null}

@@ -2,6 +2,7 @@ import { BookOpen, LoaderCircle, PenLine, X } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { registerCloseSaver } from '../lib/closeSavers'
 import type { DrawingBoardHandle, DrawingSavePayload } from './DrawingBoard'
+import { noteMoveTurn, writeNoteInk } from '../lib/noteMoves'
 import { inkSaveNote } from '../lib/overlayInteract'
 import { PdfNoteView } from './PdfNoteView'
 import { SafeBoundary } from './SafeBoundary'
@@ -58,9 +59,9 @@ export function SubjectBookPane({
   const openBookRef = useRef(book.bookPath)
   openBookRef.current = book.bookPath
   const saveInk = useCallback(async (payload: DrawingSavePayload) => {
-    const { inkSummary: _summary, notePath: boardBook, ...page } = payload
+    const { inkSummary: _summary, notePath: boardBook, noteTurn = noteMoveTurn(), ...page } = payload
     const bookPath = inkSaveNote(boardBook, book.bookPath) ?? book.bookPath
-    const asset = await window.fanotes.saveDrawing({ ...page, noteRelativePath: bookPath })
+    const asset = await writeNoteInk(bookPath, noteTurn, (path) => window.fanotes.saveDrawing({ ...page, noteRelativePath: path }))
     if (bookPath === openBookRef.current) setDrawing({
       id: asset.id,
       title: asset.title ?? payload.title,
@@ -82,7 +83,7 @@ export function SubjectBookPane({
   return (
     <section className={`subject-book-pane ${popout ? 'is-popout' : ''} ${inking ? 'is-inking' : ''}`} data-hand-gesture-root="" aria-label={`Buch ${title}`}>
       <header className="subject-book-pane-bar">
-        <strong><BookOpen size={14} /> {title}</strong>
+        <strong data-i18n-ignore=""><BookOpen size={14} /> {title}</strong>
         <div id={SUBJECT_BOOK_TOOLBAR_SLOT_ID} className="subject-book-pdf-toolbar" />
         <button
           type="button"

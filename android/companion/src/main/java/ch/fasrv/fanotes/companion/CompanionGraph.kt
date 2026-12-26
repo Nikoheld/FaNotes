@@ -227,6 +227,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         newArchiveGenerator = {
             if (fanoteEnabled() && runCatching { kotlinx.coroutines.runBlocking { ch.fasrv.fanotes.sync.archivesForNewNotes(engine) } }.getOrDefault(false)) fanoteGenerator() else null
         },
+        changes = object : ch.fasrv.fanotes.vault.NoteChanges {
+            override fun gone(paths: List<String>) = engine.goneHere(paths)
+        },
     )
 
     fun fanoteGenerator() = ch.fasrv.fanotes.fanote.FanoteGenerator("Kanti+", BuildConfig.VERSION_NAME, "android")
@@ -401,7 +404,6 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         ch.fasrv.fanotes.vault.clearListName(vault, legacy) { path, name ->
             check(!busy.heldByOtherThan(PLANNER_HOLD_OWNER, path))
             store.rename(path, name)
-            kotlinx.coroutines.runBlocking { engine.markDeleted(path) }
         }
         // The working copy of the archive is packed and `note.md` rewritten in one locked step (no save in between).
         ch.fasrv.fanotes.vault.writeManagedNoteClosing(fanoteWorkspace, vault, legacy, text, fanoteGenerator(), isoNow(), fanoteWritable())
@@ -1652,6 +1654,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val file = File(stateDir, fingerprint(vaultId) + ".json")
             if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.encodeToByteArray())
         }
+        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(baseVault, path, bytes, merged) }
+
         override suspend fun readMergeBase(slot: String): String? = File(stateDir, fingerprint("merge-base:$slot") + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeMergeBase(slot: String, json: String?) {
             val file = File(stateDir, fingerprint("merge-base:$slot") + ".json")

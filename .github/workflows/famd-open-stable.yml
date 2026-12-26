@@ -39,6 +39,9 @@ on:
       - 'fanotes/scripts/check-ink-pointer-session.mjs'
       - 'fanotes/scripts/check-ink-pause-electron.mjs'
       - 'fanotes/scripts/check-ink-note-switch-electron.mjs'
+      - 'fanotes/scripts/check-ink-own-note-electron.mjs'
+      - 'fanotes/scripts/check-note-moves.mjs'
+      - 'fanotes/src/lib/noteMoves.ts'
       - 'fanotes/scripts/check-ink-save-echo-electron.mjs'
       - 'fanotes/src/lib/inkBitmapCache.ts'
       - 'fanotes/src/lib/inkWindowPlan.ts'
@@ -146,6 +149,9 @@ jobs:
       - name: No board is made again under the pen (handwritten and PDF note)
         if: matrix.part == 'arrive'
         run: npm run check:ink-pen-down
+      - name: Handwriting goes into the note it was written in, whatever is open by then
+        if: matrix.part == 'open'
+        run: npm run check:ink-own-note
       - name: A very heavy handwriting note saves, or says it cannot
         if: matrix.part == 'open'
         run: npm run check:ink-big-save
