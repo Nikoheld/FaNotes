@@ -410,6 +410,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         ch.fasrv.fanotes.vault.writeManagedNoteClosing(fanoteWorkspace, vault, legacy, text, fanoteGenerator(), isoNow(), fanoteWritable())
     }
     val vaultId: String = fingerprint(root.absolutePath)
+    /** Text files open for editing; a sign-in waits until their text is saved (see CompanionModel.settleEdits). */
+    internal val openTextFiles = java.util.concurrent.CopyOnWriteArraySet<TextFileController>()
     /** Paths the sync leaves alone, per owner (open editors, the planner hold); owners never clear each other's. */
     val busy = ch.fasrv.fanotes.sync.BusyPaths()
     /** Edits that could not be saved into the vault, kept in app storage (see NoteRecovery). */
@@ -915,6 +917,97 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private fun <T> saveChanged(next: Map<String, T>, stored: Map<String, T>, write: (SchoolSession, T) -> Unit) =
         next.forEach { (slot, value) -> if (stored[slot] != value) write(sessionFor(slot), value) }
 
+    /*
+     * Edits of a school's lists. Each is one change, bound to the schools the screen showed when it was made and applied
+     * to what their files hold when it is written: a switch in between moves nothing, and what a sync brought stays.
+     */
+    private val schoolFilesLock = Any()
+    /** Further slots whose files were wiped. Guarded by [schoolFilesLock]. */
+    private val wipedSlots = HashSet<String>()
+
+    /** The schools the lists on screen belong to now. */
+    fun schoolView(): SchoolView {
+        val shown = view()
+        // A school removed a moment ago may still be in the combined snapshot: it is none of them any more.
+        val schools = shown?.parts?.mapNotNull { part -> connections.value.bySlot(part.slot)?.let { part.slot to it.id } }
+            ?: current().let { listOf(it.slot to it.id) }
+        return SchoolView(shown != null, schools, shown)
+    }
+
+    /** [view] with the ids of the newest snapshot, while the same schools are shown. */
+    fun refreshed(view: SchoolView): SchoolView {
+        val now = schoolView()
+        return if (now.sameSchools(view)) SchoolView(view.together, view.schools, now.translation, view.read) else view
+    }
+
+    /** A school of a view that is still there. A removed one's files are not written again, by itself or for another. */
+    private fun stillThere(slot: String, id: String): Boolean {
+        if (slot in wipedSlots) return false
+        // An edit made before any school was connected belongs to the first slot's files, whoever connects there.
+        return connections.value.bySlot(slot)?.id == id || slot == PRIMARY_SLOT && id == PLACEHOLDER_ID
+    }
+
+    private fun there(view: SchoolView): Map<String, SchoolSession> =
+        view.schools.filter { (slot, id) -> stillThere(slot, id) }.associate { (slot) -> slot to sessionFor(slot) }
+
+    internal fun schoolLists(): SchoolLists {
+        val view = schoolView()
+        val sessions = view.schools.map { (slot) -> sessionFor(slot) }
+        val read = sessions.associate { it.slot to SchoolFiles(it.hypothetical(), it.gradeBook(), it.hiddenLessons(), it.plannedAbsences()) }
+        val shown = view.translation
+        val own = read.values.firstOrNull() ?: SchoolFiles()
+        return SchoolLists(
+            view = SchoolView(view.together, view.schools, shown, read),
+            hypothetical = shown?.guesses(read.mapValues { it.value.hypothetical }) ?: own.hypothetical,
+            gradeBook = shown?.book(read.mapValues { it.value.gradeBook }) ?: own.gradeBook,
+            hidden = shown?.hidden(read.mapValues { it.value.hidden }) ?: own.hidden,
+            planned = shown?.planned(read.mapValues { it.value.planned }) ?: own.planned,
+            colors = sessions.asReversed().fold(emptyMap()) { all, session -> all + session.subjectColors() },
+        )
+    }
+
+    private fun <T> editSchools(
+        view: SchoolView,
+        read: (SchoolSession) -> T,
+        loaded: (SchoolFiles) -> T,
+        write: (SchoolSession, T) -> Unit,
+        join: CombinedSchools.(Map<String, T>) -> T,
+        split: CombinedSchools.(T, Map<String, T>) -> Map<String, T>,
+        change: (T) -> T,
+    ): Unit = synchronized(schoolFilesLock) {
+        val there = there(view)
+        if (there.isEmpty()) return@synchronized
+        // A removed school keeps what the screen read: its entries are then not taken for new ones of another school.
+        val stored = view.schools.associate { (slot) -> slot to (there[slot]?.let(read) ?: loaded(view.read[slot] ?: SchoolFiles())) }
+        val shown = view.translation
+        val next = if (shown == null) stored.mapValues { change(it.value) } else shown.split(change(shown.join(stored)), stored)
+        for ((slot, session) in there) next[slot]?.takeIf { it != stored[slot] }?.let { write(session, it) }
+    }
+
+    fun editHypothetical(view: SchoolView, change: (List<HypotheticalGrade>) -> List<HypotheticalGrade>) = editSchools(
+        view, { it.hypothetical() }, { it.hypothetical }, { session, part -> session.saveHypothetical(part) },
+        { guesses(it) }, { next, stored -> splitGuesses(next, stored) }, change)
+
+    fun editGradeBook(view: SchoolView, change: (GradeBook) -> GradeBook) = editSchools(
+        view, { it.gradeBook() }, { it.gradeBook }, { session, part -> session.saveGradeBook(part) },
+        { book(it) }, { next, stored -> splitBook(next, stored) }, change)
+
+    fun editHiddenLessons(view: SchoolView, change: (List<HiddenLesson>) -> List<HiddenLesson>) = editSchools(
+        view, { it.hiddenLessons() }, { it.hidden }, { session, part -> session.saveHiddenLessons(part) },
+        { hidden(it) }, { next, stored -> splitHidden(next, stored) }, change)
+
+    fun editPlannedAbsences(view: SchoolView, change: (List<PlannedAbsence>) -> List<PlannedAbsence>) = editSchools(
+        view, { it.plannedAbsences() }, { it.planned }, { session, part -> session.savePlannedAbsences(part) },
+        { planned(it) }, { next, stored -> splitPlanned(next, stored) }, change)
+
+    fun setSubjectColor(view: SchoolView, subject: String, color: String): Unit = synchronized(schoolFilesLock) {
+        there(view).values.forEach { it.setSubjectColor(subject, color) }
+    }
+
+    fun setNotifySettings(view: SchoolView, settings: NotifySettings): Unit = synchronized(schoolFilesLock) {
+        there(view).values.forEach { it.setNotifySettings(settings) }
+    }
+
     fun hypothetical(): List<HypotheticalGrade> = view()?.guesses(perSlot { it.hypothetical() }) ?: current().hypothetical()
     fun saveHypothetical(grades: List<HypotheticalGrade>) {
         val view = view() ?: return current().saveHypothetical(grades)
@@ -948,9 +1041,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun nextCheckAt(): Long = current().nextCheckAt()
     fun debugHtml(): String = current().debugHtml()
     fun schoolDisconnected(): Boolean = current().schoolDisconnected()
-    fun disconnectSchool(serverDropped: Boolean = false) = current().disconnectSchool(serverDropped)
-    /** The user's disconnect of the shown connection (see [SchoolSession.disconnectOnServer]). */
-    suspend fun disconnectOnServer(history: UnlinkHistory): Boolean = current().disconnectOnServer(history, remove = false)
+    /** The connection [id] the screen showed, also when another is shown by now; null once it is removed. */
+    private fun sessionShown(id: String): SchoolSession? = current().takeIf { it.id == id } ?: sessionById(id)
+    fun disconnectSchool(serverDropped: Boolean = false, id: String = current().id) { sessionShown(id)?.disconnectSchool(serverDropped) }
+    /** The user's disconnect of the connection [id] (see [SchoolSession.disconnectOnServer]). */
+    suspend fun disconnectOnServer(history: UnlinkHistory, id: String = current().id): Boolean =
+        sessionShown(id)?.disconnectOnServer(history, remove = false) ?: false
     /**
      * What disconnecting the shown connection, or removing the connection [id], asks the server to keep. A dialog
      * takes it once, when it opens, and passes it on: a status read in between changes neither the text nor the request.
@@ -963,6 +1059,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     suspend fun deleteGradeHistory() = sessionFor(PRIMARY_SLOT).deleteGradeHistory()
     fun clearLoginPrompt() = current().clearLoginPrompt()
     suspend fun schoolAuth(): SchoolAuth = withContext(Dispatchers.IO) { current().schoolAuth() }
+    /** The school and account the commute routes on screen belong to. */
+    fun commuteOwner(): Pair<String, String?> = current().id to engine.state.value.account?.accountId
+    /** False once another school or account is in use. Signing in from none keeps the routes, so that is no change. */
+    fun stillCommuteOwner(owner: Pair<String, String?>): Boolean {
+        val (school, account) = owner
+        return (school == PLACEHOLDER_ID || school == current().id) && (account == null || account == engine.state.value.account?.accountId)
+    }
     /** The Alte Kanti's identity for its class and room plans, also when another school is the active one of the common view. */
     private suspend fun aksaAuth(): SchoolAuth =
         (if (connections.value.showsAll) listedSessions().firstOrNull { it.link.value.linked && ch.fasrv.fanotes.schulnetz.isAksaBase(it.baseUrl()) } else null)?.schoolAuth() ?: schoolAuth()
@@ -1159,6 +1262,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     /** "Delete my Kanti+ data": every connection's server identity and data, and the device copies. */
     suspend fun deleteKantiData() {
+        commute.discardWaiting()
         val listed = connections.value.connections
         // Deleting the data keeps nothing (these are guest identities, which never keep any).
         for (connection in listed.filter { it.slot != PRIMARY_SLOT }) removeConnection(connection.id, UnlinkHistory.NONE)
@@ -1909,7 +2013,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
         /** A connection that is about to sign in for the first time starts from clean storage. */
         internal fun prepareNew(base: String) {
-            if (slot != PRIMARY_SLOT) wipeStorage()
+            if (slot != PRIMARY_SLOT) {
+                wipeStorage()
+                // Wiped for a fresh start, not removed.
+                synchronized(schoolFilesLock) { wipedSlots -= slot }
+            }
             prefs.edit().putString("schulnetz-base", base).putBoolean("school-disconnected", false).apply()
             signedOut = true
         }
@@ -1922,7 +2030,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             clearSchoolCache()
             deleteGuestFile()
             secrets.clear()
-            for (path in listOf(HYPOTHETICAL_PATH, GRADE_BOOK_PATH, COLORS_PATH, HIDDEN_PATH, PLANNED_PATH)) if (slot != PRIMARY_SLOT && vault.exists(sp(path))) vault.delete(sp(path))
+            if (slot != PRIMARY_SLOT) synchronized(schoolFilesLock) {
+                wipedSlots += slot
+                for (path in listOf(HYPOTHETICAL_PATH, GRADE_BOOK_PATH, COLORS_PATH, HIDDEN_PATH, PLANNED_PATH)) if (vault.exists(sp(path))) vault.delete(sp(path))
+            }
             val editor = prefs.edit()
             if (slot == PRIMARY_SLOT) {
                 for (key in SLOT_KEYS + NotifyPrefs.fields.map { it.second }) editor.remove(key)

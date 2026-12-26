@@ -69,6 +69,7 @@ import ch.fasrv.fanotes.commute.movedItem
 import ch.fasrv.fanotes.commute.newCommuteRoute
 import ch.fasrv.fanotes.vault.VaultNode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -76,6 +77,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import android.webkit.CookieManager
 import java.io.File
@@ -396,6 +398,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var tasks by mutableStateOf<List<HomeworkTask>>(emptyList())
     var calendar by mutableStateOf<CalendarDocument>(emptyCalendar())
     var hypothetical by mutableStateOf<List<HypotheticalGrade>>(emptyList())
+    /** The school, or all together, whose lists are on screen. A form keeps the one it opened with and passes it back. */
+    var listView by mutableStateOf(graph.schoolView())
+        private set
     var gradeBook by mutableStateOf(GradeBook())
     var theme by mutableStateOf(graph.themeId())
     var baseUrl by mutableStateOf(graph.baseUrl())
@@ -444,6 +449,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     init {
         viewModelScope.launch {
             graph.snapshot.collect { incoming ->
+                // Overtaken by a newer one, for example of the school switched to.
+                if (incoming !== graph.snapshot.value) return@collect
                 val zone = ch.fasrv.fanotes.schulnetz.SCHOOL_ZONE
                 val today = java.time.LocalDate.now(zone)
                 val selected = day
@@ -479,6 +486,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         viewModelScope.launch { graph.engine.state.collect { syncOffline.onStatus(it.status) } }
         viewModelScope.launch { graph.lastSyncOk.collect { lastSyncOk = it } }
         viewModelScope.launch { graph.connections.collect { connections = it } }
+        // A switch or removal made without the screens. Dispatched, not at once: the graph is done with it by then.
+        viewModelScope.launch(Dispatchers.Main) { graph.connections.collect { if (!graph.schoolView().sameSchools(listView)) { connections = it; reloadShownConnection() } } }
         // Settings or hidden grades changed in the browser and were taken over.
         viewModelScope.launch { graph.sharedChanges.collect { settings = graph.notifySettings(); unrevealedIds = graph.unrevealedGradeIds() } }
         viewModelScope.launch { graph.historyTick.collect { changeTick = it } }
@@ -523,11 +532,11 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                     val nextTree = graph.store.tree(includeFiles = true)
                     val folder = if (ch.fasrv.fanotes.vault.folderExists(nextTree, noteFolder)) noteFolder else ""
                     Reloaded(nextTree, folder, ch.fasrv.fanotes.vault.folderChildren(nextTree, folder).filter { it.path !in CompanionGraph.MANAGED_NOTE_PATHS },
-                        runCatching { graph.homework().tasks }, runCatching { graph.calendar() }, graph.hypothetical(), graph.gradeBook(), graph.writtenNoteCount(), graph.deskPrefs(), graph.hiddenLessons(), graph.subjectColors(), graph.plannedAbsences())
+                        runCatching { graph.homework().tasks }, runCatching { graph.calendar() }, graph.schoolLists(), graph.writtenNoteCount(), graph.deskPrefs())
                 }
                 tree = data.tree; noteFolder = data.folder; notes = data.notes
                 data.tasks.getOrNull()?.let { tasks = it }; data.calendar.getOrNull()?.let { calendar = it }
-                hypothetical = data.guesses; gradeBook = data.book; writtenNotes = data.count; hidden = data.hidden; colors = data.colors; plannedAbsences = data.planned
+                showLists(data.lists); writtenNotes = data.count
                 if (generation == deskGeneration && deskPending == 0) {
                     desk = data.desk
                     if (!startTabApplied && history.isEmpty() && highlightIds.isEmpty() && route.page == null && route.destination == Destination.Today) {
@@ -555,7 +564,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     private data class Reloaded(val tree: List<VaultNode>, val folder: String, val notes: List<VaultNode>, val tasks: Result<List<HomeworkTask>>,
-        val calendar: Result<CalendarDocument>, val guesses: List<HypotheticalGrade>, val book: GradeBook, val count: Int, val desk: DeskPrefs, val hidden: List<HiddenLesson>, val colors: Map<String, String>, val planned: List<ch.fasrv.fanotes.schulnetz.PlannedAbsence> = emptyList())
+        val calendar: Result<CalendarDocument>, val lists: SchoolLists, val count: Int, val desk: DeskPrefs)
+
+    private fun showLists(lists: SchoolLists) {
+        listView = lists.view
+        hypothetical = lists.hypothetical; gradeBook = lists.gradeBook; hidden = lists.hidden; colors = lists.colors; plannedAbsences = lists.planned
+    }
 
     suspend fun loadPreview(node: VaultNode): NotePreview = withContext(previewDispatcher) {
         val hit = previewCache.get(node.path)
@@ -592,6 +606,31 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }.take(200)
     }
 
+    /** How long a sign-in waits for edits to be saved before it gives up. */
+    internal var settleMs = 10_000L
+
+    /**
+     * Writes everything edited so far. A sign-in may bring another account onto this phone, and an edit still waiting
+     * then would be written, and uploaded, as that account's. False when something is not saved within [settleMs]; the
+     * saving goes on, and nothing is lost.
+     */
+    private suspend fun settleEdits(): Boolean {
+        val saving = viewModelScope.async {
+            val noteSaved = editorSwitch.withLock {
+                val open = editor ?: return@withLock true
+                if (!open.close(replaced = true)) return@withLock false
+                editor = null; editorPath = null
+                history = history.filterNot { it.page == Page.Editor }
+                if (route.page == Page.Editor) back()
+                true
+            }
+            val textSaved = graph.openTextFiles.toList().map { it.save() }.all { it }
+            writes.withLock {}
+            noteSaved && textSaved
+        }
+        return withTimeoutOrNull(settleMs) { saving.await() } == true
+    }
+
     fun login(register: Boolean) {
         if (email.isBlank() || password.isBlank()) {
             message = t(R.string.enter_email_password)
@@ -604,6 +643,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         busy = true
         viewModelScope.launch {
             try {
+                if (!settleEdits()) { message = t(R.string.sign_in_still_saving); return@launch }
                 if (demo) stopDemo()
                 val offer = withContext(Dispatchers.IO) { graph.armPlannerHold() }
                 if (register) graph.engine.register(email.trim(), password) else graph.engine.login(email.trim(), password)
@@ -816,11 +856,15 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         route = route.copy(page = Page.CommuteDetail)
     }
 
+    /** The school and account the open route draft was made for. */
+    private var commuteDraftOwner = graph.commuteOwner()
+
     /** Opens the editor for [routeId], or for a new route. */
     fun editCommuteRoute(routeId: String?, openPicker: Boolean = false) {
         commuteOpenPicker = openPicker
         val existing = routeId?.let { id -> commute.routes.firstOrNull { it.id == id } }
         commuteDraftNew = existing == null
+        commuteDraftOwner = graph.commuteOwner()
         // A new route shows both ways from now: typing the two stops is all it needs.
         commuteDraft = existing ?: newCommuteRoute()
         if (!onboardingCommute) navigate(Page.CommuteEdit)
@@ -829,8 +873,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun saveCommuteDraft() {
         val draft = commuteDraft ?: return
         if (commuteSaving) return
-        val next = if (commute.routes.any { it.id == draft.id }) commute.routes.map { if (it.id == draft.id) draft else it } else commute.routes + draft
-        saveCommuteRoutes(next, onDone = {
+        val change = { routes: List<Route> -> if (routes.any { it.id == draft.id }) routes.map { if (it.id == draft.id) draft else it } else routes + draft }
+        saveCommuteRoutes(change, owner = commuteDraftOwner, onDone = {
             val onboarding = onboardingCommute
             onboardingCommute = false
             commuteDraft = null
@@ -840,7 +884,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     fun deleteCommuteRoute(id: String) {
-        saveCommuteRoutes(commute.routes.filterNot { it.id == id }, onDone = {
+        // Deleted from the open editor: it belongs to the school the editor was opened for.
+        saveCommuteRoutes({ routes -> routes.filterNot { it.id == id } }, owner = commuteDraftOwner, onDone = {
             commuteDraft = null
             onboardingCommute = false
             back()
@@ -851,16 +896,16 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun moveCommuteRoute(id: String, delta: Int) {
         val index = commute.routes.indexOfFirst { it.id == id }
         if (index < 0) return
-        saveCommuteRoutes(movedItem(commute.routes, index, index + delta))
+        saveCommuteRoutes({ routes -> routes.indexOfFirst { it.id == id }.let { at -> if (at < 0) routes else movedItem(routes, at, at + delta) } })
     }
 
-    fun setCommuteThreshold(minutes: Int) = saveCommuteRoutes(commute.routes, threshold = minutes)
+    fun setCommuteThreshold(minutes: Int) = saveCommuteRoutes({ it }, threshold = minutes)
 
-    private fun saveCommuteRoutes(routes: List<Route>, threshold: Int? = null, onDone: () -> Unit = {}) {
+    private fun saveCommuteRoutes(change: (List<Route>) -> List<Route>, threshold: Int? = null, owner: Pair<String, String?> = graph.commuteOwner(), onDone: () -> Unit = {}) {
         if (demo) { message = t(R.string.commute_demo); return }
         commuteSaving = true
         viewModelScope.launch {
-            val result = graph.commute.save(routes, threshold)
+            val result = graph.commute.edit(change, threshold) { graph.stillCommuteOwner(owner) }
             commuteSaving = false
             if (result.isSuccess) onDone()
             else message = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.commute_save_failed)
@@ -1005,6 +1050,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     /** Re-reads everything that belongs to the shown connection after a switch or removal. */
     private fun reloadShownConnection() {
+        // What is on screen belongs to the school just left: none of it is shown, or edited, as the next one's.
+        showLists(runCatching { graph.schoolLists() }.getOrElse { SchoolLists(graph.schoolView()) })
+        revealQueue = emptyList()
+        snapshot = graph.snapshot.value
         baseUrl = graph.baseUrl()
         settings = graph.notifySettings()
         unrevealedIds = graph.unrevealedGradeIds()
@@ -1327,15 +1376,15 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     /** [history]: what the confirmed dialog said (CompanionGraph.unlinkChoice). */
-    fun unlink(history: UnlinkHistory) {
+    fun unlink(history: UnlinkHistory, school: String = graph.current().id) {
         if (demo) { stopDemo(); return }
         if (busy) return
         busy = true
         viewModelScope.launch {
             try {
                 graph.gate.exclusive("disconnect") {
-                    val dropped = graph.disconnectOnServer(history)
-                    withContext(Dispatchers.IO) { graph.disconnectSchool(serverDropped = dropped) }
+                    val dropped = graph.disconnectOnServer(history, school)
+                    withContext(Dispatchers.IO) { graph.disconnectSchool(serverDropped = dropped, id = school) }
                     graph.updateDisconnectNotice()
                 }
                 // A server that did not answer keeps the sign-in until it does: that is said, not "disconnected".
@@ -1396,30 +1445,36 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
 
-    fun hideLesson(event: AgendaEvent, series: Boolean) {
-        val next = if (series) hideSeries(event, hidden) else hideOnce(event, hidden)
-        hidden = next
-        perform { graph.saveHiddenLessons(next) }
+    /** Shows an edit at once, while its schools are still on screen, and writes it to them. */
+    private fun editLists(view: SchoolView, shown: () -> Unit, write: (SchoolView) -> Unit) {
+        if (view.sameSchools(listView)) shown()
+        val bound = graph.refreshed(view)
+        perform { write(bound) }
     }
+
+    fun hideLesson(event: AgendaEvent, series: Boolean, view: SchoolView = listView) {
+        val change = { rules: List<HiddenLesson> -> if (series) hideSeries(event, rules) else hideOnce(event, rules) }
+        editLists(view, { hidden = change(hidden) }) { graph.editHiddenLessons(it, change) }
+    }
+
+    /** The planned absences of [view]: those on screen, or what it showed before another school was chosen. */
+    fun plannedIn(view: SchoolView): List<ch.fasrv.fanotes.schulnetz.PlannedAbsence> = if (view.sameSchools(listView)) plannedAbsences else view.planned()
+
+    private fun editPlanned(view: SchoolView, change: (List<ch.fasrv.fanotes.schulnetz.PlannedAbsence>) -> List<ch.fasrv.fanotes.schulnetz.PlannedAbsence>) =
+        editLists(view, { plannedAbsences = change(plannedAbsences) }) { graph.editPlannedAbsences(it, change) }
 
     /** Marks a future lesson as a planned absence, or removes the mark. Local only; Schulnetz is never written. */
-    fun togglePlannedAbsence(event: AgendaEvent) {
-        val existing = ch.fasrv.fanotes.schulnetz.plannedFor(event, plannedAbsences)
-        val next = if (existing != null) plannedAbsences.filterNot { it.id == existing.id } else ch.fasrv.fanotes.schulnetz.planAbsence(event, plannedAbsences)
-        plannedAbsences = next
-        perform { graph.savePlannedAbsences(next) }
+    fun togglePlannedAbsence(event: AgendaEvent, view: SchoolView = listView) {
+        val existing = ch.fasrv.fanotes.schulnetz.plannedFor(event, plannedIn(view))
+        val now = System.currentTimeMillis()
+        editPlanned(view) { items -> if (existing != null) items.filterNot { it.id == existing.id } else ch.fasrv.fanotes.schulnetz.planAbsence(event, items, now) }
     }
 
-    fun removePlannedAbsence(id: String) {
-        val next = plannedAbsences.filterNot { it.id == id }
-        plannedAbsences = next
-        perform { graph.savePlannedAbsences(next) }
-    }
+    fun removePlannedAbsence(id: String) = editPlanned(listView) { items -> items.filterNot { it.id == id } }
 
     fun restoreLesson(id: String) {
-        val next = hidden.filterNot { it.id == id }
-        hidden = next
-        perform { graph.saveHiddenLessons(next) }
+        val change = { rules: List<HiddenLesson> -> rules.filterNot { it.id == id } }
+        editLists(listView, { hidden = change(hidden) }) { graph.editHiddenLessons(it, change) }
     }
 
     fun renameCourse(key: String, name: String) {
@@ -1431,6 +1486,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     fun toggleSetting(name: String) {
+        val view = listView
         val flipped = when (name) {
             "enabled" -> settings.copy(enabled = !settings.enabled)
             "gradeNew" -> settings.copy(gradeNew = !settings.gradeNew)
@@ -1463,7 +1519,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
         val next = flipped.aligned()
         settings = next
-        graph.setNotifySettings(next)
+        graph.setNotifySettings(view, next)
         if (next.guessGrades) refreshUnrevealed() else revealQueue = emptyList()
     }
 
@@ -1518,74 +1574,59 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         graph.setIconChoice(choice)
     }
 
-    fun paintSubject(subject: String, color: String) {
-        colors = colors + ch.fasrv.fanotes.schulnetz.colorKeys(subject).associateWith { color }
-        perform { graph.setSubjectColor(subject, color) }
+    fun paintSubject(subject: String, color: String, view: SchoolView = listView) =
+        editLists(view, { colors = colors + ch.fasrv.fanotes.schulnetz.colorKeys(subject).associateWith { color } }) { graph.setSubjectColor(it, subject, color) }
+
+    private fun editGuesses(view: SchoolView, change: (List<HypotheticalGrade>) -> List<HypotheticalGrade>) =
+        editLists(view, { hypothetical = change(hypothetical) }) { graph.editHypothetical(it, change) }
+
+    fun addHypothetical(courseId: String, title: String, mark: Double, weight: Double, view: SchoolView = listView) {
+        val added = HypotheticalGrade(UUID.randomUUID().toString(), courseId, title.ifBlank { t(R.string.local_mark) }, mark, weight)
+        editGuesses(view) { grades -> grades.filterNot { it.id == added.id } + added }
     }
 
-    fun addHypothetical(courseId: String, title: String, mark: Double, weight: Double) {
-        val next = hypothetical + HypotheticalGrade(UUID.randomUUID().toString(), courseId, title.ifBlank { t(R.string.local_mark) }, mark, weight)
-        hypothetical = next
-        perform { graph.saveHypothetical(next) }
-    }
+    fun clearHypothetical(courseId: String) = editGuesses(listView) { grades -> grades.filter { it.courseId != courseId } }
 
-    fun clearHypothetical(courseId: String) {
-        val next = hypothetical.filter { it.courseId != courseId }
-        hypothetical = next
-        perform { graph.saveHypothetical(next) }
-    }
+    fun removeHypothetical(id: String) = editGuesses(listView) { grades -> grades.filter { it.id != id } }
 
-    fun removeHypothetical(id: String) {
-        val next = hypothetical.filter { it.id != id }
-        hypothetical = next
-        perform { graph.saveHypothetical(next) }
-    }
+    private fun editBook(view: SchoolView, change: (GradeBook) -> GradeBook) =
+        editLists(view, { gradeBook = change(gradeBook) }) { graph.editGradeBook(it, change) }
 
-    fun saveOwnGrade(grade: OwnGrade) {
+    fun saveOwnGrade(grade: OwnGrade, view: SchoolView = listView) {
         val clean = GradeBook(own = listOf(grade)).normalized().own.singleOrNull() ?: return
-        saveGradeBook(gradeBook.copy(own = gradeBook.own.filterNot { it.id == clean.id } + clean))
+        editBook(view) { book -> book.copy(own = book.own.filterNot { it.id == clean.id } + clean) }
     }
 
-    fun deleteOwnGrade(id: String) = saveGradeBook(gradeBook.copy(own = gradeBook.own.filterNot { it.id == id }))
+    fun deleteOwnGrade(id: String) = editBook(listView) { book -> book.copy(own = book.own.filterNot { it.id == id }) }
 
-    fun saveCollectiveGrade(grade: CollectiveGrade) {
+    fun saveCollectiveGrade(grade: CollectiveGrade, view: SchoolView = listView) {
         val clean = GradeBook(collective = listOf(grade)).normalized().collective.singleOrNull() ?: return
-        saveGradeBook(gradeBook.copy(collective = gradeBook.collective.filterNot { it.id == clean.id } + clean))
+        editBook(view) { book -> book.copy(collective = book.collective.filterNot { it.id == clean.id } + clean) }
     }
 
-    fun deleteCollectiveGrade(id: String) = saveGradeBook(gradeBook.copy(collective = gradeBook.collective.filterNot { it.id == id }))
+    fun deleteCollectiveGrade(id: String) = editBook(listView) { book -> book.copy(collective = book.collective.filterNot { it.id == id }) }
 
-    fun saveGradeAdjustment(adjustment: GradeAdjustment) {
+    fun saveGradeAdjustment(adjustment: GradeAdjustment, view: SchoolView = listView) {
         val clean = adjustment.cleaned()
-        if (clean == null) restoreGradeAdjustment(adjustment.targetId) else {
-            saveGradeBook(gradeBook.copy(adjustments = gradeBook.adjustments.filterNot { it.targetId == clean.targetId } + clean))
-        }
+        if (clean == null) restoreGradeAdjustment(adjustment.targetId, view)
+        else editBook(view) { book -> book.copy(adjustments = book.adjustments.filterNot { it.targetId == clean.targetId } + clean) }
     }
 
-    fun restoreGradeAdjustment(targetId: String) {
-        saveGradeBook(gradeBook.copy(adjustments = gradeBook.adjustments.filterNot { it.targetId == targetId }))
-    }
+    fun restoreGradeAdjustment(targetId: String, view: SchoolView = listView) =
+        editBook(view) { book -> book.copy(adjustments = book.adjustments.filterNot { it.targetId == targetId }) }
 
-    fun archiveCourse(courseId: String) {
+    fun archiveCourse(courseId: String, view: SchoolView = listView) {
         if (courseId.isBlank()) return
-        saveGradeBook(gradeBook.copy(archivedCourseIds = (gradeBook.archivedCourseIds + courseId).distinct()))
+        editBook(view) { book -> book.copy(archivedCourseIds = (book.archivedCourseIds + courseId).distinct()) }
     }
 
-    fun restoreCourse(courseId: String) {
-        saveGradeBook(gradeBook.copy(archivedCourseIds = gradeBook.archivedCourseIds.filterNot { it == courseId }))
-    }
-
-    private fun saveGradeBook(next: GradeBook) {
-        val clean = next.normalized()
-        gradeBook = clean
-        perform { graph.saveGradeBook(clean) }
-    }
+    fun restoreCourse(courseId: String) = editBook(listView) { book -> book.copy(archivedCourseIds = book.archivedCourseIds.filterNot { it == courseId }) }
 
     fun createNote(title: String) {
         viewModelScope.launch {
             try {
                 val folder = if (route.destination == Destination.Notes) noteFolder else ""
-                val path = withContext(Dispatchers.IO) { graph.store.createUniqueMarkdown(folder, title.ifBlank { t(R.string.untitled_note) }).also { graph.engine.notifyLocalChange() } }
+                val path = writes.withLock { withContext(Dispatchers.IO) { graph.store.createUniqueMarkdown(folder, title.ifBlank { t(R.string.untitled_note) }).also { graph.engine.notifyLocalChange() } } }
                 openNote(path); reload()
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error

@@ -55,6 +55,7 @@ class CommuteStore(
 ) {
     val state = MutableStateFlow(CommuteUi())
     private val lock = Mutex()
+    private val deletions = java.util.concurrent.atomic.AtomicInteger()
     private val stateFile get() = File(dir, STATE_FILE)
     private val boardFile get() = File(dir, BOARD_FILE)
 
@@ -102,12 +103,22 @@ class CommuteStore(
     }
 
     /** Saves the whole list (the server cleans it) and shows the new boards. [delayThreshold] null keeps the saved one. */
-    suspend fun save(routes: List<Route>, delayThreshold: Int? = null): Result<Unit> = lock.withLock {
+    suspend fun save(routes: List<Route>, delayThreshold: Int? = null): Result<Unit> = edit({ routes }, delayThreshold) { true }
+
+    /** [change] applied to the list as it is when it is saved. Nothing is sent once [stillOwner] says the identity changed. */
+    suspend fun edit(change: (List<Route>) -> List<Route>, delayThreshold: Int? = null, stillOwner: () -> Boolean): Result<Unit> = deletions.get().let { since -> lock.withLock {
         try {
             val session = auth()
             withContext(Dispatchers.IO) {
+                check(deletions.get() == since && stillOwner()) { t(R.string.commute_school_changed) }
+                // Right after a switch the list is not read yet: saving over it would drop the routes the server has.
+                if (!state.value.loaded) fetchRoutes(session)
+                val routes = change(state.value.routes)
                 val settings = state.value.settings.let { if (delayThreshold == null) it else it.copy(delayThreshold = delayThreshold) }
-                store(session, client.saveCommuteRaw(session, commuteBody(routes, settings)))
+                val answer = client.saveCommuteRaw(session, commuteBody(routes, settings))
+                // Switched while it was on the way: the answer is not this school's list.
+                if (!stillOwner()) return@withContext
+                store(session, answer)
                 boardFile.delete()
                 state.update { it.copy(boards = emptyList(), boardAt = 0L) }
             }
@@ -116,7 +127,10 @@ class CommuteStore(
             if (error is CancellationException) throw error
             Result.failure(error)
         }
-    }.also { if (it.isSuccess) refresh(force = true) }
+    } }.also { if (it.isSuccess) refresh(force = true) }
+
+    /** The user's data is being deleted: a change still waiting is not sent afterwards, it would bring routes back. */
+    fun discardWaiting() { deletions.incrementAndGet() }
 
     /** Keeps `settings.hiddenLabels` current. Does nothing without routes or when nothing changed. */
     suspend fun syncHiddenLabels(labels: List<String>): Boolean {
@@ -127,6 +141,8 @@ class CommuteStore(
             if (now.routes.isEmpty() || !hiddenLabelsChanged(now.settings.hiddenLabels, labels)) return@withLock null
             runCatching {
                 val session = auth()
+                // Cleared for another school while the identity was being read: these routes are not for it.
+                check(state.value.routes == now.routes)
                 withContext(Dispatchers.IO) {
                     store(session, client.saveCommuteRaw(session, commuteBody(now.routes, now.settings.copy(hiddenLabels = labels))))
                 }

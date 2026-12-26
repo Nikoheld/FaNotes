@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.commute.*
 import ch.fasrv.fanotes.schulnetz.SCHULNETZ_API_PATH
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -198,6 +199,20 @@ class CommuteStoreTest {
         assertEquals("route=a1b2c3d4e5f6&at=2026-11-13T07%3A35%3A00%2B01%3A00&timeType=depart", sent.last().query)
         store.trips("a1b2c3d4e5f6", "2026-11-13T07:35:00+01:00", arrive = true)
         assertTrue(sent.last().query!!.endsWith("timeType=arrive"))
+    }
+
+    @Test fun aSaveStillWaitingWhenTheDataIsDeletedIsNotSentAfterwards() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val store = CommuteStore(dir, client(), { gate.await(); auth }, { account }, { account = it.orEmpty() })
+        val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.edit({ listOf(CommuteSamples.route()) }, null) { true }
+        }
+        store.discardWaiting()
+        store.clearLocal()
+        gate.complete(Unit)
+        assertTrue(waiting.await().isFailure)
+        assertTrue(sent.none { it.method == "PUT" })
+        assertFalse(File(dir, CommuteStore.STATE_FILE).exists())
     }
 
     @Test fun clearingForgetsTheFilesAndTheIdentity() = runBlocking {

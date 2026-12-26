@@ -52,7 +52,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
     /** This editor's own entry in the busy paths: other owners never clear it. */
     private val busyOwner = "text:" + java.util.UUID.randomUUID()
 
-    init { load() }
+    init { graph.openTextFiles.add(this); load() }
 
     private fun load() {
         graph.busy.add(busyOwner, setOf(path))
@@ -122,6 +122,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
             // failed there is nothing left to protect, so the file is released to sync either way.
             if (!saved && dirty && !keepUnsaved()) graph.notices.tryEmit(t(R.string.text_file_unsaved_lost, path.substringAfterLast('/')))
             graph.busy.clear(busyOwner)
+            graph.openTextFiles.remove(this@TextFileController)
         }
     }
 }

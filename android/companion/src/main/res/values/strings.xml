@@ -917,6 +917,8 @@
     <string name="disconnect_superseded_body">The school was connected again on another device after you disconnected it here. It stays connected there.</string>
     <string name="share_diagnostics">Share diagnostics</string>
     <string name="sign_in_failed">Sign in failed.</string>
+    <string name="sign_in_still_saving">Your last change is still being saved. Sign in again in a moment.</string>
+    <string name="commute_school_changed">The school or account changed. This route was not saved.</string>
     <string name="signin_cancelled">School sign-in cancelled.</string>
     <string name="starts">Starts</string>
     <string name="starts_at">Starts at</string>

@@ -919,6 +919,8 @@
     <string name="disconnect_superseded_body">La scuola è stata ricollegata su un altro dispositivo dopo che l’hai disconnessa qui. Lì resta collegata.</string>
     <string name="share_diagnostics">Condividi diagnostica</string>
     <string name="sign_in_failed">Accesso non riuscito.</string>
+    <string name="sign_in_still_saving">L’ultima modifica è ancora in fase di salvataggio. Accedi di nuovo tra un momento.</string>
+    <string name="commute_school_changed">La scuola o l’account è cambiato. Questa tratta non è stata salvata.</string>
     <string name="signin_cancelled">Accesso alla scuola annullato.</string>
     <string name="starts">Inizia</string>
     <string name="starts_at">Inizio</string>
