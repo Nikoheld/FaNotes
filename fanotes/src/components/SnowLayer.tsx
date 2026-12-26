@@ -10,6 +10,7 @@ import {
   syncSnowObstacles,
   SNOW_COLUMN,
   SNOW_OBSTACLE_SELECTOR,
+  SNOW_OUTLINE_DEPTH,
   type SnowObstacle,
   type SnowWorld,
 } from '../lib/snowTheme'
@@ -56,13 +57,17 @@ const drawPiles = (ctx: CanvasRenderingContext2D, world: SnowWorld) => {
     ctx.lineWidth = 1
     ctx.strokeStyle = 'rgba(120,160,195,.55)'
     for (const [first, last] of runs) {
-      // The snow surface gets the outline, the ledge under it does not.
       const surface = new Path2D()
       surface.moveTo(pile.left + first * SNOW_COLUMN, pile.top)
       for (let index = first; index <= last; index += 1) surface.lineTo(pile.left + (index + 0.5) * SNOW_COLUMN, pile.top - pile.heights[index])
       surface.lineTo(Math.min(pile.right, pile.left + (last + 1) * SNOW_COLUMN), pile.top)
       ctx.fill(surface)
-      ctx.stroke(surface)
+    }
+    // Only the surface of deeper snow gets an outline, not the ledge under it.
+    for (const [first, last] of snowRuns(pile, SNOW_OUTLINE_DEPTH)) {
+      const outline = new Path2D()
+      for (let index = first; index <= last; index += 1) outline.lineTo(pile.left + (index + 0.5) * SNOW_COLUMN, pile.top - pile.heights[index])
+      ctx.stroke(outline)
     }
   }
 }

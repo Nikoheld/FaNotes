@@ -70,6 +70,9 @@ if (/<SettingRow title="Live-Ansicht"/u.test(settings)) throw new Error('Die fes
 if (!/aria-label="Eigene Akzentfarbe"[^\n]*className=\{ACCENTS\.includes\(settings\.accent\) \? '' : 'is-custom'\}/u.test(settings) || !styles.includes('.color-swatches input:not(.is-custom)')) {
   throw new Error('Die freie Akzentfarbe zeigt die gewählte Farbe ein zweites Mal.')
 }
+if (!/\.color-swatches input\.is-custom \{[^}]*outline: 2px solid/u.test(styles) || !/\.color-swatches input\[type="color"\]::-webkit-color-swatch-wrapper \{ padding: 0; \}/u.test(styles)) {
+  throw new Error('Die gewählte freie Akzentfarbe hat keinen Ring oder füllt ihren Kreis nicht.')
+}
 const sendDataPage = settings.slice(settings.indexOf("{active === 'senddata' && !isWeb"), settings.indexOf('<AuditSettingsSection'))
 if (!sendDataPage.includes('<DiagnosticsCard') || !sendDataPage.includes('{sendDataRow}') || !settings.includes('{isWeb && sendDataRow}')) {
   throw new Error('„Laufende Logs senden“ steht nicht bei den anderen Diagnose-Schaltern.')
