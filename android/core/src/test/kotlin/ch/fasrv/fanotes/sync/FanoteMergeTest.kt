@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.sync
 import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
 import java.io.File
 import java.util.Base64
 import kotlin.test.Test
@@ -40,9 +41,9 @@ class FanoteMergeTest {
         return mergeFanote(base, bytes(case, "local"), bytes(case, "remote"), generator, case.string("now")!!)
     }
 
-    /** A note keeps its date for life: a later one is another note of the same name. An equal, earlier or unreadable date merges. */
+    /** A note keeps its date for life: another one, later or earlier, is another note of the same name. An equal or unreadable date merges. */
     @Test
-    fun aLaterNoteOfTheSameNameIsNotMerged() {
+    fun aNoteOfAnotherDateIsNotMerged() {
         val generator = FanoteGenerator("Test", "1", "android")
         val text = (1..20).joinToString("") { "line $it\n" }
         fun note(words: String, created: String) = ch.fasrv.fanotes.vault.newMarkdownFanote("N", words.toByteArray(), generator, created)
@@ -54,33 +55,55 @@ class FanoteMergeTest {
         ) != null
         assertTrue(merges(base, base))
         assertTrue(merges(base, "2026-12-01T09:00:00.000+01:00"), "the same moment written another way")
-        assertTrue(merges(base, "2026-11-30T08:00:00.000Z"))
         assertTrue(merges(base, "some day"))
+        assertTrue(merges(base, "2026-12-08"), "a day without a time is no date")
+        assertEquals(false, merges(base, "2026-11-30T08:00:00.000Z"), "an earlier one is another note too")
         assertEquals(false, merges(base, "2026-12-01T08:00:00.001Z"))
         assertEquals(false, merges("2026-12-24T08:00:00.000Z", base))
         assertEquals(false, merges(base, "2026-12-01T09:30:00.000+01:00"), "compared as times, not as text")
     }
 
-    /** The desktop's own cases of "another note under one name" (`node scripts/check-another-note-cases.mjs`). */
+    /**
+     * The desktop's own cases of "another note under one name" (`node scripts/check-another-note-cases.mjs`, which explains the
+     * fields): the known dates are that of the common version and, when the case names it, that of this device's own file.
+     */
     @Test
     fun anotherNoteOfTheSameNameIsToldAsOnTheDesktop() {
         val file = generateSequence(File(System.getProperty("user.dir")).absoluteFile) { it.parentFile }
-            .map { File(it, "fanotes/scripts/fixtures/fanote-another-note-cases.json") }.first { it.isFile }
+            .map { File(it, "fanotes/scripts/fixtures/fanote-note-dates-cases.json") }.first { it.isFile }
         val shared = (parseJson(file.readText(Charsets.UTF_8)) as JsonValue.Arr).items.map { it as JsonValue.Obj }
-        assertTrue(shared.size >= 16)
+        assertTrue(shared.size >= 38)
         val sha = "a".repeat(64)
         val generator = FanoteGenerator("FaNotes", "1.0.0", "test")
-        var checked = 0
-        // The lists have a merge of their own here (ManagedMergeTest); mergeFanote never sees them.
-        for (case in shared.filter { it.bool("managed") != true }) {
+        val failed = ArrayList<String>()
+        var merges = 0
+        var deletes = 0
+        var uploads = 0
+        for (case in shared) {
             val name = case.string("name")!!
-            val base = assertNotNull(parseFanoteBase(buildFanoteBase(bytes(case, "base"), sha)!!, sha), name)
-            val got = mergeFanote(base, bytes(case, "local"), bytes(case, "remote"), generator, "2026-12-08T12:00:00.000Z")
-            assertEquals(case.bool("merged"), got != null, name)
-            if (got is FanoteMergeOutcome.Merged) assertEquals(case.string("baseCreated"), fanoteCreated(got.bytes), "$name: a merge keeps the date of the common version")
-            checked++
+            val common = case.string("baseCreated")!!
+            val dates = listOfNotNull(common, case.string("localCreated"))
+            val local = bytes(case, "local")
+            fun same(expected: Any?, got: Any?, what: String) { if (expected != got) failed.add("$name: $what: expected $expected, got $got") }
+            if (case.string("remote") == null) {
+                same(case.bool("deleted")!!, !isAnotherNote(fanoteCreated(local), dates), "goes with the delete")
+                deletes++
+            } else if (case.bool("managed") != true) {
+                // The lists have a merge of their own here (ManagedMergeTest); mergeFanote never sees them.
+                val base = assertNotNull(parseFanoteBase(buildFanoteBase(bytes(case, "base"), sha)!!, sha), name)
+                val got = mergeFanote(base, local, bytes(case, "remote"), generator, "2026-12-08T12:00:00.000Z", dates = dates)
+                same(case.bool("merged")!!, got != null, "merged")
+                if (got is FanoteMergeOutcome.Merged) same(common, fanoteCreated(got.bytes), "a merge keeps the date of the common version")
+                merges++
+            }
+            case.string("uploadCreated")?.let { wanted ->
+                same(true, !isAnotherNote(fanoteCreated(local), dates) && madeAtAnotherTime(fanoteCreated(local), common), "goes up with the common date")
+                same(wanted, withDate(local, common)?.let { fanoteCreated(it) }, "date of the upload")
+                uploads++
+            }
         }
-        assertTrue(checked >= 15)
+        assertEquals(emptyList(), failed)
+        assertTrue(merges >= 32 && deletes >= 4 && uploads >= 6, "$merges merges, $deletes deletes, $uploads uploads")
     }
 
     private fun check(recordFromDesktop: Boolean) {
@@ -211,5 +234,51 @@ class FanoteMergeTest {
         assertTrue(!ok(full - ink), "an entry is missing")
         assertTrue(!ok(full - photo), "the picture is missing")
         assertTrue(!shorterOnlyByPreview(base, ByteArray(10)), "damaged")
+    }
+
+    /** The archive with another manifest text, stored entry by entry as the format wants it. */
+    private fun rawEntry(archive: ByteArray, name: String) = ch.fasrv.fanotes.fanote.extractZipEntry(archive, ch.fasrv.fanotes.fanote.openFanote(archive).directory.byName.getValue(name))
+
+    private fun withManifest(archive: ByteArray, change: (String) -> String): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val opened = ch.fasrv.fanotes.fanote.openFanote(archive)
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            for (entry in opened.directory.entries) {
+                val bytes = rawEntry(archive, entry.name).let { if (entry.name == "manifest.json") change(it.decodeToString()).encodeToByteArray() else it }
+                zip.putNextEntry(java.util.zip.ZipEntry(entry.name).apply {
+                    method = java.util.zip.ZipEntry.STORED
+                    size = bytes.size.toLong()
+                    compressedSize = size
+                    crc = java.util.zip.CRC32().apply { update(bytes) }.value
+                })
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun anotherDateChangesNothingElseInTheArchive() {
+        val other = "2026-11-01T00:00:00.000Z"
+        val plain = note(noteText, picture)
+        val unknown = withManifest(plain) { it.replaceFirst("{", "{\"later\":{\"a\":[1,\"x\"]},") }
+        for (archive in listOf(plain, unknown, note(noteText, null))) {
+            val dated = withDate(archive, other)!!
+            val before = ch.fasrv.fanotes.fanote.openFanote(archive)
+            val after = ch.fasrv.fanotes.fanote.openFanote(dated)
+            assertEquals(other, after.manifest.created)
+            assertEquals(before.directory.entries.map { it.name }.toSet(), after.directory.entries.map { it.name }.toSet())
+            for (entry in before.directory.entries) if (entry.name != "manifest.json") assertTrue(rawEntry(archive, entry.name).contentEquals(rawEntry(dated, entry.name)), entry.name)
+            assertEquals(before.manifest.copy(created = other).toJson().stringify(), after.manifest.toJson().stringify())
+        }
+        assertTrue("\"later\"" in rawEntry(withDate(unknown, other)!!, "manifest.json").decodeToString())
+        // Written by a newer version: only read here, or with a value this build would lose. Neither is written anew.
+        val newer = withManifest(plain) { it.replace(Regex("\"minReaderVersion\"\\s*:\\s*1"), "\"minReaderVersion\":2") }
+        assertTrue(ch.fasrv.fanotes.fanote.openFanote(newer).readOnly)
+        assertEquals(null, withDate(newer, other))
+        val inner = withManifest(plain) { it.replace(Regex("\"app\"\\s*:"), "\"build\":\"7\",\"app\":") }
+        assertTrue("\"build\"" in rawEntry(inner, "manifest.json").decodeToString())
+        assertEquals(null, withDate(inner, other))
     }
 }

@@ -83,6 +83,20 @@ class AuditAccessTest {
         assertEquals("nothing of a reading stays", emptyList<String>(), leftOver())
     }
 
+    /** The start clears up in the background, so it can come while a file is being made. */
+    @Test
+    fun theClearingAtTheStartLeavesAReadingAlone() {
+        val left = File(app.cacheDir, "${AuditProvider.READ_FOLDER}/read123.tmp").apply { parentFile!!.mkdirs(); writeText("old") }
+        val given = provider.handOver(app) { file ->
+            AuditProvider.clearEarlier(app.cacheDir)
+            assertFalse("what an earlier start left is gone", left.exists())
+            assertTrue("the file being made stays", file.exists())
+            file.writeText("text")
+        }
+        assertEquals("text", ParcelFileDescriptor.AutoCloseInputStream(given).use { it.readBytes() }.decodeToString())
+        assertEquals(emptyList<String>(), leftOver())
+    }
+
     @Test
     fun everyOtherAppIsRefusedAlsoOneThatHoldsTheRight() {
         graph.auditWindows = 1

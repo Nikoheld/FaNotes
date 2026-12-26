@@ -85,11 +85,35 @@ interface NoteChanges {
     fun moving(from: String, to: String?, move: () -> Unit) = move()
 
     /**
+     * These files or folders are about to leave their place: told before the first of them moves. Until [gone] or [stayed]
+     * the sync neither brings them back nor deletes them in the account. Must not wait, like [gone].
+     */
+    fun going(paths: List<String>) = Unit
+
+    /** The end of [going]: those of [paths] that [gone] did not name are where they were, or belong there. */
+    fun stayed(paths: List<String>) = Unit
+
+    /**
      * What the store really took from its place: the picked file, the files that went with it, a folder as a whole. The sync
      * deletes exactly these in the account; a file that is missing for another reason is brought back. The history of a note
      * follows when it has moved, which can be later and from another thread. Called while the caller may hold locks: must not wait.
      */
     fun gone(paths: List<String>) = Unit
+
+    companion object {
+        val NONE: NoteChanges = object : NoteChanges {}
+    }
+}
+
+/** Announces [paths], then runs [work], which tells what really went ([NoteChanges.gone]). The rest is taken back, also after a failure. */
+internal inline fun <T> NoteChanges.leaving(paths: List<String>, work: () -> T): T {
+    if (paths.isEmpty()) return work()
+    going(paths)
+    try {
+        return work()
+    } finally {
+        stayed(paths)
+    }
 }
 
 interface VaultIo {
@@ -1337,12 +1361,25 @@ class NoteStore(
         if (io.exists(next) || (!folder && companionDestinationTaken(path, next))) {
             throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
         }
+        takeTo(path, next, folder)
+        return next
+    }
+
+    /** The note or folder with all that goes along. The sync hears of all of it before the first file moves. */
+    private fun takeTo(path: String, next: String, folder: Boolean) = changes.leaving(goingWith(path, folder)) {
         var gone = listOf(path)
         changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else gone = moveNoteFiles(path, next) }
         reportGone(path, gone)
         relocatePdfSide(path, next, folder)
         relocateHistory(path, next, folder)
-        return next
+    }
+
+    /** What leaves its place with [path]; the histories of a folder's notes follow later and are told one by one. */
+    private fun goingWith(path: String, folder: Boolean, history: Boolean = true): List<String> {
+        val files = if (folder) listOf(path) else certainlyOf(path, listOf(path) + companionFiles(path).filter { io.exists(it) })
+        val side = listOfNotNull(pdfSidePath(path, folder)?.takeIf { io.exists(it) })
+        val histories = if (folder || !history) emptyList() else historyNames(path).map { historyDirectory(normalize(it)) }.filter { io.exists(it) }
+        return (files + side + histories).map(::normalize).distinct()
     }
 
     /** [next], or with the label of its kind when the archive at [path] is no list and would get the name of one. One nobody can read stays where it is. */
@@ -1373,11 +1410,7 @@ class NoteStore(
         val wanted = joinLeaf(dest, path.trim('/').substringAfterLast('/'))
         val next = besideTheLists(path, wanted, folder).takeIf { it != wanted } ?: movedVaultPath(path, dest) { io.exists(it) }
         if (next == path) return path
-        var gone = listOf(path)
-        changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else gone = moveNoteFiles(path, next) }
-        reportGone(path, gone)
-        relocatePdfSide(path, next, folder)
-        relocateHistory(path, next, folder)
+        takeTo(path, next, folder)
         return next
     }
 
@@ -1400,7 +1433,7 @@ class NoteStore(
         val moves = io.historyMoves
         if (folder) {
             val work = moves ?: HistoryMoves(io)
-            work.moved(from, to) { changes.gone(listOf(it)) }
+            work.moved(from, to, changes)
             if (moves == null) work.finish() else afterMove(work::finish)
             return
         }
@@ -1408,7 +1441,7 @@ class NoteStore(
             val next = companionPath(fanoteStem(to), extensionOf(name))
             moves?.settle(name)
             moves?.settle(next)
-            relocateNoteHistory(io, name, next)?.let { changes.gone(listOf(it)) }
+            relocateNoteHistory(io, name, next, changes)
         }
     }
 
@@ -1494,28 +1527,35 @@ class NoteStore(
         return done.map { it.first }
     }
 
-    /**
-     * Tells what went when [path] was moved, trashed or deleted. The `.famd` a text took along from beside a PDF of its name
-     * may hold the PDF's annotations: it is left out, so that the sync brings it back.
-     */
+    /** Tells what went when [path] was moved, trashed or deleted. */
     private fun reportGone(path: String, files: List<String>) {
-        val besidePdf = extensionOf(path) in setOf(".md", ".markdown") && runCatching { io.exists(companionPath(path, ".pdf")) }.getOrDefault(true)
-        val certain = if (besidePdf) files.filter { extensionOf(it) != FAMD_EXTENSION } else files
+        val certain = certainlyOf(path, files)
         if (certain.isNotEmpty()) changes.gone(certain.map(::normalize))
+    }
+
+    /**
+     * Those of [files] that surely belong to [path]. The `.famd` a text took along from beside a PDF of its name may hold the
+     * PDF's annotations: it is left out, so that the sync brings it back.
+     */
+    private fun certainlyOf(path: String, files: List<String>): List<String> {
+        val besidePdf = extensionOf(path) in setOf(".md", ".markdown") && runCatching { io.exists(companionPath(path, ".pdf")) }.getOrDefault(true)
+        return if (besidePdf) files.filter { extensionOf(it) != FAMD_EXTENSION } else files
     }
 
     fun delete(path: String) {
         fanote?.closeUnder(normalize(path))
         val folder = isDirectory(path)
         settleHistory(path, folder)
-        val gone = ArrayList<String>()
-        changes.moving(normalize(path), null) {
-            io.delete(path)
-            gone += path
-            for (companion in companionFiles(path)) if (io.exists(companion)) { io.delete(companion); gone += companion }
+        changes.leaving(goingWith(path, folder, history = false)) {
+            val gone = ArrayList<String>()
+            changes.moving(normalize(path), null) {
+                io.delete(path)
+                gone += path
+                for (companion in companionFiles(path)) if (io.exists(companion)) { io.delete(companion); gone += companion }
+            }
+            pdfSidePath(path, folder)?.takeIf { io.exists(it) }?.let { io.delete(it); gone += it }
+            reportGone(path, gone)
         }
-        pdfSidePath(path, folder)?.takeIf { io.exists(it) }?.let { io.delete(it); gone += it }
-        reportGone(path, gone)
     }
 
     /**
@@ -1551,39 +1591,41 @@ class NoteStore(
         // A failure half way (an asset that cannot move, a full disk for the index) puts every moved file back. The bundle
         // is deleted only when it holds nothing any more: a file that could not go back stays in the trash, listed there.
         // The share links are told only when the whole of it went: put back, it is still where they know it.
-        val moved = ArrayList<Pair<String, String>>()
-        changes.moving(normalized, null) {
-            val copied = ArrayList<String>()
-            try {
-                if (folder) {
-                    val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
-                    if (destParent != bundle) io.mkdir(destParent)
-                    // Recorded before the move: a move that took effect and then reported a failure must still be put back.
-                    moved += normalized to "$bundle/$normalized"
-                    io.move(normalized, "$bundle/$normalized")
-                    moveAside(listOfNotNull(pdfSidePath(normalized, true)), bundle, moved)
-                } else {
-                    moveAside(files + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
+        changes.leaving(goingWith(normalized, folder, history = false)) {
+            val moved = ArrayList<Pair<String, String>>()
+            changes.moving(normalized, null) {
+                val copied = ArrayList<String>()
+                try {
+                    if (folder) {
+                        val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
+                        if (destParent != bundle) io.mkdir(destParent)
+                        // Recorded before the move: a move that took effect and then reported a failure must still be put back.
+                        moved += normalized to "$bundle/$normalized"
+                        io.move(normalized, "$bundle/$normalized")
+                        moveAside(listOfNotNull(pdfSidePath(normalized, true)), bundle, moved)
+                    } else {
+                        moveAside(files + listOfNotNull(pdfSidePath(normalized, false)), bundle, moved)
+                    }
+                    for (asset in assets) {
+                        val copy = "$bundle/$asset"
+                        io.mkdir(copy.substringBeforeLast('/'))
+                        copied += copy
+                        io.openInput(asset)?.use { io.writeStream(copy, it, MAX_TRASHED_ASSET_BYTES) }
+                    }
+                    addToTrashIndex(io, item)
+                } catch (failure: Throwable) {
+                    for (copy in copied) runCatching { if (io.exists(copy)) io.delete(copy) }
+                    for ((from, to) in moved.asReversed()) runCatching { if (io.exists(to) && !io.exists(from)) io.move(to, from) }
+                    // The bundle goes only when all of it is found at home again: that it looks empty proves nothing (see [listTrashItems]).
+                    val home = runCatching { moved.all { (from, _) -> io.exists(from) } }.getOrDefault(false)
+                    if (home) runCatching { pruneEmptyBundleFolders(io, bundle, moved.map { it.second }.filter { io.exists(it) }.toSet()) }
+                    if (home && !bundleHolds(io, bundle)) runCatching { io.delete(bundle) } else runCatching { addToTrashIndex(io, item) }
+                    throw failure
                 }
-                for (asset in assets) {
-                    val copy = "$bundle/$asset"
-                    io.mkdir(copy.substringBeforeLast('/'))
-                    copied += copy
-                    io.openInput(asset)?.use { io.writeStream(copy, it, MAX_TRASHED_ASSET_BYTES) }
-                }
-                addToTrashIndex(io, item)
-            } catch (failure: Throwable) {
-                for (copy in copied) runCatching { if (io.exists(copy)) io.delete(copy) }
-                for ((from, to) in moved.asReversed()) runCatching { if (io.exists(to) && !io.exists(from)) io.move(to, from) }
-                // The bundle goes only when all of it is found at home again: that it looks empty proves nothing (see [listTrashItems]).
-                val home = runCatching { moved.all { (from, _) -> io.exists(from) } }.getOrDefault(false)
-                if (home) runCatching { pruneEmptyBundleFolders(io, bundle, moved.map { it.second }.filter { io.exists(it) }.toSet()) }
-                if (home && !bundleHolds(io, bundle)) runCatching { io.delete(bundle) } else runCatching { addToTrashIndex(io, item) }
-                throw failure
             }
+            // Not the histories: they stay where they are, for the note that comes back.
+            reportGone(normalized, moved.map { it.first })
         }
-        // Not the histories: they stay where they are, for the note that comes back.
-        reportGone(normalized, moved.map { it.first })
         return item
     }
 
