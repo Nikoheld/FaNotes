@@ -227,6 +227,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         newArchiveGenerator = {
             if (fanoteEnabled() && runCatching { kotlinx.coroutines.runBlocking { ch.fasrv.fanotes.sync.archivesForNewNotes(engine) } }.getOrDefault(false)) fanoteGenerator() else null
         },
+        changes = object : ch.fasrv.fanotes.vault.NoteChanges {
+            override fun gone(paths: List<String>) = engine.goneHere(paths)
+        },
     )
 
     fun fanoteGenerator() = ch.fasrv.fanotes.fanote.FanoteGenerator("Kanti+", BuildConfig.VERSION_NAME, "android")
@@ -286,6 +289,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         for (path in runCatching { fanoteWorkspace.duePacks() }.getOrDefault(emptyList())) {
             runCatching { fanoteWorkspace.pack(path) }
         }
+        runCatching { fanoteWorkspace.settleTimes() }
     }
 
     /** A vault file a viewer loads by path (a worksheet picture): from an open `.fanote` working copy when it lives there. */
@@ -331,6 +335,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         busyWaitMs = fanoteBusyWaitMs,
                         quietMs = fanoteQuietMs,
                         gate = noteGate,
+                        exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
+                        rename = { path, name -> store.rename(path, name) },
                     )
                 },
                 syncCycle = {
@@ -389,12 +395,17 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private fun managedText(legacy: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(vault, legacy)
 
     /** Held over every read-and-write of the task and calendar notes, by the app's edits and by the sync (see [host]). */
-    private val plannerLock = Any()
+    internal val plannerLock = Any()
 
     /** An edit of the task or calendar note: no sync result can land between its read and its write. */
     private fun <T> editingPlanner(path: String, action: () -> T): T = noteGate.holding(path) { synchronized(plannerLock, action) }
 
     private fun writeManaged(legacy: String, text: String) {
+        // A PDF or page called like the list gives the name back first; if it cannot, nothing is saved and the screen says so.
+        ch.fasrv.fanotes.vault.clearListName(vault, legacy) { path, name ->
+            check(!busy.heldByOtherThan(PLANNER_HOLD_OWNER, path))
+            store.rename(path, name)
+        }
         // The working copy of the archive is packed and `note.md` rewritten in one locked step (no save in between).
         ch.fasrv.fanotes.vault.writeManagedNoteClosing(fanoteWorkspace, vault, legacy, text, fanoteGenerator(), isoNow(), fanoteWritable())
     }
@@ -1618,21 +1629,34 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
         // For the task and calendar notes the check and the write are one step with the app's own edits: a merge made
         // from an older version is refused (the engine tries again) instead of replacing what was just saved.
-        override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? {
-            if (path !in MANAGED_NOTE_PATHS) return super.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256)
-            return synchronized(plannerLock) {
-                val current = runCatching { baseVault.read(path) }.getOrElse { return@synchronized null }
-                if (current?.let { ch.fasrv.fanotes.sync.sha256Hex(it) } != expectedSha256) return@synchronized null
-                baseVault.write(path, bytes)
-                SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? = ifUnchanged(path, expectedSha256) {
+            baseVault.write(path, bytes)
+            SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
+        override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? =
+            ifUnchanged(path, expectedSha256) {
+                baseVault.writeDownloaded(path, open, size, sha256)
+                SyncScanEntry(path, baseVault.size(path).takeIf { it >= 0 } ?: size, baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
             }
+        override suspend fun removeIfUnchanged(path: String, expectedSha256: String): Boolean = ifUnchanged(path, expectedSha256) { baseVault.delete(path) } != null
+        override suspend fun trashIfUnchanged(path: String, expectedSha256: String): Boolean = ifUnchanged(path, expectedSha256) { trashNow(path) } != null
+
+        /**
+         * The last look and the change in one step: under the planner lock for the task and calendar notes, under the
+         * note's lock for every `.fanote`, always in this order (as [writeManaged]). Never waited for on the sync's only
+         * thread: an edit that holds a lock may ask the sync something.
+         */
+        private suspend fun <T : Any> ifUnchanged(path: String, expectedSha256: String?, change: () -> T): T? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            fun act() = ch.fasrv.fanotes.vault.ifFileUnchanged(baseVault, fanoteWorkspace, path, expectedSha256, change)
+            if (path in MANAGED_NOTE_PATHS) synchronized(plannerLock) { act() } else act()
         }
         // The real files, never the overlay (which serves an open note's working copy for some paths).
         override suspend fun remove(path: String) { baseVault.delete(path) }
         override val streams: Boolean get() = true
         override fun openStream(path: String): java.io.InputStream? = baseVault.openInput(path)
         override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = baseVault.openSource(path)
-        override suspend fun trash(path: String) {
+        override suspend fun trash(path: String) = trashNow(path)
+        private fun trashNow(path: String) {
             // A merged conflict copy goes to the trash, where it can be restored.
             ch.fasrv.fanotes.vault.trashVaultFile(baseVault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
         }
@@ -1641,6 +1665,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val file = File(stateDir, fingerprint(vaultId) + ".json")
             if (json == null) file.delete() else ch.fasrv.fanotes.vault.writeFileAtomically(file, json.encodeToByteArray())
         }
+        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(baseVault, path, bytes, merged) }
+
         override suspend fun readMergeBase(slot: String): String? = File(stateDir, fingerprint("merge-base:$slot") + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeMergeBase(slot: String, json: String?) {
             val file = File(stateDir, fingerprint("merge-base:$slot") + ".json")
@@ -1921,6 +1948,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             disconnectOnServer(history, remove = true)
             CompanionAlerts.forgetAll(alerts, context)
             wipeStorage()
+            dropSignInFromAccount()
         }
 
         internal fun waitingDisconnects(): List<WaitingDisconnect> = parseWaitingDisconnects(prefs.getString(DISCONNECT_WAITING_PREF, null))
@@ -3813,6 +3841,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             deleteGuestFile()
             saveWaiting(waitingDisconnects().filter { it.account.isNotEmpty() })
             clearSchoolCache()
+            dropSignInFromAccount()
             ensureGuest()
         }
 
@@ -3859,6 +3888,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             editor.remove(LINK_PENDING_PREF).putBoolean("school-disconnected", true).remove("web-session").remove("push-topic").remove("push-server").remove("school-linked").remove(AGENDA_PENDING_PREF).apply()
             signedOut = true
             clearLocalLink()
+            dropSignInFromAccount()
             CompanionAlerts.retireLegacyPush(context)
             rearmSchoolDelivery()
             CompanionAlerts.forget(alerts, context, "schulnetz-login-required")
@@ -3870,6 +3900,15 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (vault.exists(sp(LEASE_PATH))) vault.delete(sp(LEASE_PATH))
             engine.notifyLocalChange()
         }
+
+        /**
+         * A disconnect or removal the user confirmed takes the stored sign-in and its lock out of the FaNotes account too: a
+         * synced file that is missing without a mark is downloaded again. Told also when the copy here is gone already, since
+         * the account may still hold one. A sign-in written on another device since stays: the server does not delete a version
+         * this phone has not seen. Never the snapshot or the user's own school files, and never from [wipeStorage], which also
+         * empties a slot nobody disconnected. Does not wait for the engine, so any thread may call it.
+         */
+        private fun dropSignInFromAccount() = engine.goneHere(listOf(sp(LOCAL_TOKEN_PATH), sp(LEASE_PATH)))
 
         private fun deleteLocalToken() {
             if (vault.exists(sp(LOCAL_TOKEN_PATH))) vault.delete(sp(LOCAL_TOKEN_PATH))

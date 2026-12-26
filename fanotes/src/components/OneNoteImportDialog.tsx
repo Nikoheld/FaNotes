@@ -29,12 +29,12 @@ const safeFolderName = (value: string) => value
 const inkSavedText = (strokes: number, pages: number) => {
   if (strokes === 1) {
     return pages === 1
-      ? uiText('Handschrift: 1 Strich auf 1 Seite als .famd übernommen.', 'Handwriting: 1 stroke on 1 page saved as .famd.')
-      : uiFormat('Handschrift: 1 Strich auf {p2} Seiten als .famd übernommen.', 'Handwriting: 1 stroke on {p2} pages saved as .famd.', { p2: pages })
+      ? uiText('Handschrift: 1 Strich auf 1 Seite übernommen.', 'Handwriting: 1 stroke on 1 page imported.')
+      : uiFormat('Handschrift: 1 Strich auf {p2} Seiten übernommen.', 'Handwriting: 1 stroke on {p2} pages imported.', { p2: pages })
   }
   return pages === 1
-    ? uiFormat('Handschrift: {p1} Striche auf 1 Seite als .famd übernommen.', 'Handwriting: {p1} strokes on 1 page saved as .famd.', { p1: strokes })
-    : uiFormat('Handschrift: {p1} Striche auf {p2} Seiten als .famd übernommen.', 'Handwriting: {p1} strokes on {p2} pages saved as .famd.', { p1: strokes, p2: pages })
+    ? uiFormat('Handschrift: {p1} Striche auf 1 Seite übernommen.', 'Handwriting: {p1} strokes on 1 page imported.', { p1: strokes })
+    : uiFormat('Handschrift: {p1} Striche auf {p2} Seiten übernommen.', 'Handwriting: {p1} strokes on {p2} pages imported.', { p1: strokes, p2: pages })
 }
 
 export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
@@ -129,7 +129,7 @@ export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
 
   const folderOptions = useMemo(() => [...new Set(folders)].sort((left, right) => left.localeCompare(right, 'de', { numeric: true })), [folders])
 
-  const target = <small className="onenote-dialog-target">{destination ? <>Ziel: {destination}</> : 'Ziel: oberste Ebene des Vaults'}</small>
+  const target = <small className="onenote-dialog-target">{destination ? <>Ziel: <span data-i18n-ignore="">{destination}</span></> : 'Ziel: oberste Ebene des Vaults'}</small>
   const footer = stage === 'pick' && scan ? (
     <>
       {target}
@@ -167,7 +167,7 @@ export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
         {stage === 'pick' && scan && <>
           <div className="onenote-dialog-body">
             <div className="onenote-dialog-toolbar">
-              <span><b>{selected.size}</b> / {scan.pageCount} Seiten ausgewählt</span>
+              <span><b>{selected.size}</b> / <span>{scan.pageCount === 1 ? '1 Seite ausgewählt' : `${scan.pageCount} Seiten ausgewählt`}</span></span>
               <button type="button" className="secondary-button" onClick={() => toggle(allIds, true)}>Alle</button>
               <button type="button" className="secondary-button" onClick={() => setSelected(new Set())}>Keine</button>
             </div>
@@ -204,7 +204,7 @@ export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
                 )
               })}
             </div>
-            {scan.inkPageCount === 0 && <p className="onenote-dialog-note">Diese Datei enthält keine Handschrift-Daten, deshalb wird keine .famd-Handschrift angelegt.</p>}
+            {scan.inkPageCount === 0 && <p className="onenote-dialog-note">Diese Datei enthält keine Handschrift.</p>}
             {scan.warnings.map((warning) => <p key={warning} className="onenote-dialog-note">{warning}</p>)}
             <div className="onenote-dialog-destination">
               <label>
@@ -250,9 +250,9 @@ export function OneNoteImportDialog({ folders, onClose, onImported }: Props) {
                 : scan && scan.inkPageCount === 0 ? uiText('Diese Datei enthält keine Handschrift-Daten.', 'This file contains no handwriting data.') : uiText('In den gewählten Seiten wurde keine Handschrift gefunden.', 'No handwriting was found in the selected pages.')}
               {result.layoutPages ? ` ${result.layoutPages === 1 ? uiText('1 Seite mit Handschrift behält das OneNote-Layout.', '1 page with handwriting keeps the OneNote layout.') : uiFormat('{p1} Seiten mit Handschrift behalten das OneNote-Layout.', '{p1} pages with handwriting keep the OneNote layout.', { p1: result.layoutPages })}` : ''}{result.imageCount ? ` ${uiFormat('Bilder: {p1}.', 'Images: {p1}.', { p1: result.imageCount })}` : ''}
             </p>
-            {result.skipped.length > 0 && <details><summary>{result.skipped.length} bereits importierte Seiten übersprungen</summary><ul>{result.skipped.map((item) => <li key={item.id} data-i18n-ignore>{item.title}</li>)}</ul></details>}
+            {result.skipped.length > 0 && <details><summary>{result.skipped.length === 1 ? '1 bereits importierte Seite übersprungen' : `${result.skipped.length} bereits importierte Seiten übersprungen`}</summary><ul>{result.skipped.map((item) => <li key={item.id} data-i18n-ignore>{item.title}</li>)}</ul></details>}
             {result.failed.length > 0 && <div className="onenote-dialog-errors" role="alert"><strong>Fehler pro Seite</strong><ul>{result.failed.map((item) => <li key={item.id}><b data-i18n-ignore>{item.title}</b>: {item.error}</li>)}</ul></div>}
-            {result.warnings.length > 0 && <details><summary>{result.warnings.length} Hinweise</summary><ul>{result.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></details>}
+            {result.warnings.length > 0 && <details><summary>{result.warnings.length === 1 ? '1 Hinweis' : `${result.warnings.length} Hinweise`}</summary><ul>{result.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></details>}
           </div>
         </>}
 

@@ -28,6 +28,7 @@ on:
       - 'fanotes/scripts/check-section-width-devices-electron.mjs'
       - 'fanotes/scripts/check-sync-stop-desktop.mjs'
       - 'fanotes/scripts/check-sync-arrival-desktop.mjs'
+      - 'fanotes/scripts/check-old-name-electron.mjs'
       - 'fanotes/scripts/check-two-apps-tasks-electron.mjs'
       - 'fanotes/scripts/check-list-arrival-electron.mjs'
       - 'fanotes/scripts/check-start-keeps-page-electron.mjs'

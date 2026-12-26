@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Bot, Cloud, Cpu, ExternalLink, KeyRound, LoaderCircle, LogIn, RefreshCw, Server, ShieldAlert, ShieldCheck, Sparkles, Star, Terminal, Trash2, Zap } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AiCliState, AiConnection, AiModel, AiProviderId, AppSettings } from '../types'
-import { getUiLanguage, uiText, uiFormat } from '../i18n'
+import { translateUiText, uiText, uiFormat } from '../i18n'
 import { aiConnectionFromSettings, enabledCliProviders, isCliProvider, isProviderConfigured, moveProvider, orderedProviders, removeProviderChanges } from '../lib/aiProviderConnection'
 
 export type ProviderDefinition = { id: AiProviderId; title: string; short: string; description: string; kind: 'local' | 'cloud' | 'cli'; icon: ReactNode }
@@ -339,7 +339,7 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
                   )
                 })}
               </div>
-              <div className="ai-connection-head"><span>{definition.icon}</span><div><strong>{getUiLanguage() === 'en' ? `Connect ${definition.title}` : `${definition.title} verbinden`}</strong><small>{definition.kind === 'local' ? 'Deine Notiz bleibt im lokalen Netzwerk.' : 'Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen.'}</small></div></div>
+              <div className="ai-connection-head"><span>{definition.icon}</span><div><strong>{uiFormat('{p1} verbinden', 'Connect {p1}', { p1: translateUiText(definition.title) })}</strong><small>{definition.kind === 'local' ? 'Deine Notiz bleibt im lokalen Netzwerk.' : 'Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen.'}</small></div></div>
               {isCli && (
                 <>
                   <p className="ai-hint">{uiText('FaNotes nutzt dafür das offizielle Programm des Anbieters. Dort meldest du dich mit deinem eigenen Abo an. FaNotes liest und speichert keine Zugangsdaten, nur deine Auswahl.', 'FaNotes uses the provider’s official command line tool. You sign in there with your own subscription. FaNotes neither reads nor stores any login data, only your choice.')}</p>

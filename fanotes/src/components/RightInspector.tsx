@@ -1,6 +1,6 @@
 import { ChevronRight, FileText, Hash, History, Link2, ListTree, Sparkles, Tags } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { getUiLocale } from '../i18n'
+import { getUiDateLocale, getUiLocale } from '../i18n'
 import { backlinksFor } from '../lib/backlinks'
 import { useSettledValue } from '../lib/useSettledValue'
 import { diffNoteLines, timelineHasInk } from '../lib/markdownDiff'
@@ -58,7 +58,7 @@ export function RightInspector({
           <nav className="outline-list">
             {headings.map((heading, index) => (
               <button type="button" key={`${heading.line}-${index}`} style={{ paddingLeft: `${10 + (heading.level - 1) * 12}px` }} title={`Zeile ${heading.line}`} onClick={() => onJumpToLine?.(heading.line)}>
-                <ChevronRight size={12} /><span>{heading.title}</span>
+                <ChevronRight size={12} /><span data-i18n-ignore="">{heading.title}</span>
               </button>
             ))}
           </nav>
@@ -66,15 +66,15 @@ export function RightInspector({
         <section>
           <h4><FileText size={14} /> Dokument</h4>
           <dl className="document-stats"><div><dt>Wörter</dt><dd>{stats.words.toLocaleString(getUiLocale())}</dd></div><div><dt>Zeichen</dt><dd>{stats.characters.toLocaleString(getUiLocale())}</dd></div><div><dt>Lesezeit</dt><dd>~ {stats.reading} min</dd></div></dl>
-          {path && <div className="property-row"><Hash size={13} /><span>{path}</span></div>}
+          {path && <div className="property-row"><Hash size={13} /><span data-i18n-ignore="">{path}</span></div>}
         </section>
         <section>
           <h4><Link2 size={14} /> Rückverweise</h4>
           {!backlinks.length && <p className="inspector-empty">Keine Wiki-Links auf diese Notiz.</p>}
           {backlinks.map((link) => (
             <button type="button" key={link.path} className="outline-list" onClick={() => onOpenNote?.(link.path)}>
-              <span>{link.title}</span>
-              <small>{link.excerpt}</small>
+              <span data-i18n-ignore="">{link.title}</span>
+              <small data-i18n-ignore="">{link.excerpt}</small>
             </button>
           ))}
         </section>
@@ -93,16 +93,16 @@ export function RightInspector({
                   setDiffId(snapshot.id)
                   setDiffText('Diese Version konnte nicht gelesen werden.')
                 })
-              }}>{new Date(snapshot.createdAt).toLocaleString(getUiLocale())}</button>
+              }}>{new Date(snapshot.createdAt).toLocaleString(getUiDateLocale(), { dateStyle: 'medium', timeStyle: 'short' })}</button>
               <button type="button" onClick={() => onRestoreHistory?.(snapshot.id)}>Wiederherstellen</button>
               {timelineHasInk(diffId === snapshot.id ? diffText : '') && diffId === snapshot.id && <small>Enthält Handschrift.</small>}
             </div>
           ))}
-          {diffId && <pre>{diffText}</pre>}
+          {diffId && <pre data-i18n-ignore="">{diffText}</pre>}
         </section>
         <section>
           <h4><Tags size={14} /> Tags</h4>
-          <div className="tag-cloud">{stats.tags.length ? stats.tags.map((tag) => <span key={tag}>#{tag}</span>) : <p className="inspector-empty">Noch keine Tags.</p>}</div>
+          <div className="tag-cloud">{stats.tags.length ? stats.tags.map((tag) => <span key={tag} data-i18n-ignore="">#{tag}</span>) : <p className="inspector-empty">Noch keine Schlagwörter.</p>}</div>
         </section>
         <div className="local-first-card"><Sparkles size={16} /><div><strong>Local first</strong><p>Deine Inhalte bleiben als lesbare Dateien in deinem Vault.</p></div></div>
       </div>
