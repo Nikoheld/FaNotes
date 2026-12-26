@@ -5094,6 +5094,8 @@ export class SyncEngine {
         const now = this.options?.now?.() ?? Date.now()
         const written: string[] = []
         const removed: string[] = []
+        /** Copies of files that were saved again in the last moment: still a conflict. */
+        const stays = new Set<string>()
         appliedWritten = written
 
         if (keep === 'copy') {
@@ -5123,8 +5125,10 @@ export class SyncEngine {
           }
           // The upload took a while. An edit that landed on an original in that time (autosave, external tool) is newer
           // than the bytes shown in the preview: nothing local is replaced then (the uploaded revisions are rolled back).
+          const seenNow = new Map<string, string | null>()
           for (const pair of group.pairs) {
             const seen = await host.read(pair.path).catch(() => null)
+            seenNow.set(pair.path, seen && await sha256Hex(seen))
             if (this.conflictBusy(pair.path) || this.conflictBusy(pair.copyPath) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
               await this.revertChosen(uploaded, now)
               return changed
@@ -5135,14 +5139,27 @@ export class SyncEngine {
             // The server archived the replaced version on upload. On desktop it also goes to the
             // system trash; the browser vault deletes for good, so there the file is overwritten in place.
             const browser = this.options?.platform === 'web' || this.options?.platform === 'browser-preview'
-            if (!browser && await this.exists(pair.path)) await host.remove(pair.path)
-            const stat = await host.write(pair.path, bytes, now)
+            // A save that is through since that look (a pack of the open note is one) is not replaced: the copy stays then.
+            const seen = seenNow.get(pair.path) ?? null
+            let stat: SyncScanEntry
+            try {
+              if (!browser && seen !== null) await host.remove(pair.path, undefined, { sha256: seen })
+              stat = await host.write(pair.path, bytes, now, undefined, { sha256: browser ? seen : null })
+            } catch (error) {
+              if (!(error instanceof Error && error.message.includes('SYNC_STALE'))) throw error
+              if (!written.length) {
+                await this.revertChosen(uploaded, now)
+                return changed
+              }
+              stays.add(pair.copyPath)
+              continue
+            }
             // Offline the recorded base stays: the next push sees the new bytes and sends them on top of it.
             if (online) this.state.files[pair.path] = { ...this.state.files[pair.path], size: stat.size, mtimeMs: stat.mtimeMs }
             written.push(pair.path)
           }
           for (const pair of group.pairs) {
-            if (await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
+            if (!stays.has(pair.copyPath) && await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
           }
         } else if (keep === 'original') {
           for (const pair of group.pairs) {
@@ -5169,7 +5186,7 @@ export class SyncEngine {
           }
         }
 
-        const copies = new Set(group.pairs.map((pair) => pair.copyPath))
+        const copies = new Set(group.pairs.map((pair) => pair.copyPath).filter((path) => !stays.has(path)))
         this.state.conflicts = this.state.conflicts.filter((conflict) => !copies.has(conflict.copyPath))
         await this.persistState()
         if (written.length || removed.length) this.options?.onApplied?.({ written, removed })

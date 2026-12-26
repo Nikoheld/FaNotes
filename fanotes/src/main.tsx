@@ -17,6 +17,7 @@ import { initializeUiLocalization, translateUiText } from './i18n'
 import type { BootstrapData } from './types'
 import { installTouchInput } from './lib/touchInput'
 import { installExitMotion } from './lib/motion'
+import { installKeepRemembered } from './lib/keepRemembered'
 import { installAccessBar } from './lib/audit/accessBar'
 import { installAuditClient } from './lib/audit/client'
 
@@ -25,6 +26,7 @@ const NotePopoutWindow = lazy(() => import('./NotePopoutWindow'))
 
 installTouchInput()
 installExitMotion()
+if (window.fanotes?.rememberedWritten) installKeepRemembered(window, () => window.fanotes.rememberedWritten?.())
 
 const notePopoutWindow = Boolean(window.fanotes?.notePopout && notePopoutId(window.location.hash))
 installAuditClient({ mainWindow: !notePopoutWindow && !subjectBookPopoutPath(window.location.hash) })

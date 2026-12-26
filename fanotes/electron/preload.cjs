@@ -235,6 +235,7 @@ const CHANNELS = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  rememberedWritten: 'fanotes:remembered-written',
   closeCheck: 'fanotes:close-check',
   unsavedReport: 'fanotes:unsaved-report',
   unsavedExport: 'fanotes:unsaved-export',
@@ -622,6 +623,7 @@ const api = Object.freeze({
   confirmClose: (options) => ipcRenderer.send(CHANNELS.confirmClose, ...(options?.kept === true ? [{ kept: true }] : [])),
   cancelClose: () => ipcRenderer.send(CHANNELS.cancelClose),
   requestClose: () => ipcRenderer.send(CHANNELS.requestClose),
+  rememberedWritten: () => ipcRenderer.send(CHANNELS.rememberedWritten),
   // Work that could not be saved at a close (electron/unsaved-work.cjs).
   unsaved: Object.freeze({
     check: () => invoke(CHANNELS.closeCheck),
