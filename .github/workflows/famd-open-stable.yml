@@ -34,6 +34,9 @@ on:
       - 'fanotes/scripts/check-ink-pen-down-electron.mjs'
       - 'fanotes/src/lib/inkPointerSession.ts'
       - 'fanotes/src/lib/shapeHold.ts'
+      - 'fanotes/src/lib/shapeSnap.ts'
+      - 'fanotes/src/lib/lineFollow.ts'
+      - 'fanotes/scripts/check-axis-snap.mjs'
       - 'fanotes/src/lib/carriedInk.ts'
       - 'fanotes/src/lib/tabSnapshot.ts'
       - 'fanotes/scripts/check-ink-pointer-session.mjs'
@@ -158,6 +161,9 @@ jobs:
       - name: What a pause of the pen means (rest, missed lift, frozen app)
         if: matrix.part == 'arrive'
         run: npm run check:ink-pointer
+      - name: A held figure, and a line that follows the pen while the page grows
+        if: matrix.part == 'arrive'
+        run: npm run check:shape-snap
       - name: A resting pen keeps its stroke, a frozen app straightens nothing
         if: matrix.part == 'arrive'
         run: npm run check:ink-pause-electron
