@@ -488,8 +488,25 @@ const keepPart = async () => {
   const cases = { Blatt: [...inside, outside, line(120, 1420, { color: BELOW })], Viel: [...many, outside, line(120, 1420, { color: BELOW })], Neuform: [...many, outside, line(120, 1420, { color: BELOW })], Riesig: [...heavy, outside, line(120, 1420, { color: BELOW })] }
   fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf(['[0 0 595 842]'], 'Blatt'))
   for (const [name, strokes] of Object.entries(cases)) fs.writeFileSync(at(name), serializeFamd(name === 'Blatt' ? '' : text(name), { ...emptyFamdPayload(AT), ink: page(strokes), paperStyle: 'lines' }, ['Neuform', 'Riesig'].includes(name) ? 'v2' : 'v1'))
+  fs.writeFileSync(path.join(profile.vault, 'Bruch.pdf'), makePdf(['[0 0 595 842]'], 'Bruch'))
+  fs.writeFileSync(at('Bruch'), serializeFamd('', { ...emptyFamdPayload(AT), ink: page([...inside, line(100, 1200)]), paperStyle: 'lines' }))
   const { app, browser, page: view, cdp } = await start(profile, [1040, 820])
   try {
+    // One pen stroke at this height of the sheet, saved; pen mode stays on.
+    const draw = async (name, y, strokes) => {
+      await inkAt(view, '#010203', { x: 300, y: y - 50 })
+      await view.keyboard.press('Control+d')
+      await view.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+      await sleep(900)
+      const spot = await view.evaluate((top) => { const paper = document.querySelector('.unified-paper'); const rect = paper.getBoundingClientRect(); const zoom = rect.width / paper.offsetWidth; return { x: rect.left + 300 * zoom, y: rect.top + top * zoom } }, y)
+      const pen = { button: 'left', pointerType: 'pen', force: 0.5 }
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...spot, pointerType: 'pen' })
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...spot, buttons: 1, clickCount: 1, ...pen })
+      for (let step = 1; step <= 20; step += 1) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: spot.x + step * 4, y: spot.y + Math.sin(step / 4) * 8, buttons: 1, ...pen })
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: spot.x + 80, y: spot.y, buttons: 0, clickCount: 1, ...pen })
+      await until(() => inkOf(at(name)).ink.strokes.length === strokes, 'the stroke is saved', 20_000).catch(() => {})
+      await sleep(1500)
+    }
     for (const name of Object.keys(cases)) {
       const before = famdContent(fs.readFileSync(at(name)))
       const { ink: old } = inkOf(at(name))
@@ -498,18 +515,7 @@ const keepPart = async () => {
       const shown = [await inkAt(view, RIGHT, { x: 980, y: 700 }), await inkAt(view, BELOW, { x: 200, y: 1420 })]
       console.log(`keep, ${name}: shown ${shown.map(place).join(' | ')}`)
       if (name !== 'Blatt') ok(`keep, ${name}: the ink beyond the edges is shown where it was written`, Math.abs(shown[0].right - 1102) < 6 && Math.abs(shown[1].top - 1413) < 6, shown.map(place).join(' | '))
-      await inkAt(view, '#010203', { x: 300, y: 1000 })
-      await view.keyboard.press('Control+d')
-      await view.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
-      await sleep(900)
-      const spot = await view.evaluate(() => { const paper = document.querySelector('.unified-paper'); const rect = paper.getBoundingClientRect(); const zoom = rect.width / paper.offsetWidth; return { x: rect.left + 300 * zoom, y: rect.top + 1050 * zoom } })
-      const pen = { button: 'left', pointerType: 'pen', force: 0.5 }
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...spot, pointerType: 'pen' })
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...spot, buttons: 1, clickCount: 1, ...pen })
-      for (let step = 1; step <= 20; step += 1) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: spot.x + step * 4, y: spot.y + Math.sin(step / 4) * 8, buttons: 1, ...pen })
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: spot.x + 80, y: spot.y, buttons: 0, clickCount: 1, ...pen })
-      await until(() => inkOf(at(name)).ink.strokes.length === old.strokes.length + 1, 'the stroke is saved', 20_000).catch(() => {})
-      await sleep(1500)
+      await draw(name, 1050, old.strokes.length + 1)
       const { ink: now } = inkOf(at(name))
       // The page of a PDF can be laid out anew on this screen: every place then moves with it. What may not change is the shape of all ink together.
       const spots = (ink) => ink.strokes.slice(0, old.strokes.length).flatMap((stroke) => stroke.points.map((point) => [point.x * ink.sourceWidth, point.y * ink.sourceHeight]))
@@ -520,6 +526,24 @@ const keepPart = async () => {
       await view.keyboard.press('Control+d')
       await openNote(view, 'Anfang')
     }
+    // The tablet stores a PDF's sheet with its fraction (1569.51 px), this window paints whole pixels. Each reopening with a
+    // stroke read all ink on the painted height, and the rest added up from save to save.
+    const heights = []
+    for (let round = 1; round <= 5; round += 1) {
+      const note = parseFamd(fs.readFileSync(at('Bruch'), 'utf8'))
+      const { ink } = note.payload
+      const tall = Math.floor(ink.sourceHeight) + 0.51 - (Number.isInteger(ink.sourceHeight) ? 1 : 0)
+      const strokes = ink.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, y: point.y * ink.sourceHeight / tall })) }))
+      fs.writeFileSync(at('Bruch'), serializeFamd(note.markdown, { ...note.payload, ink: { ...ink, sourceHeight: tall, strokes } }))
+      await sleep(1200)
+      await openNote(view, 'Bruch')
+      await draw('Bruch', 500 + round * 40, ink.strokes.length + 1)
+      const now = inkOf(at('Bruch')).ink
+      heights.push(now.strokes[inside.length].points[0].y * now.sourceHeight)
+      await view.keyboard.press('Control+d')
+      await openNote(view, 'Anfang')
+    }
+    ok('keep, Bruch: five saves here between saves of a tablet leave the ink where the first one had it', heights.length === 5 && heights.every((y) => Math.abs(y - heights[0]) < 0.3), heights.map((y) => y.toFixed(3)).join(' '))
     await quit(app, view)
   } finally { await stop(app, browser); profile.dispose() }
 }
