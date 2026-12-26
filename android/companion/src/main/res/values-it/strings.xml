@@ -920,6 +920,10 @@
     <string name="share_diagnostics">Condividi diagnostica</string>
     <string name="sign_in_failed">Accesso non riuscito.</string>
     <string name="sign_in_still_saving">L’ultima modifica è ancora in fase di salvataggio. Accedi di nuovo tra un momento.</string>
+    <string name="sign_in_unsaved_title">Accesso non avvenuto</string>
+    <string name="sign_in_unsaved">Impossibile salvare «%1$s». Aprila per risolvere il problema, poi accedi di nuovo.</string>
+    <string name="sign_in_open_unsaved">Aprila</string>
+    <string name="sign_in_note_kept">Impossibile salvare «%1$s». Le ultime modifiche sono in una copia in «Copie di sicurezza».</string>
     <string name="commute_school_changed">La scuola o l’account è cambiato. Questa tratta non è stata salvata.</string>
     <string name="signin_cancelled">Accesso alla scuola annullato.</string>
     <string name="starts">Inizia</string>

@@ -345,7 +345,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         return viewModelScope.launch {
             editorSwitch.withLock {
                 val current = editor ?: return@withLock
-                if (current.close()) { editor = null; editorPath = null; back(); reload() }
+                if (current.close()) { editor = null; editorPath = null; unsavedPath = null; back(); reload() }
+                // Signed out, the page is only there to fix a note that holds up the sign-in: back leads there again.
+                else if (!notesAccount) back()
             }
         }
     }
@@ -470,6 +472,15 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             }
         }
         viewModelScope.launch { graph.commute.loadCache(); graph.commute.state.collect { commute = it } }
+        // Signed out or in another account: a route that was open belonged to the last one.
+        viewModelScope.launch {
+            var of = graph.engine.state.value.account?.accountId
+            graph.engine.state.collect { state ->
+                val now = state.account?.accountId
+                if (of != null && now != of) { commuteDraft = null; commuteDetailId = "" }
+                of = now
+            }
+        }
         // Lessons the user does not attend go to the server so it does not plan trips around them.
         viewModelScope.launch {
             snapshotFlow { HiddenLabelsKey(snapshot, hidden, commute.routes.isNotEmpty()) }.collectLatest { key ->
@@ -608,6 +619,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     /** How long a sign-in waits for edits to be saved before it gives up. */
     internal var settleMs = 10_000L
+    /** A note or text file that cannot be saved and has no complete recovery copy: a sign-in waits for it. */
+    var unsavedPath by mutableStateOf<String?>(null)
+    private var unsavedText: TextFileController? = null
 
     /**
      * Writes everything edited so far. A sign-in may bring another account onto this phone, and an edit still waiting
@@ -615,21 +629,55 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
      * saving goes on, and nothing is lost.
      */
     private suspend fun settleEdits(): Boolean {
+        unsavedPath = null; unsavedText = null
+        var note: NoteEditorController? = null
+        var files = emptyList<TextFileController>()
         val saving = viewModelScope.async {
-            val noteSaved = editorSwitch.withLock {
-                val open = editor ?: return@withLock true
-                if (!open.close(replaced = true)) return@withLock false
-                editor = null; editorPath = null
-                history = history.filterNot { it.page == Page.Editor }
-                if (route.page == Page.Editor) back()
-                true
+            editorSwitch.withLock {
+                val open = editor ?: return@withLock
+                if (open.close(replaced = true)) leaveEditor() else note = open
             }
-            val textSaved = graph.openTextFiles.toList().map { it.save() }.all { it }
+            files = graph.openTextFiles.toList().filterNot { it.save() }
             writes.withLock {}
-            noteSaved && textSaved
         }
-        return withTimeoutOrNull(settleMs) { saving.await() } == true
+        if (withTimeoutOrNull(settleMs) { saving.await() } == null) return stillSaving()
+        // Failed, not slow: it may stay behind its recovery copy. Without a complete one the sign-in waits.
+        note?.let { stuck ->
+            editorSwitch.withLock {
+                if (editor !== stuck || !stuck.saveFailed) return stillSaving()
+                if (!stuck.leaveInRecovery()) return cannotSave(stuck.path)
+                leaveEditor()
+                graph.notices.tryEmit(t(R.string.sign_in_note_kept, stuck.path.substringAfterLast('/')))
+            }
+        }
+        for (file in files) if (!file.leaveInRecovery()) { unsavedText = file; return cannotSave(file.path) }
+        return true
     }
+
+    private fun leaveEditor() {
+        editor = null; editorPath = null
+        history = history.filterNot { it.page == Page.Editor }
+        if (route.page == Page.Editor) back()
+    }
+
+    private fun stillSaving(): Boolean {
+        message = t(R.string.sign_in_still_saving)
+        return false
+    }
+
+    private fun cannotSave(path: String): Boolean {
+        unsavedPath = path
+        message = t(R.string.sign_in_unsaved, path.substringAfterLast('/'))
+        return false
+    }
+
+    /** Opens what keeps the sign-in waiting. */
+    fun openUnsaved() {
+        val path = unsavedPath ?: return
+        if (editor?.path == path) navigate(Page.Editor) else openFile(path)
+    }
+
+    internal fun takeUnsaved(path: String): TextFileController? = unsavedText?.takeIf { it.path == path }?.also { unsavedText = null }
 
     fun login(register: Boolean) {
         if (email.isBlank() || password.isBlank()) {
@@ -643,7 +691,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         busy = true
         viewModelScope.launch {
             try {
-                if (!settleEdits()) { message = t(R.string.sign_in_still_saving); return@launch }
+                if (!settleEdits()) return@launch
                 if (demo) stopDemo()
                 val offer = withContext(Dispatchers.IO) { graph.armPlannerHold() }
                 if (register) graph.engine.register(email.trim(), password) else graph.engine.login(email.trim(), password)
@@ -1519,7 +1567,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
         val next = flipped.aligned()
         settings = next
-        graph.setNotifySettings(view, next)
+        // Not stored must not look stored: the switch goes back to what is.
+        if (!graph.setNotifySettings(view, next)) { reloadShownConnection(); return }
         if (next.guessGrades) refreshUnrevealed() else revealQueue = emptyList()
     }
 

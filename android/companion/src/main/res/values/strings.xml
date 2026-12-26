@@ -918,6 +918,10 @@
     <string name="share_diagnostics">Share diagnostics</string>
     <string name="sign_in_failed">Sign in failed.</string>
     <string name="sign_in_still_saving">Your last change is still being saved. Sign in again in a moment.</string>
+    <string name="sign_in_unsaved_title">Not signed in yet</string>
+    <string name="sign_in_unsaved">“%1$s” could not be saved. Open it to fix this, then sign in again.</string>
+    <string name="sign_in_open_unsaved">Open it</string>
+    <string name="sign_in_note_kept">“%1$s” could not be saved. Your latest changes are in a copy under “Recovery copies”.</string>
     <string name="commute_school_changed">The school or account changed. This route was not saved.</string>
     <string name="signin_cancelled">School sign-in cancelled.</string>
     <string name="starts">Starts</string>

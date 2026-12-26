@@ -2,7 +2,7 @@
 // Stops, lines and lessons are synthetic; the answers have the shape of search.ch's route API.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -1005,6 +1005,50 @@ test('a failed publish leaves the alert to the next check instead of marking it 
     await commute.checkAccount(accountId)
     assert.equal(published.length, 1)
     assert.equal(published[0].title, 'Verspätung')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('routes move from a guest into an account, never from an account to the next one', async () => {
+  const { createSchulnetzRuntime } = await import('./schulnetz-api.mjs')
+  const { randomBytes } = await import('node:crypto')
+  const root = await mkdtemp(join(tmpdir(), 'commute-accounts-'))
+  let clock = Date.parse('2026-11-13T06:00:00Z')
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), fetch: async () => { throw new Error('no school reads') }, autostart: false, now: () => new Date(clock), log: () => {} })
+  const a = 'a'.repeat(32)
+  const b = 'b'.repeat(32)
+  const c = 'c'.repeat(32)
+  const made = (id) => ({ id, name: id, from: { name: 'Testdorf' }, to: { name: 'Schulstadt' } })
+  const own = '111111111111'
+  const evening = '222222222222'
+  try {
+    const commute = await runtime.webAccess.commuteFor()
+    const ids = async (accountId) => (await commute.view(accountId)).routes.map((route) => route.id)
+    const asBody = (guest) => ({ guestAccountId: guest.accountId, guestToken: guest.token })
+    await commute.save(a, { routes: [made(own)] })
+
+    clock += 60_000
+    const afterA = await runtime.createGuest('203.0.113.51')
+    await runtime.detachGuest(a, asBody(afterA))
+    assert.deepEqual(await ids(afterA.accountId), [], 'signing out leaves no routes on the guest')
+    await runtime.adoptGuest(b, asBody(afterA))
+    assert.deepEqual(await ids(b), [], 'so the next account gets none')
+    assert.deepEqual(await ids(a), [own], 'and the first keeps them')
+
+    clock += 60_000
+    const fresh = await runtime.createGuest('203.0.113.52')
+    await commute.save(fresh.accountId, { routes: [made(evening)] })
+    await runtime.adoptGuest(c, asBody(fresh))
+    assert.deepEqual(await ids(c), [evening], 'routes made without an account move into the one that signs in')
+
+    // A copy an older server left on a guest at sign-out: older than the guest itself.
+    clock += 60_000
+    const old = await runtime.createGuest('203.0.113.53')
+    await copyFile(join(root, 'accounts', a, 'commute.json'), join(root, 'accounts', old.accountId, 'commute.json'))
+    await runtime.adoptGuest('d'.repeat(32), asBody(old))
+    assert.deepEqual(await ids('d'.repeat(32)), [], 'an old copy does not move on')
+    assert.deepEqual(await ids(a), [own])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

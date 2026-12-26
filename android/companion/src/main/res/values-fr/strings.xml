@@ -920,6 +920,10 @@
     <string name="share_diagnostics">Partager le diagnostic</string>
     <string name="sign_in_failed">Échec de la connexion.</string>
     <string name="sign_in_still_saving">Ta dernière modification est encore en cours d’enregistrement. Reconnecte-toi dans un instant.</string>
+    <string name="sign_in_unsaved_title">Connexion en attente</string>
+    <string name="sign_in_unsaved">Impossible d\'enregistrer «%1$s». Ouvre-la pour régler le problème, puis reconnecte-toi.</string>
+    <string name="sign_in_open_unsaved">L\'ouvrir</string>
+    <string name="sign_in_note_kept">Impossible d\'enregistrer «%1$s». Tes dernières modifications sont dans une copie sous «Copies de secours».</string>
     <string name="commute_school_changed">L’école ou le compte a changé. Ce trajet n’a pas été enregistré.</string>
     <string name="signin_cancelled">Connexion à l’école annulée.</string>
     <string name="starts">Commence</string>

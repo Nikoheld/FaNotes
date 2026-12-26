@@ -88,10 +88,21 @@ class SchoolAccountBoundTest {
     @Volatile private var secrets: String? = null
     private lateinit var desktop: Driver
 
+    /** The route list the made-up commute server holds, by the token that asks; and what was saved to it. */
+    private val routeLists = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val routePuts = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     /** No school server: every answer is empty. */
     private val fake = Interceptor { chain ->
         val request = chain.request()
-        val text = if (request.method == "POST" && request.url.encodedPath.endsWith("/guest")) """{"accountId":"${"f".repeat(32)}","token":"${"g".repeat(43)}"}""" else "{}"
+        val token = request.header("Authorization").orEmpty().substringAfter(' ')
+        val text = when {
+            request.method == "POST" && request.url.encodedPath.endsWith("/guest") -> """{"accountId":"${"f".repeat(32)}","token":"${"g".repeat(43)}"}"""
+            request.url.encodedPath.endsWith("/commute") && request.method == "PUT" ->
+                okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8().also { routeLists[token] = it; routePuts += it }
+            request.url.encodedPath.endsWith("/commute") -> routeLists[token] ?: """{"routes":[]}"""
+            else -> "{}"
+        }
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("x").body(text.toResponseBody("application/json".toMediaType())).build()
     }
 
@@ -238,6 +249,81 @@ class SchoolAccountBoundTest {
 
     @Test fun anAppointmentDoesNotGoToTheNextAccount() = waitingAcrossAccounts("Kalender.md", "Invented appointment") {
         it.saveEvent(CalendarEvent("e1", "school", "Invented appointment", "2026-12-20T10:00", "2026-12-20T11:00", allDay = false, location = ""), {})
+    }
+
+    private fun noteThatCannotBeSaved(model: CompanionModel): NoteEditorController {
+        model.graph.vault.write("Invented note.md", "# Invented note\n".encodeToByteArray())
+        model.openNote("Invented note.md")
+        waitFor("the note") { model.editor?.loading == false }
+        val editor = model.editor!!
+        editor.beforeSave = { throw java.io.IOException("disk full") }
+        editor.editText("# Invented note\n\nnever fits on disk\n")
+        return editor
+    }
+
+    private fun recovered(model: CompanionModel) =
+        model.graph.noteRecovery.list().map { model.graph.noteRecovery.read(it).markdown.orEmpty() }
+
+    @Test fun aNoteThatCannotBeSavedStaysInItsRecoveryCopyAndTheSignInGoesOn() {
+        val model = signedIn()
+        noteThatCannotBeSaved(model)
+        signOut(model)
+        signInToTheSecond(model)
+        waitFor("the second account") { account(model) == second && !model.busy }
+        idleFor(6_000)
+        assertEquals("the note is let go", null, model.editor)
+        assertTrue("its text is in a recovery copy", recovered(model).any { it.contains("never fits on disk") })
+        assertTrue("and not in the vault by itself", !text(model, "Invented note.md").contains("never fits on disk"))
+        assertEquals(emptyList<String>(), ofTheSecond(model))
+    }
+
+    @Test fun aNoteWithoutARecoveryCopyKeepsTheSignInWaiting() {
+        // The app's folder for the copies cannot be made.
+        val copies = File(app.filesDir, "note-recovery").apply { deleteRecursively(); writeText("not a folder") }
+        val model = signedIn()
+        val editor = noteThatCannotBeSaved(model)
+        signOut(model)
+        signInToTheSecond(model)
+        waitFor("the sign-in to give up") { !model.busy }
+        assertEquals(null, account(model))
+        assertEquals("the note is named", t(R.string.sign_in_unsaved, "Invented note.md"), model.message)
+        assertTrue("and kept open", model.editor === editor && editor.markdown.contains("never fits on disk"))
+        model.openUnsaved()
+        assertEquals(Page.Editor, model.route.page)
+        model.closeEditor()
+        waitFor("back again") { model.route.page != Page.Editor }
+        assertTrue(model.editor === editor)
+        // There is room again: the same sign-in saves the note and goes on.
+        editor.beforeSave = {}
+        copies.delete()
+        signInToTheSecond(model)
+        waitFor("the second account") { account(model) == second && !model.busy }
+        assertTrue(text(model, "Invented note.md").contains("never fits on disk"))
+        assertEquals(null, model.unsavedPath)
+    }
+
+    @Test fun theRoutesOfOneAccountNeverReachTheNext() {
+        val model = signedIn()
+        model.graph.commuteRequestsAllowed = true
+        val mine = await { model.graph.engine.currentSession()!!.token }
+        val list = """{"routes":[{"id":"abcabcabcabc","name":"Invented way","from":{"name":"Here"},"to":{"name":"There"}}]}"""
+        routeLists[mine] = list
+        val cache = File(app.filesDir, "commute")
+        await { model.graph.commute.refresh(force = true, withRoutes = true) }
+        waitFor("the first account's route") { model.commute.routes.map { it.id } == listOf("abcabcabcabc") }
+        model.editCommuteRoute("abcabcabcabc")
+        signOut(model)
+        // On this phone it is gone at once, also for the widget, which reads the files.
+        waitFor("the route to go") { model.commute.routes.isEmpty() && CommuteStore.readCache(cache).routes.isEmpty() }
+        assertEquals(null, model.commuteDraft)
+        await { model.graph.commute.refresh(force = true, withRoutes = true) }
+        signInToTheSecond(model)
+        waitFor("the second account") { account(model) == second && !model.busy }
+        await { model.graph.commute.refresh(force = true, withRoutes = true) }
+        idleFor(2_000)
+        assertEquals("nothing of it was sent on", emptyList<String>(), routePuts.toList())
+        assertTrue(model.commute.routes.isEmpty() && CommuteStore.readCache(cache).routes.isEmpty())
+        assertEquals("the first account keeps it", list, routeLists[mine])
     }
 
     /** A note exists in the vault before it can be typed into, so the next account is asked before anything goes up. */

@@ -36,6 +36,8 @@ class CommuteStoreTest {
     private var account = ""
     private var now = 1_000_000L
     private var boardsShown = 0
+    /** Runs while a route list is on its way; the answer is the list as it was when it was asked for. */
+    private var holdRoutes: (() -> Unit)? = null
 
     @Before fun setUp() {
         AppLanguage.choose("en")
@@ -58,7 +60,7 @@ class CommuteStoreTest {
                 row.path.endsWith("/commute/trip") -> 200 to tripBody
                 row.path.endsWith("/commute/trips") -> 200 to """{"trips":[{"id":"t1","departure":"2026-11-13T07:35:00+01:00"}]}"""
                 row.path.endsWith("/commute") && row.method == "PUT" -> { routesBody = row.body; 200 to row.body }
-                row.path.endsWith("/commute") -> 200 to routesBody
+                row.path.endsWith("/commute") -> 200 to routesBody.also { holdRoutes?.invoke() }
                 else -> 404 to "{}"
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("x")
@@ -163,20 +165,54 @@ class CommuteStoreTest {
         assertTrue(sent.isEmpty())
     }
 
-    @Test fun routesAreSentBackWhenTheIdentityChangedAndTheServerHasNone() = runBlocking {
-        val first = store()
-        first.refresh()
-        assertEquals(auth.accountId, account)
-        // The guest became a FaNotes account: the server's new identity knows nothing yet.
-        val local = routesBody
+    /** Who the routes on this phone belong to is not asked: they are never sent as another identity's. */
+    @Test fun routesAreNotSentToAnotherIdentityWhoseListIsEmpty() = runBlocking {
+        store().refresh()
         routesBody = commuteBody(emptyList(), CommuteSettings())
         sent.clear()
-        val second = CommuteStore(dir, client(), { auth.copy(accountId = "fedcba9876543210fedcba9876543210") }, { account }, { account = it.orEmpty() }, {}, { now })
+        val other = store("fedcba9876543210fedcba9876543210")
         // Fresh process: nothing in memory, the files are all there is.
-        second.refresh(force = true, withRoutes = true)
-        assertEquals(1, sent.count { it.method == "PUT" })
-        assertEquals(parseCommuteState(local)!!.routes, parseCommuteState(routesBody)!!.routes)
+        other.refresh(force = true, withRoutes = true)
+        assertTrue(sent.none { it.method == "PUT" })
+        assertTrue(other.state.value.routes.isEmpty())
+        assertTrue(CommuteStore.readCache(dir).routes.isEmpty())
         assertEquals("fedcba9876543210fedcba9876543210", account)
+    }
+
+    @Test fun routesInHandAreNotSavedAsAnotherIdentityBeforeThePhoneIsCleared() = runBlocking {
+        var who = auth
+        val store = CommuteStore(dir, client(), { who }, { account }, { account = it.orEmpty() })
+        store.refresh()
+        // Another account signs in; nothing has cleared the phone yet, and its list is empty.
+        who = auth.copy(accountId = "fedcba9876543210fedcba9876543210")
+        routesBody = commuteBody(emptyList(), CommuteSettings())
+        sent.clear()
+        assertFalse(store.syncHiddenLabels(listOf("x")))
+        assertTrue(sent.none { it.method == "PUT" })
+        store.refresh(force = true)
+        assertTrue(store.state.value.routes.isEmpty())
+    }
+
+    @Test fun anAnswerStillOnItsWayWhenThePhoneIsClearedIsDropped() = runBlocking {
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        holdRoutes = { asked.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        var who = auth
+        val store = CommuteStore(dir, client(), { who }, { account }, { account = it.orEmpty() })
+        val waiting = async(kotlinx.coroutines.Dispatchers.IO) { store.refresh(withRoutes = true) }
+        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        // Signed in to another account, whose list is empty, while the first one's is still on its way.
+        store.clearLocal()
+        who = auth.copy(accountId = "fedcba9876543210fedcba9876543210")
+        holdRoutes = null
+        routesBody = commuteBody(emptyList(), CommuteSettings())
+        release.countDown()
+        waiting.await()
+        assertTrue("none of the first one's routes are shown", store.state.value.routes.isEmpty())
+        assertTrue("or kept", CommuteStore.readCache(dir).routes.isEmpty())
+        store.refresh(withRoutes = true)
+        assertTrue("or sent", sent.none { it.method == "PUT" })
+        assertTrue(store.state.value.routes.isEmpty())
     }
 
     @Test fun anEmptyServerListDoesNotResurrectRoutesForTheSameIdentity() = runBlocking {

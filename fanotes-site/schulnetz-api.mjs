@@ -93,7 +93,8 @@ const MAX_BODY = 64 * 1024
 /** One Schulnetz page. Larger than a semester list, small enough that a runaway reply cannot fill memory. */
 export const SCHOOL_BODY_MAX = 8 * 1024 * 1024
 const SCHOOL_FILES = ['link.json', 'snapshot.json', 'grade-history.json', 'notified-grades.json', 'changes.jsonl', 'notification-baseline.json', 'reveals.json', 'monitor.json', 'pushed-notices.json']
-// Pendelstrecken move with the identity (guest → account) like the school files.
+// Pendelstrecken move one way only, from a guest into the account that signs in. Unlike the school files
+// they are not copied back at sign-out: the guest is adopted by whoever signs in next.
 const COMMUTE_FILES = ['commute.json', 'commute-state.json']
 const GUEST_LIMIT = 30
 const USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
@@ -1135,7 +1136,20 @@ export const createSchulnetzRuntime = (options = {}) => {
     }
   }
 
-  /** Pendelstrecken follow the identity; routes already on the target win. */
+  /** Routes that were copied onto a guest at sign-out (until this was stopped) are older than the guest. */
+  const commuteMadeByGuest = async (guestId) => {
+    const at = async (name, field) => {
+      try {
+        return Date.parse(JSON.parse(await fs.readFile(resolve(accountDir(guestId), name), 'utf8'))[field])
+      } catch {
+        return NaN
+      }
+    }
+    // Without both times nothing says they are someone else's.
+    return !(await at('commute.json', 'updatedAt') < await at('guest.json', 'createdAt'))
+  }
+
+  /** Routes already on the target win. */
   const copyCommuteFiles = async (fromId, toId) => {
     const to = accountDir(toId)
     if (await fs.stat(resolve(to, 'commute.json')).then(() => true, () => false)) return
@@ -1267,7 +1281,7 @@ export const createSchulnetzRuntime = (options = {}) => {
         } catch (error) { log('warn', `Notenverlauf nicht übernommen (${error?.name || 'error'})`) }
       }
     })
-    await copyCommuteFiles(guestId, faAccountId)
+    if (await commuteMadeByGuest(guestId)) await copyCommuteFiles(guestId, faAccountId)
     // Under the file lock: a browser read of this guest sees the whole folder or none of it.
     await withFiles(guestId, () => fs.rm(accountDir(guestId), { recursive: true, force: true }))
     const revision = (await readLink(faAccountId))?.revision || 0
@@ -1286,7 +1300,6 @@ export const createSchulnetzRuntime = (options = {}) => {
     await assertGuest(guestId, guestToken)
     if (guestId === faAccountId) fail(400, 'Ungültiges Konto.')
     const faLink = await readLink(faAccountId)
-    await copyCommuteFiles(faAccountId, guestId)
     if (faLink) await withFiles(guestId, async () => {
       const before = await readLink(guestId)
       if (!before || !sameSchool(before.baseUrl, faLink.baseUrl)) {

@@ -8,7 +8,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.schulnetz.*
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -247,6 +250,35 @@ class SchoolListsBoundTest {
         assertEquals(listOf("a1" to "D"), guesses(PRIMARY_SLOT))
         // The other school's edit of the same moment still counts.
         assertEquals(listOf("oa", "mine"), session(a).gradeBook().own.map { it.id })
+    }
+
+    /** A made-up server that knows guest identities and nothing else. */
+    private fun guestsOnly() = SchulnetzClient(okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        val text = if (request.method == "POST" && request.url.encodedPath.endsWith("/guest")) """{"accountId":"${"f".repeat(32)}","token":"${"g".repeat(43)}"}""" else "{}"
+        okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("x")
+            .body(text.toResponseBody("application/json".toMediaType())).build()
+    }.build()).apply { onMainThread = { false } }
+
+    /** "Delete my Kanti+ data" forgets the school: what is switched or taken back afterwards is still stored. */
+    @Test fun anEditAfterDeletingTheDataIsStored() {
+        SecondSchool.install(app, SecondSchool.registry.copy(together = false, connections = SecondSchool.registry.connections.take(1)))
+        graph = CompanionGraph(app, guestsOnly())
+        graph.commuteRequestsAllowed = false
+        waitFor("the snapshot") { graph.snapshotReady.value }
+        graph.sessionFor(PRIMARY_SLOT).saveHiddenLessons(listOf(rule("ra", "k-9")))
+        val model = apps.add(CompanionModel(graph))
+        waitFor("the model") { model.schoolReady && !model.loading && model.hidden.isNotEmpty() }
+        model.deleteKantiData()
+        waitFor("the delete") { !model.busy && graph.connections.value.connections.isEmpty() }
+        idle()
+        model.toggleSetting("guessGrades")
+        model.restoreLesson("ra")
+        model.written()
+        assertTrue("the switch shows on", model.settings.guessGrades)
+        // What a sign-in sends along, so new marks stay hidden.
+        assertTrue("and is stored", graph.sessionFor(PRIMARY_SLOT).notifySettings().guessGrades)
+        assertEquals(emptyList<String>(), graph.sessionFor(PRIMARY_SLOT).hiddenLessons().map { it.id })
     }
 
     @Test fun theListsFollowASwitchMadeElsewhere() {

@@ -7,6 +7,11 @@ Routes are stored per Kanti+ identity on our server only (`accounts/<id>/commute
 never sent to Schulnetz. Timetable data comes from the search.ch timetable API (no key; daily
 budget 1000 route + 10080 board queries, shared and cached), transport.opendata.ch as fallback.
 
+Routes move in one direction only: `adopt` copies a guest's routes into the account that signs in
+(routes already there win). `detach` (sign-out) copies none back, so an account's routes never reach
+the next account through the guest in between. A client keeps its cached routes for the identity it
+read them as and never uploads them as another one's.
+
 All times are ISO 8601 with offset (`2026-11-13T07:05:00+01:00`). Minutes are integers.
 
 ## Types

@@ -56,14 +56,18 @@ class CommuteStore(
     val state = MutableStateFlow(CommuteUi())
     private val lock = Mutex()
     private val deletions = java.util.concurrent.atomic.AtomicInteger()
+    /** Raised by [clearLocal]: an answer asked for before belongs to the school or account that was left. */
+    private val cleared = java.util.concurrent.atomic.AtomicInteger()
+    private val files = Any()
     private val stateFile get() = File(dir, STATE_FILE)
     private val boardFile get() = File(dir, BOARD_FILE)
 
     /** Reads the last answers from disk. Safe to call more than once; never touches the network. */
     suspend fun loadCache() = withContext(Dispatchers.IO) {
         if (state.value.loaded) return@withContext
+        val since = cleared.get()
         val cached = readCache(dir)
-        if (cached.loaded) state.update { if (it.loaded) it else cached }
+        if (cached.loaded) unlessCleared(since) { state.update { if (it.loaded) it else cached } }
     }
 
     /**
@@ -76,26 +80,32 @@ class CommuteStore(
         val current = state.value
         if (!force && !withRoutes && current.loaded && current.boardAt > 0 && now - current.boardAt < maxAgeSeconds * 1000L) return true
         state.update { it.copy(refreshing = true) }
+        val since = cleared.get()
         try {
             val session = auth()
             withContext(Dispatchers.IO) {
-                if (!state.value.loaded || withRoutes) fetchRoutes(session)
+                // Also when the list in hand was read as someone else and the phone is not cleared yet.
+                if (!state.value.loaded || withRoutes || readAccount() != session.accountId) fetchRoutes(session, since)
                 val routes = state.value.routes
                 if (routes.isEmpty()) {
-                    boardFile.delete()
-                    state.update { it.copy(boards = emptyList(), boardAt = 0L, failed = false) }
+                    unlessCleared(since) {
+                        boardFile.delete()
+                        state.update { it.copy(boards = emptyList(), boardAt = 0L, failed = false) }
+                    }
                 } else {
                     val body = client.commuteBoardRaw(session)
                     val answer = parseBoardAnswer(body) ?: throw java.io.IOException("unreadable board")
-                    writeAtomic(boardFile, body)
-                    state.update { it.copy(boards = answer.boards, provider = answer.provider.takeIf { p -> p.name.isNotBlank() } ?: it.provider, boardAt = clock(), failed = false) }
+                    unlessCleared(since) {
+                        writeAtomic(boardFile, body)
+                        state.update { it.copy(boards = answer.boards, provider = answer.provider.takeIf { p -> p.name.isNotBlank() } ?: it.provider, boardAt = clock(), failed = false) }
+                    }
                 }
             }
             onBoard()
             true
         } catch (error: Exception) {
             if (error is CancellationException) throw error
-            state.update { it.copy(failed = true) }
+            unlessCleared(since) { state.update { it.copy(failed = true) } }
             false
         } finally {
             state.update { it.copy(refreshing = false) }
@@ -108,19 +118,24 @@ class CommuteStore(
     /** [change] applied to the list as it is when it is saved. Nothing is sent once [stillOwner] says the identity changed. */
     suspend fun edit(change: (List<Route>) -> List<Route>, delayThreshold: Int? = null, stillOwner: () -> Boolean): Result<Unit> = deletions.get().let { since -> lock.withLock {
         try {
+            val asked = cleared.get()
             val session = auth()
             withContext(Dispatchers.IO) {
                 check(deletions.get() == since && stillOwner()) { t(R.string.commute_school_changed) }
                 // Right after a switch the list is not read yet: saving over it would drop the routes the server has.
-                if (!state.value.loaded) fetchRoutes(session)
+                if (!state.value.loaded || readAccount() != session.accountId) fetchRoutes(session, asked)
                 val routes = change(state.value.routes)
                 val settings = state.value.settings.let { if (delayThreshold == null) it else it.copy(delayThreshold = delayThreshold) }
+                // Cleared meanwhile: the list in hand may be empty or another one's, and saving it would replace this one's.
+                check(cleared.get() == asked) { t(R.string.commute_school_changed) }
                 val answer = client.saveCommuteRaw(session, commuteBody(routes, settings))
                 // Switched while it was on the way: the answer is not this school's list.
                 if (!stillOwner()) return@withContext
-                store(session, answer)
-                boardFile.delete()
-                state.update { it.copy(boards = emptyList(), boardAt = 0L) }
+                unlessCleared(asked) {
+                    store(session, answer)
+                    boardFile.delete()
+                    state.update { it.copy(boards = emptyList(), boardAt = 0L) }
+                }
             }
             Result.success(Unit)
         } catch (error: Exception) {
@@ -137,14 +152,17 @@ class CommuteStore(
         val current = state.value
         if (!current.loaded || current.routes.isEmpty() || !hiddenLabelsChanged(current.settings.hiddenLabels, labels)) return false
         val result = lock.withLock {
+            val asked = cleared.get()
             val now = state.value
             if (now.routes.isEmpty() || !hiddenLabelsChanged(now.settings.hiddenLabels, labels)) return@withLock null
             runCatching {
                 val session = auth()
                 // Cleared for another school while the identity was being read: these routes are not for it.
-                check(state.value.routes == now.routes)
+                // Nor for an identity they were not read as.
+                check(state.value.routes == now.routes && cleared.get() == asked && readAccount() == session.accountId)
                 withContext(Dispatchers.IO) {
-                    store(session, client.saveCommuteRaw(session, commuteBody(now.routes, now.settings.copy(hiddenLabels = labels))))
+                    val answer = client.saveCommuteRaw(session, commuteBody(now.routes, now.settings.copy(hiddenLabels = labels)))
+                    unlessCleared(asked) { store(session, answer) }
                 }
             }.onFailure { if (it is CancellationException) throw it }
         }
@@ -182,21 +200,23 @@ class CommuteStore(
     }
 
     /** Forgets everything on this phone (the server keeps its copy). */
-    fun clearLocal() {
+    fun clearLocal() = synchronized(files) {
+        cleared.incrementAndGet()
         stateFile.delete(); boardFile.delete()
         writeAccount(null)
         state.value = CommuteUi()
     }
 
-    private fun fetchRoutes(session: SchoolAuth) {
+    /** [write], unless the phone was cleared since [since] was read. */
+    private fun unlessCleared(since: Int, write: () -> Unit) = synchronized(files) { if (cleared.get() == since) write() }
+
+    /**
+     * The list is the server's. What this phone holds is never sent to another identity: a guest's routes move into
+     * the account that signs in on the server, and an account's routes stay with it.
+     */
+    private fun fetchRoutes(session: SchoolAuth, since: Int) {
         val body = client.commuteRaw(session)
-        val parsed = parseCommuteState(body) ?: throw java.io.IOException("unreadable routes")
-        val previous = readAccount()
-        val local = readCache(dir)
-        // A new identity (the guest became a FaNotes account) starts with nothing on the server: send the routes back up.
-        if (parsed.routes.isEmpty() && local.routes.isNotEmpty() && previous.isNotBlank() && previous != session.accountId) {
-            store(session, client.saveCommuteRaw(session, commuteBody(local.routes, local.settings)))
-        } else store(session, body)
+        unlessCleared(since) { store(session, body) }
     }
 
     private fun store(session: SchoolAuth, body: String) {

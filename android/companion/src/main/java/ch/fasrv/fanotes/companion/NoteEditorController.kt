@@ -98,6 +98,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private val busyOwner = "editor:" + java.util.UUID.randomUUID()
     /** Set once the screen is done with this editor (see [close]): it never loads or marks its note busy again. */
     private var closed = false
+    /** The last save ended in an error: not one that still runs, nor a conflict, which has its own copy. */
+    var saveFailed = false; private set
+    /** Let go unsaved, its edits in a recovery copy (see [leaveInRecovery]): nothing is written for it any more. */
+    private var abandoned = false
     /**
      * The recovery copy of one reading of the note (see [keepRecovery]): a file of its own, so that the copy of earlier
      * work that never reached its note is not written over. A save keeps hold of the one of the note it saves.
@@ -108,6 +112,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         /** The edit the file holds, -1 while there is no file, and when it was written. */
         var revision = -1L
         var atMs = 0L
+        /** Something of the note did not fit into the copy. */
+        var partial = false
         /** The SHA-256 of the note's PDF, once read: every later copy of this reading names it from the start. */
         @Volatile var pdfHash: String? = null
         var hashing: Job? = null
@@ -494,6 +500,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         }
         if (found.isNotEmpty()) graph.engine.notifyLocalChange()
         val left = places.size - found.size
+        if (left > 0) saveFailed = true
         if (left > 0) graph.schulnetzLog.info("notes save pictures failed id=${shortHash(path)} left=$left")
         error = if (left > 0) t(R.string.could_not_save_draft) else null
         return left == 0
@@ -725,6 +732,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 
     /** [urgent]: a failure stores the recovery copy now, not at the latest half a minute after the last one. */
     private suspend fun saveLocked(urgent: Boolean): Boolean = mutex.withLock {
+        if (abandoned) return@withLock true
+        saveFailed = false
         val opened = note ?: return@withLock !loading
         // The ink is on disk; only picture places may still be missing from their records.
         if (savedRevision == revision) return@withLock writePlaces(LinkedHashMap(pendingPlacements))
@@ -811,10 +820,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         }
         // Nothing was written: the edit stays open here, and a copy of it goes to the app's own storage (not the vault),
         // so closing or losing the app does not lose it either.
-        catch (_: FamdTooLargeException) { error = t(R.string.note_too_large_to_save); keep(); false }
-        catch (_: JsonLimitException) { error = t(R.string.note_too_large_to_save); keep(); false }
-        catch (_: OutOfMemoryError) { error = t(R.string.too_large_for_memory); keep(); false }
-        catch (failure: Exception) { error = failure.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_save_draft); keep(); false }
+        catch (_: FamdTooLargeException) { error = t(R.string.note_too_large_to_save); saveFailed = true; keep(); false }
+        catch (_: JsonLimitException) { error = t(R.string.note_too_large_to_save); saveFailed = true; keep(); false }
+        catch (_: OutOfMemoryError) { error = t(R.string.too_large_for_memory); saveFailed = true; keep(); false }
+        catch (failure: Exception) { error = failure.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_save_draft); saveFailed = true; keep(); false }
         finally { saving = false }
     }
 
@@ -831,6 +840,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             val mark = ch.fasrv.fanotes.vault.NoteMark.of(opened, copy.pdfHash)
             withContext(Dispatchers.IO) { graph.noteRecovery.write(path, text, ink, ch.fasrv.fanotes.famd.isoNow(now), payload, file, mark) { partial = true } }
             copy.revision = target
+            copy.partial = partial
             copy.atMs = now
             if (mark.isPdf && mark.hash == null) addPdfHash(copy, opened, file)
             graph.schulnetzLog.info("notes save failed id=${shortHash(path)} recovery=kept partial=$partial")
@@ -894,6 +904,20 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         closed = true
         graph.busy.clear(busyOwner)
         return true
+    }
+
+    /**
+     * Lets a note go that cannot be saved, so that a sign-in need not wait for it. Only when every edit of it is in a
+     * recovery copy that was written completely; the copy is restored by the user alone, never by itself.
+     */
+    suspend fun leaveInRecovery(): Boolean = mutex.withLock {
+        val copy = recovery
+        if (loading || !saveFailed || copy.revision != revision || copy.partial || copy.file?.isFile != true || pendingPlacements.isNotEmpty()) return@withLock false
+        debounce.cancel()
+        abandoned = true
+        closed = true
+        graph.busy.clear(busyOwner)
+        true
     }
 }
 

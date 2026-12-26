@@ -688,10 +688,30 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         NextLessonWidget.update(context)
     }
 
-    private fun reloadCommute() {
+    private fun reloadCommute(fetch: Boolean = true) {
         commute.clearLocal()
         CommuteWidget.update(context)
-        if (!demoActive()) scope.launch { commute.refresh(force = true, withRoutes = true) }
+        if (fetch && !demoActive()) scope.launch { commute.refresh(force = true, withRoutes = true) }
+    }
+
+    private var commuteOwnerWatch: kotlinx.coroutines.Job? = null
+
+    /** The saved routes are shown to the identity they were read as only: they go when the account changes. */
+    private fun watchCommuteOwner() {
+        if (commuteOwnerWatch != null) return
+        commuteOwnerWatch = scope.launch {
+            engine.state.map { it.account?.accountId }.distinctUntilChanged().collect {
+                runCatching { dropForeignRoutes() }.onFailure(schulnetzLog::error)
+            }
+        }
+    }
+
+    private suspend fun dropForeignRoutes() {
+        val owner = prefs.getString(COMMUTE_ACCOUNT_PREF, "").orEmpty()
+        if (owner.isEmpty()) return
+        val now = withContext(Dispatchers.IO) { current().knownAccountId() }
+        // Without an identity yet nothing is asked: asking would make a new guest.
+        if (owner != now) reloadCommute(fetch = now != null)
     }
 
     fun renameConnection(id: String, label: String) {
@@ -1004,8 +1024,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         there(view).values.forEach { it.setSubjectColor(subject, color) }
     }
 
-    fun setNotifySettings(view: SchoolView, settings: NotifySettings): Unit = synchronized(schoolFilesLock) {
-        there(view).values.forEach { it.setNotifySettings(settings) }
+    /** False when no school of [view] is there any more, so nothing was stored. */
+    fun setNotifySettings(view: SchoolView, settings: NotifySettings): Boolean = synchronized(schoolFilesLock) {
+        there(view).values.onEach { it.setNotifySettings(settings) }.isNotEmpty()
     }
 
     fun hypothetical(): List<HypotheticalGrade> = view()?.guesses(perSlot { it.hypothetical() }) ?: current().hypothetical()
@@ -1270,7 +1291,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         commute.clearLocal()
         CommuteWidget.update(context)
         val remaining = connections.value.connections.filter { it.slot != PRIMARY_SLOT }
+        // As after removing it: kept, the old id would name a school that is gone, and nothing edited would be stored.
+        sessions[PRIMARY_SLOT]?.connection = placeholderConnection(PRIMARY_SLOT)
         saveRegistry(ConnectionRegistry(remaining, remaining.firstOrNull()?.id.orEmpty()))
+        mirrorShown()
         rearmSchoolDelivery()
     }
 
@@ -1612,6 +1636,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         armTamRefresh(context, connections.value.connections.any { it.provider == SchoolProvider.TAM })
         watchNotesSyncJob()
         watchDocIndexJobs()
+        watchCommuteOwner()
     }
 
     private var docIndexWatch: kotlinx.coroutines.Job? = null
@@ -1987,6 +2012,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             prefs.edit().putString("schulnetz-base", normal).apply()
             if (connections.value.byId(id) != null) saveRegistry(connections.value.withBaseUrl(id, normal))
         }
+
+        /** The server identity this school is asked as right now; null while none has been made. Makes none. */
+        fun knownAccountId(): String? =
+            (if (slot == PRIMARY_SLOT) accountAuthOverride?.accountId ?: engine.state.value.account?.accountId else null) ?: readGuestFile()?.accountId
 
         /** The key pushes for this connection carry (see fanotes-site connectionRouteKey). */
         suspend fun routeKey(): String? {
