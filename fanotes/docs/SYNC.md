@@ -286,10 +286,11 @@ The server still has the old note under that path. Nobody may take the new note 
    (anything but date, time and offset) proves nothing, and the lists are exempt.
    Shared cases: `scripts/fixtures/fanote-another-note-cases.json`.
 5. The dates a note is known by are that of the common version and that of this device's own file at the last sync (`created` in the
-   sync state, `common` beside it when the two differ; older versions ignore both). They differ when one note was converted on two
+   sync state; `dates` beside it when there is more than one, at most four, the common version's first; older versions ignore both). They differ when one note was converted on two
    devices: a file with equal content is left as it is. An edit of such a file goes up with the date of the common version and
    nothing else changed (`withDate`; an archive this version can only read goes up as it is), and a merge writes that date too, so
-   the other devices never see a new one. The file here keeps its own.
+   the other devices never see a new one. The file here keeps its own. Once the server's version takes its place, its earlier date is
+   still kept in `dates`.
    The record of an older version has no `created`. The date is added while the file is unchanged since the last sync (its bytes are
    the common version's, or its content, size and time are those recorded), a part of the files per cycle, and never while a mark
    from 1 or 2 is open.

@@ -73,11 +73,13 @@ __export(fanote_electron_entry_exports, {
   fanoteContentHash: () => fanoteContentHash,
   inflateRaw: () => inflateRaw3,
   inflateRawAsync: () => inflateRawAsync,
+  isAnotherNote: () => isAnotherNote,
   isCanonicalInteger: () => isCanonicalInteger,
   isFanoteKind: () => isFanoteKind,
   isStoredByName: () => isStoredByName,
   limitedCodeLengths: () => limitedCodeLengths,
   looksLikeFanote: () => looksLikeFanote,
+  madeAtAnotherTime: () => madeAtAnotherTime,
   openFanote: () => openFanote,
   parseManifest: () => parseManifest,
   readZipDirectory: () => readZipDirectory,
@@ -1263,6 +1265,12 @@ var openFanote = (data, limits = DEFAULT_FANOTE_LIMITS) => {
   return archive;
 };
 var sameFanoteContent = (a, b) => a.contentHash === b.contentHash && (a.preview?.source ?? null) === (b.preview?.source ?? null) && a.title === b.title;
+
+// src/lib/fanote/noteDate.ts
+var MOMENT = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d(?::\d\d)?)$/u;
+var momentOf = (created) => created && MOMENT.test(created) ? Date.parse(created.replace(/([+-]\d\d)$/u, "$1:00")) : NaN;
+var madeAtAnotherTime = (one, other) => Math.abs(momentOf(one) - momentOf(other)) > 0;
+var isAnotherNote = (created, dates) => dates.length > 0 && dates.every((date) => madeAtAnotherTime(created, date));
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   DEFAULT_FANOTE_LIMITS,
@@ -1308,11 +1316,13 @@ var sameFanoteContent = (a, b) => a.contentHash === b.contentHash && (a.preview?
   fanoteContentHash,
   inflateRaw,
   inflateRawAsync,
+  isAnotherNote,
   isCanonicalInteger,
   isFanoteKind,
   isStoredByName,
   limitedCodeLengths,
   looksLikeFanote,
+  madeAtAnotherTime,
   openFanote,
   parseManifest,
   readZipDirectory,

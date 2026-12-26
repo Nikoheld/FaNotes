@@ -20,6 +20,7 @@ import {
   type ZipEntryInfo,
 } from '../fanote'
 import { canonicalJson } from '../fanote/canonicalJson'
+import { isAnotherNote } from '../fanote/noteDate'
 import { placeholderPage } from '../fanote/placeholderPreview'
 import { FAMD_SCHEMA, famdEncodingForSave, logicalFamdBytes, parseFamd, serializeFamd, type FamdPayload } from '../famd'
 import { linkFirstInk } from './firstInk'
@@ -90,16 +91,6 @@ export type FanoteBaseParts = {
   /** About how large the base gets. */
   size: number
 }
-
-/** A date and time with its offset, as both apps read it; anything else is no date. */
-const MOMENT = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d(?::\d\d)?)$/u
-const momentOf = (created: string | null | undefined) => (created && MOMENT.test(created) ? Date.parse(created.replace(/([+-]\d\d)$/u, '$1:00')) : NaN)
-
-/** Whether two notes were surely made at different times, whichever came first. False when either is no date: that proves nothing. */
-export const madeAtAnotherTime = (one: string | null | undefined, other: string | null | undefined): boolean => Math.abs(momentOf(one) - momentOf(other)) > 0
-
-/** Whether a note made at `created` is surely another one than the note known by `dates`: a readable date that is none of them (docs/SYNC.md, "A new note under a freed name"). */
-export const isAnotherNote = (created: string | null, dates: readonly string[]): boolean => dates.length > 0 && dates.every((date) => madeAtAnotherTime(created, date))
 
 /** The date in the manifest of an archive, null when it does not open or names none. */
 export const fanoteCreated = (archive: Uint8Array): string | null => {
