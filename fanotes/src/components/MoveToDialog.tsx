@@ -44,6 +44,7 @@ export function MoveToDialog({ label, targets, onPick, onClose }: MoveToDialogPr
         className="move-to-dialog__search"
         type="search"
         autoFocus
+        data-autofocus=""
         value={query}
         placeholder={uiText('Ordner suchen …', 'Search folders …')}
         aria-label={uiText('Zielordner suchen', 'Search target folder')}
@@ -51,7 +52,8 @@ export function MoveToDialog({ label, targets, onPick, onClose }: MoveToDialogPr
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown') { event.preventDefault(); move(1) }
           else if (event.key === 'ArrowUp') { event.preventDefault(); move(-1) }
-          else if (event.key === 'Enter') { event.preventDefault(); pick(shown[index]) }
+          // A held Enter that opened the dialog must not also file the note.
+          else if (event.key === 'Enter') { event.preventDefault(); if (!event.repeat) pick(shown[index]) }
         }}
       />
       <ul className="move-to-dialog__list" role="listbox" aria-label={uiText('Zielordner', 'Target folders')} ref={listRef}>

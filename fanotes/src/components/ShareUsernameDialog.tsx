@@ -72,6 +72,7 @@ export function ShareUsernameDialog({ purpose, initial, signedIn, onClaim, onDon
           <input
             data-i18n-ignore
             autoFocus
+            data-autofocus=""
             type="text"
             autoComplete="username"
             spellCheck={false}
