@@ -152,6 +152,7 @@
     "check:note-html-worker": "node scripts/check-note-html-worker.mjs",
     "check:desktop-memory": "node scripts/check-desktop-memory.mjs",
     "check:note-open-cost": "node scripts/check-note-open-cost.mjs",
+    "check:remembered-state": "node --test electron/remembered-state.test.cjs",
     "check:pdf-side-pages": "node scripts/check-pdf-side-pages.mjs",
     "check:pdf-form-fields": "node scripts/check-pdf-form-fields.mjs",
     "check:pdf-form-fields-electron": "node scripts/check-pdf-form-fields-electron.mjs",

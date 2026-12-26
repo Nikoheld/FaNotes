@@ -403,6 +403,27 @@ const stop = async (app, browser) => {
   await new Promise((resolve) => setTimeout(resolve, 800))
 }
 
+/** What is on the screen when a step fails: without it a rare red says only which button was missing. */
+const recordScreen = async (page) => {
+  const folder = process.env.FANOTES_CHECK_SHOTS || os.tmpdir()
+  fs.mkdirSync(folder, { recursive: true })
+  const picture = path.join(folder, 'pdf-side-pages-failure.png')
+  const seen = await page.evaluate(() => {
+    const text = (selector) => [...document.querySelectorAll(selector)].map((node) => (node.textContent ?? '').trim().slice(0, 120)).filter(Boolean)
+    return {
+      activeNote: document.querySelector('.note-tab.active')?.getAttribute('title') ?? null,
+      tabs: [...document.querySelectorAll('.note-tab')].map((tab) => tab.getAttribute('title')),
+      mode: document.querySelector('.editor-toolbar')?.classList.contains('is-ink') ? 'pen' : 'keyboard',
+      rememberedModes: localStorage.getItem('fanotes.docInputMode.v1'),
+      toolbars: ['.editor-toolbar', '.pdf-note-toolbar', '.lw-draw-toolbar', '.pdf-toolbar-slot'].map((selector) => `${selector} ${document.querySelectorAll(selector).length}`),
+      sidePages: document.querySelectorAll('[data-pdf-side-page]').length,
+      messages: text('[role="alert"], [role="alertdialog"], .toast'),
+    }
+  }).catch((error) => `not readable: ${String(error).slice(0, 200)}`)
+  console.log('ON SCREEN', JSON.stringify(seen))
+  await page.screenshot({ path: picture, timeout: 10_000 }).then(() => console.log('PICTURE', picture), (error) => console.log('no picture:', String(error).slice(0, 200)))
+}
+
 const openBlatt = async (page) => {
   // Not the note a link on the PDF created ("Blatt · Notiz").
   const row = page.locator('.file-tree__row', { hasText: 'Blatt', hasNotText: 'Notiz' }).first()
@@ -419,8 +440,8 @@ const pdfInk = () => { const text = noteText(companion); return text === null ? 
 
 let app = launch()
 let browser = null
+let page
 try {
-  let page
   ;({ browser, page } = await connect(app))
   const settle = (ms = 400) => page.waitForTimeout(ms)
   const openPdf = async () => {
@@ -792,9 +813,39 @@ try {
     await settle(1200)
   }
 
-  // 7. The toggle is remembered per PDF note: quit the app the normal way and start it again.
+  // 7. The app ends without a quit (crash, power loss) some seconds after the pen was put away: the note comes back with
+  // the keyboard, not with the pen, which would also hide the PDF toolbar. Before, that was lost after minutes of work.
+  // The marker is there because the mode alone can be right by chance: when both switches are lost, the older state shows.
+  await penOn()
+  await settle(6000)
+  await page.evaluate(() => localStorage.setItem('fanotes.check.lastSwitch', 'keyboard'))
+  await keyboardOn()
+  await settle(6000)
+  {
+    const processes = spawnSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' }).stdout.split('\n').map((line) => line.trim().split(/\s+/))
+    const main = processes.find((words) => words[1]?.endsWith('/electron') && words.includes(`--remote-debugging-port=${app.port}`) && !words.some((word) => word.startsWith('--type=')))
+    assert.ok(main, 'the process of the app was not found')
+    process.kill(Number(main[0]), 'SIGKILL')
+    for (let tries = 0; tries < 60 && app.child.exitCode === null && app.child.signalCode === null; tries += 1) await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  await stop(app, browser)
+  app = launch()
+  ;({ browser, page } = await connect(app))
+  await page.waitForTimeout(1500)
+  const lastSwitch = await page.evaluate(() => localStorage.getItem('fanotes.check.lastSwitch'))
+  ok('what was remembered seconds before a crash is still there', lastSwitch === 'keyboard', lastSwitch ?? 'lost')
+  await openBlatt(page)
+  await page.waitForTimeout(1500)
+  ok('after a crash the PDF opens with the keyboard as it was left', await page.locator('.editor-toolbar.is-ink').count() === 0 && await page.locator('.pdf-note-toolbar').count() === 1)
+  ok('after a crash the side pages are shown as they were left', await page.locator('[data-pdf-side-page]').count() === 3)
+
+  // 8. The toggle is remembered per PDF note: quit the app the normal way and start it again.
+  if (await page.locator('.editor-toolbar.is-ink').count()) await keyboardOn()
   await page.evaluate(() => { void window.fanotes.requestClose?.() }).catch(() => {})
-  for (let tries = 0; tries < 60 && app.child.exitCode === null; tries += 1) await new Promise((resolve) => setTimeout(resolve, 250))
+  for (let tries = 0; tries < 60 && app.child.exitCode === null && app.child.signalCode === null; tries += 1) await new Promise((resolve) => setTimeout(resolve, 250))
+  // How it ended matters: an app that did not end cleanly may lose what it remembers.
+  const cleanly = app.child.exitCode === 0
+  ok('the app closes by itself and cleanly', cleanly, cleanly ? '' : `exit ${app.child.exitCode}, signal ${app.child.signalCode}: ${app.output().slice(-600)}`)
   await stop(app, browser)
   app = launch()
   ;({ browser, page } = await connect(app))
@@ -835,6 +886,8 @@ try {
   }
 } catch (error) {
   console.log('ERROR', error instanceof Error ? error.message.slice(0, 500) : error)
+  if (page) await recordScreen(page)
+  console.log('APP OUTPUT', app.output().slice(-1500))
   results.push(false)
 } finally {
   await stop(app, browser)
