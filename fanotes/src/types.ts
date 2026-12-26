@@ -500,6 +500,8 @@ export type NoteTab = {
   savedContent: string
   kind?: NoteKind
   pinned?: boolean
+  /** The preview tab: the next note clicked in the sidebar takes its place (lib/workspaceNav.ts, `keepTab`). */
+  preview?: boolean
   /** Id of the note's own window, while it has one (lib/notePopout.ts). */
   popout?: string
   /** Open only in that window: not in the tab bar. */
@@ -999,6 +1001,9 @@ export type FaNotesApi = {
   /** True only when the file is certainly gone: its folder (and every linked location above it) answers and does not list it. An unreachable drive or share is never "missing". */
   entryMissing: (relativePath: string) => Promise<boolean>
   readFile: (relativePath: string) => Promise<string>
+  /** Desktop: for each Markdown note its remembered tags, or its text to find them in; null when it cannot be read (electron/note-tags.cjs). */
+  readNoteTagSources?: (paths: readonly string[]) => Promise<Array<{ tags?: string[]; text?: string; key?: string | null } | null>>
+  rememberNoteTags?: (records: ReadonlyArray<{ path: string; key: string; tags: string[] }>) => Promise<void>
   /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
   shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[]) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
@@ -1112,6 +1117,8 @@ export type FaNotesApi = {
   moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string) => Promise<string>
   /** Resolves to an undo token (desktop) when the entry can be restored shortly afterwards. */
   trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
+  /** Desktop only: the other files that the last rename, move or trash of this path really took along; null when there was none. */
+  filesGoneWith?: (relativePath: string) => Promise<string[] | null>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
@@ -1306,6 +1313,8 @@ export type FaNotesApi = {
   }
   /** `protectedShares`: the share list in it is only a part, the rest cannot be read yet (a locked keyring). */
   loadSecureSettings?: () => Promise<Partial<AppSettings> & { protectedShares?: boolean }>
+  /** Desktop: false when there is no system keyring, so that API keys are stored readable (only for this user). */
+  secretsEncrypted?: () => Promise<boolean>
   saveSettings: (settings: AppSettings, options?: { clearProtectedSecrets?: boolean }) => Promise<AppSettings>
   getServerBackupState?: () => Promise<ServerBackupState>
   enableServerBackup?: (enrollmentCode: string) => Promise<ServerBackupState>

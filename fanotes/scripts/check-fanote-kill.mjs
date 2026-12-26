@@ -1,7 +1,8 @@
 // The app is killed (SIGKILL) at every single file operation of a normal sequence on an open .fanote: strokes, undo,
 // saves that only change statistics, packs, a write while a pack runs, side pages, deleted pictures. The next start
 // must find the last save or the one under way: no conflict copy, no lost edit, no deletion undone, nothing left over.
-// Synthetic data in temp directories only. Run: node scripts/check-fanote-kill.mjs
+// Synthetic data in temp directories only. Run: node scripts/check-fanote-kill.mjs [--copy]
+//   --copy   the PDF and the picture count as big: a pack copies them out of the old archive (fanote-copy-pack.test.cjs)
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -33,7 +34,8 @@ const STEPS = [
   ['save', FAMD, page(52)], ['save while packing', FAMD, page(53)], ['save', SIDE, page(3)], ['pack'],
   ['remove', PICTURE], ['remove', RECORD], ['remove', SIDE], ['save', FAMD, page(20)], ['pack'], ['save', FAMD, page(21)],
 ]
-const manager = (directory) => new FanoteSessions({ workRoot: path.join(directory, 'work'), appVersion: 'test', deviceName: 'Test', timings: { tickMs: 1_000_000 } })
+const COPY = process.argv.includes('--copy')
+const manager = (directory) => new FanoteSessions({ ...(COPY ? { copyStoredBytes: 1_000 } : {}), workRoot: path.join(directory, 'work'), appVersion: 'test', deviceName: 'Test', timings: { tickMs: 1_000_000 } })
 const NOTE = 'vault/Note.fanote'
 
 if (process.argv[2] === '--child') {
@@ -95,7 +97,7 @@ const killAt = async (point) => {
   fs.mkdirSync(path.join(directory, 'vault'), { recursive: true })
   fs.writeFileSync(path.join(directory, NOTE), bytes)
   const child = await new Promise((resolve) => {
-    const started = spawn(process.execPath, [fileURLToPath(import.meta.url), '--child', directory, String(point)])
+    const started = spawn(process.execPath, [fileURLToPath(import.meta.url), '--child', directory, String(point), ...(COPY ? ['--copy'] : [])])
     const output = { out: '', error: '' }
     started.stdout.on('data', (chunk) => { output.out += chunk })
     started.stderr.on('data', (chunk) => { output.error += chunk })
@@ -128,5 +130,5 @@ let point = 1
 await Promise.all(Array.from({ length: 4 }, async () => { while (point <= operations) await killAt(point++) }))
 fs.rmSync(scratch, { recursive: true, force: true })
 for (const text of problems) console.log(`FAIL ${text}`)
-console.log(`${operations} kill points, ${problems.length} problems`)
+console.log(`${COPY ? 'copying: ' : ''}${operations} kill points, ${problems.length} problems`)
 process.exit(problems.length || operations < 100 ? 1 : 0)

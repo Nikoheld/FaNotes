@@ -144,6 +144,83 @@ await check('rule: one stroke id for two strokes, sections on both sides, an ear
   assert.equal(await mergeFanote({ base: null, local: await archive('Text\n', { ink: first }, { id: 'ink-l' }), remote: await archive('Text\n', { ink: second }, { id: 'ink-r' }), generator: GENERATOR, now: new Date(T0) }), null)
 })
 
+// ── The page grew on one side, both drew ────────────────────────────────────
+const { cases: grown } = JSON.parse(readFileSync(new URL('./fixtures/grown-page-cases.json', import.meta.url), 'utf8'))
+assert.ok(grown.length >= 28)
+/** The strokes as places on the paper, whatever their order. */
+const onPaper = (ink) => ink.strokes.map((stroke) => stroke.points.map(({ x, y }) => [x * ink.sourceWidth - ink.sourceOriginX, y * ink.sourceHeight - ink.sourceOriginY]).flat()).sort((left, right) => left[0] - right[0] || left[1] - right[1])
+const samePaper = (got, expected) => {
+  const [left, right] = [onPaper(got), onPaper(expected)]
+  assert.equal(left.length, right.length, 'number of strokes')
+  left.forEach((stroke, index) => { assert.equal(stroke.length, right[index].length); stroke.forEach((value, at) => assert.ok(Math.abs(value - right[index][at]) <= 0.1, `stroke ${index}: ${value} for ${right[index][at]}`)) })
+}
+for (const { id, title, base, local, remote, expected } of grown) {
+  for (const encoding of ['v1', 'v2']) {
+    await check(`grown ${id}: ${title} (${encoding})`, async () => {
+      const [before, mine, theirs] = await Promise.all([base, local, remote].map((side) => archive('Text\n', side, { id: 'ink-1', encoding })))
+      const [merged, swapped] = [await merge(before, mine, theirs), await merge(before, theirs, mine)]
+      if (expected === 'refuse') { assert.deepEqual([merged, swapped], [null, null]); return }
+      assert.deepEqual([merged?.kind, swapped?.kind], ['merged', 'merged'])
+      const ink = payloadIn(merged.bytes).ink
+      assert.deepEqual([ink.sourceWidth, ink.sourceHeight, ink.sourceOriginX, ink.sourceOriginY], [expected.sourceWidth, expected.sourceHeight, expected.sourceOriginX, expected.sourceOriginY])
+      assert.deepEqual(ink.strokes.map((stroke) => stroke.textureSeed), expected.strokes.map((stroke) => stroke.textureSeed), 'order')
+      const fields = (list) => list.map((stroke) => ({ ...stroke, points: stroke.points.map(({ x: _x, y: _y, ...point }) => point) }))
+      assert.deepEqual(fields(ink.strokes), fields(expected.strokes), 'spelled as the remote side has them')
+      samePaper(ink, expected)
+      samePaper(payloadIn(swapped.bytes).ink, expected)
+      if (merged.inkRecord) assert.deepEqual([merged.inkRecord.id, JSON.parse(merged.inkRecord.json).strokes.length], ['ink-1', expected.strokes.length])
+      // The other device draws on while the merge is on its way: the next merge starts from what it uploaded.
+      const later = structuredClone(remote)
+      later.ink.strokes.push({ ...structuredClone(remote.ink.strokes[0] ?? local.ink.strokes[0]), id: undefined, textureSeed: 99, points: [{ x: 0.5, y: 0.5, t: 99_000, pressure: 0.5 }, { x: 0.52, y: 0.51, t: 99_008, pressure: 0.5 }] })
+      const again = await merge(theirs, await archive('Text\n', later, { id: 'ink-1', encoding }), merged.bytes)
+      assert.equal(payloadIn(again.bytes).ink.strokes.length, expected.strokes.length + 1, 'merged once more: nothing doubled')
+    })
+  }
+}
+await check('grown: a page saved and opened again after every growth still counts as the same strokes', async () => {
+  // Every save rounds the points to the file's steps.
+  const start = grown[0].base
+  let page = start.ink
+  const store = (ink) => famd.parseFamd(famdOf('', { ink }, 'v2')).payload.ink
+  for (let step = 1; step <= 12; step += 1) {
+    const [height, pad] = [page.sourceHeight + 97, step % 3 ? 0 : 36]
+    page = store({ ...page, sourceHeight: height + pad, sourceOriginY: page.sourceOriginY + pad, strokes: page.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, y: (point.y * page.sourceHeight + pad) / (height + pad) })) })) })
+  }
+  const drawn = (ink, seed) => ({ ...ink, strokes: [...ink.strokes, { ...structuredClone(ink.strokes[0]), textureSeed: seed, points: ink.strokes[0].points.map((point) => ({ ...point, y: point.y + 0.2, t: point.t + seed * 1000 })) }] })
+  const merged = await merge(await archive('Text\n', start, { id: 'ink-1' }), await archive('Text\n', { ink: drawn(start.ink, 21) }, { id: 'ink-1' }), await archive('Text\n', { ink: drawn(page, 22) }, { id: 'ink-1' }))
+  assert.equal(payloadIn(merged.bytes).ink.strokes.length, start.ink.strokes.length + 2)
+})
+
+await check('grown: 400 made-up pairs of edits (grow on any edge, draw, erase): exactly the strokes that must be there', async () => {
+  let state = 20261225
+  const random = (count) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % count }
+  const cache = new Map()
+  /** Seed -> the same made-up stroke in paper px. */
+  const stroke = (seed) => { if (!cache.has(seed)) cache.set(seed, Array.from({ length: 2 + random(9) }, (_, at) => ({ x: 20 + random(800) + at, y: 20 + random(1200) + at * 2, t: seed * 1000 + at * 8, pressure: 0.5 }))); return cache.get(seed) }
+  const inkOf = (box, seeds) => famd.parseFamd(famdOf('', { ink: { schemaVersion: 1, title: 'Notiz', sourceWidth: box.w + box.ox, sourceHeight: box.h + box.oy, sourceOriginX: box.ox, sourceOriginY: box.oy, strokes: seeds.map((seed) => ({ color: '#1f2933', width: 3, brush: 'fineliner', textureSeed: seed, points: stroke(seed).map((point) => ({ ...point, x: (point.x + box.ox) / (box.w + box.ox), y: (point.y + box.oy) / (box.h + box.oy) })) })) } }, 'v2')).payload
+  let next = 1
+  for (let round = 0; round < 400; round += 1) {
+    const box = { w: 900, h: 1273 + random(3) * 400, ox: random(2) * 54, oy: random(2) * 61 }
+    const seeds = Array.from({ length: 1 + random(12) }, () => next++)
+    const side = () => {
+      const page = { w: box.w + random(3) * 130, h: box.h + random(3) * 377, ox: box.ox + random(3) * 47, oy: box.oy + random(3) * 83 }
+      const [kept, added] = [seeds.filter(() => random(4)), Array.from({ length: 1 + random(4) }, () => next++)]
+      return { kept, added, ink: inkOf(page, [...kept, ...added]) }
+    }
+    const [l, r] = [side(), side()]
+    const [b, mine, theirs] = [inkOf(box, seeds), l.ink, r.ink].map((payload) => encoder.encode(famd.serializeFamd(text('Text\n', 'ink-1'), payload, 'v2')))
+    const merged = mergeNoteStrict(b, mine, theirs)
+    assert.ok(merged, `round ${round}: refused`)
+    const { ink } = famd.parseFamd(decoder.decode(merged)).payload
+    const wanted = [...seeds.filter((seed) => l.kept.includes(seed) && r.kept.includes(seed)), ...l.added, ...r.added]
+    assert.deepEqual(ink.strokes.map((item) => item.textureSeed).sort((x, y) => x - y), wanted.sort((x, y) => x - y), `round ${round}`)
+    for (const item of ink.strokes) item.points.forEach((point, at) => {
+      const place = stroke(item.textureSeed)[at]
+      assert.ok(Math.abs(point.x * ink.sourceWidth - ink.sourceOriginX - place.x) < 0.1 && Math.abs(point.y * ink.sourceHeight - ink.sourceOriginY - place.y) < 0.1, `round ${round}: place`)
+    })
+  }
+})
+
 // ── Two devices ─────────────────────────────────────────────────────────────
 const makeDevice = (id, name) => {
   const [files, state, secrets] = [new Map(), new Map(), new Map()]
@@ -167,18 +244,22 @@ const makeDevice = (id, name) => {
   }
 }
 let accounts = 0
+const twoDevices = async () => {
+  accounts += 1
+  const [a, b] = [makeDevice(`${accounts}-a`, 'Laptop'), makeDevice(`${accounts}-b`, 'Tablet')]
+  await a.engine.start()
+  await a.engine.register(`firstink${accounts}@example.com`, 'korrektes pferd batterie')
+  b.secrets.set('account', a.secrets.get('account'))
+  await b.engine.start()
+  await a.engine.fanoteFormatStep('claim')
+  await a.engine.fanoteFormatStep('progress', { done: 0, total: 0 })
+  await a.engine.fanoteFormatStep('done')
+  await b.engine.fanoteFormatState()
+  return [a, b]
+}
 for (const [mine, theirs] of [[cases[2].local.ink, cases[2].remote.ink], [cases[2].remote.ink, cases[2].local.ink], [first, second]]) {
   await check(`engine: ${mine.sourceHeight} px here, ${theirs.sourceHeight} px there: one note with both, no copy, and the other device settles`, async () => {
-    accounts += 1
-    const [a, b] = [makeDevice(`${accounts}-a`, 'Laptop'), makeDevice(`${accounts}-b`, 'Tablet')]
-    await a.engine.start()
-    await a.engine.register(`firstink${accounts}@example.com`, 'korrektes pferd batterie')
-    b.secrets.set('account', a.secrets.get('account'))
-    await b.engine.start()
-    await a.engine.fanoteFormatStep('claim')
-    await a.engine.fanoteFormatStep('progress', { done: 0, total: 0 })
-    await a.engine.fanoteFormatStep('done')
-    await b.engine.fanoteFormatState()
+    const [a, b] = await twoDevices()
     const path = 'Notiz.fanote'
     a.put(path, await archive('Text\n', null))
     await a.sync()
@@ -201,6 +282,32 @@ for (const [mine, theirs] of [[cases[2].local.ink, cases[2].remote.ink], [cases[
     }
     assert.equal(JSON.parse(decoder.decode(b.files.get('.fanotes/assets/ink-b.json').bytes)).strokes.length, 1, 'the old record stays')
     assert.equal(JSON.parse(decoder.decode(b.files.get('.fanotes/assets/ink-a.json').bytes)).strokes.length, 2, 'the record of the link holds both')
+  })
+}
+for (const id of ['1', '2', '3', '6']) {
+  await check(`engine, grown ${id}: both draw on a page that has ink, one page grew: one note, no copy, its record holds the same strokes`, async () => {
+    const [a, b] = await twoDevices()
+    const [path, record] = ['Notiz.fanote', '.fanotes/assets/ink-1.json']
+    const { base, local, remote, expected } = grown.find((item) => item.id === id)
+    const save = async (device, { ink }, updatedAt) => {
+      const page = { ...ink, updatedAt }
+      device.put(path, await archive('Text\n', { ink: page }, { id: 'ink-1' }))
+      device.put(record, encoder.encode(JSON.stringify(page)))
+    }
+    await save(a, base, T0)
+    await a.sync()
+    await b.sync()
+    await save(a, remote, '2026-12-25T10:05:00.000Z')
+    await save(b, local, '2026-12-25T10:06:00.000Z')
+    await a.sync()
+    await b.sync()
+    for (let round = 0; round < 3; round += 1) { await a.sync(); await b.sync() }
+    for (const device of [a, b]) {
+      assert.deepEqual([...device.files.keys()].filter((name) => /\(Konflikt/u.test(name)), [])
+      samePaper(payloadIn(device.files.get(path).bytes).ink, expected)
+      samePaper(JSON.parse(decoder.decode(device.files.get(record).bytes)), expected)
+    }
+    assert.deepEqual(a.files.get(path).bytes, b.files.get(path).bytes)
   })
 }
 

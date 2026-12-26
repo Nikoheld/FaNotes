@@ -2190,7 +2190,7 @@
     <string name="recovery_text_name">Recovered text</string>
     <string name="recovery_restored">Saved as “%1$s”. The copy stays until you delete it.</string>
     <string name="recovery_partial_title">Something is missing</string>
-    <string name="recovery_missing_attachment">The new note “%1$s” was made, but the PDF or a worksheet of the old note is gone. Your handwriting and text are in it. The copy stays.</string>
+    <string name="recovery_missing_attachment">The new note “%1$s” was made, but a PDF or worksheet of the old note is not in it: it is gone, or it is not certain which one was its own. Your handwriting and text are in it. The copy stays.</string>
     <string name="recovery_damaged">The copy was damaged. The new note “%1$s” holds what could be read. The copy stays.</string>
     <string name="recovery_problem_title">This copy can’t be opened now</string>
     <string name="recovery_too_large">It is too large for one note. The copy stays on this phone.</string>

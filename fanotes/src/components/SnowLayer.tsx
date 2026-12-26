@@ -5,10 +5,12 @@ import {
   interactSnow,
   obstaclesFromRects,
   resizeSnowWorld,
+  snowRuns,
   stepSnowWorld,
   syncSnowObstacles,
   SNOW_COLUMN,
   SNOW_OBSTACLE_SELECTOR,
+  SNOW_OUTLINE_DEPTH,
   type SnowObstacle,
   type SnowWorld,
 } from '../lib/snowTheme'
@@ -46,26 +48,27 @@ const makeSprite = () => {
 
 const drawPiles = (ctx: CanvasRenderingContext2D, world: SnowWorld) => {
   for (const pile of world.piles.values()) {
-    const heights = pile.heights
-    let any = false
-    for (let index = 0; index < heights.length; index += 1) if (heights[index] > 0.25) { any = true; break }
-    if (!any) continue
-    const path = new Path2D()
-    path.moveTo(pile.left, pile.top + 1)
-    for (let index = 0; index < heights.length; index += 1) {
-      path.lineTo(pile.left + (index + 0.5) * SNOW_COLUMN, pile.top - heights[index])
-    }
-    path.lineTo(pile.right, pile.top + 1)
-    path.closePath()
-    const deepest = Math.max(...heights, 1)
-    const gradient = ctx.createLinearGradient(0, pile.top - deepest, 0, pile.top)
+    const runs = snowRuns(pile)
+    if (!runs.length) continue
+    const gradient = ctx.createLinearGradient(0, pile.top - Math.max(...pile.heights, 1), 0, pile.top)
     gradient.addColorStop(0, '#ffffff')
     gradient.addColorStop(1, '#d6e6f4')
     ctx.fillStyle = gradient
-    ctx.fill(path)
     ctx.lineWidth = 1
     ctx.strokeStyle = 'rgba(120,160,195,.55)'
-    ctx.stroke(path)
+    for (const [first, last] of runs) {
+      const surface = new Path2D()
+      surface.moveTo(pile.left + first * SNOW_COLUMN, pile.top)
+      for (let index = first; index <= last; index += 1) surface.lineTo(pile.left + (index + 0.5) * SNOW_COLUMN, pile.top - pile.heights[index])
+      surface.lineTo(Math.min(pile.right, pile.left + (last + 1) * SNOW_COLUMN), pile.top)
+      ctx.fill(surface)
+    }
+    // Only the surface of deeper snow gets an outline, not the ledge under it.
+    for (const [first, last] of snowRuns(pile, SNOW_OUTLINE_DEPTH)) {
+      const outline = new Path2D()
+      for (let index = first; index <= last; index += 1) outline.lineTo(pile.left + (index + 0.5) * SNOW_COLUMN, pile.top - pile.heights[index])
+      ctx.stroke(outline)
+    }
   }
 }
 

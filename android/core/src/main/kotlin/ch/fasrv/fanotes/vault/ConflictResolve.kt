@@ -29,7 +29,7 @@ fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: St
             io.delete(copyPath)
         }
         "both" -> {
-            if (!isMarkdownConflictPath(path)) throw IllegalArgumentException("Nur Markdown-Notizen lassen sich zusammenführen.")
+            if (!isMarkdownConflictPath(path)) throw IllegalArgumentException("Nur Textnotizen lassen sich zusammenführen.")
             val remote = io.read(path)?.decodeToString() ?: throw IllegalStateException("Die Serverfassung fehlt.")
             val local = io.read(copyPath)?.decodeToString() ?: throw IllegalStateException("Die lokale Fassung fehlt.")
             // The task list and the calendar are JSON: entry by entry, or not at all. Two blocks in one file cannot be read.

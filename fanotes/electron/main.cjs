@@ -3,6 +3,10 @@
 // `FaNotes --mcp` is the stdio MCP server for AI clients. It must run before
 // any app startup (windows, single-instance lock, profile migration).
 if (process.argv.slice(1).includes('--mcp')) {
+  // Without the launcher (tar.gz) this is a whole Electron with five or six processes per AI program: go on as plain Node.
+  if (process.platform === 'linux' && typeof process.execve === 'function') {
+    try { process.execve(process.execPath, [process.execPath, require('node:path').join(__dirname, 'fanotes-mcp.cjs'), ...process.argv.slice(1)], { ...process.env, ELECTRON_RUN_AS_NODE: '1' }) } catch { /* it answers from here */ }
+  }
   const mcp = require('./fanotes-mcp.cjs')
   mcp.runCli(process.argv.slice(1)).then(() => mcp.exitAfterDrain(0), () => mcp.exitAfterDrain(1))
   return
@@ -81,6 +85,7 @@ const fanoteStore = require('./fanote-store.cjs')
 const fanoteZipPool = require('./fanote-zip-pool.cjs')
 const { lookUpShareSource, savingSeenFile } = require('./share-source.cjs')
 const { FanoteVault, mapTreeEntries: mapFanoteTreeEntries } = require('./fanote-mount.cjs')
+const { PREVIEW_IS_DOCUMENT } = require('./fanote-sessions.cjs')
 const { applyFormerPaths, isFormerPath, readFormerPaths } = require('./note-aliases.cjs')
 const { createImporterFiles } = require('./importer-files.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
@@ -177,6 +182,7 @@ const {
   numberedName,
   stemGroupTaken,
 } = require('./note-companions.cjs')
+const goneFiles = require('./gone-files.cjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -581,6 +587,8 @@ const IPC = Object.freeze({
   selectVault: 'fanotes:select-vault',
   getTree: 'fanotes:get-tree',
   readFile: 'fanotes:read-file',
+  readNoteTagSources: 'fanotes:read-note-tag-sources',
+  rememberNoteTags: 'fanotes:remember-note-tags',
   shareSource: 'fanotes:share-source',
   writeFile: 'fanotes:write-file',
   readRecognitionModel: 'fanotes:read-recognition-model',
@@ -607,6 +615,7 @@ const IPC = Object.freeze({
   duplicateFolder: 'fanotes:duplicate-folder',
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
+  filesGoneWith: 'fanotes:files-gone-with',
   entryMissing: 'fanotes:entry-missing',
   restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
@@ -706,6 +715,7 @@ const IPC = Object.freeze({
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
+  secretsEncrypted: 'fanotes:secrets-encrypted',
   saveSettings: 'fanotes:save-settings',
   resetAppData: 'fanotes:reset-app-data',
   updateGetState: 'fanotes:update-get-state',
@@ -1499,7 +1509,7 @@ let localMcpHostInstance = null
 function localMcpHost() {
   localMcpHostInstance ??= require('./local-mcp-host.cjs').createLocalMcpHost({
     userData: app.getPath('userData'),
-    getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath }),
+    getState: () => ({ settings: currentSettings, vaultPath: currentVaultPath, folders: !currentVaultPath ? {} : folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(currentVaultPath) }),
     // The AI access never reads or writes half of an inserted note.
     ready: async () => { await repairInterruptedInserts(); await pendingInserts.idle(3000) },
     packaged: app.isPackaged,
@@ -3211,7 +3221,7 @@ function fanotePdfEntriesUnmarked(sidePages, famd) {
 async function requestFanotePreview(root, session, contentHash) {
   if (root !== currentVaultPath) return null
   if (session.manifest.kind === 'pdf' && await fanotePdfIsUnmarked(session)) {
-    return new Uint8Array(await fsp.readFile(path.join(session.entriesDir, 'document.pdf')))
+    return PREVIEW_IS_DOCUMENT
   }
   if (session.manifest.kind === 'story') return null
   const archiveRelative = fanoteArchiveIdentity(root, session.archivePath)
@@ -4315,13 +4325,14 @@ async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, d
     if (!physicalAllowed(root, companionDest)) continue
     try {
       await relocatePath(companion.target, companionDest)
-      moved.push({ from: companion.target, to: companionDest })
+      moved.push({ from: companion.target, to: companionDest, path: oldCompanion })
     } catch (error) {
       if (error?.code === 'ENOENT') continue
       for (const item of moved.reverse()) await relocatePath(item.to, item.from).catch(() => undefined)
       throw error
     }
   }
+  for (const item of moved) goneFiles.note(item.path)
 }
 
 /** Runs `relocateNoteCompanions`; when a sibling stays behind, the note goes back to where it was and the user is told. */
@@ -4470,6 +4481,7 @@ async function trashNoteCompanions(relativePath) {
       // Only a file on disk: an archive of this name is another note.
       const companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
       await shell.trashItem(companion.target)
+      goneFiles.note(oldCompanion)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         console.warn('FaNotes: Notizbegleiter konnte nicht mit gelöscht werden:', error?.message ?? error)
@@ -4587,6 +4599,36 @@ function discardTreeCache(root, options) {
   treeCacheWriter.discard(cachePath, options)
   try { fs.rmSync(cachePath, { force: true }) } catch { /* the cache is only a first-paint hint */ }
 }
+
+// The tags of the vault's notes for the tag filter (note-tags.cjs): derived data beside the tree cache.
+const noteTagsWriter = createCoalescedWriter({
+  minIntervalMs: 20_000,
+  write: async (file, text) => {
+    await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+    await atomicWrite(file, text, { encoding: 'utf8', mode: 0o600 })
+  },
+  remove: (file) => fsp.rm(file, { force: true }),
+  onError: (error) => console.warn('FaNotes: Tags konnten nicht gemerkt werden:', error?.message ?? error),
+})
+const noteText = (buffer) => toLf(stripFamdPayload(stripBom(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).toString('utf8'))))
+let noteTagsInstance = null
+const noteTags = () => (noteTagsInstance ??= require('./note-tags.cjs').createNoteTags({
+  appVersion: app.getVersion(),
+  fileFor: (root) => path.join(app.getPath('userData'), 'note-tags-v1', `${treeCacheIdentity(root)}.json`),
+  locate: async (relative) => {
+    assertMarkdownPath(relative)
+    const { target, fanote } = await resolveVaultEntry(relative, { expected: 'file' })
+    return { target, archive: Boolean(fanote), live: fanote ? fanoteVaultInstance?.openEntry(currentVaultPath, target, fanoteLayout.ENTRY.noteMd) ?? null : null }
+  },
+  readText: async (file) => noteText(await readRegularFileNoFollow(file, MAX_TEXT_BYTES)),
+  readArchiveText: async (file) => {
+    const { entries, info } = await fanoteStore.readFanoteEntries(file, [fanoteLayout.ENTRY.noteMd])
+    const text = entries.get(fanoteLayout.ENTRY.noteMd)
+    if (!text) throw new Error('no note.md')
+    return { text: noteText(text), info }
+  },
+  save: (file, produce) => noteTagsWriter.request(file, produce),
+}))
 
 /** `epoch`: treeCacheEpoch(root) from before the walk; a list from before a move or deletion is not stored. */
 const treeCacheEpoch = (root) => treeCacheWriter.epoch(treeCachePath(root))
@@ -4943,6 +4985,7 @@ async function rewritePdfOcrSidecars(root, fromPath, toPath) {
       if (!exact && !nested) continue
       if (toPath === null) {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const nextPath = exact ? toPath : `${toPath}${doc.path.slice(fromPath.length)}`
@@ -4961,11 +5004,15 @@ async function rewritePdfOcrSidecars(root, fromPath, toPath) {
         }
       } catch {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const destination = path.join(directory, pdfOcrStore.sidecarName(nextPath))
       await atomicWrite(destination, `${JSON.stringify(next)}\n`, { encoding: 'utf8', mode: 0o600 })
-      if (destination !== filePath) await fsp.rm(filePath, { force: true })
+      if (destination !== filePath) {
+        await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
+      }
     } catch (error) {
       console.warn('FaNotes: PDF-Texterkennung konnte nicht mitgezogen werden:', error?.message ?? error)
     }
@@ -5053,6 +5100,7 @@ async function relocatePdfSidePages(root, fromPath, toPath, isDirectory) {
       return
     }
     await relocatePath(source, destination)
+    goneFiles.note(toRelativePosix(root, source))
   } catch (error) {
     console.warn('FaNotes: Leere PDF-Seiten konnten nicht mitgezogen werden:', error?.message ?? error)
   }
@@ -5065,6 +5113,7 @@ async function trashPdfSidePages(root, relativePath, isDirectory) {
     const info = await fsp.lstat(target).catch(() => null)
     if (!info || info.isSymbolicLink()) return
     await shell.trashItem(target)
+    goneFiles.note(toRelativePosix(root, target))
   } catch (error) {
     console.warn('FaNotes: Leere PDF-Seiten konnten nicht mit gelöscht werden:', error?.message ?? error)
   }
@@ -5112,12 +5161,16 @@ async function rewritePageTextSidecars(root, fromPath, toPath) {
       if (!exact && !nested) continue
       if (toPath === null) {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const next = { ...record, path: exact ? toPath : `${toPath}${record.path.slice(fromPath.length)}` }
       const destination = path.join(directory, pageTextStore.sidecarName(next.path))
       await atomicWrite(destination, `${JSON.stringify(next)}\n`, { encoding: 'utf8', mode: 0o600 })
-      if (destination !== filePath) await fsp.rm(filePath, { force: true })
+      if (destination !== filePath) {
+        await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
+      }
     } catch (error) {
       console.warn('FaNotes: Seitentext konnte nicht mitgezogen werden:', error?.message ?? error)
     }
@@ -5160,6 +5213,13 @@ const worksheetJournal = createWorksheetJournal({ filePath: worksheetJournalPath
 const readWorksheetJournal = () => worksheetJournal.read()
 /** Serialised read-modify-write of the journal (ids only, in the profile, never in the vault). */
 const mutateWorksheetJournal = (change) => worksheetJournal.mutate(change)
+/**
+ * Pictures removed since this app started: their undo may still be offered, so no sweep of this run touches them or
+ * their entries, not even after a reload. Ids stay in here after an undo: without an entry that means nothing.
+ */
+const worksheetsRemovedInThisRun = new Set()
+const worksheetRunKey = (vault, id) => JSON.stringify([vault, id])
+const removedInThisRun = (entry) => worksheetsRemovedInThisRun.has(worksheetRunKey(entry.vault, entry.id))
 
 /** Whether a note (or its .famd companion) still carries the marker of this worksheet. Unreadable counts as referenced. */
 async function noteStillReferencesWorksheet(notePath, id) {
@@ -5185,13 +5245,13 @@ async function noteStillReferencesWorksheet(notePath, id) {
 
 async function sweepWorksheetJournal() {
   const entries = await readWorksheetJournal()
-  const mine = entries.filter((entry) => entry.vault === currentVaultPath)
+  const mine = entries.filter((entry) => entry.vault === currentVaultPath && !removedInThisRun(entry))
   const deleted = []
   const kept = []
   for (const entry of mine) {
     // A note that is gone or was moved cannot vouch for the files: keep them, forget the entry.
     const referenced = await noteStillReferencesWorksheet(entry.notePath, entry.id)
-    if (referenced === false) {
+    if (referenced === false && !removedInThisRun(entry)) {
       try {
         await deleteWorksheetFiles(entry.id)
         deleted.push(entry.id)
@@ -5203,7 +5263,7 @@ async function sweepWorksheetJournal() {
   if (mine.length) {
     // Only what this sweep looked at: a picture removed while it ran has its entry added meanwhile.
     const handled = new Set(mine.map((entry) => entry.id).filter((id) => !kept.includes(id)))
-    await mutateWorksheetJournal((current) => current.filter((entry) => entry.vault !== currentVaultPath || !handled.has(entry.id)))
+    await mutateWorksheetJournal((current) => current.filter((entry) => entry.vault !== currentVaultPath || !handled.has(entry.id) || removedInThisRun(entry)))
   }
   return { deleted, count: mine.length }
 }
@@ -5412,7 +5472,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(audit-|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
+const READ_ONLY_IPC = /^fanotes:(audit-|remember-note-tags$|get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|close-check$|unsaved-(report|export|list|discard)$|os-search-(sync|setup)$|edit-command$|note-popout-|fanote-preview-)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -6086,7 +6146,7 @@ function noteStartAfterUpdate() {
 async function reportAnonymousDesktopAppOpen() {
   if (testRun || !app.isPackaged || !['linux', 'win32'].includes(process.platform)) return
   // The anonymous launch counter is a usage statistic: it follows the "Daten senden" switches.
-  if (!diagnostics.policyFromSettings(currentSettings).usage) return
+  if (!diagnostics.policyFromSettings(currentSettings).usage || !diagnostics.mayReport(currentSettings)) return
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 8000)
   timeout.unref?.()
@@ -6496,6 +6556,16 @@ function registerIpcHandlers() {
       }
       throw error
     }
+  })
+
+  handle(IPC.readNoteTagSources, async (_event, paths) => {
+    await ensureBootstrap()
+    if (!currentVaultPath || !Array.isArray(paths) || paths.length > 64 || !paths.every((item) => typeof item === 'string')) return []
+    return noteTags().sources(currentVaultPath, paths)
+  })
+  handle(IPC.rememberNoteTags, async (_event, records) => {
+    if (!currentVaultPath || !Array.isArray(records) || records.length > 64) return
+    await noteTags().remember(currentVaultPath, records)
   })
 
   handle(IPC.writeFile, (_event, relativePath, content, guard) => {
@@ -6920,7 +6990,8 @@ function registerIpcHandlers() {
     if (typeof vaultId === 'string' && vaultId && vaultIdOf(root) !== vaultId) throw new Error('Der Vault wurde gewechselt. Es wurde nichts geändert.')
   }
 
-  handle(IPC.renameEntry, async (_event, relativePath, nextName, vaultId) => {
+  handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
+  handle(IPC.renameEntry, (_event, relativePath, nextName, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7033,7 +7104,7 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
 
   handle(IPC.duplicateFolder, async (_event, relativePath) => {
     await ensureBootstrap()
@@ -7104,7 +7175,7 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.moveEntry, async (_event, relativePath, destFolder, vaultId) => {
+  handle(IPC.moveEntry, (_event, relativePath, destFolder, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7214,9 +7285,9 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
 
-  handle(IPC.trashEntry, async (_event, relativePath, vaultId) => {
+  handle(IPC.trashEntry, (_event, relativePath, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7321,7 +7392,7 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
   handle(IPC.restoreTrashed, async (_event, token) => {
     await ensureBootstrap()
     const generation = currentVaultGeneration
@@ -9038,8 +9109,8 @@ function registerIpcHandlers() {
 
   /**
    * Pictures removed with an undo toast: their ids are journaled until the files are deleted, so a kill or crash inside
-   * the undo window cannot leave them behind. `sweep` (once per start) deletes the journaled files of the open vault
-   * unless the note they were removed from still references them.
+   * the undo window cannot leave them behind. `sweep` (once per start) deletes the files journaled by earlier runs in
+   * the open vault unless the note they were removed from still references them.
    */
   handle(IPC.worksheetJournal, async (_event, request) => {
     await ensureBootstrap()
@@ -9047,6 +9118,8 @@ function registerIpcHandlers() {
     if (op === 'add' || op === 'remove') {
       const id = assertWorksheetId(request.id)
       const notePath = typeof request.notePath === 'string' ? request.notePath : ''
+      // Before the entry is written, so a sweep that reads the entry already knows it.
+      if (op === 'add') worksheetsRemovedInThisRun.add(worksheetRunKey(currentVaultPath, id))
       return mutateWorksheetJournal((entries) => {
         const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
         return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest
@@ -9460,6 +9533,9 @@ function registerIpcHandlers() {
 
   handle(IPC.loadSecureSettings, async () => loadSecureSettings())
 
+  // Whether the system keyring encrypts the API keys here; without one the AI settings say that they are only encoded.
+  handle(IPC.secretsEncrypted, async () => { await keyringReady(); return secretSettings().encrypted() })
+
   handle(IPC.saveSettings, async (event, settings, options) => {
     await ensureBootstrap()
     return queueConfigMutation(async () => {
@@ -9512,6 +9588,7 @@ function registerIpcHandlers() {
         ...pendingVaultFileWrites(),
         ...folderColorMutationQueues.pending(),
         treeCacheWriter.drop(),
+        noteTagsWriter.drop(),
       ]
       await Promise.allSettled(pendingVaultWrites)
       await configMutationQueue.catch(() => {})
@@ -9645,7 +9722,7 @@ function registerIpcHandlers() {
     // A sync write waits for a save of the same note in progress (and the other way round), and the version a pull
     // replaces or removes is kept in the note's history first.
     serialize: (root, relativePath, operation) => queueLogicalFileWrite(root, currentVaultGeneration, relativePath, operation),
-    beforeReplace: async (root, relativePath) => {
+    beforeReplace: async (root, relativePath, next = null) => {
       if (root !== currentVaultPath) return
       if (/\.fanote$/iu.test(relativePath)) {
         // The archive a pull replaces or removes: kept as a thin snapshot unless it is already the newest one.
@@ -9653,7 +9730,9 @@ function registerIpcHandlers() {
         return
       }
       if (!['.md', '.markdown', '.famd'].includes(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
-      await snapshotNoteHistory(relativePath)
+      const here = next ? await readOptionalNoteFile(relativePath).catch(() => null) : null
+      const force = typeof here === 'string' && require('./note-history.cjs').losesMuch(here, Buffer.from(next).toString('utf8'))
+      await snapshotNoteHistory(relativePath, { force })
     },
   }))
   // .fanote conversion (docs/FANOTE_FORMAT.md 11). The working-copy layer gives the preview renderer and the busy check
@@ -10865,6 +10944,7 @@ if (!becomeTheInstance()) {
       void queueFanoteFilesFromArgv(process.argv, process.cwd())
       void queueHtmlFilesFromArgv(process.argv, process.cwd())
       void queueMarkdownFilesFromArgv(process.argv, process.cwd())
+      if (currentSettings.mcpEnabled === true && process.env.APPIMAGE) localMcpHost().refreshRuntime()
       if (currentSettings.mcpEnabled === true && currentSettings.mcpHttpEnabled === true) return localMcpHost().apply(currentSettings)
     }).catch(() => {})
 
@@ -10918,7 +10998,7 @@ app.on('before-quit', (event) => {
   if (!treeCacheFlushed) {
     treeCacheFlushed = true
     event.preventDefault()
-    void Promise.race([treeCacheWriter.flushAll(), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
+    void Promise.race([Promise.all([treeCacheWriter.flushAll(), noteTagsWriter.flushAll()]), new Promise((resolve) => setTimeout(resolve, 3000))]).finally(() => app.quit())
     return
   }
   importWatcher?.stop()
