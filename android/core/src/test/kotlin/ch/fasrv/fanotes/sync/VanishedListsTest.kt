@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.DynamicTest
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
 import org.junit.jupiter.api.TestInstance
 
@@ -731,6 +732,35 @@ class VanishedListsTest {
                 }
             }
         }
+    }
+
+    /**
+     * An ordinary note, trashed and written anew. While the new one is on its way up the user trashes it too and writes a short one:
+     * that is the note now. Without the second mark the short one would pass for a file that lost its content, and be put aside.
+     */
+    @Test
+    fun aNoteTrashedAgainDuringTheUploadOfTheNewOneStaysAway() {
+        val w = World()
+        fun long(word: String) = (1..300).joinToString("\n") { "$word line $it of the note" } + "\n"
+        w.a.put("Heft.md", long("old"))
+        w.share()
+        appTrash(w.a, "Heft.md")
+        w.a.put("Heft.md", long("new"))
+        w.proxy.beforePut = {
+            appTrash(w.a, "Heft.md")
+            w.a.put("Heft.md", "short\n")
+            // Long enough for the engine to hear of it before the answer comes.
+            Thread.sleep(500)
+        }
+        val failures = ArrayList<String>()
+        runCatching { w.a.sync() }.onFailure { failures += it.message.orEmpty() }
+        assertEquals(null, w.proxy.beforePut, "there was an upload")
+        w.exchange(failures)
+        for (device in listOf(w.a, w.b, w.fresh())) {
+            assertEquals(listOf("Heft.md"), device.files().filter { !it.startsWith(".") }, device.name)
+            assertEquals("short\n", device.bytes("Heft.md")!!.decodeToString(), device.name)
+        }
+        assertEquals(emptyList<String>(), failures)
     }
 
     /**
