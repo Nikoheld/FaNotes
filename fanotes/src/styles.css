@@ -4523,10 +4523,6 @@ label.cal-icon { position: relative; }
 .toolbar-context .pdf-note-toolbar { overflow-x: auto; scrollbar-width: none; }
 .toolbar-context .pdf-note-toolbar::-webkit-scrollbar { display: none; }
 /* The task panel is opened on purpose: keep it on narrower windows, slimmer. */
-/* The floating zoom control covers zoom, so a very narrow bar gives that group up first. */
-@container pdftoolbar (max-width: 340px) {
-  .toolbar-context .pdf-note-zoom { display: none; }
-}
 .lw-error { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--danger); border-radius: var(--radius-md); color: var(--danger); background: color-mix(in srgb, var(--danger) 4%, var(--panel)); font-size: 13px; }
 .lw-raw { max-height: 40vh; margin: 0; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel-strong); color: var(--text); font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; }
 

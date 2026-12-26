@@ -198,6 +198,8 @@ type PaperViewProps = {
   /** Reset view when this identity changes (usually the note path). */
   viewKey?: string
   showHud?: boolean
+  /** The toolbar of the note has the zoom (a PDF): the floating control only turns the sheet. */
+  hudTurnsOnly?: boolean
   /** Split view: the app tracks which pane the user last touched. */
   onPointerDownCapture?: () => void
   onFocusCapture?: () => void
@@ -227,7 +229,7 @@ const WHEEL_ARM_MS = 200
 /** How long a non-cancelable ctrl+wheel notch waits for Chromium's own scroll before it zooms (see zoomAfterStrayScroll). */
 const STRAY_SCROLL_WAIT_MS = 120
 
-export function PaperView({ children, className = '', viewKey, showHud = true, onPointerDownCapture, onFocusCapture, store = sharedPaperViewStore, globalShortcuts = true, onEdgeSwipe, openZoom }: PaperViewProps) {
+export function PaperView({ children, className = '', viewKey, showHud = true, hudTurnsOnly = false, onPointerDownCapture, onFocusCapture, store = sharedPaperViewStore, globalShortcuts = true, onEdgeSwipe, openZoom }: PaperViewProps) {
   const openZoomRef = useRef(openZoom)
   openZoomRef.current = openZoom
   const noteViewRef = useRef<HTMLDivElement>(null)
@@ -1663,28 +1665,32 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         </div>
         {showHud && (
           <div className={`paper-view-hud ${active ? 'is-active' : ''}`} aria-label="Blattansicht">
-            <button type="button" aria-label="Herauszoomen" title="Herauszoomen (Strg+- · Strg+Mausrad)" onClick={() => zoomBy(-zoomStepFromSpeed(readSharedZoomSpeed()), viewCentre())} disabled={view.zoom <= VIEW_ZOOM_MIN}>
-              <ZoomOut size={15} />
-            </button>
-            <button type="button" aria-label="Hineinzoomen" title="Hineinzoomen (Strg++ · Strg+Mausrad)" onClick={() => zoomBy(zoomStepFromSpeed(readSharedZoomSpeed()), viewCentre())} disabled={view.zoom >= readSharedZoomMax()}>
-              <ZoomIn size={15} />
-            </button>
+            {!hudTurnsOnly && <>
+              <button type="button" aria-label="Herauszoomen" title="Herauszoomen (Strg+- · Strg+Mausrad)" onClick={() => zoomBy(-zoomStepFromSpeed(readSharedZoomSpeed()), viewCentre())} disabled={view.zoom <= VIEW_ZOOM_MIN}>
+                <ZoomOut size={15} />
+              </button>
+              <button type="button" aria-label="Hineinzoomen" title="Hineinzoomen (Strg++ · Strg+Mausrad)" onClick={() => zoomBy(zoomStepFromSpeed(readSharedZoomSpeed()), viewCentre())} disabled={view.zoom >= readSharedZoomMax()}>
+                <ZoomIn size={15} />
+              </button>
+            </>}
             <button type="button" aria-label="Blatt gegen den Uhrzeigersinn drehen" title="Drehen (Alt+Mausrad)" onClick={() => rotateBy(-VIEW_ROTATE_STEP)}>
               <RotateCcw size={15} />
             </button>
             <button type="button" aria-label="Blatt im Uhrzeigersinn drehen" title="Drehen (Alt+Mausrad)" onClick={() => rotateBy(VIEW_ROTATE_STEP)}>
               <RotateCw size={15} />
             </button>
-            <button
-              type="button"
-              className="paper-view-hud-reset"
-              aria-label={`${Math.round(view.zoom * 100)}%${view.rotation ? ` · ${view.rotation}°` : ''}, ${uiText('Ansicht zurücksetzen', 'Reset view')}`}
-              title="Zoom und Drehung zurücksetzen (Strg+0)"
-              onClick={resetView}
-              disabled={!active}
-            >
-              <PaperZoomPercent controller={controller} zoom={view.zoom} />{view.rotation ? ` · ${view.rotation}°` : ''}
-            </button>
+            {(!hudTurnsOnly || view.rotation !== 0) && (
+              <button
+                type="button"
+                className="paper-view-hud-reset"
+                aria-label={`${Math.round(view.zoom * 100)}%${view.rotation ? ` · ${view.rotation}°` : ''}, ${uiText('Ansicht zurücksetzen', 'Reset view')}`}
+                title="Zoom und Drehung zurücksetzen (Strg+0)"
+                onClick={resetView}
+                disabled={!active}
+              >
+                <PaperZoomPercent controller={controller} zoom={view.zoom} />{view.rotation ? ` · ${view.rotation}°` : ''}
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -12166,6 +12166,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 className={`unified-note-view ${splitTab ? 'is-main-pane' : ''} paper-${isPdfActive ? 'blank' : activePaper} ${drawingOpen ? 'is-inking' : ''} ${isPdfActive ? 'is-pdf-note' : ''}`}
                 viewKey={activeTab.path}
                 showHud={!drawingOpen}
+                hudTurnsOnly={isPdfActive}
                 globalShortcuts={!splitTab || focusedPane === 'main'}
                 onEdgeSwipe={(direction) => void navigateHistory(direction === 'back' ? -1 : 1)}
                 onPointerDownCapture={() => setFocusedPane('main')}
