@@ -6361,7 +6361,6 @@ export default function App({ startupBootstrap }: AppProps) {
     remapSavedNoteCarets(from, to)
     remapDocInputModes(from, to)
     remapSavedPdfTurns(from, to)
-    setSplitPath((current) => (current ? remapPath(current, from, to) ?? current : current))
     // An open web page (.html) follows its file like a note tab does.
     setHtmlTabs((current) => current.some((tab) => remapPath(tab.path, from, to) !== null) ? current.map((tab) => {
       const next = remapPath(tab.path, from, to)
@@ -6398,6 +6397,25 @@ export default function App({ startupBootstrap }: AppProps) {
     setTagIndex((current) => dropPathKeys(current, path))
   }, [updatePinnedNotes])
 
+  /**
+   * The open tabs, the active note and the second pane follow a renamed or moved file or folder. The refs are behind the state
+   * until React has rendered, and whatever runs before that must already find the note at its new path: `updateContentFor`
+   * would drop the words typed meanwhile, or the corrected heading.
+   */
+  const followOpenPaths = useCallback((from: string, to: string) => {
+    const follow = (tab: NoteTab): NoteTab => {
+      const next = remapPath(tab.path, from, to)
+      return next === null ? tab : { ...tab, path: next, title: stripExtension(fileName(next)) }
+    }
+    const followPath = (path: string | null) => (path ? remapPath(path, from, to) ?? path : path)
+    tabsRef.current = tabsRef.current.map(follow)
+    activePathRef.current = followPath(activePathRef.current)
+    splitPathRef.current = followPath(splitPathRef.current)
+    setTabs((current) => current.map(follow))
+    setActivePath(followPath)
+    setSplitPath(followPath)
+  }, [])
+
   /** Everything open or remembered under a note's path follows it to its new one (the file is there already). */
   const followRenamedPath = useCallback(async (path: string, nextPath: string, refresh = true) => {
     remapNotePaperPaths(path, nextPath)
@@ -6410,16 +6428,7 @@ export default function App({ startupBootstrap }: AppProps) {
         saveTimers.current.delete(timerPath)
       }
     })
-    const follow = (tab: NoteTab): NoteTab => {
-      if (tab.path !== path && !tab.path.startsWith(`${path}/`)) return tab
-      const renamedPath = tab.path === path ? nextPath : `${nextPath}${tab.path.slice(path.length)}`
-      return { ...tab, path: renamedPath, title: stripExtension(fileName(renamedPath)) }
-    }
-    // The refs are behind the state until React has rendered; whatever runs next (the heading, the editor's text) must already see the new path.
-    tabsRef.current = tabsRef.current.map(follow)
-    if (activePathRef.current) activePathRef.current = remapPath(activePathRef.current, path, nextPath) ?? activePathRef.current
-    if (splitPathRef.current) splitPathRef.current = remapPath(splitPathRef.current, path, nextPath) ?? splitPathRef.current
-    setTabs((current) => current.map(follow))
+    followOpenPaths(path, nextPath)
     const pending = [...pendingWrites.current.entries()]
     const renamedPending: [string, string][] = []
     pending.forEach(([pendingPath, content]) => {
@@ -6429,12 +6438,9 @@ export default function App({ startupBootstrap }: AppProps) {
       pendingWrites.current.set(renamedPath, content)
       renamedPending.push([renamedPath, content])
     })
-    setActivePath((current) => current && (current === path || current.startsWith(`${path}/`))
-      ? `${nextPath}${current.slice(path.length)}`
-      : current)
     if (refresh) await refreshTree()
     await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
-  }, [refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
+  }, [followOpenPaths, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
 
   const beginChangeRef = useRef<() => EntryChange>(() => { throw new Error('not rendered yet') })
   const renameEntry = useCallback(async (path: string, nextName: string) => {
@@ -6556,11 +6562,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const timer = saveTimers.current.get(from)
     if (timer) window.clearTimeout(timer)
     saveTimers.current.delete(from)
-    const title = stripExtension(fileName(to))
-    const follow = (tab: NoteTab): NoteTab => (tab.path === from ? { ...tab, path: to, title } : tab)
-    // The ref is behind the state until React has rendered; whatever runs next must already see the new path.
-    tabsRef.current = tabsRef.current.map(follow)
-    setTabs((current) => current.map(follow))
+    followOpenPaths(from, to)
     const moved: Array<[string, string]> = []
     const unsaved = pendingWrites.current.get(from)
     if (unsaved !== undefined) {
@@ -6568,10 +6570,8 @@ export default function App({ startupBootstrap }: AppProps) {
       pendingWrites.current.set(to, unsaved)
       moved.push([to, unsaved])
     }
-    if (activePathRef.current === from) activePathRef.current = to
-    setActivePath((current) => (current === from ? to : current))
     return moved
-  }, [moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
+  }, [followOpenPaths, moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
 
   useArchiveReadOnly(window.fanotes?.platform === 'web', tree, useMemo(() => tabs.map((tab) => tab.path), [tabs]), tabHolds, tabHoldsRef, setTabHold)
   const externalTabs = useExternalTabChanges({
@@ -6655,11 +6655,7 @@ export default function App({ startupBootstrap }: AppProps) {
           saveTimers.current.delete(timerPath)
         }
       })
-      setTabs((current) => current.map((tab) => {
-        if (tab.path !== path && !tab.path.startsWith(`${path}/`)) return tab
-        const movedPath = tab.path === path ? nextPath : `${nextPath}${tab.path.slice(path.length)}`
-        return { ...tab, path: movedPath, title: stripExtension(fileName(movedPath)) }
-      }))
+      followOpenPaths(path, nextPath)
       const pending = [...pendingWrites.current.entries()]
       const movedPending: [string, string][] = []
       pending.forEach(([pendingPath, content]) => {
@@ -6669,9 +6665,6 @@ export default function App({ startupBootstrap }: AppProps) {
         pendingWrites.current.set(movedPath, content)
         movedPending.push([movedPath, content])
       })
-      setActivePath((current) => current && (current === path || current.startsWith(`${path}/`))
-        ? `${nextPath}${current.slice(path.length)}`
-        : current)
       if (destFolder) setRevealPath(destFolder)
       await refreshTree()
       await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
@@ -6688,7 +6681,7 @@ export default function App({ startupBootstrap }: AppProps) {
         toast(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.', 'error')
       }
     }
-  }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
+  }, [flushDocumentLayers, followOpenPaths, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
 
   /** Several are moved in one go: none of them after another vault was opened. */
   const moveEntries = useCallback((paths: string[]) => {
