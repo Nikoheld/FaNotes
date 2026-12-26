@@ -588,6 +588,7 @@ const markPendingDelete = (state: Pick<PersistedState, 'files' | 'pendingDeletes
   if (archive && !state.files[normal] && state.files[archive]) marks.push(archive)
   state.pendingDeletes = [...new Set([...state.pendingDeletes, ...marks])]
   if (user) state.gone = [...new Set([...(state.gone ?? []), ...marks])]
+  return marks
 }
 
 /** Whether `raw` is a sync state of `accountId` that holds something worth resuming (a sign-out keeps it, see `forgetSession`). */
@@ -2616,6 +2617,12 @@ export class SyncEngine {
     else delete state.leaving
   }
 
+  /**
+   * Marks set since the push that runs now began to look at the folder. A name can be marked already and be marked again: the user
+   * trashed a list, wrote a new one, and trashes that one while it is uploaded. The push did not see that; the next one settles it.
+   */
+  private readonly markedSinceScan = new Set<string>()
+
   private mark(path: string, user: { goneWith: readonly string[] | null } | null) {
     const normal = path.replace(/^\/+|\/+$/gu, '')
     if (!normal || normal.split('/').some((segment) => !segment || segment === '.' || segment === '..')) return
@@ -2623,7 +2630,7 @@ export class SyncEngine {
       this.markDeletedWhileSignedOut(normal, user)
       return
     }
-    markPendingDelete(this.state, normal, user)
+    for (const mark of markPendingDelete(this.state, normal, user)) this.markedSinceScan.add(mark)
     void this.persistState().catch((error) => this.reportStateFailure(error))
     this.notifyLocalChange()
   }
@@ -3783,6 +3790,7 @@ export class SyncEngine {
     if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
     await this.refreshOfflineFolders()
+    this.markedSinceScan.clear()
     const scanStarted = Date.now()
     let scanned = await this.host.scan()
     this.scanMs = Date.now() - scanStarted
@@ -4875,6 +4883,7 @@ export class SyncEngine {
     const state = this.state
     state.pendingDeletes = state.pendingDeletes.filter((entry) => (
       !considered.has(entry)
+      || this.markedSinceScan.has(entry)
       || [...this.unreadLists].some((list) => presentNow.has(list) && (list === entry || list.startsWith(`${entry}/`)))
       || tracked.some((candidate) => (candidate === entry || candidate.startsWith(`${entry}/`)) && !presentNow.has(candidate))
     ))
