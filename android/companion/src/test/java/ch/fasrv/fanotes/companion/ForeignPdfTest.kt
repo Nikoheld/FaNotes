@@ -8,6 +8,7 @@ import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.StrokeStyle
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -25,6 +26,11 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = Application::class)
 class ForeignPdfTest {
+    /** The apps a case opened end before the next one: hundreds of them would fill the memory of the whole suite. */
+    private val apps = OpenedApps()
+
+    @After fun letGo() = apps.release()
+
     private val fixture = ReaderFixture()
     private val own = "#220000"
 
@@ -56,7 +62,7 @@ class ForeignPdfTest {
 
     @Test
     fun theHandwritingOfARenamedScanNeverLandsOnTheScanThatHasItsName() {
-        val model = fixture.model()
+        val model = apps.add(fixture.model())
         fixture.writeBytes("Scan.pdf", pdf("OWN"))
         val editor = fixture.open(model, "Scan.pdf")
         draw(editor, 0.2)
@@ -83,7 +89,7 @@ class ForeignPdfTest {
     /** Neither has handwriting, and the PDF is swapped right after opening, maybe before it was read: the first stroke is the first save. */
     @Test
     fun theFirstStrokeNeverLandsOnAScanSwappedRightAfterOpening() {
-        val model = fixture.model()
+        val model = apps.add(fixture.model())
         fixture.writeBytes("Scan.pdf", pdf("OWN"))
         val editor = fixture.open(model, "Scan.pdf")
         File(fixture.vault, "Scan.pdf").renameTo(File(fixture.vault, "Weg.pdf"))

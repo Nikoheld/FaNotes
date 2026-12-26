@@ -7,6 +7,7 @@ import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import ch.fasrv.fanotes.vault.newPdfFanote
 import java.io.File
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +23,11 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = Application::class)
 class X2283CutSessionTest {
+    /** The apps a case opened end before the next one: hundreds of them would fill the memory of the whole suite. */
+    private val apps = OpenedApps()
+
+    @After fun letGo() = apps.release()
+
     private val generator = X2283.generator
     private val created = "2026-12-10T08:00:00.000Z"
     private val vault get() = File(X2283.app.filesDir, "vault")
@@ -40,7 +46,7 @@ class X2283CutSessionTest {
         else newMarkdownFanote("Zelle", (if (!theirs) "# Zelle\n\nVorlage\n" else if (same) "# Zelle\n\nVorlage\nTHEIRS\n" else "# Zelle\n\nTHEIRS\n").toByteArray(), generator, at)
 
     private fun start(): CompanionGraph {
-        val graph = ReaderFixture(X2283.app).model().graph
+        val graph = apps.add(ReaderFixture(X2283.app).model()).graph
         X2283.await("start") { graph.fanoteWorkspace.recover(); graph.packDueFanotes() }
         return graph
     }
@@ -103,11 +109,12 @@ class X2283CutSessionTest {
     }
 
     private fun run(index: Int, kind: Kind, dirty: Boolean, elsewhere: Elsewhere, how: String, again: Boolean): Pair<String, String> {
+        apps.release()
         vault.deleteRecursively(); sessions.deleteRecursively(); kept.deleteRecursively(); vault.mkdirs()
         val path = "r$index/Zelle.fanote"
         val file = File(vault, path).also { it.parentFile.mkdirs() }
         file.writeBytes(archive(kind, false, true, created))
-        val graph = ReaderFixture(X2283.app).model().graph
+        val graph = apps.add(ReaderFixture(X2283.app).model()).graph
         X2283.await("open") { graph.store.readNote(path) }
         if (dirty) edit(graph, path, kind, "MINE-SAVED")
         val other = when (elsewhere) {

@@ -8,6 +8,7 @@ import ch.fasrv.fanotes.ink.StrokeStyle
 import java.io.File
 import java.io.RandomAccessFile
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -22,6 +23,11 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = Application::class)
 class KantiPdfSwapTest {
+    /** The apps a case opened end before the next one: hundreds of them would fill the memory of the whole suite. */
+    private val apps = OpenedApps()
+
+    @After fun letGo() = apps.release()
+
     private val fixture = ReaderFixture()
     private val own = "#220000"
     private val rows = File("build/x2283-pdfswap.tsv")
@@ -69,8 +75,9 @@ class KantiPdfSwapTest {
     private class Case(val name: String, val size: Long, val drawBefore: Boolean, val waitHash: Boolean, val change: String)
 
     private fun run(index: Int, case: Case): Pair<String, String> {
+        apps.release()
         fixture.vault.listFiles()?.forEach { if (it.name != ".fanotes") it.deleteRecursively() }
-        val model = fixture.model()
+        val model = apps.add(fixture.model())
         model.graph.noteRecovery.list().forEach { model.graph.noteRecovery.delete(it) }
         val dir = "r$index"
         val scan = File(fixture.vault, "$dir/Scan.pdf")

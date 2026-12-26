@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import java.io.File
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,11 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = Application::class)
 class LeftoverWorkingCopyTest {
+    /** The apps a case opened end before the next one: hundreds of them would fill the memory of the whole suite. */
+    private val apps = OpenedApps()
+
+    @After fun letGo() = apps.release()
+
     private val generator = LeftoverSupport.generator
     private val created = "2026-12-10T08:00:00.000Z"
     private val vault get() = File(LeftoverSupport.app.filesDir, "vault")
@@ -33,7 +39,7 @@ class LeftoverWorkingCopyTest {
     private fun archive(text: String, at: String) = newMarkdownFanote("Zelle", text.toByteArray(), generator, at)
 
     private fun start(): CompanionGraph {
-        val graph = ReaderFixture(LeftoverSupport.app).model().graph
+        val graph = apps.add(ReaderFixture(LeftoverSupport.app).model()).graph
         LeftoverSupport.await("start") { graph.fanoteWorkspace.recover(); graph.packDueFanotes() }
         return graph
     }
@@ -60,12 +66,13 @@ class LeftoverWorkingCopyTest {
     private var goneCopies = 0
 
     private fun run(index: Int, edit: Edit, elsewhere: Elsewhere, damage: Damage): Pair<String, String> {
+        apps.release()
         vault.deleteRecursively(); sessions.deleteRecursively(); kept.deleteRecursively(); vault.mkdirs()
         val path = "r$index/Zelle.fanote"
         val file = File(vault, path).also { it.parentFile.mkdirs() }
         val original = archive("# Zelle\n\nVorlage\n", created)
         file.writeBytes(original)
-        val graph = ReaderFixture(LeftoverSupport.app).model().graph
+        val graph = apps.add(ReaderFixture(LeftoverSupport.app).model()).graph
         val note = LeftoverSupport.await("open") { graph.store.readNote(path) }
         val mine = ArrayList<String>()
         if (edit == Edit.SAVED) {
