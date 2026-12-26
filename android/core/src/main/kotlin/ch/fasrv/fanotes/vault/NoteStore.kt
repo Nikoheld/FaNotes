@@ -960,6 +960,14 @@ class NoteStore(
         return copyPath
     }
 
+    /** [text] as a conflict copy beside the task list or calendar [path], for an edit that cannot be merged. Returns its path. */
+    fun keepListCopy(path: String, text: String): String {
+        val copy = freeConflictCopyPath(path, java.time.Instant.now())
+        io.write(copy, text.encodeToByteArray())
+        onSaved(copy)
+        return copy
+    }
+
     private fun freeConflictCopyPath(path: String, at: java.time.Instant): String {
         val first = ch.fasrv.fanotes.sync.conflictCopyPath(path, deviceName(), at)
         fun free(candidate: String) = !io.exists(candidate) && !io.exists(companionPath(candidate, FAMD_EXTENSION))

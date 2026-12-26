@@ -342,6 +342,59 @@ fun saveCalendarOccurrence(
     return upsertCalendarEvent(skipped, detached)
 }
 
+/**
+ * An editor holds the event as it was when it was opened, and the calendar can be reloaded behind it (a sync). Only what
+ * the user changed from [opened] to [edited] goes over [current], the event as it is now. Start, end and all-day are one
+ * thing, and so is the repeat rule: half of each side would be a time or a rule nobody set. [recurring]: the times in the
+ * editor are those of one repeat, not the stored ones of the series, so they stay. An event deleted meanwhile
+ * ([current] is null) is written as edited. Same rule and cases as `rebaseEditedEvent` in calendarModel.ts.
+ */
+fun rebaseEditedEvent(opened: CalendarEvent, edited: CalendarEvent, current: CalendarEvent?, recurring: Boolean = false): CalendarEvent {
+    if (current == null || current.id != edited.id) return edited
+    fun <T> kept(field: (CalendarEvent) -> T): T = field(if (field(edited) == field(opened)) current else edited)
+    val times = if (!recurring && listOf(edited.start, edited.end, edited.allDay) == listOf(opened.start, opened.end, opened.allDay)) current else edited
+    fun rule(event: CalendarEvent) = listOf(
+        event.recurrence, event.recurrenceUntil, event.recurrenceInterval, event.recurrenceDays, event.recurrenceMonthDays, event.recurrenceNthWeekdays,
+    )
+    val repeat = if (rule(edited) == rule(opened)) current else edited
+    val extra = LinkedHashMap<String, String>()
+    for (key in current.extra.keys + edited.extra.keys) kept { it.extra[key] }?.let { extra[key] = it }
+    return CalendarEvent(
+        id = edited.id,
+        calendarId = kept { it.calendarId },
+        title = kept { it.title },
+        start = times.start,
+        end = times.end,
+        allDay = times.allDay,
+        location = kept { it.location },
+        notes = kept { it.notes },
+        notePath = kept { it.notePath },
+        recurrence = repeat.recurrence,
+        recurrenceUntil = repeat.recurrenceUntil,
+        exceptionDates = kept { it.exceptionDates },
+        recurrenceInterval = repeat.recurrenceInterval,
+        recurrenceDays = repeat.recurrenceDays,
+        recurrenceMonthDays = repeat.recurrenceMonthDays,
+        recurrenceNthWeekdays = repeat.recurrenceNthWeekdays,
+        extra = extra,
+    )
+}
+
+/** [saveCalendarOccurrence] for an editor that was [opened] before [document] was as it is now ([rebaseEditedEvent]). */
+fun saveEditedOccurrence(
+    document: CalendarDocument,
+    key: String?,
+    opened: CalendarEvent,
+    edited: CalendarEvent,
+    newId: String = UUID.randomUUID().toString(),
+): CalendarDocument {
+    val current = key?.let { document.events.find { event -> event.id == edited.id } }
+    // The first day of a series is saved as the series itself: there the times in the editor are the stored ones.
+    val seriesItself = current != null && current.start.take(10) == key.substringAfter('@', "") && !hasCalendarDayList(current)
+    val recurring = opened.recurrence != "none" && opened.recurrence.isNotBlank() && !seriesItself
+    return saveCalendarOccurrence(document, key, rebaseEditedEvent(opened, edited, current, recurring), newId)
+}
+
 /** One occurrence, or the part of it that falls on a single day. */
 data class CalendarSpan(
     val key: String,

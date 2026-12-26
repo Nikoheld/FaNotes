@@ -80,6 +80,10 @@ try {
     const recurring = rebaseEditedEvent(opened, { ...opened, title: 'x' }, synced, true)
     assert.equal(recurring.start, opened.start, 'a repeating occurrence keeps its own times')
     assert.equal(rebaseEditedEvent(opened, opened, undefined, false), opened, 'an event deleted meanwhile is written as edited')
+    const shared = JSON.parse(source('scripts/fixtures/event-editor-cases.json')).cases
+    for (const item of shared) {
+      assert.deepEqual(rebaseEditedEvent(item.opened, item.edited, item.current ?? undefined, item.recurring), item.expected, `#53 case ${item.id}: ${item.title}`)
+    }
     const saved = saveOccurrenceEdit(upsertEvent(document, synced), event.id === synced.id ? event.id + '@2026-12-10' : null, merged, 'one')
     assert.equal(saved.events.find((item) => item.id === event.id).location, 'Room 9')
     const view = source('src/components/CalendarView.tsx')
