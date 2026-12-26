@@ -36,6 +36,7 @@ on:
       - 'fanotes/scripts/check-late-note-writes-electron.mjs'
       - 'fanotes/scripts/check-replaced-note*.mjs'
       - 'fanotes/scripts/check-start-keeps-page-electron.mjs'
+      - 'fanotes/scripts/check-first-run-electron.mjs'
       - 'fanotes/scripts/check-account-sync-panel-electron.mjs'
       - 'fanotes/scripts/lib/account-panel.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
