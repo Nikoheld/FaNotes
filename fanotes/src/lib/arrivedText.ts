@@ -4,6 +4,8 @@ import { mergeTextStrict } from './sync/autoMerge'
 import { managedKindOf, mergeManagedText } from './sync/managedMerge'
 import { editorLineEndings, textChanges } from './outsideText'
 import type { TextChange } from './aiActions/diff'
+import { PDF_MARKS_START, readPdfMarks, writePdfMarks } from './pdfTextMarks'
+import { mergeListById } from '../../electron/listMerge.mjs'
 
 /**
  * Two insertions at the very same place. The same text on both sides counts once. A new paragraph (it starts with a blank
@@ -53,12 +55,22 @@ const mergeWords = (base: string, mine: string, theirs: string): string | null =
   return text + base.slice(at)
 }
 
+/** The marks of a PDF are one block in its text: mark by mark, and the rest as any text. Null for a block that cannot be read. */
+const mergePdfMarks = (base: string, mine: string, theirs: string): string | null => {
+  const marks = [base, mine, theirs].map((text) => readPdfMarks(text))
+  const unreadable = [base, mine, theirs].some((text, index) => text.includes(PDF_MARKS_START) && !marks[index].length)
+  if (unreadable || marks.some((list) => new Set(list.map(({ id }) => id)).size !== list.length)) return null
+  const prose = mergeArrivedText(writePdfMarks(base, []), writePdfMarks(mine, []), writePdfMarks(theirs, []))
+  return prose === null ? null : writePdfMarks(prose, mergeListById(marks[0], marks[1], marks[2]))
+}
+
 /**
  * The text with both edits: `mine` (what the editor holds) and `theirs` (what the file holds now), both made from
  * `base`. Null when they changed the same words: then only the user can decide. Blank lines at the end are the editor's
  * own (a file keeps none), so they stay as they are and never count as an edit.
  */
 export const mergeArrivedText = (base: string, mine: string, theirs: string): string | null => {
+  if ([base, mine, theirs].some((text) => text.includes(PDF_MARKS_START))) return mergePdfMarks(...([base, mine, theirs].map(editorLineEndings) as [string, string, string]))
   const own = editorLineEndings(mine)
   const typed = own.trimEnd()
   const [common, arrived] = [base, theirs].map((text) => editorLineEndings(text).trimEnd())

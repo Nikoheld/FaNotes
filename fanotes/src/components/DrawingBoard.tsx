@@ -143,6 +143,7 @@ import type {
 } from '../lib/handwritingDb'
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
 import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
+import { fittingInkHistory, inkStrokeMark, withFittingInkHistory, withInkHistoryMark } from '../../electron/inkHistoryMark.mjs'
 import { carryStepEntries } from '../lib/inkStepCarry'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
@@ -282,7 +283,7 @@ import {
   type PdfSheetFrame,
   type PdfSheetLayoutRecord,
 } from '../lib/pdfInkSheet'
-import { drawingDocumentJson, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
+import { drawingDocumentJson, savedStrokeMark, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
 import { applyStrokeErase, applyToolErase, type EraserMode } from '../lib/toolErase'
 import { holdWasFreeze, inkSampleTime } from '../lib/shapeHold'
 import {
@@ -4714,7 +4715,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     if (!packedInk?.columns) {
       try {
-        const document: unknown = JSON.parse(initialDrawingJson)
+        // Undo steps name strokes by their place: another device may have added or erased some since.
+        const document: unknown = withFittingInkHistory(JSON.parse(initialDrawingJson))
         if (!document || typeof document !== 'object') throw new Error('Kein Zeichnungsobjekt')
         const raw = document as Partial<DrawingDocument>
         // Ink beyond the page edge stays where it is: pinned to the edge, the next save would have flattened it for good.
@@ -4753,14 +4755,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     // The restore, written once: it yields where a restore across frames
     // waits for the next frame, and an open in one pass runs straight through.
-    function* readChunk(list: unknown): Generator<void, InkStroke[]> {
+    function* readChunk(list: unknown, marks?: string[]): Generator<void, InkStroke[]> {
       if (!Array.isArray(list)) return []
       const out: InkStroke[] = []
       let points = 0
       let started = performance.now()
       let finished = 0
       for (const entry of list) {
-        const safe = safeInkStrokes([expandPackedStroke(entry, columns)], initialColorRef.current, { clampToSheet: false })
+        const stored = expandPackedStroke(entry, columns)
+        marks?.push(inkStrokeMark(stored))
+        const safe = safeInkStrokes([stored], initialColorRef.current, { clampToSheet: false })
         for (const stroke of safe) {
           out.push(stroke)
           points += stroke.points.length
@@ -4786,12 +4790,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     function* restorePacked(raw: Partial<DrawingDocument>): Generator<void, void> {
-      const strokes = yield* readChunk(raw.strokes)
+      const marks: string[] = []
+      const strokes = yield* readChunk(raw.strokes, raw.inkHistory?.page ? marks : undefined)
       yield* expandHidden(raw.sections)
       const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => (
         Array.isArray(value) ? value as InkStroke[] : []
       ))
-      const encoded = raw.inkHistory
+      const encoded = fittingInkHistory(raw, (_stroke, index) => marks[index])
       let history = { undo: [] as InkStroke[][], redo: [] as InkStroke[][] }
       if (encoded && typeof encoded === 'object' && Array.isArray(encoded.extras)) {
         const extras = yield* readChunk(encoded.extras)
@@ -10294,7 +10299,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       id: drawingIdRef.current,
       title,
       imageData,
-      drawingJson: drawingDocumentJson(drawing),
+      drawingJson: drawingDocumentJson(withInkHistoryMark(drawing, savedStrokeMark)),
       ...(inkVersionRef.current === undefined ? {} : { inkBase: inkVersionRef.current }),
       inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
       ...(boardKey === undefined ? {} : { boardKey }),

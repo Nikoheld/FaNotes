@@ -179,7 +179,7 @@ export const parseAnnotations = (value) => {
  * Three-way merge by id for a save that raced with a change from outside (sync pull, another window).
  * `base` is the list this editor last loaded or saved, `local` the editor's list, `remote` what is on disk now.
  * Local edits win; a remote addition, a remote edit of an item untouched here and a remote deletion of an item
- * untouched here are adopted; an item removed here stays removed.
+ * untouched here are adopted; an item removed here stays removed, unless it was changed remotely.
  */
 export const mergeAnnotations = (base, local, remote) => {
   const key = (item) => JSON.stringify(item)
@@ -196,7 +196,7 @@ export const mergeAnnotations = (base, local, remote) => {
     kept.add(item.id)
   }
   for (const item of remote ?? []) {
-    if (kept.has(item.id) || baseById.has(item.id)) continue // known and deliberately removed here, or already merged
+    if (kept.has(item.id) || baseById.get(item.id) === key(item)) continue // already merged, or known and deliberately removed here
     out.push(item)
   }
   return out.length > ANNOTATION_LIMIT ? out.slice(0, ANNOTATION_LIMIT) : out
