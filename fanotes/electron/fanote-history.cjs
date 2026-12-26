@@ -309,7 +309,8 @@ const alternate = (a, b) => {
 /**
  * Whose versions they are. `notes`: every archive of the vault as `{ relative, created, kind }`, or null when they could
  * not all be read: then nothing is proven, and only the path counts. Returns `byNote` (archive path -> versions with
- * their folder, and `formerPath` for those of a folder left behind) and `others` (folders of no note that is there).
+ * their folder, and `formerPath` for those of a folder left behind) and `others` (folders of no note that is there, and the
+ * versions under a note's path that are surely another one's: both dates readable and different).
  */
 const attribute = (folders, notes) => {
   const byNote = new Map()
@@ -322,7 +323,7 @@ const attribute = (folders, notes) => {
     owners.set(note.created, owners.has(note.created) ? null : note)
   }
   const version = (folder, entry, extra) => ({ folder: folder.folder, ...entry, ...extra })
-  for (const [name, note] of homes) byNote.set(note.relative, (byFolder.get(name)?.entries ?? []).map((entry) => version(byFolder.get(name), entry)))
+  for (const [name, note] of homes) byNote.set(note.relative, (byFolder.get(name)?.entries ?? []).filter((entry) => !core.madeAtAnotherTime(entry.created, note.created)).map((entry) => version(byFolder.get(name), entry)))
   const claims = new Map()
   for (const folder of folders) {
     const home = homes.get(folder.folder)
@@ -347,8 +348,8 @@ const attribute = (folders, notes) => {
   }
   if (notes) {
     for (const folder of folders) {
-      if (homes.has(folder.folder)) continue
-      const entries = folder.entries.filter((entry) => !claimed.has(entry))
+      const home = homes.get(folder.folder)
+      const entries = folder.entries.filter((entry) => !claimed.has(entry) && (!home || core.madeAtAnotherTime(entry.created, home.created)))
       if (entries.length) others.push({ ...folder, entries })
     }
   }

@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.companion
 
 import ch.fasrv.fanotes.commute.*
 import ch.fasrv.fanotes.schulnetz.SCHULNETZ_API_PATH
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,6 +28,9 @@ class CommuteStoreTest {
     private var routesBody = commuteBody(listOf(CommuteSamples.route()), CommuteSettings(5, listOf("informatik 1.2")))
     private var boardBody = ""
     private var failBoard = false
+    private var failRoutes = false
+    /** As the app says while routes of the phone's own identity still wait to move. */
+    private var waits = false
     private var tripBody = """{"trip":{"id":"t1","legs":[{"kind":"ride","line":"S29","stopCount":1,"stops":[{"name":"Mitte","realtime":true}]}]},"position":{"state":"atStop","legIndex":0,"point":1},"updatedAt":"2026-11-13T07:00:00+01:00","stale":false,"gone":false,"sources":{"realtime":"search.ch","platforms":null,"formation":null}}"""
     /** Treats every thread outside the IO pool as the main thread, like StrictMode does for the real one. */
     private var strictThreads = false
@@ -35,6 +39,8 @@ class CommuteStoreTest {
     private var account = ""
     private var now = 1_000_000L
     private var boardsShown = 0
+    /** Runs while a route list is on its way; the answer is the list as it was when it was asked for. */
+    private var holdRoutes: (() -> Unit)? = null
 
     @Before fun setUp() {
         AppLanguage.choose("en")
@@ -57,7 +63,7 @@ class CommuteStoreTest {
                 row.path.endsWith("/commute/trip") -> 200 to tripBody
                 row.path.endsWith("/commute/trips") -> 200 to """{"trips":[{"id":"t1","departure":"2026-11-13T07:35:00+01:00"}]}"""
                 row.path.endsWith("/commute") && row.method == "PUT" -> { routesBody = row.body; 200 to row.body }
-                row.path.endsWith("/commute") -> 200 to routesBody
+                row.path.endsWith("/commute") -> if (failRoutes) 502 to "{}" else 200 to routesBody.also { holdRoutes?.invoke() }
                 else -> 404 to "{}"
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("x")
@@ -67,10 +73,42 @@ class CommuteStoreTest {
     }
 
     private fun store(accountId: String = auth.accountId) = CommuteStore(
-        dir, client(), { auth.copy(accountId = accountId) }, { account }, { account = it.orEmpty() }, { boardsShown++ }, { now },
+        dir, client(), { auth.copy(accountId = accountId) }, { account }, { account = it.orEmpty() }, { boardsShown++ }, { now }, { waits },
     )
 
     private val api = "$SCHULNETZ_API_PATH/commute"
+
+    private fun listReads() = sent.count { it.method == "GET" && it.path == api }
+
+    @Test fun aListThatCouldNotBeReadAfterRoutesMovedIsStillToBeRead() = runBlocking {
+        val store = store()
+        assertTrue(store.refresh())
+        store.routesMoved()
+        failRoutes = true
+        assertFalse(store.refresh(force = true))
+        failRoutes = false
+        sent.clear()
+        assertTrue(store.refresh(force = true))
+        assertEquals("read after all", 1, listReads())
+        sent.clear()
+        assertTrue(store.refresh(force = true))
+        assertEquals("and then it is current", 0, listReads())
+    }
+
+    @Test fun theRoutesCountAsMovingUntilAListIsStored() = runBlocking {
+        val store = store()
+        waits = true
+        assertFalse(store.refresh(force = true))
+        assertTrue(store.state.value.moving)
+        assertEquals(0, listReads())
+        waits = false
+        failRoutes = true
+        assertFalse(store.refresh(force = true))
+        assertTrue("nothing to show yet", store.state.value.moving)
+        failRoutes = false
+        assertTrue(store.refresh(force = true))
+        assertFalse(store.state.value.moving)
+    }
 
     @Test fun firstRefreshReadsRoutesThenTheBoardAndKeepsBothOnDisk() = runBlocking {
         val store = store()
@@ -162,20 +200,54 @@ class CommuteStoreTest {
         assertTrue(sent.isEmpty())
     }
 
-    @Test fun routesAreSentBackWhenTheIdentityChangedAndTheServerHasNone() = runBlocking {
-        val first = store()
-        first.refresh()
-        assertEquals(auth.accountId, account)
-        // The guest became a FaNotes account: the server's new identity knows nothing yet.
-        val local = routesBody
+    /** Who the routes on this phone belong to is not asked: they are never sent as another identity's. */
+    @Test fun routesAreNotSentToAnotherIdentityWhoseListIsEmpty() = runBlocking {
+        store().refresh()
         routesBody = commuteBody(emptyList(), CommuteSettings())
         sent.clear()
-        val second = CommuteStore(dir, client(), { auth.copy(accountId = "fedcba9876543210fedcba9876543210") }, { account }, { account = it.orEmpty() }, {}, { now })
+        val other = store("fedcba9876543210fedcba9876543210")
         // Fresh process: nothing in memory, the files are all there is.
-        second.refresh(force = true, withRoutes = true)
-        assertEquals(1, sent.count { it.method == "PUT" })
-        assertEquals(parseCommuteState(local)!!.routes, parseCommuteState(routesBody)!!.routes)
+        other.refresh(force = true, withRoutes = true)
+        assertTrue(sent.none { it.method == "PUT" })
+        assertTrue(other.state.value.routes.isEmpty())
+        assertTrue(CommuteStore.readCache(dir).routes.isEmpty())
         assertEquals("fedcba9876543210fedcba9876543210", account)
+    }
+
+    @Test fun routesInHandAreNotSavedAsAnotherIdentityBeforeThePhoneIsCleared() = runBlocking {
+        var who = auth
+        val store = CommuteStore(dir, client(), { who }, { account }, { account = it.orEmpty() })
+        store.refresh()
+        // Another account signs in; nothing has cleared the phone yet, and its list is empty.
+        who = auth.copy(accountId = "fedcba9876543210fedcba9876543210")
+        routesBody = commuteBody(emptyList(), CommuteSettings())
+        sent.clear()
+        assertFalse(store.syncHiddenLabels(listOf("x")))
+        assertTrue(sent.none { it.method == "PUT" })
+        store.refresh(force = true)
+        assertTrue(store.state.value.routes.isEmpty())
+    }
+
+    @Test fun anAnswerStillOnItsWayWhenThePhoneIsClearedIsDropped() = runBlocking {
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        holdRoutes = { asked.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+        var who = auth
+        val store = CommuteStore(dir, client(), { who }, { account }, { account = it.orEmpty() })
+        val waiting = async(kotlinx.coroutines.Dispatchers.IO) { store.refresh(withRoutes = true) }
+        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        // Signed in to another account, whose list is empty, while the first one's is still on its way.
+        store.clearLocal()
+        who = auth.copy(accountId = "fedcba9876543210fedcba9876543210")
+        holdRoutes = null
+        routesBody = commuteBody(emptyList(), CommuteSettings())
+        release.countDown()
+        waiting.await()
+        assertTrue("none of the first one's routes are shown", store.state.value.routes.isEmpty())
+        assertTrue("or kept", CommuteStore.readCache(dir).routes.isEmpty())
+        store.refresh(withRoutes = true)
+        assertTrue("or sent", sent.none { it.method == "PUT" })
+        assertTrue(store.state.value.routes.isEmpty())
     }
 
     @Test fun anEmptyServerListDoesNotResurrectRoutesForTheSameIdentity() = runBlocking {
@@ -198,6 +270,20 @@ class CommuteStoreTest {
         assertEquals("route=a1b2c3d4e5f6&at=2026-11-13T07%3A35%3A00%2B01%3A00&timeType=depart", sent.last().query)
         store.trips("a1b2c3d4e5f6", "2026-11-13T07:35:00+01:00", arrive = true)
         assertTrue(sent.last().query!!.endsWith("timeType=arrive"))
+    }
+
+    @Test fun aSaveStillWaitingWhenTheDataIsDeletedIsNotSentAfterwards() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val store = CommuteStore(dir, client(), { gate.await(); auth }, { account }, { account = it.orEmpty() })
+        val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.edit({ listOf(CommuteSamples.route()) }, null) { true }
+        }
+        store.discardWaiting()
+        store.clearLocal()
+        gate.complete(Unit)
+        assertTrue(waiting.await().isFailure)
+        assertTrue(sent.none { it.method == "PUT" })
+        assertFalse(File(dir, CommuteStore.STATE_FILE).exists())
     }
 
     @Test fun clearingForgetsTheFilesAndTheIdentity() = runBlocking {

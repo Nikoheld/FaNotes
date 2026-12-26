@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { Check, Download, LoaderCircle, Trash2, Upload, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -36,7 +37,7 @@ export function InkPersonalizationCard() {
 
   useEffect(() => {
     void refresh().catch((error) => {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Die persönliche Handschrift konnte nicht geladen werden.' })
+      setNotice({ kind: 'error', text: readableError(error, 'Die persönliche Handschrift konnte nicht geladen werden.') })
     })
   }, [refresh])
 
@@ -47,7 +48,7 @@ export function InkPersonalizationCard() {
       setNotice({ kind: 'success', text: await action() })
       await refresh()
     } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Das hat nicht geklappt.' })
+      setNotice({ kind: 'error', text: readableError(error, 'Das hat nicht geklappt.') })
     } finally {
       setBusy(null)
     }

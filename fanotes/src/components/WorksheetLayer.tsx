@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Copy, FileText, ImageOff, Maximize2, Minimize2, Replace, Trash2, X } from 'lucide-react'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
@@ -509,7 +510,7 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
       })
       .catch((reason: unknown) => {
         if (!alive) return
-        const message = reason instanceof Error ? reason.message : 'Das Arbeitsblatt konnte nicht geöffnet werden.'
+        const message = readableError(reason, 'Das Arbeitsblatt konnte nicht geöffnet werden.')
         const friendly = /failed to fetch/iu.test(message)
           ? 'PDF konnte nicht gelesen werden. Bitte erneut importieren oder eine kleinere Datei wählen.'
           : message
