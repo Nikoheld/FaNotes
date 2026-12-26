@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, promises as fsPromises, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -308,6 +308,196 @@ test('a share that ends while its buffer is read or written does not come back',
   await Promise.all([relay.flushLiveRelay(), call('DELETE', `/api/v1/sync/shares/${s.friendShare}`, { session: s.owner.session }), fetchLive(s.friend.session, s.friendShare, ch)])
   await pause(100)
   assert.equal(existsSync(join(dataDirectory, 'user-shares', s.friendShare)), false)
+})
+
+// ── The end of a share while something is being written ──────────────────────
+
+const endShare = (session, shareId) => call('DELETE', `/api/v1/sync/shares/${shareId}`, { session })
+const listed = async (session, shareId) => {
+  const { json } = await call('GET', '/api/v1/sync/shares', { session })
+  return [...json.incoming, ...json.outgoing].some((share) => share.id === shareId)
+}
+const sharesOnDisk = (shareId) => readdirSync(join(dataDirectory, 'user-shares')).filter((name) => name.startsWith(shareId))
+const roomFolder = (room) => join(dataDirectory, 'live-rooms', room)
+const diskError = (code) => Object.assign(new Error(code), { code })
+
+/**
+ * Stops the first call of `method` for a path that matches, until `release`. `reached` resolves when it is there. Set it
+ * before the message whose write it is for: after a flush the relay writes at once.
+ */
+const hold = (t, method, matches) => {
+  const original = fsPromises[method]
+  const held = { active: false }
+  let arrived
+  held.reached = new Promise((resolve) => { arrived = resolve })
+  const gate = new Promise((resolve) => { held.release = resolve })
+  let used = false
+  t.mock.method(fsPromises, method, async (...args) => {
+    if (!used && matches(String(args[0]))) {
+      used = true
+      held.active = true
+      arrived()
+      await gate
+      try { return await original.apply(fsPromises, args) } finally { held.active = false }
+    }
+    return original.apply(fsPromises, args)
+  })
+  return held
+}
+
+/** Makes `method` fail for the paths that match, as long as `failing.on`. */
+const failFor = (t, method, matches, code) => {
+  const original = fsPromises[method]
+  const failing = { on: true, hits: 0 }
+  t.mock.method(fsPromises, method, async (...args) => {
+    if (failing.on && matches(String(args[0]))) { failing.hits += 1; throw diskError(code) }
+    return original.apply(fsPromises, args)
+  })
+  return failing
+}
+
+/** The answer if it comes by itself, else what is held is let go first. */
+const settle = async (request, held) => {
+  await Promise.race([request, pause(300)])
+  held.release()
+  return request
+}
+
+test('a share that ends while its buffer is being written: the owner gets a success, nothing is left, its rooms go too', async (t) => {
+  const s = await session()
+  const ch = channel()
+  assert.equal((await endShare(s.owner.session, s.readShare)).status, 200)
+  const held = hold(t, 'writeFile', (path) => path.includes(s.friendShare) && path.includes('live.json'))
+  assert.equal((await live(s.owner.session, s.friendShare, s.room, { k: 'u', d: cipher('room') })).status, 200)
+  assert.equal((await live(s.owner.session, s.friendShare, ch, { k: 'u', d: cipher('a') })).status, 200)
+  // What the system does when a file appears in a folder that is being removed, made certain instead of left to timing.
+  failFor(t, 'rm', (path) => held.active && path.includes(s.friendShare) && !path.endsWith('.tmp'), 'ENOTEMPTY')
+  const flushed = relay.flushLiveRelay()
+  await held.reached
+  const ended = await settle(endShare(s.owner.session, s.friendShare), held)
+  await flushed
+  assert.equal(ended.status, 200, ended.body.toString())
+  assert.deepEqual(sharesOnDisk(s.friendShare), [])
+  assert.equal(existsSync(roomFolder(s.room)), false, 'the room no share has any more is gone')
+  resetUserSharesForTests()
+  assert.equal(await listed(s.friend.session, s.friendShare), false, 'not back after a restart')
+})
+
+test('a buffer write that has yet to make its folder does not bring an ended share or room back', async (t) => {
+  const s = await session()
+  const ch = channel()
+  const share = hold(t, 'mkdir', (path) => path.endsWith(s.friendShare))
+  assert.equal((await live(s.owner.session, s.friendShare, ch, { k: 'u', d: cipher('a') })).status, 200)
+  let flushed = relay.flushLiveRelay()
+  await share.reached
+  assert.equal((await settle(endShare(s.owner.session, s.friendShare), share)).status, 200)
+  await flushed
+  assert.deepEqual(sharesOnDisk(s.friendShare), [])
+
+  const room = hold(t, 'mkdir', (path) => path.endsWith(s.room))
+  assert.equal((await live(s.owner.session, s.readShare, s.room, { k: 'u', d: cipher('b') })).status, 200)
+  flushed = relay.flushLiveRelay()
+  await room.reached
+  assert.equal((await settle(endShare(s.owner.session, s.readShare), room)).status, 200)
+  await flushed
+  assert.equal(existsSync(roomFolder(s.room)), false)
+})
+
+test('a key change removes the old room although its buffer is being written', async (t) => {
+  const s = await session()
+  assert.equal((await endShare(s.owner.session, s.readShare)).status, 200)
+  const held = hold(t, 'mkdir', (path) => path.endsWith(s.room))
+  assert.equal((await live(s.owner.session, s.friendShare, s.room, { k: 'u', d: cipher('a') })).status, 200)
+  const flushed = relay.flushLiveRelay()
+  await held.reached
+  assert.equal((await settle(putRoom(s.owner.session, s.friendShare, { channel: s.friendChannel, room: hex32() }), held)).status, 200)
+  await flushed
+  assert.equal(existsSync(roomFolder(s.room)), false)
+})
+
+test('files that cannot be removed: the share has ended all the same, also after a restart, and the next start clears them', async (t) => {
+  const s = await session()
+  assert.equal((await endShare(s.owner.session, s.readShare)).status, 200)
+  assert.equal((await live(s.owner.session, s.friendShare, s.room, { k: 'u', d: cipher('room') })).status, 200)
+  await relay.flushLiveRelay()
+  const failing = failFor(t, 'rm', (path) => path.includes(join('user-shares', s.friendShare)), 'EIO')
+  const ended = await endShare(s.owner.session, s.friendShare)
+  assert.ok(failing.hits > 0)
+  assert.equal(ended.status, 200, ended.body.toString())
+  assert.equal(existsSync(roomFolder(s.room)), false, 'the room is removed anyway')
+  resetUserSharesForTests()
+  assert.equal(await listed(s.friend.session, s.friendShare), false, 'not back after a restart')
+  assert.equal(sharesOnDisk(s.friendShare).length, 1)
+  failing.on = false
+  resetUserSharesForTests()
+  assert.equal(await listed(s.friend.session, s.friendShare), false)
+  assert.deepEqual(sharesOnDisk(s.friendShare), [], 'cleared at the next start')
+})
+
+test('a share that cannot be ended is still there, with everything in it', async (t) => {
+  const s = await session()
+  const ch = channel()
+  assert.equal((await live(s.owner.session, s.friendShare, ch, { k: 'u', d: cipher('a') })).status, 200)
+  const failing = failFor(t, 'rename', (path) => path.endsWith(s.friendShare), 'EACCES')
+  assert.equal((await endShare(s.owner.session, s.friendShare)).status, 500)
+  assert.equal(failing.hits, 1)
+  assert.equal((await fetchLive(s.friend.session, s.friendShare, ch)).json.updates.length, 1)
+  assert.equal(await listed(s.friend.session, s.friendShare), true)
+  await relay.flushLiveRelay()
+  resetUserSharesForTests()
+  assert.equal((await fetchLive(s.friend.session, s.friendShare, ch)).json.updates.length, 1)
+  failing.on = false
+  assert.equal((await endShare(s.owner.session, s.friendShare)).status, 200)
+  assert.deepEqual(sharesOnDisk(s.friendShare), [])
+})
+
+test('an upload that arrives while the share ends leaves no folder behind', async (t) => {
+  const s = await session()
+  const body = randomBytes(64)
+  const held = hold(t, 'mkdir', (path) => path.endsWith(join(s.friendShare, 'blobs')))
+  const upload = call('PUT', `/api/v1/sync/shares/${s.friendShare}/files/${randomBytes(32).toString('hex')}`, {
+    session: s.owner.session, raw: body, headers: { 'Content-Type': 'application/octet-stream', 'If-Match': '0', 'X-FaNotes-Meta': b64(40), 'X-FaNotes-Sha256': randomBytes(32).toString('hex') },
+  })
+  await held.reached
+  assert.equal((await endShare(s.owner.session, s.friendShare)).status, 200)
+  held.release()
+  assert.equal((await upload).status, 404)
+  assert.deepEqual(sharesOnDisk(s.friendShare), [])
+})
+
+const deleteAccount = (person) => call('DELETE', '/api/v1/sync/account', { session: person.session, body: { authKey: person.authKey } })
+
+test('deleting an account ends all its shares, also when one is being written or its files cannot be removed', async (t) => {
+  const s = await session()
+  const ch = channel()
+  const held = hold(t, 'mkdir', (path) => path.endsWith(s.friendShare))
+  assert.equal((await live(s.owner.session, s.friendShare, ch, { k: 'u', d: cipher('a') })).status, 200)
+  assert.equal((await live(s.owner.session, s.friendShare, s.room, { k: 'u', d: cipher('b') })).status, 200)
+  const failing = failFor(t, 'rm', (path) => path.includes(join('user-shares', s.readShare)), 'EIO')
+  const flushed = relay.flushLiveRelay()
+  await held.reached
+  const deleted = await settle(deleteAccount(s.owner), held)
+  await flushed
+  assert.equal(deleted.status, 204, deleted.body.toString())
+  assert.ok(failing.hits > 0)
+  assert.deepEqual(sharesOnDisk(s.friendShare), [])
+  assert.equal(existsSync(roomFolder(s.room)), false)
+  resetUserSharesForTests()
+  assert.equal(await listed(s.guest.session, s.readShare), false)
+  assert.equal(await listed(s.friend.session, s.friendShare), false)
+})
+
+test('deleting an account: one share that cannot be ended does not keep the others, and the deletion can be repeated', async (t) => {
+  const s = await session()
+  const received = await shareWith(s.friend, s.owner, `o_${s.tag}`, 'edit')
+  const ending = failFor(t, 'rename', (path) => path.endsWith(s.readShare), 'EACCES')
+  assert.equal((await deleteAccount(s.owner)).status, 500)
+  assert.equal(await listed(s.guest.session, s.readShare), true)
+  assert.equal(await listed(s.friend.session, s.friendShare), false, 'the other share has ended')
+  assert.equal(record(received).status, 'left')
+  ending.on = false
+  assert.equal((await deleteAccount(s.owner)).status, 204)
+  assert.equal(await listed(s.guest.session, s.readShare), false)
 })
 
 test('two requests at once after a start work on the same share records', async () => {

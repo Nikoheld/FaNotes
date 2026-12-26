@@ -400,8 +400,10 @@ class SyncApi(
         request("DELETE", "/devices/$deviceId", session)
     }
 
-    suspend fun changePassword(session: SyncSession, currentAuth: String, newAuth: String, kdf: SyncKdf, wrap: SyncKeyWrap) {
-        val body = """{"authKey":${ch.fasrv.fanotes.json.escapeJson(currentAuth)},"newAuthKey":${ch.fasrv.fanotes.json.escapeJson(newAuth)},"kdf":{"algorithm":${ch.fasrv.fanotes.json.escapeJson(kdf.algorithm)},"iterations":${kdf.iterations},"salt":${ch.fasrv.fanotes.json.escapeJson(kdf.salt)}},"vaultKeyWrap":{"iv":${ch.fasrv.fanotes.json.escapeJson(wrap.iv)},"data":${ch.fasrv.fanotes.json.escapeJson(wrap.data)}}}"""
+    suspend fun changePassword(session: SyncSession, currentAuth: String, newAuth: String, kdf: SyncKdf, wrap: SyncKeyWrap, keepSessions: Boolean = false) {
+        // The same password with new parameters: the other devices stay signed in (an older server ignores the field).
+        val keep = if (keepSessions) ""","keepSessions":true""" else ""
+        val body = """{"authKey":${ch.fasrv.fanotes.json.escapeJson(currentAuth)},"newAuthKey":${ch.fasrv.fanotes.json.escapeJson(newAuth)},"kdf":{"algorithm":${ch.fasrv.fanotes.json.escapeJson(kdf.algorithm)},"iterations":${kdf.iterations},"salt":${ch.fasrv.fanotes.json.escapeJson(kdf.salt)}},"vaultKeyWrap":{"iv":${ch.fasrv.fanotes.json.escapeJson(wrap.iv)},"data":${ch.fasrv.fanotes.json.escapeJson(wrap.data)}}$keep}"""
         post("/password", body, session)
     }
 
