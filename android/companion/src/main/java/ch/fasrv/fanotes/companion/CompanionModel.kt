@@ -72,6 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.delay
@@ -502,6 +503,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         // Settings or hidden grades changed in the browser and were taken over.
         viewModelScope.launch { graph.sharedChanges.collect { settings = graph.notifySettings(); unrevealedIds = graph.unrevealedGradeIds() } }
         viewModelScope.launch { graph.historyTick.collect { changeTick = it } }
+        viewModelScope.launch { graph.listsQuestion.collect { listsQuestion = it } }
+        // Put away or brought back: the screens read the lists again.
+        viewModelScope.launch(Dispatchers.Main) { graph.listsChanged.drop(1).collect { reload(); refreshListCopies() } }
         viewModelScope.launch { graph.docSearch.status.collect { docStatus = it } }
         viewModelScope.launch { graph.snapshotReady.collect { ready -> if (ready && snapshot === graph.snapshot.value) schoolReady = true } }
         viewModelScope.launch {
@@ -1212,6 +1216,39 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 message = t(R.string.could_not_open_signin)
             } finally { busy = false }
+        }
+    }
+
+    /** The old and the new school while "keep your lists?" is open. */
+    var listsQuestion by mutableStateOf<Pair<String, String>?>(null)
+    /** The copies of lists that can be brought back, and whether there is anything to put away. */
+    internal var listCopies by mutableStateOf<List<PutAwayCopy>>(emptyList())
+        private set
+    var hasLists by mutableStateOf(false)
+        private set
+
+    fun refreshListCopies() {
+        viewModelScope.launch {
+            val (copies, any) = withContext(Dispatchers.IO) { graph.putAwayLists() to graph.hasLists() }
+            listCopies = copies
+            hasLists = any
+        }
+    }
+
+    fun keepLists() = graph.keepLists()
+
+    fun putListsAway(onlySeen: Boolean) {
+        listsQuestion = null
+        viewModelScope.launch {
+            if (!graph.putListsAway(onlySeen)) message = t(R.string.lists_put_away_failed)
+            refreshListCopies()
+        }
+    }
+
+    fun bringBackLists(path: String) {
+        viewModelScope.launch {
+            if (!graph.bringBackLists(path)) message = t(R.string.lists_bring_back_failed)
+            refreshListCopies()
         }
     }
 
