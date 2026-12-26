@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { HAND_GESTURE_CLAIM, penContactHot } from '../../../src/lib/handGestures'
+import { cancelTouchLongPress } from '../lib/touchInput'
 import {
   MM_PER_INCH,
   angleToPoint,
@@ -719,6 +720,8 @@ export function DraftingGuides({
     event.preventDefault()
     event.stopPropagation()
     ownedTouchesRef.current.add(event.pointerId)
+    // The touch layer does not see this finger: without it the first one would count as a long press in the middle of the turn.
+    cancelTouchLongPress()
     const pose = latestRef.current.ruler
     // A third finger is only kept away from the page.
     if (turning || !drag || !pose || pose.parallel) return
