@@ -18,6 +18,8 @@ import type { LiveNote } from './liveNotes'
 import type { LiveNoteInfo, LiveOpenOutcome } from '../sync/userShares'
 import { mergeShareText, mergeShareTextWithoutBase, textEdits } from '../sync/shareMerge.mjs'
 import { notePrint } from '../sync/share'
+import { againWhenReplaced, NoteInUseError } from '../lateNoteWrite'
+import { isStaleNoteError } from '../tabSaveFlow'
 import { isSourceAt, lookAtShareSource, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, readShareSource, ShareIncompleteError, shareSourceLookup, type SharePause, type ShareSource } from '../sync/shareSource'
 import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload } from '../famd'
 import { coveringFrame, framesFit, pageAround, pageFrameOf, placeStroke, readSheetTag, type PageFrame } from '../../../electron/inkStrokeMatch.mjs'
@@ -85,7 +87,10 @@ export type PublicShareHost = {
   writeState(id: string, json: string | null): Promise<void>
   /** The note's file text, or null when it does not exist. */
   readFile(path: string): Promise<string | null>
-  writeFile(path: string, text: string): Promise<void>
+  /** Writes `text` over the version `over`. When the file holds another one by now, it is refused (NOTE_STALE) and stays. */
+  writeFile(path: string, text: string, over: string): Promise<void>
+  /** The file was replaced at every try: the newer version stays, the others' text comes in with the file's next change. */
+  onBusy?(error: Error): void
   /** Which note the tree shows under this path, for a new binding (share.ts chooseShareSource). */
   pickSource?(path: string): Promise<ShareSource | undefined>
   origin(): string
@@ -782,6 +787,13 @@ export class PublicShareLive {
 
   /** Not open in the editor: the file follows the live text (and an edit made to the file meanwhile is merged first). */
   private async writeFile(session: Session) {
+    try { await againWhenReplaced(() => this.writeFileOnce(session)) } catch (error) {
+      if (!(error instanceof NoteInUseError)) throw error
+      this.host?.onBusy?.(error)
+    }
+  }
+
+  private async writeFileOnce(session: Session) {
     const host = this.host
     const note = session.note
     if (!host || !note || session.attached) return
@@ -802,7 +814,11 @@ export class PublicShareLive {
     if (!sameText(visible, text)) {
       // Edited while the note was looked up: merged on the next round, not written over.
       if (shareSourceLookup() && await host.readFile(path) !== file) { this.scheduleFileWrite(session); return }
-      await host.writeFile(path, withVisibleText(file, text))
+      try { await host.writeFile(path, withVisibleText(file, text), file) } catch (error) {
+        // Replaced since it was read: the next try sees that the file is not this one any more and merges it.
+        if (isStaleNoteError(error)) session.lastWritten = visible
+        throw error
+      }
       visible = text
       host.onWritten?.(path)
     }

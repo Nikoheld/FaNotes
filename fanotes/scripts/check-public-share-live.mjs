@@ -77,12 +77,19 @@ const device = (name, options = {}) => {
   const state = options.state ?? new Map()
   const written = []
   const stopped = []
+  const busy = []
   const host = {
     vaultId: async () => `vault${name}`.padEnd(16, '0').replace(/[^a-f0-9]/gu, 'a'),
     readState: async (id) => state.get(id) ?? null,
     writeState: async (id, json) => { if (json === null) state.delete(id); else state.set(id, json) },
     readFile: async (path) => (files.has(path) ? files.get(path) : null),
-    writeFile: async (path, text) => { files.set(path, text) },
+    writeFile: async (path, text, over) => {
+      host.beforeWrite?.(path)
+      // As the app does it: only over the version the text was made from.
+      if (typeof over === 'string' && files.get(path) !== over) throw new Error('NOTE_STALE: test')
+      files.set(path, text)
+    },
+    onBusy: (error) => busy.push(error.message),
     origin: () => origin,
     onWritten: (path) => written.push(path),
     onStopped: (binding) => stopped.push(binding.shareId),
@@ -95,6 +102,7 @@ const device = (name, options = {}) => {
     state,
     written,
     stopped,
+    busy,
     get live() { return live },
     start: async () => { live = new PublicShareLive(); await live.attach(host); return live },
     quit: async () => { await live.persistNow(); live.detach(); await sleep(50) },
@@ -190,6 +198,36 @@ try {
   owner.files.set(PATH, `${owner.files.get(PATH)}\nAus der Synchronisation.`)
   ownerLive.filesChanged([PATH])
   await until(() => anna.files.get(annaPath)?.endsWith('Aus der Synchronisation.'), 'an outside change of the owner\'s file reaches Anna')
+
+  // 7b. The sync writes Anna's file (not open in the editor) right before the session writes the others' text into it.
+  const has = (...lines) => lines.every((line) => anna.files.get(annaPath)?.includes(line))
+  const ownerAdds = (line) => { owner.files.set(PATH, `${owner.files.get(PATH)}\n${line}`); ownerLive.filesChanged([PATH]) }
+  anna.host.beforeWrite = (path) => { anna.host.beforeWrite = null; anna.files.set(path, `${anna.files.get(path)}\nAnnas zweites Gerät.`) }
+  ownerAdds('Noch eine Zeile.')
+  await until(() => has('Annas zweites Gerät.', 'Noch eine Zeile.'), 'a version that lands right before the session writes the file stays, and the others\' text is in it')
+  await until(async () => (await remoteText())?.includes('Annas zweites Gerät.'), 'it joins the share too')
+
+  // The same right after the editor let go of the note.
+  const { note: annasNote } = await annaLive.openLive(annaPath, (path) => anna.files.get(path) ?? null)
+  ownerAdds('Während Anna sie offen hat.')
+  await until(() => annasNote.ytext.toString().includes('Während Anna sie offen hat.'), 'the owner\'s line reaches Anna\'s editor')
+  anna.host.beforeWrite = (path) => { anna.host.beforeWrite = null; anna.files.set(path, `${anna.files.get(path)}\nNach dem Schliessen.`) }
+  annaLive.release(annasNote)
+  await until(() => has('Nach dem Schliessen.', 'Während Anna sie offen hat.'), 'a version that lands when the note was just closed stays too')
+  await until(() => owner.files.get(PATH)?.includes('Nach dem Schliessen.'), 'and reaches the owner')
+
+  // 7c. The file is replaced at every try: three tries, then the newer file stays and Anna is told. Nothing runs on by itself.
+  await until(() => owner.files.get(PATH)?.includes('Annas zweites Gerät.'), 'the owner has it as well')
+  let tries = 0
+  anna.host.beforeWrite = (path) => { tries += 1; anna.files.set(path, `${anna.files.get(path)}\nFassung ${tries}.`) }
+  ownerAdds('Zeile während des Schreibens.')
+  await until(() => anna.busy.length > 0, 'Anna is told that the file kept changing')
+  const kept = anna.files.get(annaPath)
+  await sleep(1500)
+  ok('three tries, told once, the newer file stays', tries === 3 && anna.busy.length === 1 && anna.files.get(annaPath) === kept && has('Fassung 1.', 'Fassung 2.', 'Fassung 3.'))
+  anna.host.beforeWrite = null
+  annaLive.filesChanged([annaPath])
+  await until(() => has('Fassung 1.', 'Fassung 2.', 'Fassung 3.', 'Zeile während des Schreibens.'), 'with the file\'s next change both are in it')
 
   // 8. The owner stops the share: Anna's app lets go, her note stays.
   // A share made before owner keys: nobody who only has the link ends it; the owner's key adopts and ends it.

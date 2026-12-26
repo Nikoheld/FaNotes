@@ -6747,6 +6747,8 @@ function registerIpcHandlers() {
             // Also when a tab is closed or the app quits: those saves carry the statistics of a note nobody typed in.
             unedited: sameText && companionInk === undefined,
             ...(expect && isFamdFile ? { versions: [...expect, heldVersion(written)] } : {}),
+            // Handwriting that arrived since the window read it stays, as for a save of the board.
+            ...(companionInk && typeof guard?.inkBase === 'string' ? { inkBase: guard.inkBase } : {}),
           })
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const info = await fsp.stat(target)

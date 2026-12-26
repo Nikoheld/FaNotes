@@ -67,6 +67,25 @@ test('convertFamdDirectory flushes the new file before it replaces the note', ()
   }
 })
 
+test('convertFamdDirectory leaves a note alone that was saved or synced while it was converted', () => {
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'famd-convert-'))
+  const realFsync = fs.fsyncSync
+  try {
+    const file = path.join(root, 'a.famd')
+    const note = (text) => famd.serializeFamd(text, { updatedAt: STAMP, ink: null, worksheets: [] }, 'v1')
+    fs.writeFileSync(file, note('old text'))
+    // Another program writes the note between the read and the rename.
+    fs.fsyncSync = (...args) => { fs.writeFileSync(file, note('newer text')); return realFsync.apply(fs, args) }
+    const counts = famd.convertFamdDirectory(root)
+    assert.equal(fs.readFileSync(file, 'utf8'), note('newer text'))
+    assert.deepEqual([counts.converted, counts.failed], [0, 1])
+    assert.deepEqual(fs.readdirSync(root), ['a.famd'])
+  } finally {
+    fs.fsyncSync = realFsync
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('note link paths cannot start with a slash hidden behind whitespace', () => {
   const [link] = famd.parseNoteLinks([{ id: 'l1', sourcePath: ' / /etc/x.md', targetPath: '\t/a/b.md' }])
   assert.equal(link.sourcePath, 'etc/x.md')
