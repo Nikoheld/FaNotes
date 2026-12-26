@@ -117,17 +117,17 @@ try {
     await send('mouseReleased', ...wave(from, 60), { pointerType: 'pen' })
     await sleep(900)
     const drawn = (await strokes()).slice(before)
-    return { rested, drawn, end: from.x + 300, told: `rest ${rested} ms, ${drawn.length} strokes, points ${drawn.map((points) => points.length)}, width ${drawn.map((points) => Math.round(width(points)))}` }
+    return { drawn, told: `rest ${rested} ms, ${drawn.length} strokes, points ${drawn.map((points) => points.length)}, width ${drawn.map((points) => Math.round(width(points)))}` }
   }
   for (const [name, palmAt] of [['the palm lands after the guard', 2200], ['the palm lands first, then the guard', 500]]) {
     const { drawn, told } = await palmBeside({ palmAt, silent: 2900 })
     ok(`${name}: one stroke from first to last point, none of the palm`, drawn.length === 1 && drawn[0].length >= 50 && width(drawn[0]) > 270, told)
   }
   {
-    const { drawn, end, told } = await palmBeside({ palmAt: 6600, silent: 7200 })
+    const { drawn, told } = await palmBeside({ palmAt: 6600, silent: 7200 })
     const last = drawn.at(-1) ?? []
     ok('a touch after a long silence counts as a finger again', drawn.length === 3 && width(drawn[1]) > 60, told)
-    ok('and the pen that writes on beside it has its ink', last.length >= 30 && Math.abs(Math.max(...last.map(([x]) => x)) - end) < 12, told)
+    ok('and the pen that writes on beside it has its ink', last.length >= 35 && width(last) > 185, told)
   }
 
   // ---- 3. a freeze is no hold ---------------------------------------------------------------------------------
