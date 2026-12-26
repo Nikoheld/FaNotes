@@ -178,18 +178,31 @@ try {
   // ---- 6. a PDF note opens ------------------------------------------------------------------------------------------
   {
     const onPdf = () => { const file = path.join(profile.vault, 'Blatt.famd'); return fs.existsSync(file) ? (parseFamd(fs.readFileSync(file, 'utf8')).payload?.ink?.strokes ?? []).length : 0 }
-    for (const round of [1, 2]) {
+    // A page with 900 strokes is saved in the pause between two strokes, so the note changes in the first pause that is long enough.
+    for (const [round, rate, pause] of [[1, 1, 600], [2, 4, 1500]]) {
       if (await openNow() === 'Blatt') { await go('Links'); await settle() }
       const before = sum(counts()) + onPdf()
-      await throttle(4)
+      await throttle(rate)
       await go('Blatt')
       // Written on until the PDF is the open note, and four strokes more: some of them begin before its pages or its board are there.
       let count = 0
-      for (let late = 0; late < 4 && count < 60; count += 1) { await stroke(6, 4); await sleep(150); if (await openNow() === 'Blatt') late += 1 }
+      for (let late = 0; late < 4 && count < 30; count += 1) { await stroke(6, 4); await sleep(pause); if (await openNow() === 'Blatt') late += 1 }
       await settle(() => sum(counts()) + onPdf() >= before + count)
       const after = sum(counts()) + onPdf()
-      ok(`PDF, round ${round}: every stroke made while it opens is saved once`, after === before + count && onPdf() > 0, `${after - before} of ${count}, ${onPdf()} on the PDF, open: ${await openNow()}`)
+      ok(`PDF, round ${round}: every stroke made while it opens is saved once`, after === before + count && onPdf() > 0 && await openNow() === 'Blatt', `${after - before} of ${count}, ${onPdf()} on the PDF, open: ${await openNow()}`)
     }
+    // One stroke at a time, right after the click: the first frames of a PDF have pages but no board yet, and nothing took the pen.
+    await throttle(1)
+    const lost = []
+    for (const delay of [60, 120, 180, 240, 320, 60, 120, 180]) {
+      await go('Links'); await sleep(1500)
+      const before = sum(counts()) + onPdf()
+      await go('Blatt'); await sleep(delay); await stroke(6, 4)
+      await settle(() => sum(counts()) + onPdf() > before)
+      if (sum(counts()) + onPdf() !== before + 1) lost.push(delay)
+    }
+    ok('PDF: a stroke in its first moments is saved', lost.length === 0, `lost after ${lost.join(', ') || '-'} ms`)
+    await go('Links'); await settle()
     made = sum(counts())
   }
   const last = sum(counts())

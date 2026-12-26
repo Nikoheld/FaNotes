@@ -422,6 +422,7 @@ import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
 import { useBackgroundReading } from './lib/useBackgroundReading'
+import { paperPagesSized } from './lib/watchPaperPages'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
@@ -2932,10 +2933,16 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     return true
   }, [flushLayersNow, penUp, sayNoteStays])
-  /** Pen strokes made when the screen shows the next note already (its picture, or its sheet without a board) go onto that note. */
+  /** Pen strokes made when the screen shows the next note already (its picture, or its sheet or PDF pages without a board) go onto that note. */
   const keepStrokesFor = useCallback((path: string) => {
-    if (isPdfNotePath(path) || !(readDocInputMode(path) ?? drawingOpenRef.current)) return null
-    const { gestures, stop } = keepStrokes(() => ((activePathRef.current !== path && !tabSnapshotShown()) || (renderedActivePathRef.current === path && !drawingOpenRef.current) ? null : unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null))
+    if (!(readDocInputMode(path) ?? drawingOpenRef.current)) return null
+    const pdf = isPdfNotePath(path)
+    const view = () => unifiedPaperRef.current?.closest('.unified-note-view') ?? null
+    const { gestures, stop } = keepStrokes(() => {
+      if ((activePathRef.current !== path && !tabSnapshotShown()) || (renderedActivePathRef.current === path && !drawingOpenRef.current)) return null
+      // A PDF that asks for its password or does not open has no pages to write on.
+      return pdf && view()?.querySelector('.pdf-note-password, .pdf-note-error') ? null : view()?.getBoundingClientRect() ?? null
+    })
     /** The strokes have nowhere to go: their note does not open after all, or was left before it had a board. */
     const drop = () => {
       stop()
@@ -2948,7 +2955,8 @@ export default function App({ startupBootstrap }: AppProps) {
       deliver: () => {
         const look = () => {
           const board = drawingOpenRef.current && renderedActivePathRef.current === path && drawingSessionRef.current.path === path ? drawingBoardRef.current : null
-          if (board) {
+          // A PDF's board is hidden, also from the pen, until every page has its box.
+          if (board && paperPagesSized(unifiedPaperRef.current)) {
             stop()
             board.replay(gestures)
           } else if (activePathRef.current === path) window.requestAnimationFrame(look)
