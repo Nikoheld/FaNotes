@@ -135,12 +135,16 @@ const createDevice = (name, hostOptions) => {
   })
   const shares = new UserShareManager(engine, new SyncApi(ORIGIN))
   const events = { incoming: [], gone: [], applied: [] }
+  /** The notes open with the pen out, and those with something unsaved (App.tsx: isSyncPathBusy, conflictBusyReason). */
+  const pen = { out: new Set(), unsaved: new Set() }
   shares.attach(host, {
+    isPathBusy: (path) => pen.out.has(path) || pen.unsaved.has(path),
+    hasUnsaved: (path) => pen.unsaved.has(path),
     onIncoming: (share) => events.incoming.push(share),
     onGone: (share, why) => events.gone.push({ share, why }),
     onApplied: (change) => events.applied.push(change),
   })
-  const device = { name, host, settings, engine, shares, events }
+  const device = { name, host, settings, engine, shares, events, pen }
   devices.push(device)
   return device
 }
@@ -257,6 +261,74 @@ try {
   await anna.shares.syncShare(folderShare)
   await until(async () => { await ben.shares.syncShare(folderShare); return ben.host.justBefore === null }, 'the delete arrives')
   assert.equal(ben.host.text(`${folder}/Eins.md`), 'Eins, hier noch bearbeitet.', 'a save right before the removal is not removed')
+
+  // A note that stays open with the pen out from before the share: its first version goes out, or the friend has a name in the list
+  // and nothing to open (a `.famd` was busy as long as its note was open that way).
+  const server = new SyncApi(ORIGIN)
+  const inShare = async (id) => (await server.shareChanges(anna.engine.getSession(), id, 0)).entries
+  const page = 'Mit mir geteilt/Anna_F/Tafel/Tafel.famd'
+  anna.pen.out.add('Schule/Tafel.famd')
+  anna.host.put('Schule/Tafel.famd', 'Tafel, ein Strich.')
+  anna.pen.unsaved.add('Schule/Tafel.famd')
+  const board = await anna.shares.share({ path: 'Schule/Tafel.famd', kind: 'note', username: 'ben.k', permission: 'edit' })
+  await accept(board)
+  await anna.shares.syncShare(board)
+  assert.equal((await inShare(board)).length, 0, 'not while something is unsaved')
+  // Drawn on while the file is read: that pass sends nothing, the one after the save does.
+  const readFile = anna.host.read.bind(anna.host)
+  anna.host.read = async (path, expected) => { const bytes = await readFile(path, expected); if (path === 'Schule/Tafel.famd') anna.pen.unsaved.add(path); return bytes }
+  anna.pen.unsaved.clear()
+  await anna.shares.syncShare(board)
+  assert.ok(anna.pen.unsaved.size, 'the file was read')
+  assert.equal((await inShare(board)).length, 0, 'not when a stroke began while it was read')
+  anna.host.read = readFile
+  anna.pen.unsaved.clear()
+  // The server does not say what the share holds: nothing goes out.
+  const ask = SyncApi.prototype.shareChanges
+  let asked = 0
+  SyncApi.prototype.shareChanges = function (session, id, since) { if (session === anna.engine.getSession() && id === board && (asked += 1) > 1) return Promise.reject(new SyncApiError(503, 'Kurz nicht da.')); return ask.call(this, session, id, since) }
+  await anna.shares.syncShare(board)
+  // Looked at before the server answers again: another pass may send right after that.
+  const held = await ask.call(server, anna.engine.getSession(), board, 0)
+  SyncApi.prototype.shareChanges = ask
+  assert.ok(asked > 1, 'the server was asked')
+  assert.equal(held.entries.length, 0, 'not without an answer of the server')
+  await anna.shares.syncShare(board)
+  await until(() => ben.host.text(page) === 'Tafel, ein Strich.', 'a note open with the pen out reaches the friend')
+  // From then on it waits for the pen as before.
+  anna.host.put('Schule/Tafel.famd', 'Tafel, zwei Striche.')
+  await anna.shares.syncShare(board)
+  assert.equal((await inShare(board))[0].revision, 1, 'a later version waits until the pen is away')
+  // This device does not know any more that it was sent: the server does, and the friend's version is not written over.
+  const forget = () => Object.assign(anna.shares.persisted.shares[board], { files: {}, cursor: 0 })
+  forget()
+  await anna.shares.syncShare(board)
+  assert.equal((await inShare(board))[0].revision, 1, 'a file the server has is no first version, whatever this device remembers')
+  // The friend deleted it: it is not brought back, with and without this device's memory.
+  ben.host.files.delete(page)
+  await server.shareRemoveFile(ben.engine.getSession(), board, (await inShare(board))[0].id, 1)
+  await anna.shares.syncShare(board)
+  forget()
+  await anna.shares.syncShare(board)
+  // Also while the note is open together: an upload that is refused then is sent again on top of what the server has.
+  forget()
+  anna.shares.livePaths.set(`${board}\nSchule/Tafel.famd`, 1)
+  await anna.shares.syncShare(board)
+  anna.shares.livePaths.clear()
+  assert.ok((await inShare(board))[0].deleted, 'a file the friend deleted stays deleted')
+  assert.equal(anna.host.text('Schule/Tafel.famd'), 'Tafel, zwei Striche.', 'and the owner keeps the note')
+  // A folder with several notes, one of them open with the pen out: all of them arrive.
+  anna.host.put('Heft/Eins.md', 'Eins.')
+  anna.host.put('Heft/Offen.famd', 'Offen, mit Stift.')
+  anna.host.put('Heft/Zu.famd', 'Zu.')
+  anna.pen.out.add('Heft/Offen.famd')
+  const several = await anna.shares.share({ path: 'Heft', kind: 'folder', username: 'ben.k', permission: 'read' })
+  await accept(several)
+  await anna.shares.syncShare(several)
+  for (const [name, text] of [['Eins.md', 'Eins.'], ['Offen.famd', 'Offen, mit Stift.'], ['Zu.famd', 'Zu.']]) await until(() => ben.host.text(`Mit mir geteilt/Anna_F/Heft/${name}`) === text, `${name} of the folder arrives`)
+  assert.ok(![...ben.host.files.keys(), ...anna.host.files.keys()].some((path) => /(?:Tafel|Heft).*Konflikt/u.test(path)), 'no conflict copy')
+  // The window says what is unsaved by the same rule that a conflict is prepared with.
+  assert.match(read('src/App.tsx'), /hasUnsaved: \(path\) => syncDepsRef\.current\.conflictBusyReason\(path\) !== null,/u)
 
   console.log('share sync safety checks passed')
 } finally {

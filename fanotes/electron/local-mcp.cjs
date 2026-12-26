@@ -266,9 +266,9 @@ const createLocalMcpServer = ({
     const ctx = await context()
     // `folders` null: the linked folders cannot be read now, so nobody knows where their notes lie.
     if (!ctx?.enabled || ctx.unfinished || ctx.folders === null) return { ctx, vault: null }
-    const key = `${ctx.vaultPath}\0${(ctx.excludedFolders ?? []).join('\n')}\0${JSON.stringify(ctx.folders ?? {})}`
+    const key = `${ctx.vaultPath}\0${(ctx.excludedFolders ?? []).join('\n')}\0${JSON.stringify([ctx.folders ?? {}, ctx.newNotes ?? null])}`
     if (!state.vault || state.key !== key) {
-      state.vault = createVault({ root: ctx.vaultPath, excluded: ctx.excludedFolders ?? [], folders: ctx.folders ?? {} })
+      state.vault = createVault({ root: ctx.vaultPath, excluded: ctx.excludedFolders ?? [], folders: ctx.folders ?? {}, newNotes: ctx.newNotes ?? null, version })
       state.key = key
     }
     return { ctx, vault: state.vault }

@@ -287,6 +287,8 @@ try {
     await reload()
     await waitFor(`Boolean(document.querySelector('.unified-paper.is-pdf-note'))`, 60_000)
     await settle()
+    // The note opens where it was left, in a wider window further down the page; only what is near the view is painted.
+    await evaluate(`(() => { const view = document.querySelector('.unified-note-view'); view.scrollTop += document.querySelector('[data-pdf-page="1"]').getBoundingClientRect().top - view.getBoundingClientRect().top - 18; return true })()`)
     await sleep(2500)
     await unchanged(step, before)
   }
@@ -300,10 +302,14 @@ try {
     await waitFor(`Boolean(document.querySelector('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]'))`, 60_000)
     await sleep(800)
     nextFile.push(pdf)
+    // In a narrow window the sidebar with this button is folded away: shown for the import, folded again to write.
+    const folded = await evaluate(`document.querySelector('.app-body > .sidebar').classList.contains('is-hidden')`)
+    if (folded) { await click('button[aria-label="Seitenleiste einblenden"], button[aria-label="Show sidebar"]'); await sleep(600) }
     await click('button[aria-label="PDF importieren"], button[aria-label="Import PDF"]')
     // The previous round's note is still on screen (with its page 2) until the import has opened the new one: settle
     // on the new note, or the first stroke lands on the old one.
     await waitFor(`(document.querySelector('.unified-paper')?.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(`${name.replace(/\.pdf$/u, '')} · `)})`, 120_000)
+    if (folded && await evaluate(`!document.querySelector('.app-body > .sidebar').classList.contains('is-hidden')`)) await click('button[aria-label="Seitenleiste einklappen"], button[aria-label="Collapse sidebar"]')
     await settle()
   }
   // What the page knows about a press that painted and saved nothing; printed on failure only.
@@ -498,6 +504,35 @@ try {
       await check([mark], `window resized to ${width}`)
     }
     const after = await tick(0.6, 0.55, 'live, written after the resizes', 2)
+    await reopen(1000, 820)
+    await check([mark, after], 'reopened 1000/820')
+  }
+  // 4. The sheet gets narrower again right after the board took its wider size and before the page shows it: the
+  //    sidebar is folded, and comes back the moment the board has measured (its 90 ms rest after a size change).
+  if (!only || only.has('between')) {
+    index += 1
+    await importPdf(`Blatt-${index}.pdf`, 1000, 820)
+    const mark = await tick(0.3, 0.2, 'between, written 1000/820')
+    await resize(1900)
+    await check([mark], 'window at 1900')
+    const back = 'button[aria-label="Seitenleiste einblenden"], button[aria-label="Show sidebar"]'
+    await evaluate(`(() => {
+      const plain = window.setTimeout
+      const narrow = document.querySelector('.unified-paper').offsetWidth
+      window.__cameBack = 0
+      window.setTimeout = (run, delay, ...rest) => plain(typeof run !== 'function' || delay !== 90 ? run : () => {
+        run()
+        if (window.__cameBack || document.querySelector('.unified-paper').offsetWidth <= narrow) return
+        window.__cameBack = 1
+        document.querySelector(${JSON.stringify(back)}).click()
+      }, delay, ...rest)
+      return true
+    })()`)
+    await click('button[aria-label="Seitenleiste einklappen"], button[aria-label="Collapse sidebar"]')
+    await sleep(2500)
+    assert.equal(await evaluate('window.__cameBack'), 1, 'the sidebar came back right after the board had measured')
+    await check([mark], 'sidebar folded and back at once')
+    const after = await tick(0.6, 0.55, 'between, written after it', 2)
     await reopen(1000, 820)
     await check([mark, after], 'reopened 1000/820')
   }

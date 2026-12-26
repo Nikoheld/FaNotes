@@ -11,7 +11,7 @@ package ch.fasrv.fanotes.vault
  */
 class HistoryMoves(private val io: VaultIo) {
     /** [done]: the notes (below the folder, with the leading slash) whose history was moved or had none. */
-    private class Pending(val from: String, var to: String, val left: (String) -> Unit, val done: MutableSet<String> = HashSet())
+    private class Pending(val from: String, var to: String, val changes: NoteChanges, val done: MutableSet<String> = HashSet())
 
     private val lock = Any()
     private val working = Any()
@@ -23,8 +23,8 @@ class HistoryMoves(private val io: VaultIo) {
     /** Null while histories are still on their way, else a number that changes with every folder: what was read under one number belongs together. */
     val settled: Long? get() = if (open) null else finished
 
-    /** The folder [from] is now [to]. [left] gets every history folder that has really left its place, when it has; it must not wait. */
-    fun moved(from: String, to: String, left: (String) -> Unit = {}) = synchronized(lock) {
+    /** The folder [from] is now [to]. [told] hears of every history folder that leaves its place, when it does. */
+    fun moved(from: String, to: String, told: NoteChanges = NoteChanges.NONE) = synchronized(lock) {
         val source = clean(from)
         val target = clean(to)
         if (source == target) return@synchronized
@@ -39,13 +39,13 @@ class HistoryMoves(private val io: VaultIo) {
                 // A folder inside it moves out: the histories of its notes go straight to the new place.
                 part != null -> {
                     val done = earlier.done.filter { it.startsWith("$part/") }.mapTo(HashSet()) { it.removePrefix(part) }
-                    pending.add(index, Pending(earlier.from + part, target, earlier.left, done))
+                    pending.add(index, Pending(earlier.from + part, target, earlier.changes, done))
                     index += 1
                 }
             }
             index += 1
         }
-        pending += Pending(source, target, left)
+        pending += Pending(source, target, told)
         pending.removeAll { it.from == it.to }
         changes += 1
         open = true
@@ -114,7 +114,7 @@ class HistoryMoves(private val io: VaultIo) {
             for (note in listOfNotNull(below(path, folder.from), below(path, folder.to))) {
                 if (note.isEmpty() || !folder.done.add(note)) continue
                 settle(folder.to + note, index)
-                relocateNoteHistory(io, folder.from + note, folder.to + note)?.let(folder.left)
+                relocateNoteHistory(io, folder.from + note, folder.to + note, folder.changes)
             }
         }
     }

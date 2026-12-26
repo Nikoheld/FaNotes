@@ -184,6 +184,14 @@ const inkIdsIn = (text) => {
   return [...ids]
 }
 
+/** Whether a new note in `folder` may be an archive (fanote-convert.cjs, `newNotePolicies`): never in a shared folder. */
+const newNotesAreArchives = (policy, folder, sharedInbox) => {
+  if (!policy?.archives) return false
+  const parent = String(folder || '').replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')
+  const under = (rootPath) => parent === rootPath || parent.startsWith(`${rootPath}/`)
+  return !under(sharedInbox) && !policy.excluded.some((rootPath) => rootPath && under(rootPath))
+}
+
 module.exports = {
   ASSETS_PREFIX,
   ENTRY,
@@ -205,6 +213,7 @@ module.exports = {
   legacyPathsForArchive,
   logicalNotePath,
   logicalPathFor,
+  newNotesAreArchives,
   splitPath,
   stemOf,
   worksheetIdOfEntry,

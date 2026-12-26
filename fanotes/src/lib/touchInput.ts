@@ -151,11 +151,24 @@ function selectWordAt(doc: Document, x: number, y: number): boolean {
   return !selection.isCollapsed
 }
 
+/** Set while the layer is installed: ends the long press that is counting down, as a second finger does. */
+let cancelPress: (() => void) | null = null
+
+/**
+ * For whoever takes a second finger before this layer sees it (the ruler, turned with two fingers): the first one is
+ * part of a gesture now and must not become a long press.
+ */
+export function cancelTouchLongPress(): void {
+  cancelPress?.()
+}
+
 export function installTouchInput(doc: Document = document): () => void {
   const view = doc.defaultView
   if (!view || typeof view.PointerEvent === 'undefined') return () => undefined
   let press: PressState | null = null
   let swallowClickUntil = 0
+  /** The finger whose click is swallowed (a long press or a drag); every new touch has a new number. */
+  let swallowPointerId = -1
   const coarse = view.matchMedia('(any-pointer: coarse)')
   const syncTouchScreen = (): void => { doc.documentElement.classList.toggle(TOUCH_SCREEN_CLASS, coarse.matches) }
   syncTouchScreen()
@@ -202,14 +215,27 @@ export function installTouchInput(doc: Document = document): () => void {
     press = null
   }
 
+  /** Clicks are swallowed until `until`: those of this finger also later (a busy page), those of a newer finger never. */
+  const swallowClicks = (pointerId: number, until: number): void => {
+    swallowPointerId = pointerId
+    swallowClickUntil = until
+  }
+
+  /** A release that never arrived (cancelled touch) must not swallow later taps. */
+  const endOpenSwallow = (): void => {
+    if (swallowClickUntil === Number.POSITIVE_INFINITY) swallowClickUntil = performance.now() + CLICK_SWALLOW_MS
+  }
+
+  cancelPress = () => { endOpenSwallow(); clear() }
+
   const fireContextMenu = (state: PressState): void => {
     if (press !== state || state.fired || state.dragging) return
     state.fired = true
     const target = doc.elementFromPoint(state.x, state.y) ?? state.target
-    if (dispatchTouchContextMenu(target, state.x, state.y)) swallowClickUntil = Number.POSITIVE_INFINITY
+    if (dispatchTouchContextMenu(target, state.x, state.y)) swallowClicks(state.id, Number.POSITIVE_INFINITY)
     else if (selectWordAt(doc, state.x, state.y)) {
       state.selecting = true
-      swallowClickUntil = Number.POSITIVE_INFINITY
+      swallowClicks(state.id, Number.POSITIVE_INFINITY)
     }
   }
 
@@ -223,8 +249,7 @@ export function installTouchInput(doc: Document = document): () => void {
   }
 
   const onDown = (event: PointerEvent): void => {
-    // A release that never arrived (cancelled touch) must not swallow later taps.
-    if (swallowClickUntil === Number.POSITIVE_INFINITY) swallowClickUntil = performance.now() + CLICK_SWALLOW_MS
+    endOpenSwallow()
     noteFinePointer(event)
     if (event.pointerType !== 'touch') return
     touchAt = performance.now()
@@ -284,7 +309,7 @@ export function installTouchInput(doc: Document = document): () => void {
     if (drop && target && state.droppable) dispatchDrag('drop', target, state)
     else if (state.over) dispatchDrag('dragleave', state.over, state)
     if (state.source?.isConnected) dispatchDrag('dragend', state.source, state)
-    swallowClickUntil = performance.now() + CLICK_SWALLOW_MS
+    swallowClicks(state.id, performance.now() + CLICK_SWALLOW_MS)
   }
 
   const onMove = (event: PointerEvent): void => {
@@ -321,7 +346,7 @@ export function installTouchInput(doc: Document = document): () => void {
     const state = press
     if (!state || event.pointerId !== state.id) return
     if (state.dragging) endDrag(state, event.type === 'pointerup')
-    if (state.fired || state.dragging || state.selecting) swallowClickUntil = performance.now() + CLICK_SWALLOW_MS
+    if (state.fired || state.dragging || state.selecting) swallowClicks(state.id, performance.now() + CLICK_SWALLOW_MS)
     clear()
   }
 
@@ -331,7 +356,14 @@ export function installTouchInput(doc: Document = document): () => void {
   }
 
   const onClick = (event: MouseEvent): void => {
-    if (performance.now() >= swallowClickUntil) return
+    const { pointerId = 0, pointerType } = event as Partial<PointerEvent>
+    const byFinger = pointerType === 'touch' && pointerId > 0
+    if (!(byFinger && pointerId === swallowPointerId)) {
+      // A newer finger's tap counts at once. A click without a usable number (0, -1, the mouse echo of a touch) may still
+      // belong to the long press and is held to the time.
+      if (byFinger && pointerId === touchDown.id) return
+      if (performance.now() >= swallowClickUntil) return
+    }
     event.preventDefault()
     event.stopImmediatePropagation()
   }
@@ -343,7 +375,7 @@ export function installTouchInput(doc: Document = document): () => void {
       if (press.fired) { event.stopImmediatePropagation(); event.preventDefault(); return }
       view.clearTimeout(press.timer)
       press.fired = true
-      swallowClickUntil = Number.POSITIVE_INFINITY
+      swallowClicks(press.id, Number.POSITIVE_INFINITY)
     } else if (performance.now() < swallowClickUntil) {
       event.stopImmediatePropagation()
       event.preventDefault()
@@ -356,7 +388,7 @@ export function installTouchInput(doc: Document = document): () => void {
       touchAt = -Infinity
       if (singleTap) return
       const target = doc.elementFromPoint(event.clientX, event.clientY) ?? (event.target instanceof Element ? event.target : null)
-      if (target && !target.closest(IGNORED_FOR_PRESS) && dispatchTouchContextMenu(target, event.clientX, event.clientY, true)) swallowClickUntil = performance.now() + CLICK_SWALLOW_MS
+      if (target && !target.closest(IGNORED_FOR_PRESS) && dispatchTouchContextMenu(target, event.clientX, event.clientY, true)) swallowClicks(touchDown.id, performance.now() + CLICK_SWALLOW_MS)
     }
   }
 
@@ -369,6 +401,7 @@ export function installTouchInput(doc: Document = document): () => void {
   doc.addEventListener('contextmenu', onNativeContextMenu, true)
   return () => {
     clear()
+    cancelPress = null
     view.clearTimeout(touchModeTimer)
     coarse.removeEventListener('change', syncTouchScreen)
     doc.documentElement.classList.remove(TOUCH_INPUT_CLASS, TOUCH_SCREEN_CLASS)

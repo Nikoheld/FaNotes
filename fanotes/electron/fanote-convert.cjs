@@ -2099,7 +2099,7 @@ const newNoteAsArchive = (vaultRoot, parentRelative) => {
  * (offline, signed out) does not make new notes legacy files: the vault's own journal knows that a conversion finished
  * here and was not undone. Every legacy file created there is a leftover the next straggler pass has to convert.
  */
-const newNoteAsArchiveFor = async (vaultRoot, parentRelative) => {
+const newNotePolicyFor = async (vaultRoot) => {
   const key = path.resolve(String(vaultRoot))
   let policy = newNotePolicies.get(key)
   if (!policy) {
@@ -2108,16 +2108,11 @@ const newNoteAsArchiveFor = async (vaultRoot, parentRelative) => {
     const revertOpen = data && data.migrations ? Object.values(data.migrations).some((item) => item?.revertStartedAt && !item.revertedAt) : false
     if (run?.finishedAt && !run.revertedAt && !revertOpen) policy = { archives: true, excluded: [] }
   }
-  return policyAllows(policy, parentRelative)
+  return policy ?? null
 }
+const newNoteAsArchiveFor = async (vaultRoot, parentRelative) => policyAllows(await newNotePolicyFor(vaultRoot), parentRelative)
 
-const policyAllows = (policy, parentRelative) => {
-  if (!policy?.archives) return false
-  const parent = String(parentRelative || '').replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')
-  const under = (rootPath) => parent === rootPath || parent.startsWith(`${rootPath}/`)
-  if (under(SHARED_INBOX)) return false
-  return !policy.excluded.some((rootPath) => rootPath && under(rootPath))
-}
+const policyAllows = (policy, parentRelative) => layout.newNotesAreArchives(policy, parentRelative, SHARED_INBOX)
 
 /** Run options from the renderer: shared roots to leave alone, the server's per-file limit, a user-started run. */
 const runOptions = (options) => ({
@@ -2176,7 +2171,9 @@ function registerFanoteConversionIpc({ handle, host }) {
     // "unknown": the renderer could not ask the server (offline, signed out). The last known policy stays.
     if (policy?.unknown === true) return { ok: true, kept: true }
     const excluded = Array.isArray(policy?.excluded) ? policy.excluded.filter((value) => typeof value === 'string' && value.length <= 1024).map((value) => value.replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')).slice(0, 10_000) : []
-    newNotePolicies.set(path.resolve(await root()), { archives: policy?.archives === true, excluded })
+    const next = { archives: policy?.archives === true, excluded }
+    newNotePolicies.set(path.resolve(await root()), next)
+    await host.onNewNotePolicy?.(next)
     return { ok: true }
   }))
   handle(CONVERT_CHANNELS.backups, () => wrapIpc(async () => converter.listBackups(await root())))
@@ -2205,5 +2202,6 @@ module.exports = {
   moveExclusive,
   newNoteAsArchive,
   newNoteAsArchiveFor,
+  newNotePolicyFor,
   scanVault,
 }

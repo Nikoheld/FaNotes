@@ -626,6 +626,15 @@ appears only in archives from a platform that has never been able to render one.
   after packing and closing its session. The tree lists archives under their logical names with `archivePath` set.
   Every write into a working copy runs under the session lock and is announced to the renderer as a changed
   logical path, as the watcher does for plain files.
+- **Another note at an open path.** When the archive on the disk was made at another time (`created`, later or earlier) than the
+  one the working copy came from, the two are never merged. Exempt: a date the sync recorded for the same note (converted
+  twice), a date that cannot be read, the task list and the calendar (SYNC.md, "A new note under a freed name"). While the note is in a tab of the window, its
+  working copy stays the old note and the window is told (`fanotes:note-replaced`): it locks the tab, saves what it still has
+  through the usual saves, takes the path out of its live shares (they go on once they find their own note there again), and
+  then asks for the new note. Only that packs the old one as a conflict copy (when it was edited)
+  and unpacks the new one. If a step fails nothing is replaced. Saves that set out before the window shows the new note are
+  refused (`NOTE_STALE`). Until it says so its tab stays locked and it is told again every few seconds; a tab opened anew, or a
+  window that reloaded, has read the new note and may write at once. A note in a tab keeps its working copy. Without the window (quit, start after a crash) the pack makes the same conflict copy.
 - **Packing** writes the archive with the core library and replaces the file atomically (7.4). Then the renderer is
   told (`fanotes:fanote-archive-written`) and calls `syncEngine.notifyLocalChange()`, as a save does today. A watcher
   event for an archive first reloads (clean) or marks for merge (dirty) its open session, then reaches the renderer
@@ -707,11 +716,23 @@ re-uploads of large archives (risk 0.2).
   snapshot file the index does not name (or a damaged index, kept as `fanote-index.unreadable.json`) is found by the
   files. Index entries also carry `created` and `kind` of the note. The limit of 30 counts the versions of this note
   (`created`), not those of another one that had the path before.
+- **Text versions** (`electron/note-history.cjs`, rules in `noteHistoryPolicy.mjs`, cases for the desktop and the tablet in
+  `scripts/fixtures/text-version-cases.json`). An entry of `index.json` may have `noteCreated`: the `created` of the
+  `.fanote` it was saved from, as its manifest writes it. Loose notes and older apps write none; a date that cannot be read
+  counts as none; two dates of the same moment are the same note. Every rewrite keeps the fields it does not know. The
+  clean-up (12-hour versions go after two days, weekly and forced ones stay) never takes the newest version of a note;
+  thins entries without `noteCreated` for themselves and keeps the newest of them; leaves those of another note alone, and
+  they do not count for when this note keeps its next one; and does nothing for a note that is not certainly there.
+  Trashing a note leaves them. When a note comes to a path where versions of a gone one lie (a move, or an undo after
+  another note had the name), those go into a folder of their own: its name is not the hash of the `path` in its index,
+  it is never cleaned up and always listed as "versions without a note".
 - **Whose version it is** (`electron/fanote-history.cjs`). A rename or move in the app takes the folder along. A folder
   left under a former path (older versions, a rename on another device or in a file manager) is shown with the note that
   has the same `created` and kind, when exactly one archive of the vault has it (conflict copies apart) and its own
   versions do not alternate in time with those of the folder; it is read where it is, nothing is moved. When a folder of
-  the vault does not answer, nothing is proven. Every other history is listed as "versions without a note".
+  the vault does not answer, nothing is proven. A version under a note's path that is surely another note's (its date and
+  the note's are both readable and differ; archive: `created`, text: `noteCreated`) is not in that note's history. It and
+  every other history are listed as "versions without a note", under the old name. Without such a date it stays with the path.
 - **Restore.** In place: text and handwriting, plus pictures the note no longer has; the current state is kept first,
   whatever its size (up to 128 MB, else the restore stops). As a new note: every entry, each checked against the manifest,
   with the PDF from the snapshot that holds it and a `created` of its own. Deleting a note leaves its snapshots.
@@ -1132,7 +1153,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 8. **New notes** (review 2) are `.fanote` only with the flag on and once the state is `converted`, or in a vault that
    never synced; never under a shared root or in `Mit mir geteilt/`. The renderer's controller tells main (per vault,
    after every run, undo and sync cycle, at most once a minute); until it did, main creates legacy files, which a
-   later straggler run converts.
+   later straggler run converts. Every way in the desktop app follows this answer (`newNotesAreArchives` in `main.cjs`):
+   notes, copies, PDF notes, subject books, stories (written whole), kept versions as a new note, OneNote pages. The AI
+   access runs without the app and reads the last answer from `new-notes.json` in the app data folder. The web app cannot
+   write archives and creates plain files.
 9. **Linked folders** ("Ordnerpfad", `electron/folder-locations.cjs`). A vault folder can live elsewhere on disk; the
    tree and sync read it from its locations and hide the vault folder of that name. The conversion does the same
    (`createLocator` in `fanote-convert.cjs`): it plans by logical path, reads the legacy files in the linked folder,

@@ -132,6 +132,11 @@ type PersistedShares = {
 export type UserShareHooks = {
   onApplied?: (change: { written: string[]; removed: string[] }) => void
   isPathBusy?: (path: string) => boolean
+  /**
+   * The note holds something that is not saved yet, or waits for a decision of the person. Unlike `isPathBusy`, a note that is only
+   * open with the pen out is not among them. Missing: nothing is known, and an open note waits.
+   */
+  hasUnsaved?: (path: string) => boolean
   /** The .fanote archive that holds the note the tree shows under `logicalPath` (decided by the tree entry, never by the name); null for a plain file. */
   archiveOf?: (logicalPath: string) => string | null
   /** Saves what is typed or drawn and packs the open working copies of these archives. Rejects when that did not work. */
@@ -1395,6 +1400,22 @@ export class UserShareManager {
   }
 
   /**
+   * Another note is about to be shown at this path: the shares of the old one stand still, and leave its live session, until
+   * `recheck` has found their own note there again. A shared folder goes on: whatever lies in it belongs to it.
+   */
+  leaveNote(path: string) {
+    let left = false
+    for (const entry of this.opened.values()) {
+      const { id, role, kind } = entry.view
+      if (!shareSourceLookup() || role !== 'owner' || kind === 'folder' || this.standing.has(id) || !this.noteRootFor(entry, path)) continue
+      this.standing.set(id, 'unchecked')
+      this.closeLive(id)
+      left = true
+    }
+    if (left) this.set({})
+  }
+
+  /**
    * A note or folder was moved, renamed or deleted in the app (`file`: the entry on disk): a new one at its path must not follow
    * its shares. An archive is recognised by itself. Returns the shares, for `foundSources` (undo). A shared folder it lies in
    * takes the change along (`to`, `inside`, `there`: see movedInFolder). A share that rests in this vault has nothing at that path.
@@ -1793,7 +1814,10 @@ export class UserShareManager {
       const live = this.liveRevisions.get(key)
       const confirm = live?.mustConfirm(fileId) === true
       if (base && base.size === file.size && base.mtimeMs === file.mtimeMs && !confirm) continue
-      if (this.hooks.isPathBusy?.(path) || this.waitingFiles.get(entry.view.id)?.has(path) || this.joiningPaths.has(key)) continue
+      if (this.waitingFiles.get(entry.view.id)?.has(path) || this.joiningPaths.has(key)) continue
+      // Open with the pen out and everything saved: what the other side never got goes out all the same, else there is nothing to open there.
+      const first = this.hooks.isPathBusy?.(path) === true
+      if (first && (base || !await this.isFirstUpload(cycle, entry, fileId, path))) continue
       if (this.checked.get(entry.view.id)?.has(path) === false) continue
       const isArchive = /\.fanote$/iu.test(rel)
       // An archive that is locked or not there for a moment holds up no other file of the share.
@@ -1812,6 +1836,8 @@ export class UserShareManager {
       if (noteSyncKind(rel, bytes) === 'unreadable') { damaged = true; continue }
       // Replaced while it was read: not sent.
       if (await this.gate(cycle, entry) !== 'send' || stale()) return false
+      // Drawn on while it was read: the save that follows starts another pass.
+      if (first && this.hooks.hasUnsaved?.(path) !== false) continue
       const text = live && this.isLiveText(live, path) ? decodeText(bytes) : null
       const blob = await encryptBytes(entry.keys, fileId, bytes)
       // The server gets the checksum of what it stores. That of the readable file is inside the encrypted metadata.
@@ -1825,6 +1851,8 @@ export class UserShareManager {
         local.files[fileId] = { rel, revision, sha256: sha, size: file.size, mtimeMs: file.mtimeMs, own: true }
       } catch (error) {
         if (error instanceof SyncApiError && error.conflict) {
+          // Somebody else put this file into the share in this moment: from here on it waits like any other open note.
+          if (first) continue
           // The join began during this upload: it is looked at again when the join has ended.
           if (this.joiningPaths.has(`${entry.view.id}\n${path}`)) continue
           // Both people write the same merged text while a note is live; the second upload only needs the newer base.
@@ -1874,6 +1902,16 @@ export class UserShareManager {
       }
     }
     return conflicted
+  }
+
+  /**
+   * Whether an open note with nothing unsaved was never in this share, as the server says: also a deleted file is still in its list,
+   * and that one is not brought back here. Without an answer the pass ends, and nothing is sent.
+   */
+  private async isFirstUpload(cycle: Cycle, entry: Opened, fileId: string, path: string) {
+    if (this.hooks.hasUnsaved?.(path) !== false) return false
+    const { entries } = await this.api.shareChanges(cycle.session, entry.view.id, 0)
+    return !entries.some((file) => file.id === fileId)
   }
 
   private isLiveText(live: LiveRevisions, path: string) {

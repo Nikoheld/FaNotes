@@ -66,14 +66,15 @@ class NoteHistoryTest {
         assertEquals(2, during.size)
         assertEquals("half day\n", readNoteHistory(vault, "Long.md", during.first().id).content)
         val expiredAt = Instant.parse(halfDay).toEpochMilli() + HISTORY_SHORT_RETENTION_MS
+        // The newest version of a note stays until there is a newer one, however old it is.
         val expired = listNoteHistory(vault, "Long.md", expiredAt)
-        assertEquals(1, expired.size)
-        assertEquals("week\n", readNoteHistory(vault, "Long.md", expired.single().id).content)
-        assertEquals(1, vault.list(historyDirectory("Long.md")).count { it.path.endsWith(".md") })
+        assertEquals(listOf("half day\n", "week\n"), expired.map { readNoteHistory(vault, "Long.md", it.id).content })
         recordNoteHistory(vault, "Long.md", "next week\n", "2026-03-08T00:00:00.000Z", "bb0003")
         val weeks = listNoteHistory(vault, "Long.md", Instant.parse("2026-03-08T00:00:00.000Z").toEpochMilli())
         assertEquals(2, weeks.size)
         assertEquals(listOf("week", "week"), weeks.asReversed().map { it.tier })
+        assertEquals(listOf("next week\n", "week\n"), weeks.map { readNoteHistory(vault, "Long.md", it.id).content })
+        assertEquals(2, vault.list(historyDirectory("Long.md")).count { it.path.endsWith(".md") })
     }
 
     @Test

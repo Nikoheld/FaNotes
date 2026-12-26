@@ -214,7 +214,7 @@ void (async () => {
     await capture(cdp, 'command-palette')
     await cdp.evaluate(`document.querySelector('.command-palette button[aria-label="Close"]')?.click()`)
 
-    await cdp.evaluate(`document.querySelector('button[aria-label="Open vault overview"]')?.click() || document.querySelector('button[aria-label="Open Vault Overview and Knowledge Graph"]')?.click()`)
+    await cdp.evaluate(`document.querySelector('button[aria-label="Open overview"]')?.click()`)
     await waitFor(cdp, `Boolean(document.querySelector('.vault-overview'))`, 'English vault overview')
     await audit(cdp, 'Vault overview')
     await capture(cdp, 'vault-overview')

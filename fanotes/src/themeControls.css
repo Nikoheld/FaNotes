@@ -28,7 +28,7 @@ input[type="date"]::-webkit-calendar-picker-indicator,
 input[type="time"]::-webkit-calendar-picker-indicator,
 input[type="datetime-local"]::-webkit-calendar-picker-indicator,
 input[type="month"]::-webkit-calendar-picker-indicator,
-input[type="week"]::-webkit-calendar-picker-indicator { cursor: pointer; opacity: .7; border-radius: 4px; }
+input[type="week"]::-webkit-calendar-picker-indicator { cursor: pointer; opacity: .7; border-radius: var(--radius-xs); }
 input[type="date"]::-webkit-calendar-picker-indicator:hover,
 input[type="time"]::-webkit-calendar-picker-indicator:hover,
 input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover { opacity: 1; background-color: var(--panel-hover); }
@@ -43,4 +43,4 @@ input[type="search"]::-webkit-search-cancel-button { filter: none; opacity: .6; 
 /* Colour fields: rounded swatch inside the themed frame. */
 input[type="color"] { cursor: pointer; }
 input[type="color"]::-webkit-color-swatch-wrapper { padding: 2px; }
-input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 5px; }
+input[type="color"]::-webkit-color-swatch { border: 0; border-radius: var(--radius-sm); }

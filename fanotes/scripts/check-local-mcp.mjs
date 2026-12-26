@@ -750,6 +750,20 @@ try {
     createLocalMcpHost({ userData: unused, getState: () => ({ settings: SETTINGS, vaultPath: vault }), packaged: true, appImage: '/opt/FaNotes.AppImage' }).refreshRuntime()
     assert.ok(!existsSync(join(unused, 'mcp')))
   })
+  await check('the stand-alone server makes a new note a .fanote where the app last said so', async () => {
+    const appData = join(base, 'policy-data')
+    mkdirSync(appData, { recursive: true })
+    const config = (settings) => writeFileSync(join(appData, 'config.json'), JSON.stringify({ vaultPath: vault, settings }))
+    config({ ...SETTINGS, experimentalFanoteFormat: true })
+    assert.equal(contextFromConfigFile(appData).newNotes, null, 'the app has said nothing yet')
+    writeFileSync(join(appData, 'new-notes.json'), JSON.stringify({ vault, archives: true, excluded: ['Geteilt'] }))
+    assert.deepEqual(contextFromConfigFile(appData).newNotes, { archives: true, excluded: ['Geteilt'] })
+    config(SETTINGS)
+    assert.equal(contextFromConfigFile(appData).newNotes, null, 'the format is off')
+    config({ ...SETTINGS, experimentalFanoteFormat: true })
+    writeFileSync(join(appData, 'new-notes.json'), JSON.stringify({ vault: join(base, 'anderer-vault'), archives: true, excluded: [] }))
+    assert.equal(contextFromConfigFile(appData).newNotes, null, 'it was said of another vault')
+  })
   await check('linked folders: notes are seen, read, searched and written where the app has them (FN-34)', async () => {
     const root = join(base, 'linked-vault'), away = join(base, 'linked-a'), second = join(base, 'linked-b'), deep = join(base, 'linked-deep')
     const file = (folder, name, text) => { mkdirSync(join(folder, name, '..'), { recursive: true }); writeFileSync(join(folder, name), text) }

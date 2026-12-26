@@ -71,3 +71,12 @@ export function decideUntypedSave(facts: {
   ownWrites?: readonly string[] | null
   disk: TabDiskState
 }): { action: 'write' | 'skip' }
+
+export function isStatisticsOnlySave(save: {
+  untyped?: boolean
+  quiet?: boolean
+  historyInk: boolean
+  pdf: boolean
+  content: string
+  savedContent: string | undefined
+}): boolean

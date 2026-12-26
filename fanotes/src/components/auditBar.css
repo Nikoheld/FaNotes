@@ -1,7 +1,7 @@
 /* The bar takes its own line at the top; the app below gets the rest of the window. */
 :root { --audit-bar: 0px; }
 .has-audit-bar { --audit-bar: 32px; }
-#audit-bar-root { position: relative; z-index: 2147483000; height: var(--audit-bar); }
+#audit-bar-root { position: relative; z-index: var(--layer-top); height: var(--audit-bar); }
 .has-audit-bar #root { height: calc(100% - var(--audit-bar)); }
 /* As wide as the window, also where the app is wider than that and scrolls sideways. */
 .audit-bar { position: fixed; inset: 0 0 auto; box-sizing: border-box; height: var(--audit-bar); display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 12px; overflow: hidden; border-bottom: 1px solid var(--border-strong); color: var(--text); background: color-mix(in srgb, var(--warning) 22%, var(--panel-strong)); font-family: var(--ui-font); font-size: 12.5px; }

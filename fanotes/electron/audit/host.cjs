@@ -36,6 +36,7 @@ const EVENTS = {
   'keep-note-history-point': ['history', 'point', 'path'],
   'read-note-history': ['history', 'read', 'path'],
   'copy-note-history': ['vault', 'note-created', 'result'],
+  'free-storage': ['history', 'freed', 'none'],
   'restore-note-history-files': ['history', 'files', 'path'],
   'convert-famd-notes': ['convert', 'run', 'none'],
   'import-worksheet': ['import', 'worksheet', 'none'],

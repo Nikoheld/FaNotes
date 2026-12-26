@@ -254,4 +254,46 @@ class ReopenShownNoteTest {
         assertEquals(listOf(0.2, 0.4) + List(n) { 0.5 }, ys(disk("A.md").document.strokes))
         assertEquals(listOf(0.3) + List(n) { 0.6 }, ys(disk("B.md").document.strokes))
     }
+
+    /** A move of a file waits until the test lets it go on. */
+    private class SlowMove(private val from: ch.fasrv.fanotes.vault.VaultIo) : ch.fasrv.fanotes.vault.VaultIo by from {
+        val go = java.util.concurrent.CountDownLatch(1)
+        @Volatile var waiting = false
+        override fun move(from: String, to: String) {
+            if (from.startsWith("B.")) { waiting = true; go.await(20, java.util.concurrent.TimeUnit.SECONDS) }
+            this.from.move(from, to)
+        }
+    }
+
+    /** The autosave of the split asks for its turn while the note is being renamed: it gets it when the note has its new name. */
+    private fun splitDrawnWhileRenamed(ending: String) {
+        val slow = SlowMove(ch.fasrv.fanotes.vault.DirectoryVault(graph.defaultRoot.toPath()))
+        graph.useSaf(slow, "content://test/tree/slow-move-$ending")
+        started(ending)
+        model.loadSplit("B.$ending")
+        settle("the split") { model.splitPath.value == "B.$ending" }
+        writeSplit(0.2)
+        saved()
+        model.message.value = null
+        model.rename("B.$ending", "Neu")
+        settle("the rename under way") { slow.waiting }
+        writeSplit(0.4)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
+        assertTrue("the autosave waits", model.splitUnsaved.value)
+        slow.go.countDown()
+        settle("renamed") { model.splitPath.value == "Neu.$ending" }
+        settle("the save") { !model.splitUnsaved.value && opened() }
+        saved()
+        assertEquals("one note under its new name, no copy", listOf("A.$ending", "Neu.$ending"), notes())
+        assertEquals(listOf(0.2, 0.4), ys(disk("Neu.$ending").document.strokes))
+        assertEquals("the pane shows it", listOf(0.2, 0.4), ys(model.splitSession.document.strokes))
+        assertEquals("nothing had to be kept aside", emptyList<Any>(), graph.noteRecovery.list())
+        assertEquals(null, model.message.value)
+    }
+
+    @Test
+    fun aSplitNoteDrawnOnWhileItIsRenamedKeepsTheStroke() = splitDrawnWhileRenamed("md")
+
+    @Test
+    fun aSplitArchiveDrawnOnWhileItIsRenamedKeepsTheStroke() = splitDrawnWhileRenamed("fanote")
 }

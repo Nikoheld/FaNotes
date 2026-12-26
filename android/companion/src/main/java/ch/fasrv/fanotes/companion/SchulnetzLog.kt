@@ -71,6 +71,11 @@ class SchulnetzLog(directory: File) {
         }
     }
 
+    /** Drops the saved school pages; the technical log stays. */
+    fun forgetPages() {
+        io.execute { synchronized(lock) { captures.listFiles()?.forEach { it.delete() } } }
+    }
+
     fun text(): String = synchronized(lock) { if (file.isFile) file.readText() else "" }
 
     fun captureFiles(): List<File> = synchronized(lock) {

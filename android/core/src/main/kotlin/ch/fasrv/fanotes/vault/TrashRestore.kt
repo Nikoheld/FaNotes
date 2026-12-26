@@ -92,7 +92,7 @@ internal class TrashRestore(
     private val io: VaultIo,
     private val item: TrashItem,
     private val proof: TrashProof,
-    private val changes: NoteChanges = object : NoteChanges {},
+    private val changes: NoteChanges = NoteChanges.NONE,
 ) {
     private val bundle = trashBundle(item.id)
     private val root0 = if (item.folder) item.path else ""
@@ -247,8 +247,10 @@ internal class TrashRestore(
                 parentDirs(target)
                 // Already back among the user's files, so this is a rename. What comes out of the bundle was forgotten when it
                 // was trashed, and is found like any new note.
-                changes.moving(path, target) { io.move(path, target) }
-                changes.gone(listOf(path))
+                changes.leaving(listOf(path)) {
+                    changes.moving(path, target) { io.move(path, target) }
+                    changes.gone(listOf(path))
+                }
                 at[part.file] = target
             }
             for (part in parts) if (part.file in source) moveIn(part.file, destination(part, root, name))

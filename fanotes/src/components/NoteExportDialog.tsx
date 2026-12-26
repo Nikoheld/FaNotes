@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { useEffect, useId, useRef, useState } from 'react'
 import { FileDown, X } from 'lucide-react'
 import { useModalFocus } from '../lib/useModalFocus'
@@ -114,7 +115,7 @@ export function NoteExportDialog({ title, kind, sidePages = false, onExport, onC
       onCloseRef.current()
     } catch (failure) {
       if (!(failure instanceof DOMException && failure.name === 'AbortError') && !controller.signal.aborted) {
-        setError(failure instanceof Error ? failure.message : 'Der Export ist fehlgeschlagen.')
+        setError(readableError(failure, 'Der Export ist fehlgeschlagen.'))
       }
     } finally {
       abortRef.current = null

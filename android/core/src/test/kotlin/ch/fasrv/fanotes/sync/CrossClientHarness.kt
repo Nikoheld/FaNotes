@@ -182,9 +182,13 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     @Volatile private var secrets: String? = null
     /** How often a file's content was fetched from the server. */
     val downloads = java.util.concurrent.atomic.AtomicInteger()
+    /** How often a file's content was sent to the server. */
+    val uploads = java.util.concurrent.atomic.AtomicInteger()
+    /** Runs once, while the next file is being fetched. */
+    @Volatile var duringDownload: (() -> Unit)? = null
     private val http = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") })
     private val counting = object : SyncTransport {
-        private fun count(request: SyncHttpRequest) { if (request.method == "GET" && "/files/" in request.url) downloads.incrementAndGet() }
+        private fun count(request: SyncHttpRequest) { if (request.method == "PUT" && "/files/" in request.url) uploads.incrementAndGet(); if (request.method == "GET" && "/files/" in request.url) { downloads.incrementAndGet(); duringDownload?.let { duringDownload = null; it() } } }
         override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse { count(request); return http.execute(request) }
         override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse { count(request); return http.executeTo(request, open) }
     }
@@ -195,14 +199,18 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     )
     /** Notes "open in an editor": the sync leaves them alone. */
     @Volatile var busy: Set<String> = emptySet()
+    /** Runs after each look of the sync at the whole folder, before the sync goes on with what it saw. */
+    @Volatile var afterScan: (() -> Unit)? = null
     /** The version history has no room: a merge may not write over this device's version. */
     @Volatile var refuseHistory = false
-    private val newEngine = { SyncEngine(api, SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }, includeHistory = { history }, isPathBusy = { it in busy })) }
+    /** The apps' pause between two rounds of the conversion, without the waiting. */
+    private val lists = ListsBesideArchives(quietMs = 0) { vault }
+    private val newEngine = { SyncEngine(api, SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }, includeHistory = { history }, isPathBusy = { it in busy }, onApplied = { written, _ -> lists.applied(written) })) }
     @Volatile var engine = newEngine()
         private set
     private val host = object : SyncHost {
         override suspend fun vaultId(): String = "vault-$name"
-        override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
+        override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }.also { afterScan?.invoke() }
         override suspend fun read(path: String): ByteArray = vault.read(path) ?: throw NoSuchElementException(path)
         override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
             vault.write(path, bytes)
@@ -230,12 +238,25 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
         runBlocking { engine.start() }
     }
 
-    /** The app is killed and starts again: only what it wrote down is left. No sync yet. */
-    fun restart() {
+    /** The app is killed and starts again: only what it wrote down is left ([state] may change that). No sync yet. */
+    fun restart(state: (String) -> String = { it }) {
         engine.close()
+        stateDir.resolve("state.json").toFile().let { file -> if (file.isFile) file.writeText(state(file.readText())) }
         engine = newEngine()
         engine.attach(host)
         runBlocking { engine.start(syncNow = false) }
+    }
+
+    /**
+     * The apps' loop in short: a round of the conversion ([FanoteRollout], a converted account) when the pause ends early
+     * because the sync brought a list that now lies beside its archive. False: the next round is the hourly one.
+     */
+    fun convertsSoon(work: java.io.File): Boolean = runBlocking {
+        kotlinx.coroutines.withTimeoutOrNull(1_000) { lists.pause(soon = false) } ?: return@runBlocking false
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            ch.fasrv.fanotes.vault.FanoteMigration(vault, work.apply { mkdirs() }, ch.fasrv.fanotes.fanote.FanoteGenerator("Kanti+", "2026.12.3", "android"), hooks = syncHooksFor(engine)).run()
+        }
+        true
     }
 
     fun login(who: String, password: String) = runBlocking { engine.login(who, password); settle() }

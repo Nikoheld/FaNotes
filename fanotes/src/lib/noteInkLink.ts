@@ -11,7 +11,7 @@
  * The marker is placed exactly like the app's `attachNoteInk` (App.tsx), so the app's later text save writes the
  * same bytes. A note that already names a record is left alone.
  */
-import { parseFamd, serializeFamd, famdEncodingForSave } from './famd'
+import { inkHasMarks, parseFamd, serializeFamd, famdEncodingForSave } from './famd'
 
 const NOTE_INK_MARKER = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/u
 const INK_ID = /^[a-zA-Z0-9_-]{1,96}$/u
@@ -26,4 +26,28 @@ export const noteContentLinkedToInk = (stored: string, id: string): string | nul
   const separator = markdown && !markdown.endsWith('\n') ? '\n' : ''
   const linked = `${markdown}${separator}<!-- fanotes-ink:${id} -->\n`
   return payload ? serializeFamd(linked, payload, famdEncodingForSave(stored)) : linked
+}
+
+/** The parts of a drawing record that decide which of two versions of a page is shown. */
+type InkRecord = { id: string; title: string; updatedAt: string; imageRelativePath: string; dataRelativePath: string; drawingJson: string }
+
+/**
+ * The page of a `.fanote` note: the handwriting in its own note.famd, as the desktop and the tablet open it, or the note's
+ * record when that is newer (it comes on its own through sync, and an archive is packed a moment after it) or the note.famd
+ * has none. The record is a second copy of the page; a note must open without it.
+ */
+export const archivedNoteInk = (famd: string | null, record: InkRecord | null, markerId: string | null, title: string): InkRecord | null => {
+  const ink = famd ? parseFamd(famd).payload?.ink ?? null : null
+  if (!ink || !inkHasMarks(ink)) return record
+  const own = Date.parse(String(ink.updatedAt ?? '')) || 0
+  if (record && (Date.parse(record.updatedAt) || 0) > own) return record
+  const id = markerId ?? record?.id ?? (typeof ink.id === 'string' && INK_ID.test(ink.id) ? ink.id : 'famd-ink')
+  return {
+    id,
+    title: typeof ink.title === 'string' && ink.title.trim() ? ink.title.trim().slice(0, 120) : title,
+    updatedAt: new Date(own).toISOString(),
+    imageRelativePath: `.fanotes/assets/${id}.png`,
+    dataRelativePath: `.fanotes/assets/${id}.json`,
+    drawingJson: JSON.stringify(ink),
+  }
 }

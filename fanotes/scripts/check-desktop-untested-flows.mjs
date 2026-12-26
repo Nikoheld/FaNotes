@@ -658,7 +658,7 @@ section('trash', async () => {
 // ---- Accounts with a password, shares, "Sync attachments" ---------------------------------------------------
 const PASSWORD = 'correct horse battery staple'
 const openSync = async (page) => {
-  if (!(await page.locator('.settings-nav').count())) { await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true, timeout: 2000 }).catch(() => {}); await page.keyboard.press('Control+,'); await page.waitForSelector('.settings-nav', { timeout: 15_000 }) }
+  if (!(await page.locator('.settings-nav').count())) { await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press('Control+,'); await page.waitForSelector('.settings-nav', { timeout: 15_000 }) }
   await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
   await sleep(500)
 }

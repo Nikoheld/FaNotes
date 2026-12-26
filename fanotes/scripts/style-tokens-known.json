@@ -1,0 +1,15 @@
+{
+ "src/components/DrawingBoard.tsx::border-radius: calc(6px * var(--ui))": 1,
+ "src/components/DrawingBoard.tsx::border-radius: calc(7px * var(--ui))": 1,
+ "src/components/DrawingBoard.tsx::border-radius: calc(8px * var(--ui))": 2,
+ "src/components/DrawingBoard.tsx::z-index: 70": 1,
+ "src/components/DrawingBoard.tsx::z-index: 79": 3,
+ "src/components/DrawingBoard.tsx::z-index: 80": 1,
+ "src/components/DrawingBoard.tsx::z-index: 81": 1,
+ "src/components/aiArea.css::z-index: 890": 1,
+ "src/styles.css::z-index: 20": 2,
+ "src/styles.css::z-index: 46": 1,
+ "src/styles.css::z-index: 55": 1,
+ "src/styles.css::z-index: 70": 1,
+ "src/styles.css::z-index: 80": 1
+}

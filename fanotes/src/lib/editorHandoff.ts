@@ -47,6 +47,12 @@ const stopHolding = () => {
   holding = false
 }
 
+/** What was typed was meant for a note that is gone from here: the next editor takes neither the focus nor keys. */
+export const forgetTyping = () => {
+  stopHolding()
+  editorBlurredAt = -Infinity
+}
+
 /** A switch to another note begins: `willMountEditor` is false when the note has no text editor (a PDF). */
 export const expectTextEditor = (willMountEditor: boolean) => {
   stopHolding()

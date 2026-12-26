@@ -14,6 +14,8 @@
 // `.hold-known` (a folder) and `.held-known` do it for a save that is through, or found nothing to write: the app has not yet
 // noted which file it knows.
 // `.hold-gone` and `.held-gone`: a rename, move or trash is through, but the window does not hear yet which files went.
+// `.hold-move` and `.held-move`: the next rename, move or trash has been asked for and does not begin; with the text `refuse` it fails
+// in the end. `.hold-write` and `.held-write` do the same for the next save of a note's text.
 // `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
 // With FANOTES_TEST_BATTERY=<file> the computer runs on battery for as long as that file is there.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
@@ -23,9 +25,10 @@ const { app, BrowserWindow, dialog, shell } = require('electron')
 
 // With FANOTES_TEST_INK_WRITES=1, `{ "read": ms }` in `ink-writes.json` (lib/slow-ink-writes.cjs) holds back each page of ink the
 // window asked for: it is read at once and handed over that much later. `{ "boxes": ms }` does it for the note's text boxes.
+// `{ "companion": ms, "of": "<part of the path>" }` does it for what a note keeps beside its text, and only for that note.
 if (process.env.FANOTES_TEST_INK_WRITES === '1') {
   const { ipcMain } = require('electron')
-  const HELD = { 'fanotes:read-famd-ink': 'read', 'fanotes:merge-note-text-fields': 'boxes' }
+  const HELD = { 'fanotes:read-famd-ink': 'read', 'fanotes:merge-note-text-fields': 'boxes', 'fanotes:read-note-companion': 'companion' }
   const handle = ipcMain.handle.bind(ipcMain)
   // Which page was asked for, saved and written by an insertion, and when: `ink-calls.log` beside it.
   const TOLD = /^fanotes:(?:read-famd-ink|read-note-companion|save-drawing|note-insert-(?:apply|adjust|undo|redo))$/u
@@ -37,7 +40,10 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1') {
     const page = await listener(...args)
     if (TOLD.test(channel)) tell(`< ${name} ${(page?.inkVersion ?? page?.ink?.inkVersion ?? '').slice(0, 6)}${page?.ok === false ? page.code : ''}`)
     let wait = 0
-    try { wait = HELD[channel] ? JSON.parse(fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'ink-writes.json'), 'utf8'))[HELD[channel]] ?? 0 : 0 } catch { /* nothing ordered */ }
+    try {
+      const order = HELD[channel] ? JSON.parse(fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, 'ink-writes.json'), 'utf8')) : {}
+      wait = order.of && !String(args[1]).includes(order.of) ? 0 : order[HELD[channel]] ?? 0
+    } catch { /* nothing ordered */ }
     if (wait) await new Promise((resolve) => { setTimeout(resolve, wait) })
     return page
   })
@@ -208,7 +214,22 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     }
     return result
   }
-  const HELD_ANSWERS = { 'fanotes:save-drawing': holdAnswer('ink-save'), 'fanotes:files-gone-with': holdAnswer('gone') }
+  /** Held before it begins. */
+  const holdCall = (word) => (listener) => async (...args) => {
+    const [wish, held] = ['hold', 'held'].map((step) => `${process.env.FANOTES_TEST_DIALOGS}.${step}-${word}`)
+    if (fs.existsSync(wish)) {
+      const refuse = fs.readFileSync(wish, 'utf8') === 'refuse'
+      fs.renameSync(wish, held)
+      while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+      if (refuse) throw new Error('test: the move failed')
+    }
+    return listener(...args)
+  }
+  const HELD_ANSWERS = {
+    ...Object.fromEntries(['rename-entry', 'move-entry', 'trash-entry'].map((channel) => [`fanotes:${channel}`, holdCall('move')])),
+    'fanotes:write-file': holdCall('write'),
+    'fanotes:save-drawing': holdAnswer('ink-save'), 'fanotes:files-gone-with': holdAnswer('gone'),
+  }
   ipcMain.handle = (channel, listener) => register(channel, HELD_ANSWERS[channel] ? HELD_ANSWERS[channel](listener) : channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {
     note('called')
     if (inkReader === 'hang') return new Promise(() => {})

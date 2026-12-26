@@ -181,8 +181,16 @@ export const captureDownload = async (page, profile, trigger) => {
   return target
 }
 
+/** In a window of at most 720 px (also a normal one at device scale 2) the sidebar is folded away; its button brings it back. */
+export const showSidebar = async (page) => {
+  if (!await page.evaluate(() => Boolean(document.querySelector('.app-body > .sidebar.is-hidden')) && window.matchMedia('(max-width: 720px)').matches)) return
+  await page.locator('button[aria-label="Seitenleiste einblenden"], button[aria-label="Show sidebar"]').first().click({ timeout: 10_000 })
+  await page.waitForFunction(() => !document.querySelector('.app-body > .sidebar.is-hidden'), null, { timeout: 5000 })
+}
+
 /** Clicks the row of the file shown as exactly `name` in the tree ("Text" never opens "ArchivText"), expanding `folder` first when it is hidden. */
 export const openFile = async (page, name, folder = null) => {
+  await showSidebar(page)
   const row = page.locator('.file-tree__row:not([data-kind="folder"])', { has: page.getByText(name, { exact: true }).and(page.locator('.file-tree__name')) }).first()
   // Give a tree that is re-rendering a moment before treating the row as hidden: a click on an expanded folder would collapse it.
   let shown = await row.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)

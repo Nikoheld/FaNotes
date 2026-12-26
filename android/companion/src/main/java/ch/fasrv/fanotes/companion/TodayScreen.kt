@@ -266,7 +266,7 @@ fun TodayScreen(model: CompanionModel) {
         if (commuteShown && compactCommute == null) item(key = "commute") {
             TodaySection {
                 CommuteCard(model.commute, nowMs, showInvite = model.commute.loaded || !model.link.linked, onOpen = model::openCommuteDetail, onOpenTrip = model::openCommuteTrip,
-                    onAdd = { model.editCommuteRoute(null) }, onRepick = { model.editCommuteRoute(it, openPicker = true) })
+                    onAdd = { model.editCommuteRoute(null) }, onRepick = { model.editCommuteRoute(it, openPicker = true) }, onRetry = { model.refreshCommute(force = true, withRoutes = true) })
             }
         }
         if (model.notesAccount) item(key = "notes") {

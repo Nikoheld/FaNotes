@@ -101,7 +101,9 @@ fun CompanionRoot(model: CompanionModel) {
     val motion = LocalKantiMotion.current
     val gesture = remember { BackGesture() }
     // Editor and file viewer are full-screen branches outside the page transition; they only get the gesture motion.
-    val inlinePage = (route.page == Page.Editor || route.page == Page.File) && model.notesAccount
+    // Signed out, the editor and the file page open only for what holds up a sign-in.
+    val editing = model.notesAccount || model.unsavedPath != null
+    val inlinePage = (route.page == Page.Editor || route.page == Page.File) && editing
     val seek = remember(inlinePage) { SeekableTransitionState(route) }
     RouteTransitionEffect(seek, route, gesture, enabled = !inlinePage)
     // Enabled only while back has something to pop, so at the navigation root the system back-to-home preview runs.
@@ -111,7 +113,7 @@ fun CompanionRoot(model: CompanionModel) {
         gesture = gesture,
         seek = seek,
         route = { model.route },
-        isInline = { (it.page == Page.Editor || it.page == Page.File) && model.notesAccount },
+        isInline = { (it.page == Page.Editor || it.page == Page.File) && (model.notesAccount || model.unsavedPath != null) },
         preview = model::backPreview,
         pop = { if (model.route.page == Page.Editor) model.closeEditor() else { model.back(); null } },
         onNavMove = { model.navMove = NavMove.Back },
@@ -124,13 +126,13 @@ fun CompanionRoot(model: CompanionModel) {
         create = null
         when (kind) { "note" -> noteName = true; "task" -> taskForm = true; "event" -> { if (route.destination == Destination.Today) model.day = LocalDate.now(); eventForm = true } }
     }
-    if (route.page == Page.Editor && model.notesAccount) {
+    if (route.page == Page.Editor && editing) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing, containerColor = MaterialTheme.colorScheme.background) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { PredictiveBackBox(gesture, route, MaterialTheme.colorScheme.background, LocalCompanionSemantics.current.sunken) { NoteEditorScreen(model) } }
         }
         return
     }
-    if (route.page == Page.File && model.notesAccount) {
+    if (route.page == Page.File && editing) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing, containerColor = MaterialTheme.colorScheme.background) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { PredictiveBackBox(gesture, route, MaterialTheme.colorScheme.background, LocalCompanionSemantics.current.sunken) { FileViewerScreen(model) } }
         }

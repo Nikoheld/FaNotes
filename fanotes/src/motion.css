@@ -43,7 +43,7 @@
 .motion-ghost.toast { animation: motion-out var(--dur-1) var(--ease-accel) both !important; }
 
 /* Skeleton placeholder for content that loads after the shell (e.g. lists with nothing yet). */
-.motion-skeleton { position: relative; overflow: hidden; border-radius: 6px; background: color-mix(in srgb, var(--text) 7%, transparent); }
+.motion-skeleton { position: relative; overflow: hidden; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--text) 7%, transparent); }
 .motion-skeleton::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 9%, transparent), transparent); transform: translateX(-100%); animation: motion-skeleton-sweep 1.2s var(--ease-standard) infinite; }
 @keyframes motion-skeleton-sweep { to { transform: translateX(100%); } }
 

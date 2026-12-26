@@ -458,7 +458,8 @@ function importedNoteIn(entry, destination, vaultRoot) {
     if (prefix && !logical.startsWith(prefix)) continue
     const candidates = [path.join(vaultRoot, ...logical.split('/'))]
     if (prefix) candidates.unshift(path.join(destination.physical, ...logical.slice(prefix.length).split('/')))
-    if (candidates.some((candidate) => fs.existsSync(candidate))) return logical
+    // The note is there as loose files or as the one archive of its name.
+    if (candidates.some((candidate) => fs.existsSync(candidate) || fs.existsSync(candidate.replace(/\.md$/iu, '.fanote')))) return logical
   }
   return null
 }
@@ -673,8 +674,9 @@ async function writeNoteFiles(directory, title, markdown, famdText, modifiedAt) 
  * Imports the chosen pages. `destination` is { physical, logical }: the resolved target folder and its
  * vault-relative path. Every page becomes `<section>/<title>.md` (plus `.famd` when it has ink); one
  * failing page never stops the others. Pages imported earlier are skipped.
+ * `createNote` writes a page as a note of the new format and answers its logical path, or null where notes are loose files.
  */
-async function importOneNotePages({ session, pageIds, destination, vaultRoot, sectionFolders = true, onProgress, signal }) {
+async function importOneNotePages({ session, pageIds, destination, vaultRoot, sectionFolders = true, createNote = null, onProgress, signal }) {
   const { convertOneNotePage, buildInkDocument } = require('./onenote-convert.cjs')
   const rootInfo = await fsp.lstat(vaultRoot)
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('Der aktive Vault ist kein sicherer Ordner.')
@@ -757,8 +759,10 @@ async function importOneNotePages({ session, pageIds, destination, vaultRoot, se
         famdText = serializeFamd(markdown, { updatedAt, ink: packV2Ink(inkDocument), worksheets: [], textFields, annotations }, 'v2')
         result.layoutPages += 1
       }
-      const written = await writeNoteFiles(directory, page.title, markdown, famdText, converted.updatedAt ?? converted.createdAt)
-      const logical = [destination.logical, ...folderSegments, `${written.name}.md`].filter(Boolean).join('/')
+      const modifiedAt = converted.updatedAt ?? converted.createdAt
+      const folder = [destination.logical, ...folderSegments].filter(Boolean).join('/')
+      const logical = await createNote?.({ folder, directory, name: safeSegment(page.title, 'OneNote-Seite'), markdown, famd: famdText, modifiedAt })
+        ?? [folder, `${(await writeNoteFiles(directory, page.title, markdown, famdText, modifiedAt)).name}.md`].filter(Boolean).join('/')
       index.pages[page.pageKey] = { path: logical, paths: [...new Set([logical, ...(existing?.paths ?? [])])].slice(0, 20), importedAt: new Date().toISOString() }
       result.imported.push({ id: page.id, title: page.title, path: logical, ink: Boolean(inkDocument), strokes: converted.strokes.length })
       result.imageCount += converted.stats.images

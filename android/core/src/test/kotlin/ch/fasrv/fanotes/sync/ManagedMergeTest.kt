@@ -209,6 +209,131 @@ class ManagedMergeTest {
         assertNotNull(mergeNoteStrict(text("one\ntwo\nthree\nfour\n"), text("ONE\ntwo\nthree\nfour\n"), text("one\ntwo\nthree\nFOUR\n")), "an ordinary note is")
     }
 
+    /** A list written anew joins the account's list. What is not certain is null, and then both files stay. */
+    @Test
+    fun aNewListJoinsTheServersList() {
+        val generator = FanoteGenerator("FaNotes", "1", "test")
+        fun archive(text: String) = newMarkdownFanote("Kalender", text.toByteArray(), generator, "2026-12-01T10:00:00.000Z")
+        fun text(bytes: ByteArray?, path: String) = assertNotNull(bytes, path).let { if (path.endsWith("fanote")) openFanote(it).read(ENTRY_NOTE_MD).decodeToString() else it.decodeToString() }
+        for ((path, stored) in listOf<Pair<String, (String) -> ByteArray>>("Kalender.md" to { it.toByteArray() }, "Kalender.fanote" to ::archive)) {
+            val server = stored(note(event("x"), event("y")))
+            fun take(local: ByteArray) = takeListInto(ManagedKind.CALENDAR, path, local, server, 0L)
+            assertEquals(listOf("x", "y", "new"), ids(text(take(stored(note(event("new")))), path)), path)
+            for (nothing in listOf("", "# Kalender\n", note(), note(event("y")))) assertSame(server, take(stored(nothing)), "$path: $nothing")
+            assertSame(server, take(ByteArray(0)))
+            assertNull(take(stored("Mein Text ohne Kalender\n")), "$path: another note")
+            assertNull(take(stored(note(event("new")).dropLast(20))), "$path: cut off")
+        }
+        val picture = assertNotNull(replaceFanoteEntries(archive(note(event("new"))), mapOf("assets/bild.png" to byteArrayOf(1, 2, 3)), generator, "2026-12-01T10:00:00.000Z"))
+        assertNull(takeListInto(ManagedKind.CALENDAR, "Kalender.fanote", picture, archive(note(event("x"))), 0L), "a picture only the new list has")
+        val joined = assertNotNull(takeListInto(ManagedKind.CALENDAR, "Kalender.fanote", archive(note(event("new"))), picture, 0L))
+        assertTrue(openFanote(joined).has("assets/bild.png"), "the picture of the server's list stays")
+    }
+
+    /** The cases the desktop's tests read too, as the text file and as the archive. The entries come in the same order. */
+    @Test
+    fun theSharedCasesOfANewListGiveTheSameResultAsOnTheDesktop() = sharedCases("cases", 28) { kind, path, _, file ->
+        null to takeListInto(kind, path, file("local"), file("server"), 1_790_000_000_000L)
+    }
+
+    /** With the mark of a trash or rename still open: a list written anew, or the old one put back. Without it always the old one. */
+    @Test
+    fun theSharedCasesOfAListPutBackGiveTheSameResultAsOnTheDesktop() = sharedCases("common", 12) { kind, path, case, file ->
+        val marked = (case["marked"] as JsonValue.Bool).value
+        val anew = isListWrittenAnew(kind, path, case.string("base")!!.toByteArray(), file("local"))
+        val expected = (case["anew"] as? JsonValue.Bool)?.value
+        val archived = path.endsWith(".fanote")
+        val base = file("base")
+        val got = if (marked && anew == true) takeListInto(kind, path, file("local"), file("server"), 1_790_000_000_000L)
+        else if (archived) mergeManagedFanote(kind, parseFanoteBase(buildFanoteBase(base, sha256Hex(base))!!, sha256Hex(base)), file("local"), file("server"), 1_790_000_000_000L)
+        else mergeManagedNote(kind, base, file("local"), file("server"))
+        "anew is $anew".takeIf { marked && anew != expected } to got
+    }
+
+    /** What nobody can read: an archive says nothing, a common version cannot say that an entry was deleted. */
+    @Test
+    fun aListThatCannotBeReadIsNeither() {
+        val (old, server) = note(event("x"), event("y")).toByteArray() to note(event("x"), event("y"), event("z")).toByteArray()
+        assertNull(isListWrittenAnew(ManagedKind.CALENDAR, "Kalender.fanote", old, "PK broken".toByteArray()))
+        assertNull(isListWrittenAnew(ManagedKind.CALENDAR, "Kalender.md", old, server.copyOf(server.size - 20)))
+        for (unknown in listOf(null, old.copyOf(old.size - 20))) assertEquals(true, isListWrittenAnew(ManagedKind.CALENDAR, "Kalender.md", unknown, server))
+    }
+
+    private fun sharedCases(block: String, atLeast: Int, run: (ManagedKind, String, JsonValue.Obj, (String) -> ByteArray) -> Pair<String?, ByteArray?>) {
+        val cases = (parseJson(File("../../fanotes/scripts/fixtures/new-list-cases.json").readText()) as JsonValue.Obj).array(block)!!.items.map { it as JsonValue.Obj }
+        assertTrue(cases.size >= atLeast, "${cases.size} cases")
+        val generator = FanoteGenerator("FaNotes", "1.0.0", "test")
+        val wrong = ArrayList<String>()
+        for (case in cases) for (archived in listOf(false, true)) {
+            val kind = if (case.string("kind") == "calendar") ManagedKind.CALENDAR else ManagedKind.HOMEWORK
+            val files = HashMap<String, ByteArray>()
+            fun file(side: String) = files.getOrPut(side) { case.string(side)!!.toByteArray().let { if (archived) newMarkdownFanote("Liste", it, generator, "2026-10-01T08:00:00.000Z") else it } }
+            fun read(text: String): Any =
+                if (kind == ManagedKind.CALENDAR) parseCalendarMarkdown(text).copy(around = null) else parseHomeworkMarkdown(text).copy(around = null)
+            val server = file("server")
+            val (problem, got) = run(kind, if (archived) ch.fasrv.fanotes.vault.fanoteTwinOf(kind.path) else kind.path, case, ::file)
+            val same = when (val expected = case["expected"]) {
+                is JsonValue.Obj -> got != null &&
+                    read("${kind.marker}\n${expected.stringify()}\n-->\n") == read((if (archived) openFanote(got).read(ENTRY_NOTE_MD) else got).decodeToString())
+                else -> when (case.string("expected")) {
+                    "server" -> got.contentEquals(server)
+                    "refuse" -> got == null
+                    else -> error("an unknown expectation: $expected")
+                }
+            }
+            if (!same || problem != null) wrong += "${case.string("id")} ${case.string("title")}${if (archived) " (.fanote)" else ""}: ${problem.orEmpty()} ${if (got == null) "refused" else (if (archived) openFanote(got).read(ENTRY_NOTE_MD) else got).decodeToString()}"
+        }
+        assertEquals(emptyList(), wrong)
+    }
+
+    private fun take(kind: ManagedKind, local: String, server: String) = takeListInto(kind, kind.path, local.toByteArray(), server.toByteArray(), 0L)?.decodeToString()
+
+    /** The same task on both sides: the later change counts. Without one both files stay. */
+    @Test
+    fun aTaskOfBothListsIsTakenFromTheLaterChange() {
+        fun task(id: String, hour: Int?, done: Boolean = false, title: String = id) =
+            HomeworkTask(id, title, done = done, createdAt = "2026-12-01T08:00:00Z", updatedAt = hour?.let { "2026-12-01T$it:00:00Z" }.orEmpty())
+        fun list(vararg tasks: HomeworkTask) = serializeHomeworkMarkdown(HomeworkDocument(tasks.toList()))
+        fun taken(mine: HomeworkTask, theirs: HomeworkTask) = take(ManagedKind.HOMEWORK, list(mine, task("new", 12)), list(theirs, task("other", 9)))?.let(::parseHomeworkMarkdown)?.tasks
+        val done = assertNotNull(taken(task("a", 11, done = true), task("a", 10)))
+        assertEquals(setOf("a", "other", "new"), done.map { it.id }.toSet())
+        assertTrue(done.single { it.id == "a" }.done, "ticked off later in the short list")
+        assertEquals("neu", taken(task("a", 11, title = "neu"), task("a", 10, title = "alt"))!!.single { it.id == "a" }.title)
+        assertEquals("neu", taken(task("a", 10, title = "alt"), task("a", 11, title = "neu"))!!.single { it.id == "a" }.title)
+        assertNull(taken(task("a", 10, done = true), task("a", 10)), "the same time")
+        assertNull(taken(task("a", 10, title = "neu"), task("a", 10, title = "alt")), "the same time, another text")
+        assertNull(taken(task("a", null, title = "neu"), task("a", 10, title = "alt")), "no time")
+        assertNotNull(taken(task("a", 10), task("a", 10)), "the same task")
+    }
+
+    /** An event both sides have differently is kept twice, and what the user wrote around the list is never lost. */
+    @Test
+    fun aNewListLosesNoEventAndNoTextAroundIt() {
+        val events = events(take(ManagedKind.CALENDAR, note(event("x", "neu")), note(event("x", "alt"), event("y"))))
+        assertEquals(setOf("neu", "alt", "y"), events.map { it.title }.toSet())
+        val tasks = serializeHomeworkMarkdown(HomeworkDocument(listOf(HomeworkTask("t", "T", updatedAt = "2026-12-01T10:00:00Z"))))
+        for ((kind, list, more) in listOf(Triple(ManagedKind.CALENDAR, note(event("x")), note(event("x"), event("y"))), Triple(ManagedKind.HOMEWORK, tasks, tasks))) {
+            val joined = assertNotNull(take(kind, "Oben von mir\n\n$list\nUnten von mir\n", more), "$kind")
+            assertTrue(joined.startsWith("Oben von mir\n") && joined.endsWith("Unten von mir\n"), joined)
+            assertTrue("Text vom Server" in assertNotNull(take(kind, list, "Text vom Server\n\n$more")))
+            // Both sides have a text of their own: null, so the short list stays as a copy.
+            assertNull(take(kind, "Oben von mir\n\n$list", "Text vom Server\n\n$more"))
+        }
+    }
+
+    /** Every new calendar list starts with the three standard calendars. They are not the user's choice. */
+    @Test
+    fun theStandardCalendarsOfANewListChangeNothing() {
+        val own = emptyCalendar().let { it.copy(calendars = listOf(it.calendars[0], it.calendars[1].copy(name = "Gymnasium", color = "#123456"))) }
+        val server = note(event("x"), document = own)
+        val joined = parseCalendarMarkdown(assertNotNull(take(ManagedKind.CALENDAR, note(event("new")), server)))
+        assertEquals(setOf("x", "new"), joined.events.map { it.id }.toSet())
+        assertEquals(own.calendars.toSet(), joined.calendars.toSet(), "renamed stays renamed, deleted stays deleted")
+        assertEquals(server, take(ManagedKind.CALENDAR, note(), server))
+        val work = parseCalendarMarkdown(take(ManagedKind.CALENDAR, note(event("new", calendar = "work")), server)!!)
+        assertEquals("Arbeit", work.calendars.single { it.id == "work" }.name, "an event is in it")
+    }
+
     @Test
     fun aScreenSavesItsEventOverAChangedFile() {
         val base = note(event("x"), event("y"))

@@ -141,9 +141,13 @@ class FanoteVault {
       onPacked: (info) => this.options.onPacked?.({ root: rootPath, ...info }),
       onReloaded: (info) => this.options.onReloaded?.({ root: rootPath, ...info }),
       onConflict: (info) => this.options.onConflict?.({ root: rootPath, ...info }),
+      onReplaced: (info) => this.options.onReplaced?.({ root: rootPath, ...info }),
+      isOpenInWindow: (archivePath) => this.windowHas(key, archivePath),
+      windowCall: this.options.windowCall,
       renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(rootPath, session, contentHash) : null,
       snapshotPrevious: (archivePath, bytes, manifest, options) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest, options),
       prepareEntries: (session) => this.absorbWorksheets(rootPath, session),
+      recordedDates: async (archivePath) => await this.options.recordedDates?.(rootPath, archivePath) ?? [],
       isList: (archivePath) => ['Hausaufgaben.fanote', 'Kalender.fanote'].includes(path.relative(rootPath, archivePath)),
     })
     this.byRoot.set(key, sessions)
@@ -293,7 +297,9 @@ class FanoteVault {
         if (UNREADABLE_NOW.has(error?.code)) throw error
         continue
       }
-      const summary = await store.peekFanote(archive.target)
+      // While another note waits for the window (FanoteSessions.waitsForWindow), this path still is the old one there.
+      const held = this.byRoot.get(this.rootKey(archive.root))?.get(archive.target)
+      const summary = held?.replacedBy ? { kind: held.manifest.kind, legacyExtension: held.manifest.legacyExtension } : await store.peekFanote(archive.target)
       if (summary.error) {
         throw Object.assign(new Error('Die Notiz ist beschädigt und kann nicht geöffnet werden.'), { code: 'fanote-unreadable', fanoteCode: summary.error })
       }
@@ -534,6 +540,37 @@ class FanoteVault {
   writeIntoArchive(root, archivePath, write) {
     const { serializeArchiveWrite } = this.options
     return this.replaceArchive(root, archivePath, () => (serializeArchiveWrite ? serializeArchiveWrite(path.resolve(root), archivePath, write) : write()))
+  }
+
+  /** The archives (absolute paths) whose notes the window has in tabs. */
+  setWindowNotes(root, open) {
+    const key = this.rootKey(root)
+    const opened = open.filter((archivePath) => !this.windowHas(key, archivePath))
+    this.window = { key, open: new Set(open.map((archivePath) => canonicalPath(archivePath, this.caseInsensitiveFor(root)))) }
+    for (const archivePath of opened) this.byRoot.get(key)?.openedInWindow(archivePath)
+  }
+
+  windowHas(key, archivePath) {
+    return this.window?.key === key && this.window.open.has(canonicalPath(archivePath, this.caseInsensitiveFor(key)))
+  }
+
+  /** The window reloads or crashed: it has no note any more. See FanoteSessions.windowStartsAnew. */
+  async windowStartsAnew(call) {
+    this.window = null
+    await Promise.all([...this.byRoot.values()].map((sessions) => sessions.windowStartsAnew(call)))
+  }
+
+  /** See FanoteSessions.takeReplacement, showsReplacement and startAnew. */
+  async takeReplacement(root, archivePath) {
+    return await this.byRoot.get(this.rootKey(root))?.takeReplacement(archivePath) ?? { taken: true }
+  }
+
+  showsReplacement(root, archivePath) {
+    this.byRoot.get(this.rootKey(root))?.showsReplacement(archivePath)
+  }
+
+  async startAnew(root, archivePath) {
+    await this.byRoot.get(this.rootKey(root))?.startAnew(archivePath)
   }
 
   /** An archive changed on disk (sync, another program): reload or merge its working copy. */

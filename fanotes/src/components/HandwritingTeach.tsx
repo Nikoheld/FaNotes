@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { Check, Eraser, LoaderCircle, PenLine, SkipForward, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import DrawingCanvas, { type DrawingCanvasHandle } from '../../../src/components/DrawingCanvas'
@@ -59,7 +60,7 @@ export function HandwritingTeach({ initialLanguage, themeKey, onLineNotKept }: {
   useEffect(() => {
     alive.current = true
     const fail = (reason: unknown) => {
-      if (alive.current) setOutcome({ kind: 'error', text: reason instanceof Error ? reason.message : 'Das Gelernte konnte nicht geladen werden.' })
+      if (alive.current) setOutcome({ kind: 'error', text: readableError(reason, 'Das Gelernte konnte nicht geladen werden.') })
     }
     // Continue with the first line that is not taught yet.
     void Promise.all([refresh(), import('../lib/inkPersonalStore').then(({ listInkLineSamples }) => listInkLineSamples())]).then(([, samples]) => {
@@ -93,7 +94,7 @@ export function HandwritingTeach({ initialLanguage, themeKey, onLineNotKept }: {
     try {
       await keepUntilTaught(action())
     } catch (reason) {
-      if (alive.current) setOutcome({ kind: 'error', text: reason instanceof Error ? reason.message : 'Das hat nicht geklappt.' })
+      if (alive.current) setOutcome({ kind: 'error', text: readableError(reason, 'Das hat nicht geklappt.') })
       else if (kind === 'teach') onLineNotKept?.()
     } finally {
       if (alive.current) setBusy(null)
@@ -106,7 +107,7 @@ export function HandwritingTeach({ initialLanguage, themeKey, onLineNotKept }: {
       await action()
       await refresh()
     } catch (reason) {
-      if (alive.current) setOutcome({ kind: 'error', text: reason instanceof Error ? reason.message : 'Das hat nicht geklappt.' })
+      if (alive.current) setOutcome({ kind: 'error', text: readableError(reason, 'Das hat nicht geklappt.') })
     } finally {
       if (alive.current) setFitting(false)
     }

@@ -17,7 +17,7 @@ export type StoryHost = {
   read: (path: string) => Promise<string | null>
   write: (path: string, content: string) => Promise<void>
   list: (storyPath: string) => Promise<string[]>
-  create: (parentFolder: string, name: string) => Promise<string>
+  create: (parentFolder: string, name: string, files?: Record<string, string>) => Promise<string>
 }
 
 export const storyHost = (): StoryHost | null => {
@@ -27,7 +27,7 @@ export const storyHost = (): StoryHost | null => {
     read: (path) => api.storyRead!(path),
     write: (path, content) => api.storyWrite!(path, content),
     list: (storyPath) => api.storyList!(storyPath),
-    create: (parent, name) => api.storyCreate!(parent, name),
+    create: (parent, name, files) => api.storyCreate!(parent, name, files),
   }
 }
 
@@ -161,32 +161,38 @@ const readOrNull = async <T>(host: StoryHost, file: string, accept: (value: unkn
   }
 }
 
+const manifestText = (manifest: StoryManifest) => `${JSON.stringify(manifest, null, 1)}\n`
+const sceneText = (scene: Scene) => `${JSON.stringify(scene)}\n`
+
 export const storageAdapter = (host: StoryHost, path: string): StorageAdapter => ({
-  writeManifest: (manifest: StoryManifest) => host.write(manifestPath(path), `${JSON.stringify(manifest, null, 1)}\n`),
-  writeScene: (scene: Scene) => host.write(scenePath(path, scene.id), `${JSON.stringify(scene)}\n`),
+  writeManifest: (manifest: StoryManifest) => host.write(manifestPath(path), manifestText(manifest)),
+  writeScene: (scene: Scene) => host.write(scenePath(path, scene.id), sceneText(scene)),
   readScene: (id: string) => readOrNull(host, scenePath(path, id), (value) => mergeableScene(value, id)),
   readManifest: () => readOrNull(host, manifestPath(path), mergeableManifest),
 })
 
+/**
+ * A new story with all its files. The computer's app writes them with the story itself, as one note file; the browser vault and
+ * the tablet only make the folder. So a file that is not there yet is written after it.
+ */
+const createWhole = async (host: StoryHost, parentFolder: string, title: string, story: { manifest: StoryManifest; scenes: Scene[] }) => {
+  const safe = title.replace(/[\\/:*?"<>|\u0000-\u001f]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 120) || 'Geschichte'
+  const files = { ...Object.fromEntries(story.scenes.map((scene) => [scenePath('', scene.id).slice(1), sceneText(scene)])), 'story.json': manifestText(story.manifest) }
+  const path = await host.create(parentFolder, `${safe}${STORY_EXTENSION}`, files)
+  const there = new Set(await host.list(path))
+  // story.json last: a story that has it is complete.
+  for (const [file, content] of Object.entries(files)) if (!there.has(file)) await host.write(`${path}/${file}`, content)
+  return path
+}
+
 /** Creates `Title.story` in a folder with its first chapter and scene. */
 export const createProject = async (host: StoryHost, parentFolder: string, options: Omit<NewStoryOptions, 'deviceId'> & { deviceId: string }) => {
-  const safe = options.title.replace(/[\\/:*?"<>|\u0000-\u001f]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 120) || 'Geschichte'
-  const path = await host.create(parentFolder, `${safe}${STORY_EXTENSION}`)
-  const created = newStory(options)
-  const adapter = storageAdapter(host, path)
-  for (const scene of created.scenes) await adapter.writeScene(scene)
-  await adapter.writeManifest(created.manifest)
-  return path
+  return createWhole(host, parentFolder, options.title, newStory(options))
 }
 
 /** Writes an imported story (DOCX, Markdown, text) as `Title.story` in a folder. */
 export const saveImportedProject = async (host: StoryHost, parentFolder: string, story: { manifest: StoryManifest; scenes: Scene[] }) => {
-  const safe = story.manifest.title.replace(/[\\/:*?"<>|\u0000-\u001f]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 120) || 'Geschichte'
-  const path = await host.create(parentFolder, `${safe}${STORY_EXTENSION}`)
-  const adapter = storageAdapter(host, path)
-  for (const scene of story.scenes) await adapter.writeScene(scene)
-  await adapter.writeManifest(story.manifest)
-  return path
+  return createWhole(host, parentFolder, story.manifest.title, story)
 }
 
 // ── Crash journal ──────────────────────────────────────────────────────────

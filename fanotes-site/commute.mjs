@@ -494,6 +494,11 @@ export const createCommute = (options = {}) => {
     return stored
   }
 
+  /** A change of [accountId]'s files made outside this module: in turn with saves, and checked again at once. */
+  const change = (accountId, task) => withAccount(accountId, async () => {
+    try { return await task() } finally { due.delete(accountId) }
+  })
+
   const read = async (accountId) => {
     const stored = await readJson(file(accountId))
     // A missing or broken file can start again. A file that is there but not this route list must not look empty, or the next save replaces it.
@@ -911,5 +916,5 @@ export const createCommute = (options = {}) => {
     }
   }
 
-  return { view, save, board, tripsFor, tripDetail, connections, stops: provider.stops, checkAccount, tick, remove, provider, due, isoZurich }
+  return { view, save, change, board, tripsFor, tripDetail, connections, stops: provider.stops, checkAccount, tick, remove, provider, due, isoZurich }
 }

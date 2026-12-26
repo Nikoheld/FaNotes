@@ -175,7 +175,7 @@ const styles = `
 .vault-overview__new-note,
 .vault-overview__close {
   height: 32px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   cursor: pointer;
 }
 .vault-overview__new-note {
@@ -269,7 +269,7 @@ const styles = `
   min-height: 38px;
   padding: 5px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: inherit;
   background: transparent;
   cursor: pointer;
@@ -290,7 +290,7 @@ const styles = `
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: hsl(var(--vault-overview-hue), 62%, 62%);
   background: hsla(var(--vault-overview-hue), 62%, 56%, .12);
 }
@@ -337,7 +337,7 @@ const styles = `
   align-items: center;
   gap: 6px;
   border: 1px solid rgba(var(--accent-rgb), .28);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--accent-readable);
   background: var(--panel-active);
   padding: 0 10px;
@@ -355,7 +355,7 @@ const styles = `
   gap: 8px;
   padding: 5px 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--text-soft);
   background: transparent;
   cursor: pointer;
@@ -367,7 +367,7 @@ const styles = `
   height: 26px;
   display: grid;
   place-items: center;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   color: var(--text-muted);
   background: var(--bg-elevated);
 }

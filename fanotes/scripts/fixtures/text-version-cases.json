@@ -1,0 +1,495 @@
+{
+ "about": "Text versions of a note (.fanotes/history/<sha1(path)>/index.json): which entries the clean-up keeps, for the desktop (electron/note-history.test.cjs) and the tablet. note: the note at the path now, {} a loose one, created: of its .fanote; null: none, or not certain. kept: the ids that stay, in any order, each entry with every field it had (a missing tier may be filled in). next: the tier of a changed version saved now, null when none is due; missing where nothing is saved. elsewhere: of the kept ones, those the history of the note does not show, because they are surely another note's; they are listed as versions without a note. Missing: none.",
+ "now": "2026-03-20T12:00:00.000Z",
+ "cases": [
+  {
+   "name": "a loose note: old 12-hour versions go, weekly ones and the newest stay",
+   "note": {},
+   "versions": [
+    {
+     "id": "w",
+     "createdAt": "2026-03-01T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "week"
+    },
+    {
+     "id": "s1",
+     "createdAt": "2026-03-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    },
+    {
+     "id": "s2",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    }
+   ],
+   "kept": [
+    "w",
+    "s2"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "a 12-hour version inside its two days stays",
+   "note": {},
+   "versions": [
+    {
+     "id": "w",
+     "createdAt": "2026-03-18T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "week"
+    },
+    {
+     "id": "s1",
+     "createdAt": "2026-03-18T23:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    },
+    {
+     "id": "s2",
+     "createdAt": "2026-03-20T11:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    }
+   ],
+   "kept": [
+    "w",
+    "s1",
+    "s2"
+   ],
+   "next": null
+  },
+  {
+   "name": "an archive note: its own are thinned, its newest stays",
+   "note": {
+    "created": "2026-03-01T08:00:00.000Z"
+   },
+   "versions": [
+    {
+     "id": "w",
+     "createdAt": "2026-03-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "week",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    },
+    {
+     "id": "s1",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    },
+    {
+     "id": "s2",
+     "createdAt": "2026-03-04T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    }
+   ],
+   "kept": [
+    "w",
+    "s2"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "versions of another note under the path are never thinned",
+   "note": {
+    "created": "2026-03-01T08:00:00.000Z"
+   },
+   "versions": [
+    {
+     "id": "a1",
+     "createdAt": "2026-02-01T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    },
+    {
+     "id": "a2",
+     "createdAt": "2026-02-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    },
+    {
+     "id": "b1",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    },
+    {
+     "id": "b2",
+     "createdAt": "2026-03-04T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    }
+   ],
+   "kept": [
+    "a1",
+    "a2",
+    "b2"
+   ],
+   "next": "week",
+   "elsewhere": [
+    "a1",
+    "a2"
+   ]
+  },
+  {
+   "name": "versions of another note do not count for when the next one is due",
+   "note": {
+    "created": "2026-03-01T08:00:00.000Z"
+   },
+   "versions": [
+    {
+     "id": "a1",
+     "createdAt": "2026-03-20T11:00:00.000Z",
+     "bytes": 10,
+     "tier": "week",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    }
+   ],
+   "kept": [
+    "a1"
+   ],
+   "next": "week",
+   "elsewhere": [
+    "a1"
+   ]
+  },
+  {
+   "name": "without the field: thinned by age for themselves, the newest of them stays, and so does the newest of the note",
+   "note": {
+    "created": "2026-03-01T08:00:00.000Z"
+   },
+   "versions": [
+    {
+     "id": "x1",
+     "createdAt": "2026-02-01T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    },
+    {
+     "id": "x2",
+     "createdAt": "2026-02-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    },
+    {
+     "id": "b1",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    },
+    {
+     "id": "b2",
+     "createdAt": "2026-03-04T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    }
+   ],
+   "kept": [
+    "x2",
+    "b2"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "without the field: a week of old entries does not hold back the first version of the note",
+   "note": {
+    "created": "2026-03-01T08:00:00.000Z"
+   },
+   "versions": [
+    {
+     "id": "x1",
+     "createdAt": "2026-03-20T11:00:00.000Z",
+     "bytes": 10,
+     "tier": "week"
+    }
+   ],
+   "kept": [
+    "x1"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "a loose note now, versions of an archive note before: those stay",
+   "note": {},
+   "versions": [
+    {
+     "id": "a1",
+     "createdAt": "2026-02-01T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    },
+    {
+     "id": "a2",
+     "createdAt": "2026-02-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    },
+    {
+     "id": "x1",
+     "createdAt": "2026-03-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    },
+    {
+     "id": "x2",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    }
+   ],
+   "kept": [
+    "a1",
+    "a2",
+    "x2"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "the same moment in another time zone is the same note",
+   "note": {
+    "created": "2026-03-01T08:00:00.000Z"
+   },
+   "versions": [
+    {
+     "id": "b1",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T09:00:00+01:00"
+    },
+    {
+     "id": "b2",
+     "createdAt": "2026-03-04T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    }
+   ],
+   "kept": [
+    "b2"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "an unreadable date in an entry is no field",
+   "note": {
+    "created": "2026-03-01T08:00:00.000Z"
+   },
+   "versions": [
+    {
+     "id": "x1",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "gestern"
+    },
+    {
+     "id": "x2",
+     "createdAt": "2026-03-04T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01"
+    }
+   ],
+   "kept": [
+    "x2"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "an unreadable date of the note: entries with a date stay",
+   "note": {
+    "created": "gestern"
+   },
+   "versions": [
+    {
+     "id": "a1",
+     "createdAt": "2026-02-01T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    },
+    {
+     "id": "a2",
+     "createdAt": "2026-02-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    },
+    {
+     "id": "x1",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    },
+    {
+     "id": "x2",
+     "createdAt": "2026-03-04T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    }
+   ],
+   "kept": [
+    "a1",
+    "a2",
+    "x2"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "no note there, or in doubt: nothing goes",
+   "note": null,
+   "versions": [
+    {
+     "id": "x1",
+     "createdAt": "2026-02-01T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    },
+    {
+     "id": "x2",
+     "createdAt": "2026-02-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    },
+    {
+     "id": "a1",
+     "createdAt": "2026-02-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    },
+    {
+     "id": "a2",
+     "createdAt": "2026-02-04T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z"
+    }
+   ],
+   "kept": [
+    "x1",
+    "x2",
+    "a1",
+    "a2"
+   ]
+  },
+  {
+   "name": "a forced version is a weekly one and stays",
+   "note": {},
+   "versions": [
+    {
+     "id": "f1",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "week"
+    },
+    {
+     "id": "f2",
+     "createdAt": "2026-03-03T10:05:00.000Z",
+     "bytes": 10,
+     "tier": "week"
+    },
+    {
+     "id": "s1",
+     "createdAt": "2026-03-04T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short"
+    }
+   ],
+   "kept": [
+    "f1",
+    "f2",
+    "s1"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "entries without a tier, of old versions of the app: one a week, and the newest",
+   "note": {},
+   "versions": [
+    {
+     "id": "o1",
+     "createdAt": "2026-01-01T10:00:00.000Z",
+     "bytes": 10
+    },
+    {
+     "id": "o2",
+     "createdAt": "2026-01-02T10:00:00.000Z",
+     "bytes": 10
+    },
+    {
+     "id": "o3",
+     "createdAt": "2026-01-09T10:00:00.000Z",
+     "bytes": 10
+    },
+    {
+     "id": "o4",
+     "createdAt": "2026-01-10T10:00:00.000Z",
+     "bytes": 10
+    }
+   ],
+   "kept": [
+    "o1",
+    "o3",
+    "o4"
+   ],
+   "next": "week"
+  },
+  {
+   "name": "a field nobody knows survives the rewrite",
+   "note": {
+    "created": "2026-03-01T08:00:00.000Z"
+   },
+   "versions": [
+    {
+     "id": "s1",
+     "createdAt": "2026-03-02T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-03-01T08:00:00.000Z"
+    },
+    {
+     "id": "w",
+     "createdAt": "2026-03-03T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "week",
+     "noteCreated": "2026-03-01T08:00:00.000Z",
+     "later": {
+      "x": 1
+     }
+    },
+    {
+     "id": "a1",
+     "createdAt": "2026-02-01T10:00:00.000Z",
+     "bytes": 10,
+     "tier": "short",
+     "noteCreated": "2026-01-01T08:00:00.000Z",
+     "later": "y"
+    }
+   ],
+   "kept": [
+    "w",
+    "a1"
+   ],
+   "next": "week",
+   "elsewhere": [
+    "a1"
+   ]
+  }
+ ]
+}

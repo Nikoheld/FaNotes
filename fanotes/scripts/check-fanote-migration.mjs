@@ -222,6 +222,9 @@ try {
   assert.equal(released.leader, null)
   assert.deepEqual(notes(A.root), before)
 
+  // "Umwandeln" in Konto & Sync asks for exactly this pass; it used to open a page only (FN-33).
+  assert.match(fs.readFileSync(new URL('../src/components/SettingsModal.tsx', import.meta.url), 'utf8'), /onOpenFormat=\{\(\) => \{ if \([^)]*fanoteFormatForced\) void fanoteMigration\.retry\(\)/u)
+
   // ── The conversion (A leads; B announces the capability without the flag) ──
   await A.controller.retry()
   assert.equal(A.controller.getState().phase, 'finished', A.controller.getState().message)

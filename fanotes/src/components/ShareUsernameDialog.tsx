@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { LoaderCircle, TriangleAlert, UserRound } from 'lucide-react'
 import { useState } from 'react'
 import { DialogFrame } from './DialogFrame'
@@ -38,7 +39,7 @@ export function ShareUsernameDialog({ purpose, initial, signedIn, onClaim, onDon
       onDone(await onClaim(draft))
     } catch (reason) {
       setBusy(false)
-      setError(reason instanceof Error && reason.message ? reason.message : 'Der Benutzername konnte nicht gespeichert werden.')
+      setError(readableError(reason, 'Der Benutzername konnte nicht gespeichert werden.'))
     }
   }
 

@@ -35,7 +35,7 @@ const archiveVersions = async (root, archive) => {
 const managedNoteVersions = async (root, relativePath) => {
   if (!MANAGED.has(relativePath)) throw new Error('Ungültiger Pfad.')
   const versions = await archiveVersions(root, relativePath.replace(/\.md$/u, '.fanote'))
-  for (const { id } of await listNoteHistory(root, relativePath)) {
+  for (const { id } of await listNoteHistory(root, relativePath, Date.now(), { there: false })) {
     const version = await readNoteHistory(root, relativePath, id).catch(() => null)
     if (version) versions.push({ createdAt: version.createdAt, content: version.content })
   }
