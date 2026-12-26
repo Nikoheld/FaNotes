@@ -431,7 +431,7 @@ import { SafeBoundary } from './components/SafeBoundary'
 import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
 import { pruneTreePath, treeHasPath } from './lib/treePrune'
-import { certainlyGone, trashLeftover } from './lib/goneEntry'
+import { certainlyGone, filesGoneWith, trashLeftover } from './lib/goneEntry'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSearchQuery } from './lib/noteTags'
@@ -5001,7 +5001,10 @@ export default function App({ startupBootstrap }: AppProps) {
       if (createdPath) {
         const leftover = createdPath
         // The delete goes to the server only when the entry is certainly gone (an unreachable drive may still hold it).
-        if (await trashLeftover(leftover, window.fanotes, () => session === vaultSessionGenerationRef.current)) syncEngine.markDeleted(leftover)
+        const left = await syncEngine.beginLeaving(leftover)
+        try {
+          if (await trashLeftover(leftover, window.fanotes, () => session === vaultSessionGenerationRef.current)) syncEngine.markGone(leftover, await filesGoneWith(leftover))
+        } finally { left() }
       }
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Notiz konnte nicht dupliziert werden.', 'error')
@@ -6363,12 +6366,22 @@ export default function App({ startupBootstrap }: AppProps) {
     // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
     const syncPath = syncPathOfEntry(treeRef.current, path)
     const inside = filesInFolder(treeRef.current, path)
-    const ready = await change.before(syncPath, inside)
-    if (!ready) return
-    const nextPath = await whileNoteMoves(path, () => window.fanotes.renameEntry(path, nextName, ready.vaultId), (next) => next || undefined)
-    if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
-    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-    if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+    // The names first, then the saves being written (whileNoteMoves), then the look: nothing may be waited for between it and the file call.
+    const left = await syncEngine.beginLeaving(syncPath)
+    let nextPath: string
+    try {
+      const moved = await whileNoteMoves(path, async () => {
+        const ready = await change.before(syncPath, inside)
+        if (!ready) return null
+        return { to: await window.fanotes.renameEntry(path, nextName, ready.vaultId), ready }
+      }, (done) => done?.to || undefined)
+      if (!moved) { left(true); return }
+      const { ready } = moved
+      nextPath = moved.to
+      if (nextPath && nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
+      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
+      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+    } finally { left() }
     if (session !== vaultSessionGenerationRef.current) return
     await followRenamedPath(path, nextPath)
     // The generated "# Untitled note" first line follows the new name; a heading the user wrote stays.
@@ -6504,12 +6517,21 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const syncPath = syncPathOfEntry(treeRef.current, path)
       const inside = filesInFolder(treeRef.current, path)
-      const ready = await change.before(syncPath, inside)
-      if (!ready) return
-      const nextPath = await whileNoteMoves(path, () => window.fanotes.moveEntry(path, destFolder, ready.vaultId), (next) => next || undefined)
-      if (nextPath !== path) syncEngine.markDeleted(syncPath)
-      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
-      if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+      const left = await syncEngine.beginLeaving(syncPath)
+      let nextPath: string
+      try {
+        const moved = await whileNoteMoves(path, async () => {
+          const ready = await change.before(syncPath, inside)
+          if (!ready) return null
+          return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId), ready }
+        }, (done) => done?.to || undefined)
+        if (!moved) { left(true); return }
+        const { ready } = moved
+        nextPath = moved.to
+        if (nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
+        if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
+        if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+      } finally { left() }
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
       remapNotePaperPaths(path, nextPath)
@@ -6637,7 +6659,8 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     let mutationMarked = false
     let syncPath = path
-    let dropShares: (() => ReturnType<typeof dropShareSources>) | null = null
+    let dropShares = null as (() => ReturnType<typeof dropShareSources>) | null
+    let left: (refused?: boolean) => void = () => undefined
     try {
       const active = activePathRef.current
       if (active && (active === path || active.startsWith(`${path}/`)) && !await flushDocumentLayers()) {
@@ -6663,22 +6686,29 @@ export default function App({ startupBootstrap }: AppProps) {
       treeSyncRef.current!.patch(without)
       trashedPathsRef.current.add(path)
       const shareBindings = await publicShareLive.unbindUnder(path, syncPath).catch(() => [])
-      const ready = await change.before(syncPath, inside)
-      if (!ready) {
-        trashedPathsRef.current.delete(path)
-        return
-      }
-      dropShares = () => dropShareSources(path, syncPath, ready.vaultId, inside, ready.there)
-      let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
+      left = await syncEngine.beginLeaving(syncPath)
+      let trashed: { undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>> } | null
       try {
-        undoToken = await whileNoteMoves(path, () => window.fanotes.trashEntry(path, ready.vaultId), () => null)
+        trashed = await whileNoteMoves(path, async () => {
+          const ready = await change.before(syncPath, inside)
+          if (!ready) return null
+          dropShares = () => dropShareSources(path, syncPath, ready.vaultId, inside, ready.there)
+          return { undoToken: await window.fanotes.trashEntry(path, ready.vaultId) }
+        }, (done) => (done ? null : undefined))
       } catch (error) {
         if (session === vaultSessionGenerationRef.current && treeRef.current === without) treeSyncRef.current!.patch(shown)
         if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
         throw error
       }
-      syncEngine.markDeleted(syncPath)
-      const shareSources = dropShares()
+      if (!trashed) {
+        left(true)
+        trashedPathsRef.current.delete(path)
+        return
+      }
+      const { undoToken } = trashed
+      syncEngine.markGone(syncPath, await filesGoneWith(path))
+      left()
+      const shareSources = dropShares!()
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
       vaultStructureRevisionRef.current += 1
@@ -6729,7 +6759,8 @@ export default function App({ startupBootstrap }: AppProps) {
           // follows the listing: it is back with the drive).
           // (Asked about the vault it was in: the desktop may have another one open already.)
           if (!(await certainlyGone(path, window.fanotes.entryMissing, change.here)) || !(await change.sameVault())) return
-          syncEngine.markDeleted(syncPath)
+          // The trash failed before anything went along with it.
+          syncEngine.markGone(syncPath, [])
           // As after a trash that worked: a new note of this name is not the shared one.
           dropShares?.()
           setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
@@ -6737,6 +6768,7 @@ export default function App({ startupBootstrap }: AppProps) {
         })()
       }
     } finally {
+      left()
       if (mutationMarked) {
         mutatingEntryPathsRef.current.delete(path)
         setMutatingEntryPaths((current) => current.filter((entryPath) => entryPath !== path))

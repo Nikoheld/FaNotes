@@ -177,6 +177,7 @@ const {
   numberedName,
   stemGroupTaken,
 } = require('./note-companions.cjs')
+const goneFiles = require('./gone-files.cjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -607,6 +608,7 @@ const IPC = Object.freeze({
   duplicateFolder: 'fanotes:duplicate-folder',
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
+  filesGoneWith: 'fanotes:files-gone-with',
   entryMissing: 'fanotes:entry-missing',
   restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
@@ -4315,13 +4317,14 @@ async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, d
     if (!physicalAllowed(root, companionDest)) continue
     try {
       await relocatePath(companion.target, companionDest)
-      moved.push({ from: companion.target, to: companionDest })
+      moved.push({ from: companion.target, to: companionDest, path: oldCompanion })
     } catch (error) {
       if (error?.code === 'ENOENT') continue
       for (const item of moved.reverse()) await relocatePath(item.to, item.from).catch(() => undefined)
       throw error
     }
   }
+  for (const item of moved) goneFiles.note(item.path)
 }
 
 /** Runs `relocateNoteCompanions`; when a sibling stays behind, the note goes back to where it was and the user is told. */
@@ -4470,6 +4473,7 @@ async function trashNoteCompanions(relativePath) {
       // Only a file on disk: an archive of this name is another note.
       const companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
       await shell.trashItem(companion.target)
+      goneFiles.note(oldCompanion)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         console.warn('FaNotes: Notizbegleiter konnte nicht mit gelöscht werden:', error?.message ?? error)
@@ -4943,6 +4947,7 @@ async function rewritePdfOcrSidecars(root, fromPath, toPath) {
       if (!exact && !nested) continue
       if (toPath === null) {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const nextPath = exact ? toPath : `${toPath}${doc.path.slice(fromPath.length)}`
@@ -4961,11 +4966,15 @@ async function rewritePdfOcrSidecars(root, fromPath, toPath) {
         }
       } catch {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const destination = path.join(directory, pdfOcrStore.sidecarName(nextPath))
       await atomicWrite(destination, `${JSON.stringify(next)}\n`, { encoding: 'utf8', mode: 0o600 })
-      if (destination !== filePath) await fsp.rm(filePath, { force: true })
+      if (destination !== filePath) {
+        await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
+      }
     } catch (error) {
       console.warn('FaNotes: PDF-Texterkennung konnte nicht mitgezogen werden:', error?.message ?? error)
     }
@@ -5053,6 +5062,7 @@ async function relocatePdfSidePages(root, fromPath, toPath, isDirectory) {
       return
     }
     await relocatePath(source, destination)
+    goneFiles.note(toRelativePosix(root, source))
   } catch (error) {
     console.warn('FaNotes: Leere PDF-Seiten konnten nicht mitgezogen werden:', error?.message ?? error)
   }
@@ -5065,6 +5075,7 @@ async function trashPdfSidePages(root, relativePath, isDirectory) {
     const info = await fsp.lstat(target).catch(() => null)
     if (!info || info.isSymbolicLink()) return
     await shell.trashItem(target)
+    goneFiles.note(toRelativePosix(root, target))
   } catch (error) {
     console.warn('FaNotes: Leere PDF-Seiten konnten nicht mit gelöscht werden:', error?.message ?? error)
   }
@@ -5112,12 +5123,16 @@ async function rewritePageTextSidecars(root, fromPath, toPath) {
       if (!exact && !nested) continue
       if (toPath === null) {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const next = { ...record, path: exact ? toPath : `${toPath}${record.path.slice(fromPath.length)}` }
       const destination = path.join(directory, pageTextStore.sidecarName(next.path))
       await atomicWrite(destination, `${JSON.stringify(next)}\n`, { encoding: 'utf8', mode: 0o600 })
-      if (destination !== filePath) await fsp.rm(filePath, { force: true })
+      if (destination !== filePath) {
+        await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
+      }
     } catch (error) {
       console.warn('FaNotes: Seitentext konnte nicht mitgezogen werden:', error?.message ?? error)
     }
@@ -6920,7 +6935,8 @@ function registerIpcHandlers() {
     if (typeof vaultId === 'string' && vaultId && vaultIdOf(root) !== vaultId) throw new Error('Der Vault wurde gewechselt. Es wurde nichts geändert.')
   }
 
-  handle(IPC.renameEntry, async (_event, relativePath, nextName, vaultId) => {
+  handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
+  handle(IPC.renameEntry, (_event, relativePath, nextName, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7033,7 +7049,7 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
 
   handle(IPC.duplicateFolder, async (_event, relativePath) => {
     await ensureBootstrap()
@@ -7104,7 +7120,7 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.moveEntry, async (_event, relativePath, destFolder, vaultId) => {
+  handle(IPC.moveEntry, (_event, relativePath, destFolder, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7214,9 +7230,9 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
 
-  handle(IPC.trashEntry, async (_event, relativePath, vaultId) => {
+  handle(IPC.trashEntry, (_event, relativePath, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7321,7 +7337,7 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
   handle(IPC.restoreTrashed, async (_event, token) => {
     await ensureBootstrap()
     const generation = currentVaultGeneration
@@ -9645,7 +9661,7 @@ function registerIpcHandlers() {
     // A sync write waits for a save of the same note in progress (and the other way round), and the version a pull
     // replaces or removes is kept in the note's history first.
     serialize: (root, relativePath, operation) => queueLogicalFileWrite(root, currentVaultGeneration, relativePath, operation),
-    beforeReplace: async (root, relativePath) => {
+    beforeReplace: async (root, relativePath, next = null) => {
       if (root !== currentVaultPath) return
       if (/\.fanote$/iu.test(relativePath)) {
         // The archive a pull replaces or removes: kept as a thin snapshot unless it is already the newest one.
@@ -9653,7 +9669,9 @@ function registerIpcHandlers() {
         return
       }
       if (!['.md', '.markdown', '.famd'].includes(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
-      await snapshotNoteHistory(relativePath)
+      const here = next ? await readOptionalNoteFile(relativePath).catch(() => null) : null
+      const force = typeof here === 'string' && require('./note-history.cjs').losesMuch(here, Buffer.from(next).toString('utf8'))
+      await snapshotNoteHistory(relativePath, { force })
     },
   }))
   // .fanote conversion (docs/FANOTE_FORMAT.md 11). The working-copy layer gives the preview renderer and the busy check

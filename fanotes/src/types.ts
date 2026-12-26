@@ -1112,6 +1112,8 @@ export type FaNotesApi = {
   moveEntry: (relativePath: string, destFolder?: string | null, vaultId?: string) => Promise<string>
   /** Resolves to an undo token (desktop) when the entry can be restored shortly afterwards. */
   trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
+  /** Desktop only: the other files that the last rename, move or trash of this path really took along; null when there was none. */
+  filesGoneWith?: (relativePath: string) => Promise<string[] | null>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
