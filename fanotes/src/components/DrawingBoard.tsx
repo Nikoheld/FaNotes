@@ -2058,6 +2058,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // The 10 s read fallback lets the pen draw, but the note's page has not answered: nothing is written over it.
     readOutstanding: inkPendingRef.current,
   }), [])
+  /** Drawn after the 10 s fallback, the note's page still not read: unsaved ink that cannot be written yet. */
+  const drawnBeforePage = useCallback(() => inkPendingRef.current && strokesRef.current.length > 0, [])
   const inkOpenTokenRef = useRef(0)
   /**
    * A pen or mouse stroke that began while a packed page was still restoring. Its samples are kept and replayed
@@ -2969,8 +2971,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // page that has nothing to write (no strokes, no record: only its extent
     // followed the layout) must not keep those waiting on a save that never runs.
     // Neither may a page whose stored ink is still loading or failed to load.
-    onDirtyChange?.(dirty && inkPagePersists(strokesRef.current.length, Boolean(drawingIdRef.current) || loadedDrawingIdRef.current !== undefined) && !inkLoadBlocksSave())
-  }, [inkLoadBlocksSave, onDirtyChange])
+    onDirtyChange?.(dirty && inkPagePersists(strokesRef.current.length, Boolean(drawingIdRef.current) || loadedDrawingIdRef.current !== undefined) && (!inkLoadBlocksSave() || drawnBeforePage()))
+  }, [drawnBeforePage, inkLoadBlocksSave, onDirtyChange])
 
   const bumpRevision = useCallback(() => {
     revisionRef.current += 1
@@ -10816,10 +10818,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       commitPendingSolverTap()
       // A stroke buffered while the page restores is not on the page yet: wait for its replay (bounded), so the
       // write below carries it. A restore that never ends fails the flush instead of reporting a save.
-      for (let waited = 0; pendingInkPointerRef.current.length > 0 && waited < INK_FLUSH_RESTORE_WAIT_MS; waited += 50) {
+      const waits = () => pendingInkPointerRef.current.length > 0 || drawnBeforePage()
+      for (let waited = 0; waits() && waited < INK_FLUSH_RESTORE_WAIT_MS; waited += 50) {
         await new Promise((resolve) => window.setTimeout(resolve, 50))
       }
-      if (pendingInkPointerRef.current.length > 0) throw new Error('Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.')
+      if (waits()) throw new Error('Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.')
       await waitForCanvasExport()
       await saveQueueRef.current.catch(() => {})
       await saveTextFirst()
