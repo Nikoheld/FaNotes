@@ -131,7 +131,7 @@ import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
-import { decideUntypedSave, isStatisticsOnlySave, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
+import { decideUntypedSave, isStatisticsOnlySave, noteTextFingerprint, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
 import { isStaleNoteError, saveAfterStale } from './lib/tabSaveFlow'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
@@ -2517,20 +2517,11 @@ export default function App({ startupBootstrap }: AppProps) {
     updatePageStats(path, (session) => recordInkSnapshot(session, summary, Date.now()))
   }, [updatePageStats])
 
-  /**
-   * Queues a write for a note whose statistics moved on since the last save
-   * but whose text did not: the autosave path does not fire without typing.
-   * Returns true when a write was queued.
-   */
-  const queuePageStatsWrite = useCallback((path: string, minDwellDeltaMs = PAGE_STATS_MIN_DWELL_DELTA_MS) => {
+  /** Open notes whose statistics moved on since the last save but whose text did not: the autosave does not come without typing. */
+  const tabsWithNewStats = useCallback(() => tabsRef.current.filter(({ path }) => {
     const session = pageStatsRef.current.get(path)
-    if (!session || !pageStatsNeedPersist(session, minDwellDeltaMs)) return false
-    if (pendingWrites.current.has(path)) return true
-    const tab = tabsRef.current.find((candidate) => candidate.path === path)
-    if (!tab) return false
-    pendingWrites.current.set(path, tab.content)
-    return true
-  }, [])
+    return Boolean(session && pageStatsNeedPersist(session, PAGE_STATS_MIN_DWELL_DELTA_MS)) && !pendingWrites.current.has(path) && !tabHoldsRef.current[path]
+  }), [tabHoldsRef])
 
   const activatePageStats = useCallback((path: string, content: string, now = Date.now()) => {
     const previousPath = activePathRef.current
@@ -3804,10 +3795,15 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     // A save nobody typed (statistics only: the text is the one the tab loaded) must not put that text back over a
     // newer file: the sync may have replaced it while the watcher has not reported it yet. The tab is checked and reloads.
+    // Nor over a text the app itself wrote since (a save, an inserted note, its undo): this one is only written while the
+    // file and the tab still hold exactly it. Otherwise nothing is written, and the statistics go with the next save.
     const loaded = options?.untyped ? tabsRef.current.find((candidate) => candidate.path === path) : undefined
-    if (loaded && !isPdfNotePath(path) && sameNoteText(content, loaded.savedContent)) {
+    const nobodyTyped = Boolean(loaded && sameNoteText(content, loaded.savedContent))
+    const statistics = nobodyTyped && !pendingHistoryInkRef.current.has(path)
+    if (nobodyTyped && !isPdfNotePath(path)) {
       const disk: TabDiskState = await window.fanotes.readFile(path).then((text) => ({ exists: true as const, content: text }), (error: unknown) => (isMissingFileError(error) ? { exists: false as const } : null))
-      if (!noteAfterMove(path) && decideUntypedSave({ content, savedContent: loaded.savedContent, ownWrites: tabOwnWritesRef.current.get(path), disk }).action === 'skip') {
+      const now = tabsRef.current.find((candidate) => candidate.path === path)
+      if (!noteAfterMove(path) && ((now && !sameNoteText(content, now.savedContent)) || decideUntypedSave({ content, savedContent: content, disk }).action === 'skip')) {
         if (pendingWrites.current.get(path) === content) pendingWrites.current.delete(path)
         void checkTabPathRef.current?.(path)
         return true
@@ -3821,7 +3817,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The versions this text was made from. The file may hold one of them, nothing else: a version written meanwhile
     // (the sync merged another device's edit into it) is refused, merged into the tab and saved with it.
     const basedOn = tabsRef.current.find((candidate) => candidate.path === path)
-    const expect = basedOn && !outside && !isPdfNotePath(path) ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
+    const expect = statistics && !outside ? [noteTextFingerprint(content)] : basedOn && !outside && !isPdfNotePath(path) ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
     if (outside && options?.untyped) return true
     // A statistics-only write (no typing happened) must not flash "Speichern…".
     if (!options?.quiet) setSaveState('saving')
@@ -3847,7 +3843,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const statisticsOnly = isStatisticsOnlySave({ untyped: options?.untyped, quiet: options?.quiet, historyInk: Boolean(historyInk), pdf: isPdfNotePath(path), content, savedContent: loaded?.savedContent })
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
-      noteOwnWrite(path, visibleContent)
+      if (!statistics) noteOwnWrite(path, visibleContent)
       const written = await writingNote(path, window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined))
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
@@ -3889,7 +3885,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // in trailing whitespace (stripFamdPayload trims it), and pushing that
       // trimmed body back replaced the document after every autosave — a new
       // empty line was dropped and the cursor snapped to the last line with text.
-      const settled = (tab: NoteTab): NoteTab => (tab.path === path ? { ...tab, savedContent: tab.content === content ? content : visibleContent } : tab)
+      // Statistics alone change no text: whatever the tab holds by now (another save, an undone insertion) is newer.
+      const settled = (tab: NoteTab): NoteTab => (tab.path === path && (tab.content === content || !statistics) ? { ...tab, savedContent: tab.content === content ? content : visibleContent } : tab)
       noteTabSaved(path)
       // What the next save expects in the file, before React has rendered.
       tabsRef.current = tabsRef.current.map(settled)
@@ -3898,6 +3895,13 @@ export default function App({ startupBootstrap }: AppProps) {
       setSaveState(pendingWrites.current.size ? 'saving' : 'saved')
       return true
     } catch (error) {
+      if (isStaleNoteError(error) && statistics) {
+        // The text went on while these statistics were on their way: they go with its next save.
+        if (pendingWrites.current.get(path) === content) pendingWrites.current.delete(path)
+        setSaveState(pendingWrites.current.size ? 'saving' : 'saved')
+        void checkTabPathRef.current?.(path)
+        return true
+      }
       if (isStaleNoteError(error) && (options?.retry ?? 0) < 3) {
         // The file holds a version this text was not made from: the tab takes it in (both edits), then saves that.
         return saveAfterStale({
@@ -4117,15 +4121,21 @@ export default function App({ startupBootstrap }: AppProps) {
     // A new edit can arrive while an earlier IPC write is in flight. Repeat
     // with the latest snapshots instead of silently dropping that newer edit.
     // Open notes whose statistics moved on since their last write go along.
-    for (const tab of tabsRef.current) queuePageStatsWrite(tab.path)
+    // They are no text that waits to be written: as such they kept a reload or the undo of an insertion off the page.
+    const statistics: Array<Promise<boolean>> = []
+    for (const { path, content, savedContent } of tabsWithNewStats()) {
+      if (content !== savedContent) pendingWrites.current.set(path, content)
+      else statistics.push(saveContent(path, content, { untyped: true }))
+    }
+    const statisticsKept = async () => (await Promise.all(statistics)).every(Boolean)
     for (let pass = 0; pass < 8; pass += 1) {
       const pending = [...pendingWrites.current.entries()].filter(([path]) => !tabHoldsRef.current[path])
-      if (!pending.length) return asideKept
+      if (!pending.length) return await statisticsKept() && asideKept
       const results = await Promise.all(pending.map(([path, content]) => saveContent(path, content, { untyped: true })))
       if (results.some((saved) => !saved)) return false
     }
-    return asideKept && [...pendingWrites.current.keys()].every((path) => tabHoldsRef.current[path])
-  }, [asideCopies, queuePageStatsWrite, saveContent, tabHoldsRef])
+    return await statisticsKept() && asideKept && [...pendingWrites.current.keys()].every((path) => tabHoldsRef.current[path])
+  }, [asideCopies, saveContent, tabHoldsRef, tabsWithNewStats])
 
   const saveCurrentWork = useCallback(async (announce = false, flushLayers = flushDocumentLayers): Promise<boolean> => {
     if (!activePathRef.current) {
