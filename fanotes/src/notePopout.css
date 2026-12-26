@@ -19,7 +19,7 @@ html[data-window="note-popout"] body { min-width: 0; min-height: 0; }
 .note-popout .markdown-editor :is(.cm-activeLine, .cm-activeLineGutter) { background: transparent; }
 /* The title is in this row already. */
 .note-popout-pdf .pdf-note-identity { display: none; }
-.note-popout-tools button { width: 28px; height: 28px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; }
+.note-popout-tools button { width: 28px; height: 28px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); background: transparent; cursor: pointer; }
 .note-popout-tools button:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
 .note-popout-tools button:focus-visible { outline: 2px solid var(--accent-readable); outline-offset: -2px; }
 .note-popout-tools button:disabled { opacity: .4; cursor: default; }
@@ -28,10 +28,10 @@ html[data-window="note-popout"] body { min-width: 0; min-height: 0; }
 .note-popout-hold { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 8px 4px 11px; border-bottom: 1px solid var(--border); background: var(--panel); color: var(--text-soft); font-size: 12px; }
 .note-popout-hold svg { flex: none; color: var(--danger); }
 .note-popout-hold span { flex: 1; min-width: 0; }
-.note-popout-hold button { flex: none; height: 24px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); background: transparent; font: 500 12px var(--ui-font); cursor: pointer; }
+.note-popout-hold button { flex: none; height: 24px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: transparent; font: 500 12px var(--ui-font); cursor: pointer; }
 .note-popout-hold button:hover { background: var(--panel-hover); }
-.note-popout-notice { position: absolute; z-index: 400; left: 50%; bottom: 14px; transform: translateX(-50%); max-width: calc(100% - 24px); display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel-strong); color: var(--text-soft); box-shadow: var(--shadow); font-size: 12px; }
-.note-popout-notice button { width: 22px; height: 22px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; color: var(--text-muted); background: transparent; cursor: pointer; }
+.note-popout-notice { position: absolute; z-index: var(--layer-toast); left: 50%; bottom: 14px; transform: translateX(-50%); max-width: calc(100% - 24px); display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--panel-strong); color: var(--text-soft); box-shadow: var(--shadow); font-size: 12px; }
+.note-popout-notice button { width: 22px; height: 22px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm); color: var(--text-muted); background: transparent; cursor: pointer; }
 /* Text boxes and links are for reading here: no handles, no tools. */
 .note-popout-fields { display: contents; }
 .note-popout .note-text-field-move,
