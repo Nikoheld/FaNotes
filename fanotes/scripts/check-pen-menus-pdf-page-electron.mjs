@@ -90,8 +90,9 @@ try {
   await usePen()
   await button('Figuren').click()
   await sleep(500)
-  const sheet = await page.evaluate(() => { const box = document.querySelector('.unified-paper').getBoundingClientRect(); return { left: box.left, top: box.top } })
-  await page.mouse.click(sheet.left + 24, Math.max(sheet.top, 120) + 320)
+  const sheetLeft = await page.evaluate(() => document.querySelector('.unified-paper').getBoundingClientRect().left)
+  // Below the panel of the figures.
+  await page.mouse.click(sheetLeft + 24, 760)
   const placed = () => {
     try {
       const { ink } = parseFamd(fs.readFileSync(figureNote, 'utf8')).payload
