@@ -229,6 +229,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         },
         changes = object : ch.fasrv.fanotes.vault.NoteChanges {
             override fun gone(paths: List<String>) = engine.goneHere(paths)
+            override fun going(paths: List<String>) = engine.goingFrom(paths)
+            override fun stayed(paths: List<String>) = engine.stayedHere(paths)
         },
     )
 

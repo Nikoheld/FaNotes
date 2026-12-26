@@ -79,6 +79,9 @@ fun isLaterNote(created: String?, common: String?): Boolean = try {
 /** Whether two notes were surely made at different times, whichever came first. False when either is no date: that proves nothing. */
 fun madeAtAnotherTime(one: String?, other: String?): Boolean = isLaterNote(one, other) || isLaterNote(other, one)
 
+/** Whether a note made at [created] is surely another one than the note known by [dates]: a readable date that is none of them. */
+fun isAnotherNote(created: String?, dates: List<String>): Boolean = dates.isNotEmpty() && dates.all { madeAtAnotherTime(created, it) }
+
 /** Whether two notes of one name were made at different times. Dates that cannot be read differ when their text does. */
 fun differentDates(one: String?, other: String?): Boolean = one != other && try {
     java.time.OffsetDateTime.parse(one!!).toInstant() != java.time.OffsetDateTime.parse(other!!).toInstant()
@@ -248,6 +251,30 @@ fun shorterOnlyByPreview(base: FanoteBase, next: ByteArray): Boolean = try {
     false
 }
 
+/** [archive] with [created] as its date and nothing else changed; null when it cannot be written like that. */
+fun withDate(archive: ByteArray, created: String, maxBytes: Long = syncMaxFileBytes): ByteArray? = try {
+    val left = openFanote(archive)
+    val kind = left.kind
+    if (left.readOnly || kind == null || archive.size > MAX_FANOTE_MERGE_BYTES) null
+    else writeFanote(
+        FanoteWriteInput(
+            kind = kind.id,
+            title = left.manifest.title,
+            created = created,
+            modified = left.manifest.modified,
+            generator = left.manifest.generator,
+            entries = fingerprintsOf(left).keys.associateWithTo(LinkedHashMap()) { left.read(it) }.also { if (hasPreview(left)) it[ENTRY_PREVIEW_PDF] = left.read(ENTRY_PREVIEW_PDF) },
+            preview = left.manifest.preview?.takeIf { hasPreview(left) }?.let { FanotePreviewInput.Source(it.source) },
+            legacyExtension = left.manifest.legacyExtension,
+            unknownKeys = left.manifest.unknownKeys,
+        ),
+    ).also { ch.fasrv.fanotes.vault.verifyArchiveBytes(it.bytes, left.manifest.contentHash) }.bytes.takeIf { it.size <= maxBytes }
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
 /**
  * [local] with the rendered preview of [remote], as old as it is there; null when it has one itself, there is none, or
  * the archive would pass [maxBytes], the sync's limit for one file. Null also when [local] lost content [remote] still
@@ -286,22 +313,22 @@ sealed class FanoteMergeOutcome {
 }
 
 /** Null: something cannot be merged losslessly (an entry changed differently on both sides, a deletion against an edit,
- * another kind, another note of the same name ([isLaterNote]), an archive this build cannot edit, an archive too large to hold here or to sync): keep both archives. */
-fun mergeFanote(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long = syncMaxFileBytes): FanoteMergeOutcome? = try {
-    mergeFanoteOrThrow(base, local, remote, generator, nowIso, maxBytes)
+ * another kind, another note of the same name ([isAnotherNote] with the [dates] the common one is known by), an archive this build cannot edit, an archive too large to hold here or to sync): keep both archives. */
+fun mergeFanote(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long = syncMaxFileBytes, dates: List<String> = listOf(base.created)): FanoteMergeOutcome? = try {
+    mergeFanoteOrThrow(base, local, remote, generator, nowIso, maxBytes, dates)
 } catch (error: kotlinx.coroutines.CancellationException) {
     throw error
 } catch (_: Exception) {
     null
 }
 
-private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long): FanoteMergeOutcome? {
+private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long, dates: List<String>): FanoteMergeOutcome? {
     if (local.size > MAX_FANOTE_MERGE_BYTES || remote.size > MAX_FANOTE_MERGE_BYTES) return null
     val left = openFanote(local)
     val right = openFanote(remote)
     val leftKind = left.kind
     if (left.readOnly || right.readOnly || leftKind == null || leftKind != right.kind || leftKind.id != base.kind) return null
-    if (isLaterNote(left.manifest.created, base.created) || isLaterNote(right.manifest.created, base.created)) return null
+    if (isAnotherNote(left.manifest.created, dates) || isAnotherNote(right.manifest.created, dates)) return null
     val leftPrints = fingerprintsOf(left)
     val rightPrints = fingerprintsOf(right)
     val names = sortedSetOf<String>().apply { addAll(base.fingerprints.keys); addAll(leftPrints.keys); addAll(rightPrints.keys) }

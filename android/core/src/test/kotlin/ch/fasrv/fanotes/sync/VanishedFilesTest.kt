@@ -5,6 +5,7 @@ import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.vault.NoteStore
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -51,13 +52,27 @@ class VanishedFilesTest {
 
         /** The work a renamed folder leaves behind, done when a test says so (in the app: in the background). */
         val later = ArrayDeque<() -> Unit>()
-        val store = NoteStore(
-            sync.vault,
-            changes = object : ch.fasrv.fanotes.vault.NoteChanges {
-                override fun gone(paths: List<String>) = sync.engine.goneHere(paths)
-            },
-            afterMove = { later += it },
-        )
+        val changes = object : ch.fasrv.fanotes.vault.NoteChanges {
+            override fun gone(paths: List<String>) = sync.engine.goneHere(paths)
+            override fun going(paths: List<String>) = sync.engine.goingFrom(paths)
+            override fun stayed(paths: List<String>) = sync.engine.stayedHere(paths)
+        }
+        val store = NoteStore(sync.vault, changes = changes, afterMove = { later += it })
+
+        /** The same store, but [before] runs before and [after] after every move of a file. */
+        fun moving(before: (Int) -> Unit = {}, after: (Int) -> Unit = {}): NoteStore {
+            var count = 0
+            val io = object : ch.fasrv.fanotes.vault.VaultIo by sync.vault {
+                override fun move(from: String, to: String) {
+                    count += 1
+                    val now = count
+                    before(now)
+                    sync.vault.move(from, to)
+                    after(now)
+                }
+            }
+            return NoteStore(io, changes = changes, afterMove = { later += it })
+        }
 
         /** CompanionModel.renameNote / FaNotesViewModel.rename. */
         fun rename(path: String, title: String) {
@@ -931,5 +946,231 @@ class VanishedFilesTest {
         w.exchange()
         report("trash pdf with famd and pdf-side", outcome(w))
         assertEquals(emptyList<String>(), w.account())
+    }
+
+    // ── A sync in the middle of a rename, move or trash ──
+
+    private fun openMarks(device: Device): List<String> {
+        device.told()
+        val state = ch.fasrv.fanotes.json.parseJson(device.root.resolve("sync-state/state.json").toFile().readText()) as ch.fasrv.fanotes.json.JsonValue.Obj
+        return state.array("leaving")?.items.orEmpty().map { (it as ch.fasrv.fanotes.json.JsonValue.Str).value }
+    }
+
+    private fun syncInTheMiddle(expected: (List<String>) -> List<String>, take: (NoteStore) -> Unit) {
+        val w = blatt(side = true)
+        val before = w.a.files()
+        assertEquals(3, before.size)
+        var cycles = 0
+        val store = w.a.moving(before = { w.a.sync.sync(); cycles += 1 }, after = { w.a.sync.sync(); cycles += 1 })
+        take(store)
+        assertTrue(cycles >= 6, "a sync before and after every move: $cycles")
+        assertEquals(expected(before), w.a.files(), "nothing came back on A")
+        w.exchange()
+        w.exchange()
+        assertEquals(expected(before), w.a.files())
+        assertEquals(expected(before), w.b.files())
+        assertEquals(expected(before), w.account())
+        assertEquals(emptyList<String>(), w.a.marks() + openMarks(w.a))
+    }
+
+    @Test
+    fun aSyncInTheMiddleOfARenameBringsNothingBack() = syncInTheMiddle({ files -> files.map { it.replace("Blatt", "Neu") }.sorted() }) { it.rename("Blatt.pdf", "Neu") }
+
+    @Test
+    fun aSyncInTheMiddleOfAMoveBringsNothingBack() = syncInTheMiddle({ files -> files.map { it.replace("Blatt", "Fach/Blatt") }.sorted() }) {
+        it.createFolder("", "Fach")
+        it.moveEntry("Blatt.pdf", "Fach")
+    }
+
+    @Test
+    fun aSyncInTheMiddleOfATrashBringsNothingBack() = syncInTheMiddle({ emptyList() }) { it.trashEntry("Blatt.pdf", "t1", ch.fasrv.fanotes.famd.isoNow()) }
+
+    /** The second file cannot move, so the first goes back: nothing is marked, and nothing is deleted anywhere. */
+    @Test
+    fun aRenameThatFailsTakesItsMarksBack() {
+        val w = heft()
+        var cycles = 0
+        val store = w.a.moving(before = { if (it == 2) { w.a.sync.sync(); cycles += 1; throw java.io.IOException("Test: no room") } })
+        assertTrue(runCatching { store.rename("Heft.md", "Neu") }.isFailure)
+        assertEquals(1, cycles)
+        assertEquals(emptyList<String>(), openMarks(w.a) + w.a.marks())
+        w.exchange()
+        assertEquals(listOf("Heft.famd", "Heft.md"), w.a.files())
+        assertEquals(listOf("Heft.famd", "Heft.md"), w.account())
+        assertEquals(1, w.b.strokes("Heft.md"))
+    }
+
+    @Test
+    fun anAppThatEndsBeforeTheMoveDeletesNothing() {
+        val w = heft()
+        w.a.changes.going(listOf("Heft.md", "Heft.famd"))
+        assertEquals(listOf("Heft.famd", "Heft.md"), openMarks(w.a).sorted(), "written down before the first move")
+        w.a.sync.restart()
+        w.exchange()
+        assertEquals(emptyList<String>(), openMarks(w.a) + w.a.marks())
+        assertEquals(listOf("Heft.famd", "Heft.md"), w.account())
+        // Nor does it wait for the day the file is missing for another reason.
+        w.a.sync.vault.delete("Heft.md")
+        w.a.sync.engine.notifyLocalChange()
+        w.exchange()
+        assertEquals(listOf("Heft.famd", "Heft.md"), w.a.files())
+    }
+
+    @Test
+    fun anAppThatEndsAfterTheMoveLeavesNothingBehind() {
+        val w = heft()
+        w.a.changes.going(listOf("Heft.md", "Heft.famd"))
+        w.a.told()
+        for (ending in listOf("md", "famd")) w.a.sync.vault.move("Heft.$ending", "Neu.$ending")
+        w.a.sync.restart()
+        w.exchange()
+        assertEquals(listOf("Neu.famd", "Neu.md"), w.a.files())
+        assertEquals(listOf("Neu.famd", "Neu.md"), w.account())
+    }
+
+    /** A file was missing and is being brought back when the user renames its folder: it must not appear under the old name. */
+    @Test
+    fun aFolderRenamedWhileAFileInItIsBroughtBackStaysAway() {
+        val w = blatt(folder = "Fach")
+        w.a.sync.vault.delete("Fach/Blatt.famd")
+        var renamed = false
+        w.a.sync.duringDownload = { w.a.rename("Fach", "Kurs"); renamed = true }
+        w.a.sync.sync()
+        assertTrue(renamed, "the rename came during the download")
+        assertEquals(listOf("Kurs/Blatt.pdf"), w.a.files())
+        w.exchange()
+        assertEquals(listOf("Kurs/Blatt.pdf"), w.a.files())
+    }
+
+    // ── The date tells one note from another, and one note can have two ──
+
+    private val early = "2026-11-01T08:00:00.000Z"
+    private val late = "2026-12-01T08:00:00.000Z"
+    private val lines = "eins\n\nzwei\n\ndrei\n\nvier\n\nfuenf\n"
+
+    private fun created(device: Device, path: String) = fanoteCreated(device.sync.bytes(path)!!)
+    private fun text(device: Device, path: String) = ch.fasrv.fanotes.fanote.openFanote(device.sync.bytes(path)!!).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD)
+    /** An edit as the editor makes it: the archive keeps its date. */
+    private fun edit(device: Device, path: String, from: String, to: String) = device.sync.put(path, archive(text(device, path)!!.replace(from, to), created(device, path)!!))
+    private fun copies(device: Device) = device.files().filter { parseConflictCopyName(it) != null }
+
+    /** What the installed version wrote down: no date of the file here. */
+    private fun asInstalled(device: Device) = device.sync.restart { state -> state.replace(Regex(",?\"created\":\"[^\"]*\"")) { "" } }
+
+    /** One loose note, converted on both devices before either knew of the other's archive. */
+    private fun convertedTwice(a: String, b: String): World = World().also { w ->
+        w.a.sync.convertAccount()
+        w.a.sync.put("Heft.fanote", archive(lines, a))
+        w.b.sync.put("Heft.fanote", archive(lines, b))
+        w.exchange()
+        assertEquals(listOf(a, b), listOf(created(w.a, "Heft.fanote"), created(w.b, "Heft.fanote")), "both files are left as they are")
+        assertEquals(emptyList<String>(), copies(w.a) + copies(w.b))
+    }
+
+    private fun everyWay(check: (World) -> Unit) {
+        for ((a, b) in listOf(late to early, early to late)) for (installed in listOf(false, true)) {
+            val w = convertedTwice(a, b)
+            if (installed) {
+                asInstalled(w.a)
+                asInstalled(w.b)
+                w.exchange()
+            }
+            try { check(w) } catch (error: AssertionError) { throw AssertionError("dates $a / $b, installed record=$installed: ${error.message}", error) }
+        }
+    }
+
+    private fun assertOneNote(w: World, text: String) {
+        assertEquals(emptyList<String>(), copies(w.a) + copies(w.b), "no conflict copy")
+        for (device in listOf(w.a, w.b, w.fresh())) assertEquals(text, text(device, "Heft.fanote"), device.name)
+    }
+
+    @Test
+    fun aNoteConvertedTwiceAndEditedOnOneSideStaysOne() = everyWay { w ->
+        edit(w.b, "Heft.fanote", "eins", "eins B")
+        w.b.sync.sync()
+        w.exchange()
+        edit(w.a, "Heft.fanote", "fuenf", "fuenf A")
+        w.exchange()
+        assertOneNote(w, lines.replace("eins", "eins B").replace("fuenf", "fuenf A"))
+    }
+
+    @Test
+    fun aNoteConvertedTwiceAndEditedOnBothSidesIsMerged() = everyWay { w ->
+        for ((round, first) in listOf(w.a to w.b, w.b to w.a).withIndex()) {
+            edit(w.a, "Heft.fanote", if (round == 0) "eins" else "zwei", "A$round")
+            edit(w.b, "Heft.fanote", if (round == 0) "fuenf" else "vier", "B$round")
+            first.first.sync.sync()
+            first.second.sync.sync()
+            w.exchange()
+        }
+        assertOneNote(w, "A0\n\nA1\n\ndrei\n\nB1\n\nB0\n")
+    }
+
+    @Test
+    fun aNoteConvertedTwiceAndDeletedOnOneSideStaysDeleted() {
+        for (byA in listOf(true, false)) everyWay { w ->
+            (if (byA) w.a else w.b).trash("Heft.fanote")
+            w.exchange()
+            w.exchange()
+            assertEquals(emptyList<String>(), w.a.files() + w.b.files(), "deleted by ${if (byA) "A" else "B"}")
+            assertEquals(emptyList<String>(), w.account())
+        }
+    }
+
+    /** With the record of the installed version the first thing the new one hears of can be the deletion. */
+    @Test
+    fun aDeletionThatComesFirstAfterTheUpdateHolds() {
+        for ((a, b) in listOf(late to early, early to late)) {
+            val w = convertedTwice(a, b)
+            asInstalled(w.b)
+            w.a.trash("Heft.fanote")
+            w.exchange()
+            w.exchange()
+            assertEquals(emptyList<String>(), w.a.files() + w.b.files())
+        }
+    }
+
+    /**
+     * An older note of the same template gets the name: with the app's own rename (a mark), or by another program (none). The other
+     * device's edit of the note that was there is not merged into it, and its deletion does not take it.
+     */
+    private fun olderNoteUnderTheName(marked: Boolean, there: (World) -> Unit): World {
+        val w = World()
+        w.a.sync.convertAccount()
+        w.a.sync.put("Heft.fanote", archive(lines, late))
+        w.a.sync.put("Alt.fanote", archive(lines, early))
+        w.share()
+        there(w)
+        w.b.sync.sync()
+        if (marked) {
+            w.a.rename("Heft.fanote", "Weg")
+            w.a.rename("Alt.fanote", "Heft")
+        } else {
+            w.a.sync.vault.move("Heft.fanote", "Weg.fanote")
+            w.a.sync.vault.move("Alt.fanote", "Heft.fanote")
+            w.a.sync.engine.notifyLocalChange()
+        }
+        w.exchange()
+        w.exchange()
+        return w
+    }
+
+    @Test
+    fun anOlderNoteOfTheSameTemplateIsNotDeletedForTheOther() {
+        for (marked in listOf(true, false)) {
+            val w = olderNoteUnderTheName(marked) { it.b.trash("Heft.fanote") }
+            for (device in listOf(w.a, w.b, w.fresh())) assertEquals(early, created(device, "Heft.fanote"), "marked=$marked on ${device.name}")
+        }
+    }
+
+    @Test
+    fun anOlderNoteOfTheSameTemplateIsNotMergedWithTheOther() {
+        for (marked in listOf(true, false)) {
+            val w = olderNoteUnderTheName(marked) { edit(it.b, "Heft.fanote", "eins", "eins B") }
+            for (device in listOf(w.a, w.b, w.fresh())) {
+                assertEquals(early to lines, created(device, "Heft.fanote") to text(device, "Heft.fanote"), "marked=$marked on ${device.name}")
+                assertTrue(device.files().any { it.endsWith(".fanote") && text(device, it)!!.contains("eins B") }, "marked=$marked: the edit is kept on ${device.name}: ${device.files()}")
+            }
+        }
     }
 }
