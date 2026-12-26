@@ -1,9 +1,10 @@
 # The `.fanote` note format
 
-Status: **phase 2 (apps) in progress, behind a feature flag that defaults OFF.** The format core is in
-`fanotes/src/lib/fanote/` (TypeScript) and `android/core/src/main/kotlin/ch/fasrv/fanotes/fanote/` (Kotlin). Both
-are tested against the shared golden vectors in `fanotes/scripts/fixtures/fanote/`. Reading `.fanote` may always be
-on; writing archives and converting vaults only happens while the flag is on (section 15).
+Status: **shipped, and on by default since 2026.12.2-beta.5** (Windows, Linux, the Android tablet app and Kanti+). The
+format core is in `fanotes/src/lib/fanote/` (TypeScript) and `android/core/src/main/kotlin/ch/fasrv/fanotes/fanote/`
+(Kotlin). Both are tested against the shared golden vectors in `fanotes/scripts/fixtures/fanote/`. Every version reads,
+edits and syncs a `.fanote` that is there; converting a vault and creating new notes as `.fanote` can be switched off
+(section 15).
 
 A `.fanote` is one ZIP archive per note. It holds the note's text, ink, PDF, pictures and a finished `preview.pdf`.
 Every note becomes one: text, handwriting, drawing sheet, worksheet, PDF note, writing project (`*.story`),
@@ -678,9 +679,10 @@ re-uploads of large archives (risk 0.2).
 ### 7.4 Atomic save and the previous version
 
 - **Write.** A temp file `.fanotes-<pid>.<hex>.tmp` goes in the same folder (`O_EXCL|O_NOFOLLOW`), then fsync, then
-  rename over the archive (`renameWithRetry` on Windows), then fsync of the folder. This is `atomicWrite` in
-  `main.cjs` as it is; Android `DirectoryVault` already does the same.
-- **Verify.** Before the rename, the new archive is read back (`openFanote` + CRC of every entry). A writer bug
+  rename over the archive (`renameWithRetry` on Windows), then fsync of the folder (`writeFanoteFile` in
+  `electron/fanote-store.cjs`); Android `DirectoryVault` does the same. Entries of 256 KiB and more in all are packed in
+  a worker thread (`electron/fanote-zip-pool.cjs`), so a note with much ink does not hold up the main process.
+- **Verify.** Before the rename, the new archive is read back from disk (`openFanote` + CRC of every entry). A writer bug
   cannot replace a good note with a bad one.
 - **What did not change is copied** (desktop). When the archive on disk is still the one this session read or wrote last
   (size, time and inode), stored entries from 1 MiB on whose file in the working copy is as it was unpacked are copied
@@ -696,9 +698,10 @@ re-uploads of large archives (risk 0.2).
   after that the working copy stays dirty for the next pack.
 - **Previous version.** The replaced archive goes to the local history
   (`.fanotes/history/<sha1(archive path)>/<id>.fanote-snapshot`, the last 30, listed in `fanote-index.json`) as a
-  **thin snapshot**: every entry except `document.pdf` and `preview.pdf`. `document.pdf` is included only when its
-  hash changed. The index records the document hash so a restore can re-attach it; a pruned snapshot that is the
-  only one carrying a document still needed is kept. History stays local (not synced, unless the existing "sync
+  **thin snapshot**: every entry except `document.pdf` and `preview.pdf`. Packs of a note being edited cut one at most
+  every 10 minutes. `document.pdf` is stored once per folder and version of the PDF. The index records its hash so a
+  restore can re-attach it; when the snapshot that carries it is pruned, it hands the PDF on to the oldest one that still
+  needs it, and stays until that worked. History stays local (not synced, unless the existing "sync
   history" option is on), as today. Saves of the note text also keep recording the existing per-path text history.
   Snapshots of one folder are written one at a time, the file before the index and the index before old files go; a
   snapshot file the index does not name (or a damaged index, kept as `fanote-index.unreadable.json`) is found by the
@@ -829,8 +832,8 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
      - **Status:** the sync status shows the share of the running upload (`· 42 %`).
      - **Shares** (`/shares` file uploads) have no chunked route: a file above `min(shareMaxFileBytes,
        maxSingleRequestBytes)` stays on the device with a clear message.
-     - Android: to do (the same protocol). Long uploads may still meet the proxy's response timeout per request;
-       chunks keep each request short.
+     - Android uses the same protocol (`ChunkedUpload.kt`). Long uploads may still meet the proxy's response timeout per
+       request; chunks keep each request short.
    - **A `413`.** A proxy's HTML page on a plain PUT switches that file to the chunked upload; on a chunk, the
      chunk size is halved (down to 1 MiB). The server's JSON `413`, or a proxy page that still comes at the smallest
      chunk, means "too large" for this file. The desktop (`engine.ts`) then lists the file with a clear reason (the server's sentence, or "Zu groß für die Verbindung zum
@@ -1439,7 +1442,7 @@ Checks: `check-fanote-import.mjs`, `check-fanote-import-two-devices.mjs`.
 
 ---
 
-## 13. The core libraries (this phase)
+## 13. The core libraries
 
 **TypeScript, `fanotes/src/lib/fanote/`.** Pure and dependency-free. It runs in the renderer, web, workers and
 Node; the only platform API is WebCrypto (SHA-256).
@@ -1485,9 +1488,11 @@ bounded the same way; deflate is the line-by-line port.
 
 ## 14. Phase plan
 
+Phases 1 to 4 are done; the table shows what each one held.
+
 | Phase | Content |
 |---|---|
-| 1 (this) | design, core libraries, vectors, CI |
+| 1 | design, core libraries, vectors, CI |
 | 2 | read support everywhere: desktop tree, opening, double-click, search, links, sync as a note; tablet and Kanti+ listing and opening; web and kanti-web read-only; server capability header and record (11.2, deploy first); ranged reads |
 | 3 | write support: working copies, packing, preview, entry-wise merge, conflict copies, history snapshots; new notes as `.fanote` only once the account's state is `on`. **The first capable release ships phases 2 and 3 together, migration off** |
 | 4 | migration: gate, leader, backup, journal, stragglers, convert back, file associations, Android intent filters |
@@ -1495,10 +1500,11 @@ bounded the same way; deflate is the line-by-line port.
 
 ---
 
-## 15. Desktop feature flag (phase 2)
+## 15. The setting on the desktop
 
-Everything that changes what a desktop writes is behind the setting `experimentalFanoteFormat` (default **off**;
-Settings → Experimentell; `FANOTES_FANOTE_FORMAT=1` turns it on for one run). With it off:
+Everything that changes what a desktop writes is behind the setting `experimentalFanoteFormat` (default **on** since
+2026.12.2-beta.5; Settings → Experimentell; `FANOTES_FANOTE_FORMAT=1` turns it on for one run). A vault that was
+converted back stays as it is until the switch is clicked (11.5). With it off:
 
 - no note is converted and new notes are plain files; the sync capability header still announces `fanote1` (11.2);
 - archives that are already in the vault (another device, a test, a double-clicked file) are still listed, opened,
@@ -1512,16 +1518,9 @@ Not behind the flag, because they protect every vault: the server's file limit (
 `413` handling (8.6: listed with a reason, no retry loop, the local file untouched) and the reading of archives that
 already exist.
 
-Before the flag can default to on:
-
-- chunked uploads on Android too (8.6; the desktop has them), otherwise archives over ~100 MB stay local there;
-- a two-app sync test of the desktop against the tablet and Kanti+ with real archives (the cross-client harness
-  has the desktop ops; the Android case runs once both sides are on main);
-- Android: kind `story` in the Kotlin core (3.1), the `413` handling, and the open points of its PRs.
-
 Checks (`.github/workflows/fanote-desktop.yml`): `check-fanote-sessions.mjs --big` (working copies, crash and kill
 recovery, merges, conflict copies, 50 MB PDF timings), `check-fanote-readers.mjs` (ranged reads, AI access) and
-`check-fanote-desktop-app.mjs` (the real app under Xvfb with the flag on: tree, open/edit/pack, preview, search,
+`check-fanote-desktop-app.mjs` (the real app under Xvfb with the setting on: tree, open/edit/pack, preview, search,
 stories, new notes, rename, reload on external change, quit and crash recovery).
 
 ## Appendix A. Construction layers (ink document, 2026-12-07)

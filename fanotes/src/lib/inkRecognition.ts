@@ -370,9 +370,16 @@ let inferCallCount = 0
 let personalEpoch = 0
 
 type CachedInkLine = Omit<InkLine, 'strokeIndexes'>
+/**
+ * A line as it was read. Null: nothing could be read in it. Its boxes are page pixels from the line's own corner, so it is found
+ * again after the page grew or the line moved. `freeOfReference`: its picture does not depend on the typical line height.
+ */
+type RememberedInkLine = { line: CachedInkLine | null; reference: number; freeOfReference: boolean }
+/** A short line is drawn relative to the typical line height: within this ratio the reading of it still counts. */
+const REFERENCE_TOLERANCE = 0.05
 const LINE_CACHE_LIMIT = 4_000
 /** Lines read before, by their ink and every setting that shapes the reading. The same ink is never read twice. */
-const lineCache = new Map<string, CachedInkLine>()
+const lineCache = new Map<string, RememberedInkLine>()
 
 const fnv = (bytes: Uint8Array, seed: number) => {
   let hash = seed >>> 0
@@ -382,9 +389,35 @@ const fnv = (bytes: Uint8Array, seed: number) => {
   }
   return hash
 }
-/** A 64-bit fingerprint of a packed line (page-pixel coordinates), as hex. */
+/** Left and top of a packed line, in page pixels. */
+const packedCorner = (packed: Float64Array): [number, number] => {
+  let left = Infinity
+  let top = Infinity
+  for (let at = 0; at < packed.length;) {
+    const end = at + 1 + packed[at] * 2
+    for (at += 1; at < end; at += 2) {
+      left = Math.min(left, packed[at])
+      top = Math.min(top, packed[at + 1])
+    }
+  }
+  return [left, top]
+}
+/**
+ * A 64-bit fingerprint of a packed line, as hex: its shape in sixteenths of a page pixel, wherever it stands. A page that grew
+ * rescales every stored point, which changes the last digits but not the ink.
+ */
 export const inkLineFingerprint = (packed: Float64Array) => {
-  const bytes = new Uint8Array(packed.buffer, packed.byteOffset, packed.byteLength)
+  const [left, top] = packedCorner(packed)
+  const shape = new Int32Array(packed.length)
+  for (let at = 0; at < packed.length;) {
+    const end = at + 1 + packed[at] * 2
+    shape[at] = packed[at]
+    for (at += 1; at < end; at += 2) {
+      shape[at] = Math.round((packed[at] - left) * 16)
+      shape[at + 1] = Math.round((packed[at + 1] - top) * 16)
+    }
+  }
+  const bytes = new Uint8Array(shape.buffer)
   return `${fnv(bytes, 2166136261).toString(16)}${fnv(bytes, 3323198485).toString(16)}${packed.length.toString(16)}`
 }
 
@@ -962,16 +995,32 @@ export async function recognizeInk(
   let inferenceMs = 0
   let decodeMs = 0
   let cachedLines = 0
-  const settingsKey = [engine.manifest.version, language, mixedLanguages ? 'm' : 's', usePersonalModel ? 'p' : 'b', personalEpoch, exactWords.de.size, exactWords.en.size, Math.round(reference * 100), JSON.stringify(style)].join('|')
-  let open: { key: string; before: number } | null = null
+  const settingsKey = [engine.manifest.version, language, mixedLanguages ? 'm' : 's', usePersonalModel ? 'p' : 'b', personalEpoch, exactWords.de.size, exactWords.en.size, JSON.stringify(style)].join('|')
+  let open: { key: string; before: number; corner: [number, number]; freeOfReference: boolean } | null = null
+  /** Every box of a line, page share to pixels from its corner (`out`) or back. */
+  const movedBoxes = (line: CachedInkLine, [left, top]: [number, number], out: boolean): CachedInkLine => {
+    const move = ([x, y, width, height]: [number, number, number, number]): [number, number, number, number] => (out
+      ? [x * sourceWidth - left, y * sourceHeight - top, width * sourceWidth, height * sourceHeight]
+      : [Math.max(0, (x + left) / sourceWidth), Math.max(0, (y + top) / sourceHeight), width / sourceWidth, height / sourceHeight])
+    return { ...line, bbox: move(line.bbox), characters: line.characters.map((character) => ({ ...character, bbox: character.bbox && move(character.bbox) })) }
+  }
+  const drawnWithoutReference = (packed: Float64Array, image: LineImage | null) => {
+    if (!(reference > 0)) return true
+    const alone = renderLine(packed, 0, style)
+    return image === null || alone === null ? image === alone : image.width === alone.width && image.image.every((value, at) => value === alone.image[at])
+  }
   // The reading of a line is final once the loop moved on: keep it for the next conversion of the same ink.
   const remember = () => {
     if (!open || options.debug) { open = null; return }
-    if (lines.length === open.before + 1) {
-      const { strokeIndexes: _indexes, ...kept } = lines[open.before]
-      void _indexes
+    if (lines.length <= open.before + 1) {
+      let line: CachedInkLine | null = null
+      if (lines.length > open.before) {
+        const { strokeIndexes: _indexes, ...kept } = lines[open.before]
+        void _indexes
+        line = movedBoxes(kept, open.corner, true)
+      }
       if (lineCache.size >= LINE_CACHE_LIMIT) lineCache.delete(lineCache.keys().next().value as string)
-      lineCache.set(open.key, kept)
+      lineCache.set(open.key, { line, reference, freeOfReference: open.freeOfReference })
     }
     open = null
   }
@@ -984,13 +1033,16 @@ export async function recognizeInk(
     const packed = packStrokes(strokes, line.strokes, sourceWidth, sourceHeight)
     const cacheKey = options.debug ? '' : `${settingsKey}|${inkLineFingerprint(packed)}`
     const cached = cacheKey ? lineCache.get(cacheKey) : undefined
-    if (cached) {
-      lines.push({ ...cached, strokeIndexes: line.strokes })
+    const sameReference = cached !== undefined && Math.abs(reference - cached.reference) <= REFERENCE_TOLERANCE * cached.reference
+    const drawn = sameReference ? null : renderLine(packed, reference, style)
+    const freeOfReference = !sameReference && drawnWithoutReference(packed, drawn)
+    if (cached && (sameReference || (cached.freeOfReference && freeOfReference))) {
+      if (cached.line) lines.push({ ...movedBoxes(cached.line, packedCorner(packed), false), strokeIndexes: line.strokes })
       cachedLines += 1
       continue
     }
-    if (cacheKey) open = { key: cacheKey, before: lines.length }
-    const image = renderLine(packed, reference, style)
+    if (cacheKey) open = { key: cacheKey, before: lines.length, corner: packedCorner(packed), freeOfReference }
+    const image = drawn
     if (!image) continue
     const inferenceStarted = performance.now()
     const run = await infer(image, threads, usePersonalModel, true, gate, options.background)
