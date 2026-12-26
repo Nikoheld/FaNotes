@@ -29,6 +29,7 @@ const { app, BrowserWindow, dialog, shell } = require('electron')
 // window asked for: it is read at once and handed over that much later. `{ "boxes": ms }` does it for the note's text boxes,
 // `{ "pictures": ms }` for its pictures and documents. `true` instead of ms: until the file no longer says so.
 // `{ "companion": ms, "of": "<part of the path>" }` does it for what a note keeps beside its text, and only for that note.
+// `"fail"` instead of ms: the read fails, until the file no longer says so.
 if (process.env.FANOTES_TEST_INK_WRITES === '1') {
   const { ipcMain } = require('electron')
   const HELD = { 'fanotes:read-famd-ink': 'read', 'fanotes:merge-note-text-fields': 'boxes', 'fanotes:read-worksheet': 'pictures', 'fanotes:read-note-companion': 'companion' }
@@ -49,6 +50,7 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1') {
       } catch { return 0 /* nothing ordered */ }
     }
     const wait = HELD[channel] ? ordered() : 0
+    if (wait === 'fail') throw new Error('The test makes this read fail.')
     for (const end = Date.now() + 20_000; wait === true && ordered() === true && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 20) })
     if (wait && wait !== true) await new Promise((resolve) => { setTimeout(resolve, wait) })
     return page
