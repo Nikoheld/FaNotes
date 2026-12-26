@@ -12057,9 +12057,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (revision === 0 || !dirtyRef.current) return
     if (!inkPagePersists(strokesRef.current.length, inkRecordExists())) return
     let idleId: number | null = null
-    const saveTimer = window.setTimeout(() => {
-      idleId = window.requestIdleCallback(() => { void saveDrawing(false, true) }, { timeout: 2_500 })
-    }, autosaveDelayMs(performance.now(), dirtySinceRef.current))
+    let saveTimer = 0
+    const waitForRest = () => {
+      saveTimer = window.setTimeout(() => {
+        // The page grew at pen-down and the pen still writes: it is saved once, with the stroke (or after the longest wait).
+        if (activeStrokeRef.current && autosaveDelayMs(performance.now(), dirtySinceRef.current) > 0) {
+          waitForRest()
+          return
+        }
+        idleId = window.requestIdleCallback(() => { void saveDrawing(false, true) }, { timeout: 2_500 })
+      }, autosaveDelayMs(performance.now(), dirtySinceRef.current))
+    }
+    waitForRest()
     return () => {
       window.clearTimeout(saveTimer)
       if (idleId !== null) window.cancelIdleCallback(idleId)

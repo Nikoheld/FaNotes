@@ -63,14 +63,16 @@ const writeNotes = (vault, names) => {
   for (const name of names) for (const [file, bytes] of Object.entries(files[name]())) fs.writeFileSync(path.join(vault, file), bytes)
 }
 
-// What a file says, without its reading statistics.
+// What a file says, without its reading statistics. Left out too: this device's own version history (.fanotes/history)
+// and the picture of a .fanote for other apps (preview.pdf), which is rendered in the background, opened or not.
 const famdContent = (raw) => { const { markdown, payload } = parseFamd(raw.toString('utf8')); const { pageStats: _stats, ...rest } = payload ?? {}; return JSON.stringify([markdown, rest]) }
 const vaultContent = async (vault) => {
   const out = {}
-  for (const name of fs.readdirSync(vault, { recursive: true }).map(String).filter((file) => /\.(?:md|famd|pdf|fanote)$/u.test(file)).sort()) {
+  for (const name of fs.readdirSync(vault, { recursive: true }).map(String).filter((file) => !file.startsWith('.') && /\.(?:md|famd|pdf|fanote)$/u.test(file)).sort()) {
     const raw = fs.readFileSync(path.join(vault, name))
     if (!name.endsWith('.fanote')) { out[name] = name.endsWith('.famd') ? famdContent(raw) : raw.toString('base64'); continue }
     for (const [entry, bytes] of await (await store.readFanoteFile(path.join(vault, name))).archive.readAll()) {
+      if (entry === 'preview.pdf') continue
       const value = Buffer.from(bytes)
       out[`${name}/${entry}`] = entry.endsWith('.famd') ? famdContent(value) : value.toString('base64')
     }
@@ -92,7 +94,7 @@ const openNote = async (view, name) => {
   const row = view.locator('.file-tree__entry-button[data-path]')
   const target = await row.evaluateAll((nodes, own) => nodes.map((node) => node.dataset.path).find((file) => file.replace(/\.[^.]+$/u, '') === own), name)
   await view.evaluate((file) => document.querySelector(`.file-tree__entry-button[data-path="${CSS.escape(file)}"]`).click(), target)
-  await view.waitForFunction((own) => document.querySelector('.note-tab.is-active, .note-tab[aria-selected="true"]')?.textContent.includes(own), name, { timeout: 30_000 })
+  await view.waitForFunction((own) => document.querySelector('.note-tab.active')?.textContent.includes(own), name, { timeout: 30_000 })
   // Longer than the ink autosave (about a second after the page is painted) and the box save.
   await sleep(3200)
 }
@@ -271,7 +273,8 @@ const edgePart = async (label, size, scale) => {
     const after = inkOf(file)
     const moved = strokesApart(before.ink, after.ink)
     ok(`${label}: the first stroke is saved with the page grown around the old ink, which did not move`, after.ink.strokes.length === before.ink.strokes.length + 1 && after.ink.sourceWidth > 1100 && after.ink.sourceHeight > 1430 && moved < 0.05, `${before.ink.strokes.length} -> ${after.ink.strokes.length} strokes, page ${after.ink.sourceWidth} x ${after.ink.sourceHeight}, ${moved.toFixed(3)} px`)
-    ok(`${label}: it was saved once`, versions.length === 2, `${versions.length - 1} times`)
+    const steps = versions.map((item) => JSON.parse(item)).map((item, index, all) => (index ? Object.keys({ ...all[index - 1], ...item }).filter((key) => JSON.stringify(all[index - 1][key]) !== JSON.stringify(item[key])).map((key) => (key === 'strokes' ? `strokes ${all[index - 1].strokes.length} -> ${item.strokes.length}` : `${key} ${JSON.stringify(all[index - 1][key])?.slice(0, 30)} -> ${JSON.stringify(item[key])?.slice(0, 30)}`)).join(', ') : '')).slice(1)
+    ok(`${label}: it was saved once`, versions.length === 2, `${versions.length - 1} times: ${steps.join(' | ')}`)
     const last = after.ink.strokes.at(-1)?.points[0] ?? { x: 0, y: 0 }
     ok(`${label}: the stroke is where the pen was`, Math.abs(last.x * after.ink.sourceWidth - (after.ink.sourceOriginX ?? 0) - 340) < 3 && Math.abs(last.y * after.ink.sourceHeight - (after.ink.sourceOriginY ?? 0) - 1425) < 3, `${(last.x * after.ink.sourceWidth).toFixed(1)} ${(last.y * after.ink.sourceHeight).toFixed(1)}`)
     const drawn = await boxPlaces(view)
