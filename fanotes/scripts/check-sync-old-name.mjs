@@ -110,6 +110,7 @@ const { companionPaths } = nodeRequire('../electron/note-companions.cjs')
 const { companionNotePath } = nodeRequire('../electron/famd.cjs')
 const fanoteStore = nodeRequire('../electron/fanote-store.cjs')
 
+// Before a restart, wait for the state to be on the disk (`engine.persistChain`), not for a fixed time: a busy runner needs longer.
 /** A computer with a real vault folder and the app's sync host. */
 const computer = async (name, account) => {
   const { host, directory } = secretStore()
@@ -226,7 +227,7 @@ const archiveDate = async (d, path) => fanoteStore.core.openFanote(new Uint8Arra
  */
 const convertedTwice = async (d, path, created, trashed = false) => {
   d.engine.dispose()
-  await sleep(30)
+  await d.engine.persistChain
   await d.put(path, await archive(await archiveText(d, path), created))
   const vaultId = await d.host.vaultId()
   const state = JSON.parse(await d.host.readState(vaultId))
@@ -242,7 +243,7 @@ const convertedTwice = async (d, path, created, trashed = false) => {
 /** The state as an older version left it: no dates. */
 const withoutDates = async (d) => {
   d.engine.dispose()
-  await sleep(30)
+  await d.engine.persistChain
   const vaultId = await d.host.vaultId()
   const state = JSON.parse(await d.host.readState(vaultId))
   for (const record of Object.values(state.files)) { delete record.created; delete record.dates }
@@ -283,7 +284,7 @@ try {
       assert.ok(syncs >= (folder ? 1 : 2), 'the sync ran in between')
       const wanted = await one.files()
       assert.ok(!wanted.some((file) => file === from || file.startsWith(`${from}/`)), wanted.join(', '))
-      if (end) { await sleep(50); await one.launch() }
+      if (end) { await one.engine.persistChain; await one.launch() }
       await settle(one, two)
       for (const d of [one, two]) assert.deepEqual(await d.files(), wanted, d.name)
       assert.deepEqual([one.engine.state.leaving, one.engine.state.gone], [undefined, undefined])
@@ -302,7 +303,7 @@ try {
       await away(one)
       await settle(one, two)
       assert.equal(await two.text('Heft.md'), null)
-      if (restart) { await sleep(50); await one.launch() }
+      if (restart) { await one.engine.persistChain; await one.launch() }
       // Empty for its first seconds, as a new note is.
       await one.put('Heft.md', '')
       await settle(one, two)
@@ -355,7 +356,7 @@ try {
       const all = await one.files()
       const left = await one.engine.beginLeaving('Blatt.pdf')
       await one.sync()
-      if (killed) { await sleep(50); await one.launch() } else left()
+      if (killed) { await one.engine.persistChain; await one.launch() } else left()
       await settle(one, two)
       for (const d of [one, two]) assert.deepEqual(await d.files(), all, d.name)
       assert.equal(one.engine.state.leaving, undefined)
@@ -377,7 +378,7 @@ try {
       one.engine.host.vaultId = async () => 'b'.repeat(32)
       await one.engine.switchVault()
       left(refused)
-      await sleep(50)
+      await one.engine.persistChain
       // Not refused: the files went in the first vault, and its next push settles it.
       assert.equal((await saved())?.includes('Blatt.famd') ?? false, !refused)
       Object.assign(one.engine.host, { vaultId })
@@ -388,7 +389,7 @@ try {
     const [one, two] = await pair(fillPdf('Blatt.pdf'))
     await one.engine.beginLeaving('Blatt.pdf')
     await fsp.rm(join(one.root, 'Blatt.pdf'))
-    await sleep(50)
+    await one.engine.persistChain
     await one.launch()
     await settle(one, two)
     for (const d of [one, two]) { assert.equal(await d.text('Blatt.pdf'), null, d.name); assert.equal(await d.text('Blatt.famd'), ink('Tinte alt'), d.name) }
@@ -443,7 +444,7 @@ try {
       const [one, two] = await pair(fillNote('Heft.md'))
       await change(one, 'Heft.md', null)
       await one.put('Heft.md', NEW_NOTE)
-      await sleep(50)
+      await one.engine.persistChain
       await one.launch()
       await settle(one, two)
       for (const d of [one, two]) { assert.deepEqual(await d.files(), ['Heft.md'], d.name); assert.equal(await d.text('Heft.md'), NEW_NOTE) }
@@ -479,7 +480,7 @@ try {
           await two.put(path, form === 'md' ? edited : await sameNote(two, path, edited))
           await change(one, path, `Neu.${form}`)
           await one.put(path, await bytes(word))
-          if (closed) { await sleep(30); await one.launch() }
+          if (closed) { await one.engine.persistChain; await one.launch() }
           if (first === 'Tower') await two.sync()
           await settle(one, two)
           await settle(one, two)
