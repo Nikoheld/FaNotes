@@ -295,9 +295,10 @@ class AppGraph(context: Context) {
     /** Insertions of notes whose files are not all written yet (see PendingInserts). */
     var pendingInserts: ch.fasrv.fanotes.vault.PendingInserts = pendingInsertsFor(baseVault, fingerprint(defaultRoot.absolutePath))
         private set
-    /** The share links follow what the store does with the user's files (made on first use: the service needs the graph). */
+    /** The share links and the sync follow what the store does with the user's files (made on first use: the service needs the graph). */
     private val noteChanges = object : ch.fasrv.fanotes.vault.NoteChanges {
         override fun moving(from: String, to: String?, move: () -> Unit) = shares.noteChanges.moving(from, to, move)
+        override fun gone(paths: List<String>) = engine.goneHere(paths)
     }
     /** A rename of a folder does not wait for the histories of its notes (see HistoryMoves). */
     private fun afterMove(work: () -> Unit) {

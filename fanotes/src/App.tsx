@@ -4978,7 +4978,10 @@ export default function App({ startupBootstrap }: AppProps) {
       if (createdPath) {
         const leftover = createdPath
         // The delete goes to the server only when the entry is certainly gone (an unreachable drive may still hold it).
-        if (await trashLeftover(leftover, window.fanotes, () => session === vaultSessionGenerationRef.current)) syncEngine.markGone(leftover, await filesGoneWith(leftover))
+        const left = await syncEngine.beginLeaving(leftover)
+        try {
+          if (await trashLeftover(leftover, window.fanotes, () => session === vaultSessionGenerationRef.current)) syncEngine.markGone(leftover, await filesGoneWith(leftover))
+        } finally { left() }
       }
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Notiz konnte nicht dupliziert werden.', 'error')
@@ -6341,8 +6344,12 @@ export default function App({ startupBootstrap }: AppProps) {
     const inside = filesInFolder(treeRef.current, path)
     const ready = await change.before(syncPath, inside)
     if (!ready) return
-    const nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
-    if (nextPath && nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
+    const left = await syncEngine.beginLeaving(syncPath)
+    let nextPath: string
+    try {
+      nextPath = await window.fanotes.renameEntry(path, nextName, ready.vaultId)
+      if (nextPath && nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
+    } finally { left() }
     if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
     if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
     if (session !== vaultSessionGenerationRef.current) return
@@ -6482,8 +6489,12 @@ export default function App({ startupBootstrap }: AppProps) {
       const inside = filesInFolder(treeRef.current, path)
       const ready = await change.before(syncPath, inside)
       if (!ready) return
-      const nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId)
-      if (nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
+      const left = await syncEngine.beginLeaving(syncPath)
+      let nextPath: string
+      try {
+        nextPath = await window.fanotes.moveEntry(path, destFolder, ready.vaultId)
+        if (nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
+      } finally { left() }
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
       if (session !== vaultSessionGenerationRef.current) return
@@ -6614,6 +6625,7 @@ export default function App({ startupBootstrap }: AppProps) {
     let mutationMarked = false
     let syncPath = path
     let dropShares: (() => ReturnType<typeof dropShareSources>) | null = null
+    let left: () => void = () => undefined
     try {
       const active = activePathRef.current
       if (active && (active === path || active.startsWith(`${path}/`)) && !await flushDocumentLayers()) {
@@ -6647,6 +6659,7 @@ export default function App({ startupBootstrap }: AppProps) {
       dropShares = () => dropShareSources(path, syncPath, ready.vaultId, inside, ready.there)
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
       try {
+        left = await syncEngine.beginLeaving(syncPath)
         undoToken = await window.fanotes.trashEntry(path, ready.vaultId)
       } catch (error) {
         if (session === vaultSessionGenerationRef.current && treeRef.current === without) treeSyncRef.current!.patch(shown)
@@ -6654,6 +6667,7 @@ export default function App({ startupBootstrap }: AppProps) {
         throw error
       }
       syncEngine.markGone(syncPath, await filesGoneWith(path))
+      left()
       const shareSources = dropShares()
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
@@ -6714,6 +6728,7 @@ export default function App({ startupBootstrap }: AppProps) {
         })()
       }
     } finally {
+      left()
       if (mutationMarked) {
         mutatingEntryPathsRef.current.delete(path)
         setMutatingEntryPaths((current) => current.filter((entryPath) => entryPath !== path))

@@ -616,6 +616,32 @@ for (const list of Object.values(LISTS)) {
       await settle(a, b)
       for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [[...LONG, 'b', 'neu'].sort(), []])
     })
+    // Also a new list nobody wrote in yet. Whoever syncs first, what the other device added is a new entry and stays.
+    for (const fresh of [[], ['neu']]) for (const first of ['the other device', 'this one']) await check(`new list: a short one trashed, ${fresh.length ? 'one new entry' : 'no entry yet'}, the other device adds one, ${first} syncs first (${path})`, async () => {
+      const [a, b] = await pair()
+      await a.put(path, doc('x', 'y', 'z'), list.name)
+      await settle(a, b)
+      await replaceList(a, 'trash', doc(...fresh))
+      await b.put(path, doc('x', 'y', 'z', 'b'), list.name)
+      for (const device of first === 'this one' ? [a, b] : [b, a]) await device.sync()
+      await settle(a, b)
+      assert.equal(a.text(path), b.text(path), 'both devices hold the same list')
+      for (const device of [a, b]) {
+        const ids = list.ids(device.text(path))
+        for (const id of ['b', ...fresh]) assert.ok(ids.includes(id), `${id} stays (${ids})`)
+        // The list was changed elsewhere after the last common version: changed beats deleted, as for any note.
+        if (first !== 'this one') assert.deepEqual([...ids].sort(), ['b', ...fresh, 'x', 'y', 'z'])
+        assert.deepEqual(device.copies(), [])
+      }
+    })
+    await check(`new list: a short one trashed, no entry yet, nothing added elsewhere: the old entries stay in the trash (${path})`, async () => {
+      const [a, b] = await pair()
+      await a.put(path, doc('x', 'y', 'z'), list.name)
+      await settle(a, b)
+      await replaceList(a, 'trash', doc())
+      await settle(a, b)
+      for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)), device.copies()], [[], []])
+    })
     for (const how of ['trash', 'rename']) await check(`new list: a short one ${how === 'trash' ? 'trashed' : 'renamed'}, the other device adds one: what the new list lacks is not deleted (${path})`, async () => {
       const [a, b] = await pair()
       await a.put(path, doc('x', 'y', 'z'), list.name)

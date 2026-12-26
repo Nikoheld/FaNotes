@@ -262,12 +262,22 @@ The server still has the old note under that path. Nobody may take the new note 
 1. The user's own rename, move or trash marks the path and the files the app really took along (`markGone`; the desktop's
    main process lists them, `electron/gone-files.cjs`). A companion that is missing for another reason is not in that list and is
    put back. Marks of a conversion or an import do not count for the rules below.
+   The files go one after the other, and the list is only known at the end. So the path and the names that can go along are noted
+   *before* the first one moves (`beginLeaving`, `leaving` in the sync state) and withdrawn when the change ended, also when it
+   failed. While one is noted, a sync puts no missing file back, and it looks once more right before it writes one that it had
+   already downloaded. When the app ended in the middle, the next push settles the note: what is gone gets the user's mark, what
+   still lies there is not deleted, and what cannot be reached waits (`settleLeaving`).
 2. A file at or under a marked path whose size or time is not that of the synced version is remembered as *replaced*
    (`replaced` in the sync state) until it was uploaded or is gone: the mark ends with one cycle, the upload may not.
 3. A replaced file goes up as it is, however much smaller, also while it is still empty. One that cannot be read waits: it is
    neither sent nor overwritten. The task list and the calendar keep their own rule. A replaced `.fanote` counts as unchanged
    only when its bytes are the same, not when only its text is (an untouched template), and a delete from elsewhere, meant
    for the old note, does not take it.
+   When the delete of the old note is already on the server, there is no common version left to compare with, and the server
+   guards the deleted note against a much shorter one. This device therefore remembers the names it freed with the revision of
+   that delete (`freed`, the last 500; also for a rename outside the app that it recognised) and sends the clear flag when the
+   server still has exactly that delete. A name freed on *another* device is not covered: a short note there is listed as not
+   uploaded until it has grown.
 4. When the other device edited the old note meanwhile, the new note keeps the name and the edited old one becomes a conflict
    copy. The device with the new note knows that from 2. The other device knows it from the archive: with a common version, and
    when the `created` of one side is **later** than the `created` of the common version (compared as times), the two are not
@@ -282,6 +292,13 @@ Limits: an *older* note that was renamed to the freed name is merged like an edi
 has no such date: when the device with the new note syncs first and both notes share lines, the other device still merges its
 edit into the new note. Its own version goes whole into the note's history first when the merge takes a quarter of its lines
 or half of its ink away (`losesMuch` in `electron/note-history.cjs`), not only every 12 hours.
+
+**The task list and the calendar after a trash.** Trashing is the user's own deletion and holds as long as nobody changed the
+list elsewhere after the last common version. When another device did, *changed* beats *deleted*, as for any note: its list
+comes back with everything in it, and the entries of the new list join it. What the other device added is a new entry and
+stays in every order. When the new list was already on the server before the other device synced its addition, that device
+merges with the common version: the addition and the new entries stay, the events trashed before it stay away. Rules for the
+entries: `MANAGED_NOTES_MERGE.md`, "A new list in place of a long one".
 
 The common version (the *merge base*) is kept per note by the desktop (`mergeBases`): the exact
 ciphertext the server holds for the revision this device last synced, encrypted with the vault's data

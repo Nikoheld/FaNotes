@@ -117,8 +117,11 @@ const computer = async (name, account) => {
   if (account) await host.writeSecrets(account)
   const d = { root, host, name, downloads: 0 }
   let clock = Date.now() - 1e6
-  const fetchImpl = (input, init) => {
-    if (/\/files\//u.test(String(input)) && (init?.method ?? 'GET') === 'GET') d.downloads += 1
+  const fetchImpl = async (input, init) => {
+    if (/\/files\//u.test(String(input)) && (init?.method ?? 'GET') === 'GET') {
+      d.downloads += 1
+      await d.whileDownloading?.()
+    }
     return globalThis.fetch(input, init)
   }
   d.launch = async () => {
@@ -166,14 +169,18 @@ const pair = async (fill, converted = false) => {
 }
 const settle = async (one, two) => { for (let round = 0; round < 2; round += 1) { await one.sync(); await two.sync() } await one.sync() }
 
-// The same steps as main.cjs: the entry, its companion, its side pages, its page text, its history. `to` null: the trash.
-const change = async (d, from, to, { folder = false, away = (path) => d.engine.markGone(path, goneFiles.take(path)) } = {}) => {
+// `between`: runs after every single file that went, while the rest is still there and nothing is marked. `ends`: how the
+// app ends it (`killed`: not at all).
+// The same steps as App.tsx and main.cjs: the entry, its companion, its side pages, its page text, its history. `to` null: the trash.
+const change = async (d, from, to, { folder = false, away = (path) => d.engine.markGone(path, goneFiles.take(path)), between = null, killed = false } = {}) => {
   const moved = async (path, next) => {
     if (!existsSync(join(d.root, path))) return false
     if (next === null) await fsp.rm(join(d.root, path), { recursive: true })
     else { await fsp.mkdir(dirname(join(d.root, next)), { recursive: true }); await fsp.rename(join(d.root, path), join(d.root, next)) }
+    await between?.()
     return true
   }
+  const left = await d.engine.beginLeaving(from)
   await goneFiles.during(from, async () => {
     await moved(from, to)
     const owned = folder ? [] : companionPaths(from)
@@ -183,7 +190,9 @@ const change = async (d, from, to, { folder = false, away = (path) => d.engine.m
     for (const pdf of ['Blatt.pdf', 'Fach/Blatt.pdf']) if ((pdf === from || pdf.startsWith(`${from}/`)) && await moved(pageText(pdf), to && pageText(`neu/${pdf}`))) goneFiles.note(pageText(pdf))
     if (to) for (const own of [from, ...owned]) await history.relocateNoteHistory(d.root, own, own === from ? to : companionNotePath(to, own.slice(own.lastIndexOf('.'))), folder)
   })
+  if (killed) return
   away(from)
+  left()
 }
 const pageText = (path) => `.fanotes/page-text/${createHash('sha256').update(path).digest('hex').slice(0, 32)}.json`
 const longNote = (title) => `# ${title}\n\n${Array.from({ length: 160 }, (_, line) => `Zeile ${line} über ein Thema, das erklärt wird.`).join('\n\n')}\n`
@@ -231,6 +240,141 @@ try {
       assert.equal(one.engine.state.replaced, undefined)
     })
   }
+  // The files go one after the other, and main says which only at the end. A sync at any moment in between must neither put
+  // one back nor take it for deleted elsewhere.
+  for (const [kind, from, to, folder, , fill] of kinds) for (const [how, next] of [['renamed', to], ['moved', `Archiv/${from.split('/').at(-1)}`], ['trashed', null]]) for (const end of ['', ', then the app is killed']) {
+    await check(`${kind}: ${how} with a sync after every single file${end}: nothing old comes back`, async () => {
+      const [one, two] = await pair(fill)
+      let syncs = 0
+      await change(one, from, next, { folder, killed: Boolean(end), between: async () => { syncs += 1; await one.sync() } })
+      assert.ok(syncs >= (folder ? 1 : 2), 'the sync ran in between')
+      const wanted = await one.files()
+      assert.ok(!wanted.some((file) => file === from || file.startsWith(`${from}/`)), wanted.join(', '))
+      if (end) { await sleep(50); await one.launch() }
+      await settle(one, two)
+      for (const d of [one, two]) assert.deepEqual(await d.files(), wanted, d.name)
+      assert.deepEqual([one.engine.state.leaving, one.engine.state.gone], [undefined, undefined])
+    })
+  }
+  // The delete of the old note is on the server before the new one comes. The server guards the deleted note against a much
+  // shorter one, so this device has to say that the name is free.
+  for (const [how, away] of [
+    ['renamed', (d) => change(d, 'Heft.md', 'Neu.md')],
+    ['trashed', (d) => change(d, 'Heft.md', null)],
+    ['renamed with a sync in the middle', (d) => change(d, 'Heft.md', 'Neu.md', { between: () => d.sync() })],
+    ['renamed outside the app', async (d) => { await fsp.rename(join(d.root, 'Heft.md'), join(d.root, 'Neu.md')); await fsp.rename(join(d.root, 'Heft.famd'), join(d.root, 'Neu.famd')) }],
+  ]) await check(`a note: ${how} and synced, then a short one of the old name: it reaches the other device`, async () => {
+    for (const restart of [false, true]) {
+      const [one, two] = await pair(async (d) => { await fillNote('Heft.md')(d); await d.put('Heft.md', longNote('Alt').repeat(3)) })
+      await away(one)
+      await settle(one, two)
+      assert.equal(await two.text('Heft.md'), null)
+      if (restart) { await sleep(50); await one.launch() }
+      // Empty for its first seconds, as a new note is.
+      await one.put('Heft.md', '')
+      await settle(one, two)
+      await one.put('Heft.md', NEW_NOTE)
+      await settle(one, two)
+      for (const d of [one, two]) { assert.equal(await d.text('Heft.md'), NEW_NOTE, d.name); assert.deepEqual(d.engine.getState().failed, [], d.name) }
+      assert.deepEqual(await two.files(), await one.files())
+      // From then on it is guarded like every note: a damaged file does not replace it.
+      await one.put('Heft.md', longNote('Neu').repeat(3))
+      await settle(one, two)
+      await one.put('Heft.md', '# He')
+      await settle(one, two)
+      for (const d of [one, two]) assert.equal(await d.text('Heft.md'), longNote('Neu').repeat(3), d.name)
+    }
+  })
+  // The listing of the vault began before the files went and looked at them afterwards: it has neither the old names nor the
+  // new ones, and nobody could tell a rename from files that are lost. What brought the ink of a renamed PDF back in the app.
+  for (const [kind, from, to, folder, paths, fill] of kinds) for (const next of [to, null]) {
+    await check(`${kind}: ${next ? 'renamed' : 'trashed'} while the sync lists the vault: nothing old comes back`, async () => {
+      const [one, two] = await pair(fill)
+      const { scan } = one.host
+      let open, reached, done
+      const old = [...paths, ...paths.map((path) => path.replace(/\.(?:md|pdf)$/u, '.famd'))]
+      const gate = new Promise((resolve) => { open = resolve })
+      const allWent = new Promise((resolve) => { reached = resolve })
+      one.host.scan = async (...args) => {
+        one.host.scan = scan
+        const before = await scan(...args)
+        done = change(one, from, next, { folder, between: async () => {
+          if (old.some((path) => existsSync(join(one.root, path)))) return
+          reached()
+          await gate
+        } })
+        await allWent
+        const now = new Set((await scan(...args)).map((entry) => entry.path))
+        return before.filter((entry) => now.has(entry.path))
+      }
+      await one.sync()
+      open()
+      await done
+      const wanted = await one.files()
+      assert.ok(!wanted.some((file) => old.includes(file)), wanted.join(', '))
+      await settle(one, two)
+      for (const d of [one, two]) assert.deepEqual(await d.files(), wanted, d.name)
+    })
+  }
+  await check('killed before the first file went, or the move fails: nothing is deleted', async () => {
+    for (const killed of [true, false]) {
+      const [one, two] = await pair(fillPdf('Blatt.pdf'))
+      const all = await one.files()
+      const left = await one.engine.beginLeaving('Blatt.pdf')
+      await one.sync()
+      if (killed) { await sleep(50); await one.launch() } else left()
+      await settle(one, two)
+      for (const d of [one, two]) assert.deepEqual(await d.files(), all, d.name)
+      assert.equal(one.engine.state.leaving, undefined)
+      // Later a file goes missing without the user: it comes back as ever.
+      await fsp.rm(join(one.root, 'Blatt.famd'))
+      await settle(one, two)
+      for (const d of [one, two]) assert.deepEqual(await d.files(), all, d.name)
+    }
+  })
+  await check('killed after the PDF went and before its ink: the ink stays, the PDF is gone', async () => {
+    const [one, two] = await pair(fillPdf('Blatt.pdf'))
+    await one.engine.beginLeaving('Blatt.pdf')
+    await fsp.rm(join(one.root, 'Blatt.pdf'))
+    await sleep(50)
+    await one.launch()
+    await settle(one, two)
+    for (const d of [one, two]) { assert.equal(await d.text('Blatt.pdf'), null, d.name); assert.equal(await d.text('Blatt.famd'), ink('Tinte alt'), d.name) }
+  })
+  await check('an edit from the other device arrives in the middle of a rename: it is kept', async () => {
+    const [one, two] = await pair(fillNote('Heft.md'))
+    const edited = `${longNote('Alt')}\nNachtrag vom Tower.\n`
+    await two.put('Heft.md', edited)
+    await two.sync()
+    await change(one, 'Heft.md', 'Neu.md', { between: () => one.sync() })
+    await settle(one, two)
+    for (const d of [one, two]) assert.deepEqual([await d.text('Heft.md'), await d.text('Neu.md')], [edited, longNote('Alt')], d.name)
+  })
+  await check('an edit from the other device arrives while a rename fails and is undone: the undo does not go over it', async () => {
+    const [one, two] = await pair(fillNote('Heft.md'))
+    const edited = `${longNote('Alt')}\nNachtrag vom Tower.\n`
+    await two.put('Heft.md', edited)
+    await two.sync()
+    const left = await one.engine.beginLeaving('Heft.md')
+    await fsp.rename(join(one.root, 'Heft.md'), join(one.root, 'Neu.md'))
+    await one.sync()
+    await fsp.rename(join(one.root, 'Neu.md'), join(one.root, 'Heft.md'))
+    left()
+    await settle(one, two)
+    // (The sync in the middle uploaded the new name; that copy stays.)
+    for (const d of [one, two]) assert.equal(await d.text('Heft.md'), edited, d.name)
+  })
+  await check('the user trashes the note while the sync is just fetching a missing file: it is not written back', async () => {
+    const [one, two] = await pair(fillNote('Heft.md'))
+    await fsp.rm(join(one.root, 'Heft.md'))
+    one.whileDownloading = async () => {
+      one.whileDownloading = null
+      one.engine.markGone('Heft.md', ['Heft.famd'])
+      await fsp.rm(join(one.root, 'Heft.famd'))
+    }
+    await settle(one, two)
+    for (const d of [one, two]) assert.deepEqual(await d.files(), [], d.name)
+  })
     await check('a converted account: a new, much smaller note of the old name stays what it is', async () => {
       const old = longNote('Alt') + randomBytes(30_000).toString('base64')
       const [one, two] = await pair(async (d) => d.put('Heft.fanote', await archive(old)), true)
