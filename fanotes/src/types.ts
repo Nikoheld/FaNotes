@@ -1,7 +1,7 @@
 import type { NoteBackupSnapshot, NoteBackupSummary } from './lib/noteBackup'
 import type { SendDataLinuxRuntime } from './lib/sendData'
 import type { NoteLinkRecord } from './lib/noteLink'
-import type { NoteTextField } from './lib/noteTextField'
+import type { GrownMarks, NoteTextField } from './lib/noteTextField'
 import type { NoteTextFieldOps } from '../electron/noteTextFieldMerge.mjs'
 import type { NoteAnnotation } from '../electron/noteAnnotation.mjs'
 import type { SubjectBookRecord } from './lib/subjectBook'
@@ -1124,7 +1124,7 @@ export type FaNotesApi = {
   /** `quick`: from the index as it was saved, without looking for changed files first (the first search after a start). */
   search: (query: string, options?: { supersede?: string; quick?: boolean }) => Promise<SearchHit[]>
   /** `inkBase`: the version of the page the strokes come from ('' for none), so strokes that reached the file since are kept. */
-  saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; inkBase?: string; noteRelativePath?: string }) => Promise<DrawingAsset>
+  saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; inkBase?: string; noteRelativePath?: string; grownMarks?: GrownMarks }) => Promise<DrawingAsset>
   listDrawings: () => Promise<DrawingLibraryItem[]>
   readDrawing: (id: string) => Promise<DrawingLibraryDocument>
   readFamdInk: (relativePath: string) => Promise<DrawingLibraryDocument | null>

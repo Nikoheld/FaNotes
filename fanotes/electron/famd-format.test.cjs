@@ -229,3 +229,19 @@ test('header scanning is linear in the number of typed header lines', () => {
   assert.ok(full < 4 * Math.max(half, 20) + 200, `2 MB took ${full} ms against ${half} ms for 1 MB`)
   assert.ok(full < 5000, `2 MB took ${full} ms`)
 })
+
+test('the ink of a grown page takes links and boxes along that still stand where they were, and only those', () => {
+  const link = (id, x, y) => ({ id, sourcePath: 'a.famd', targetPath: 'b.md', page: 1, x, y, style: 'text', label: 'L', aspect: 1.414444 })
+  const field = (id, x, y) => ({ id, page: 1, x, y, width: 0.4, fontSize: 18, text: 'T', aspect: 1.414444 })
+  const source = famd.serializeFamd('# a\n', { ...famd.emptyFamdPayload('2026-01-01T00:00:00Z'), noteLinks: [link('a', 0.7, 0.4), link('moved', 0.2, 0.9)], textFields: [field('t', 0.5, 0.3)] })
+  const marks = {
+    links: [{ id: 'a', from: [{ x: 0.7, y: 0.4 }], to: { x: 0.52, y: 0.32, aspect: 1.3 } }, { id: 'moved', from: [{ x: 0.2, y: 0.5 }], to: { x: 0.15, y: 0.4, aspect: 1.3 } }],
+    fields: [{ id: 't', from: [{ x: 0.5, y: 0.3 }], to: { x: 0.37, y: 0.24, width: 0.3, aspect: 1.3 } }],
+  }
+  const next = famd.placeGrownMarks(source, marks)
+  const { payload } = famd.parseFamd(next)
+  assert.deepEqual(payload.noteLinks.map(({ x, y }) => [x, y]), [[0.52, 0.32], [0.2, 0.9]])
+  assert.deepEqual(payload.textFields.map(({ x, y, width, text }) => [x, y, width, text]), [[0.37, 0.24, 0.3, 'T']])
+  assert.equal(famd.placeGrownMarks(next, marks), next, 'nothing to do: the very same text')
+  assert.equal(famd.placeGrownMarks(source, { links: 'x', fields: [{ id: 't' }] }), source, 'marks nobody can read change nothing')
+})

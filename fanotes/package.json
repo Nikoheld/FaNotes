@@ -53,6 +53,7 @@
     "check:note-state": "node scripts/check-note-state-electron.mjs",
     "check:note-scroll": "node scripts/check-note-scroll-restore-electron.mjs",
     "check:open-note-twice": "node scripts/check-open-note-twice.mjs",
+    "check:open-writes-nothing-electron": "node scripts/check-open-writes-nothing-electron.mjs",
     "check:deleted-after-save": "node scripts/check-deleted-after-save-electron.mjs",
     "check:quit-save-failed": "node scripts/check-quit-save-failed.mjs",
     "check:held-note-typing": "node scripts/check-held-note-typing-electron.mjs",
