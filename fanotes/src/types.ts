@@ -148,7 +148,6 @@ export type AppSettings = {
   spellcheck: boolean
   /** Fix a clear typo when the word is finished (space, punctuation, Enter); Backspace reverts. */
   autocorrect: boolean
-  vimMode: boolean
   autosaveDelay: number
   sidebarWidth: number
   rightPanelWidth: number
@@ -244,7 +243,6 @@ export type AppSettings = {
   recognitionMode: 'auto' | 'math' | 'text'
   lastRecognitionMode: 'math' | 'text'
   recognitionLanguage: 'de' | 'en' | 'fr'
-  autoOpenConversion: boolean
   keepDrawingAfterInsert: boolean
   autoCheckUpdates: boolean
   autoDownloadUpdates: boolean
@@ -304,8 +302,6 @@ export type AppSettings = {
   diagnosticsNoticeSeen: boolean
   /** Last opened note path. Restored on launch when the file still exists. */
   lastOpenNotePath: string
-  /** Persisted start-dashboard cards. Empty means the default clock, date, note, and subject. */
-  dashboardLayout: string
   /** Public channel id (32 hex) used in the homework query URL. */
   homeworkApiChannelId: string
   /** Local-only homework API secret. Never sent to backups. */
@@ -1348,6 +1344,8 @@ export type FaNotesApi = {
   confirmClose: (options?: { kept?: boolean }) => void
   cancelClose: () => void
   requestClose: () => void
+  /** Desktop only: something remembered in localStorage may have changed; the main process writes it to disk soon. */
+  rememberedWritten?: () => void
   /** Desktop only: work that could not be saved when the window closed (electron/unsaved-work.cjs). */
   unsaved?: {
     /** After the window saved everything it has: packs open .fanote notes; null when that is on disk too. */

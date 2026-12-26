@@ -112,6 +112,7 @@ const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const vaultRecovery = require('./vault-recovery.cjs')
 const unsavedWork = require('./unsaved-work.cjs')
+const { createRememberedState } = require('./remembered-state.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
@@ -745,6 +746,7 @@ const IPC = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  rememberedWritten: 'fanotes:remembered-written',
   closeCheck: 'fanotes:close-check',
   unsavedReport: 'fanotes:unsaved-report',
   unsavedExport: 'fanotes:unsaved-export',
@@ -786,7 +788,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   showLineNumbers: false,
   spellcheck: true,
   autocorrect: true,
-  vimMode: false,
   autosaveDelay: 750,
   sidebarWidth: 286,
   rightPanelWidth: 286,
@@ -847,7 +848,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   recognitionMode: 'auto',
   lastRecognitionMode: 'text',
   recognitionLanguage: 'de',
-  autoOpenConversion: false,
   keepDrawingAfterInsert: true,
   autoCheckUpdates: true,
   autoDownloadUpdates: true,
@@ -872,7 +872,6 @@ const DEFAULT_SETTINGS = Object.freeze({
   experimentalSendData: false,
   ...diagnostics.DIAGNOSTICS_SETTING_DEFAULTS,
   lastOpenNotePath: '',
-  dashboardLayout: '',
   homeworkApiChannelId: '',
   homeworkApiSecret: '',
   ocrModelKeepAliveSeconds: 120,
@@ -9766,7 +9765,10 @@ function registerIpcHandlers() {
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       isCurrentVault: (root) => root === currentVaultPath,
       onWriting: (root, paths) => importerFiles.add(root, paths),
-      replaceArchive: (root, archive, write) => fanoteSyncHooks().aroundArchiveWrite(root, archive, write),
+      replaceArchive: async (root, archive, write) => {
+        const file = root === currentVaultPath ? await fanoteArchiveAbsolute(root, archive, { allowMissing: true }).catch(() => null) : null
+        return file ? fanoteVault().writeIntoArchive(root, file, write) : write()
+      },
       onRenamed: (root, moves) => followImportedNote(root, moves),
       // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
       knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
@@ -10005,6 +10007,7 @@ function registerIpcHandlers() {
     writeCapture.disarm()
     invalidateCloseWarningState()
   })
+  ipcMain.on(IPC.rememberedWritten, (event) => { if (isTrustedIpcSender(event)) rememberedState.written() })
   ipcMain.on(IPC.requestClose, (event) => {
     if (!isTrustedIpcSender(event)) return
     const win = BrowserWindow.fromWebContents(event.sender)
@@ -10270,6 +10273,7 @@ async function createWindow() {
   // the document is parsed shows no white flash and lets the shell paint right after it renders.
   mainWindow.webContents.once('dom-ready', revealWindow)
   mainWindow.on('focus', () => { vaultWatcher?.nudge(); importWatcher?.nudge() })
+  mainWindow.on('blur', () => rememberedState.now())
   // No periodic rescans while the window is hidden or minimized; showing it rescans at once.
   // A note in its own window counts as a visible window: it shows outside changes too.
   mainWindow.on('minimize', followVisibility)
@@ -10331,6 +10335,7 @@ async function createWindow() {
   mainWindow.on('close', (event) => {
     if (allowWindowClose || !mainWindow || mainWindow.webContents.isDestroyed()) return
     event.preventDefault()
+    rememberedState.now()
     void requestMainWindowClose()
   })
   // Logging off or shutting down saves the way closing the window does: the renderer flushes pending notes and
@@ -10975,6 +10980,9 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   try { updateLocks?.clearAppRunning() } catch { /* the marker is ignored once this pid is gone */ }
 })
+
+// What the window remembers is on disk soon, not only after a clean quit (remembered-state.cjs).
+const rememberedState = createRememberedState({ flush: () => session.defaultSession.flushStorageData() })
 
 let treeCacheFlushed = false
 app.on('before-quit', (event) => {

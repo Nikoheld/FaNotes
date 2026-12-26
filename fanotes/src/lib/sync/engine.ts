@@ -3269,6 +3269,8 @@ export class SyncEngine {
         ...(local.kind === 'blank' ? { blank: true } : {}),
         ...fanoteFacts(path, local.bytes),
       }
+      // Sent already, before the app ended: from here on this is the common version.
+      if (this.isNewList(path)) this.forgetReplaced(path)
       if (local.sha256 === meta.sha256 && this.mergeBasesOn(path)) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: (await canonicalNote(path, local.bytes, local.judged)).bytes })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
@@ -3492,6 +3494,8 @@ export class SyncEngine {
       if (error instanceof SyncStale && newCopy) await this.host.remove(newCopy.copyPath).catch(() => undefined)
       throw error
     }
+    // The server's list is here now, so what the user takes out of it from here on is a deletion.
+    if (managed) this.forgetReplaced(path)
     if (newCopy) {
       this.state.conflicts = [...this.state.conflicts, newCopy].slice(-50)
       this.log('warn', `Konflikt bei „${path}“: die lokale Fassung liegt jetzt unter „${newCopy.copyPath}“.`)
@@ -3777,7 +3781,7 @@ export class SyncEngine {
     // the first in sort order) is synced; the other stays here, is listed as failed and is never changed.
     this.twinLosers = this.findUnicodeTwins(entries)
     for (const [loser, winner] of this.twinLosers) this.failures.set(loser, `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
-    if (this.state.gone) for (const entry of entries) this.noteReplaced(entry.path, entry)
+    if (this.state.gone) for (const entry of entries) await this.noteReplaced(entry.path, entry)
     for (const path of this.state.replaced ?? []) if (this.acceptsPath(path) && !present.has(path) && !this.offlineFolderOf(path)) this.forgetReplaced(path)
     for (const entry of entries) {
       if (this.twinLosers.has(entry.path)) continue
@@ -4201,7 +4205,7 @@ export class SyncEngine {
       this.log('warn', kind === 'blank'
         ? `„${entry.path}“ ist leer und wird nicht über die vorhandene Fassung hochgeladen.`
         : `„${entry.path}“ ist viel kürzer als die vorhandene Fassung und wird nicht darüber hochgeladen.`)
-      return this.restoreInstead(entry, base!, raw)
+      return this.restoreInstead(entry, base!, raw, 'blank', false, depth)
     }
     const id = base?.id ?? await fileIdFor(this.keys, entry.path)
     const waiting = this.newerRemoteWaiting(id, base?.revision ?? 0)
@@ -4302,7 +4306,7 @@ export class SyncEngine {
               continue
             }
           }
-          if (base) return this.restoreInstead(entry, { ...base, revision: current?.revision ?? base.revision }, raw, 'guard')
+          if (base) return this.restoreInstead(entry, { ...base, revision: current?.revision ?? base.revision }, raw, 'guard', false, depth)
           // A new file here under the name of a note deleted on the server: the server keeps refusing a much shorter
           // note in place of the deleted one. It is not recorded as synced (it exists only here: a note another device
           // puts under this name later must meet it as a local change and become a conflict copy, never replace it).
@@ -4374,7 +4378,7 @@ export class SyncEngine {
             return this.holdUpload(entry.path, 'unusable')
           }
         }
-        if (kind === 'blank' && base) return this.restoreInstead(entry, base, raw)
+        if (kind === 'blank' && base) return this.restoreInstead(entry, base, raw, 'blank', false, depth)
         return 'conflict'
       }
     }
@@ -4498,7 +4502,7 @@ export class SyncEngine {
    * A tracked note that cannot be read here. The server copy is written back beside it, unless the note was deleted on
    * another device: that is reported once and the same bytes are not looked up again (no download per cycle).
    */
-  private async restoreUnreadable(entry: SyncScanEntry, base: LocalBase, raw: Uint8Array): Promise<'conflict' | 'skipped' | 'held'> {
+  private async restoreUnreadable(entry: SyncScanEntry, base: LocalBase, raw: Uint8Array): ReturnType<SyncEngine['restoreInstead']> {
     const sha256 = await this.refusalHash(entry.path, raw)
     const refusals = this.uploadRefusals.get(entry.path)
     if (refusals && refusals.key === `${base.id}:${base.revision}:${sha256}` && refusals.count >= MAX_UPLOAD_REFUSALS) {
@@ -4509,7 +4513,7 @@ export class SyncEngine {
   }
 
   /** The blank (or, after a guard rejection, collapsed) local file is kept beside the note. The server copy is written back. */
-  private async restoreInstead(entry: SyncScanEntry, base: LocalBase, localBytes: Uint8Array, why: 'blank' | 'guard' = 'blank', corrupt = false): Promise<'conflict' | 'skipped'> {
+  private async restoreInstead(entry: SyncScanEntry, base: LocalBase, localBytes: Uint8Array, why: 'blank' | 'guard' = 'blank', corrupt = false, depth = 0): Promise<'uploaded' | 'unchanged' | 'conflict' | 'skipped' | 'held' | 'resolved'> {
     if (!this.session || !this.host || !this.state || !this.keys) return 'skipped'
     // The editor still holds this note. Writing under it would be saved over again; try once it is quiet.
     if (this.pathBusy(entry.path)) return 'skipped'
@@ -4541,6 +4545,9 @@ export class SyncEngine {
     // The download took a while: a save (or an editor) since `localBytes` was read is newer than the copy about to
     // be made. The note is left alone and meets the next cycle's fresh look.
     if (this.pathBusy(entry.path) || await this.changedSince(entry.path, localBytes)) return 'skipped'
+    // Only a list written anew. Any other very short list may be the user's own large deletion: the copy is its only trace.
+    const joined = this.isNewList(entry.path) ? await this.joinLists(entry.path, localBytes, plain) : null
+    if (joined) return this.restoreListWith(entry, base.id, download, localBytes, plain, joined, depth)
     const at = new Date(this.options?.now?.() ?? Date.now())
     const copyPath = await this.writeConflictCopy(entry.path, localBytes, at, at.getTime())
     let stat: SyncScanEntry
@@ -4554,6 +4561,7 @@ export class SyncEngine {
       }
       throw error
     }
+    if (this.isNewList(entry.path)) this.forgetReplaced(entry.path)
     const conflict = { path: entry.path, copyPath, at: at.toISOString() }
     this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
     this.log('warn', why === 'guard'
@@ -4575,6 +4583,44 @@ export class SyncEngine {
       ...(plainIdentity ? { contentSha256: plainIdentity } : {}),
     }
     return 'conflict'
+  }
+
+  /**
+   * The server's task list or calendar (`server`) with the entries of `local`, a much shorter one of the same name: the app
+   * writes a new list after the old one was trashed or renamed. Without a common version, so an entry `local` lacks is not
+   * deleted. `server` itself when it holds everything. Null when it is not certain (a damaged list,
+   * another note, a task that differs with no later change, still much shorter): then `local` becomes a conflict copy as for any note.
+   */
+  private async joinLists(path: string, local: Uint8Array, server: Uint8Array): Promise<Uint8Array | null> {
+    const { result } = await runNoteWork('joinNewList', { path, local, remote: server, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now(), maxBytes: this.maxFileBytes() })
+    if (result?.kind !== 'merged') return result ? server : null
+    return muchSmaller(result.bytes.byteLength, server.byteLength) || (await judgeNote(path, result.bytes)).kind !== 'present' ? null : result.bytes
+  }
+
+  /** Writes `joined` (see `joinLists`) over the short list here; entries the server lacks are uploaded in this cycle. */
+  private async restoreListWith(entry: SyncScanEntry, id: string, { revision, blob }: { revision: number; blob: Uint8Array }, localBytes: Uint8Array, server: Uint8Array, joined: Uint8Array, depth: number) {
+    const { path } = entry
+    const judged = await judgeNote(path, server)
+    if (this.pathBusy(path) || !this.state) return 'skipped' as const
+    let stat: SyncScanEntry
+    try {
+      stat = await this.writeGuarded(path, joined, this.options?.now?.() ?? Date.now(), { bytes: localBytes })
+    } catch (error) {
+      // A save landed since: the next cycle takes a fresh look.
+      if (error instanceof SyncStale) return 'skipped' as const
+      throw error
+    }
+    const more = joined !== server
+    if (!more) this.forgetReplaced(path)
+    const [sha256, identity] = [canonicalHashOf(judged), isUnreadable(judged) ? '' : identityOf(judged)]
+    // With entries of its own: the server's size and no mtime, so the push sees the list as changed.
+    this.state.files[path] = { id, revision, sha256, size: more ? server.byteLength : stat.size, mtimeMs: more ? 0 : stat.mtimeMs, ...(identity ? { contentSha256: identity } : {}), ...fanoteFacts(path, server) }
+    this.keepBase(path, id, revision, sha256, { blob, ...(isFanoteSyncPath(path) ? { archive: server } : {}) })
+    this.log('info', more
+      ? `Die Einträge der neuen Liste „${path}“ wurden in die Liste vom Server aufgenommen.`
+      : `Die Liste „${path}“ wurde vom Server zurückgeholt; die kurze hier enthielt nichts Neues.`)
+    this.options?.onApplied?.({ written: [path], removed: [] })
+    return more && depth === 0 ? this.uploadPath(stat, depth + 1) : 'resolved' as const
   }
 
   private async deletePath(path: string, renamed = false): Promise<'deleted' | 'conflict' | 'skipped'> {
@@ -4770,6 +4816,7 @@ export class SyncEngine {
     const state = this.state
     state.pendingDeletes = state.pendingDeletes.filter((entry) => (
       !considered.has(entry)
+      || [...this.unreadLists].some((list) => presentNow.has(list) && (list === entry || list.startsWith(`${entry}/`)))
       || tracked.some((candidate) => (candidate === entry || candidate.startsWith(`${entry}/`)) && !presentNow.has(candidate))
     ))
     const gone = state.gone?.filter((entry) => state.pendingDeletes.includes(entry))
@@ -4828,23 +4875,45 @@ export class SyncEngine {
   /**
    * The user renamed, moved or trashed the note the server still has under this path, and `now` is not the version that
    * was synced: another note took the name. Remembered beside the mark until that note was uploaded or is gone, because the
-   * mark is used up after one cycle, while the note can still be open or its upload can fail. The two lists keep their own rule.
+   * mark is used up after one cycle, while the note can still be open or its upload can fail. The two lists
+   * keep their own rule (docs/MANAGED_NOTES_MERGE.md, "A new list in place of a long one").
    */
-  private noteReplaced(path: string, now: { size: number; mtimeMs: number }) {
+  private async noteReplaced(path: string, now: { size: number; mtimeMs: number }) {
     const base = this.state?.files[path]
-    if (!this.state || !base || managedKindOfPath(path) !== null || this.state.replaced?.includes(path)) return
+    if (!this.state || !base || this.state.replaced?.includes(path)) return
     if (base.size === now.size && base.mtimeMs === now.mtimeMs) return
     if (!this.state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return
+    if (managedKindOfPath(path) !== null) {
+      // The user may also have put the old list back and gone on in it: then it is no other list, and what it lacks was deleted.
+      const { state } = this
+      const local = await this.host?.read(path).catch(() => null)
+      const anew = local && await runNoteWork('listWrittenAnew', { path, base: await this.loadBase(path, base), baseSha256: base.sha256, local })
+      if (this.state !== state || state.files[path] !== base || state.replaced?.includes(path)) return
+      // Not readable now: the mark stays for the next look (see `settlePendingDeletes`).
+      if (typeof anew === 'boolean') this.unreadLists.delete(path)
+      else this.unreadLists.add(path)
+      if (!anew) return
+      // A list written anew: the synced version is no common version of it. An entry it lacks was not deleted.
+      this.dropBase(base.id)
+    }
     this.state.replaced = [...(this.state.replaced ?? []), path]
   }
 
+  /** Lists under an open mark that could not be read yet, so nobody knows whether they are the old one (see `noteReplaced`). */
+  private readonly unreadLists = new Set<string>()
+
   private async noteReplacedNow(path: string) {
     const stat = await this.statOf(path)
-    if (stat) this.noteReplaced(path, stat)
+    if (stat) await this.noteReplaced(path, stat)
   }
 
   private isReplaced(path: string) {
-    return Boolean(this.state?.replaced?.includes(path))
+    return managedKindOfPath(path) === null && Boolean(this.state?.replaced?.includes(path))
+  }
+
+  /** A task list or calendar written anew after the user trashed or renamed the old one (see `noteReplaced`), not uploaded yet. */
+  private isNewList(path: string) {
+    return managedKindOfPath(path) !== null && Boolean(this.state?.replaced?.includes(path))
   }
 
   /**
@@ -5094,6 +5163,8 @@ export class SyncEngine {
         const now = this.options?.now?.() ?? Date.now()
         const written: string[] = []
         const removed: string[] = []
+        /** Copies of files that were saved again in the last moment: still a conflict. */
+        const stays = new Set<string>()
         appliedWritten = written
 
         if (keep === 'copy') {
@@ -5123,8 +5194,10 @@ export class SyncEngine {
           }
           // The upload took a while. An edit that landed on an original in that time (autosave, external tool) is newer
           // than the bytes shown in the preview: nothing local is replaced then (the uploaded revisions are rolled back).
+          const seenNow = new Map<string, string | null>()
           for (const pair of group.pairs) {
             const seen = await host.read(pair.path).catch(() => null)
+            seenNow.set(pair.path, seen && await sha256Hex(seen))
             if (this.conflictBusy(pair.path) || this.conflictBusy(pair.copyPath) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
               await this.revertChosen(uploaded, now)
               return changed
@@ -5135,14 +5208,27 @@ export class SyncEngine {
             // The server archived the replaced version on upload. On desktop it also goes to the
             // system trash; the browser vault deletes for good, so there the file is overwritten in place.
             const browser = this.options?.platform === 'web' || this.options?.platform === 'browser-preview'
-            if (!browser && await this.exists(pair.path)) await host.remove(pair.path)
-            const stat = await host.write(pair.path, bytes, now)
+            // A save that is through since that look (a pack of the open note is one) is not replaced: the copy stays then.
+            const seen = seenNow.get(pair.path) ?? null
+            let stat: SyncScanEntry
+            try {
+              if (!browser && seen !== null) await host.remove(pair.path, undefined, { sha256: seen })
+              stat = await host.write(pair.path, bytes, now, undefined, { sha256: browser ? seen : null })
+            } catch (error) {
+              if (!(error instanceof Error && error.message.includes('SYNC_STALE'))) throw error
+              if (!written.length) {
+                await this.revertChosen(uploaded, now)
+                return changed
+              }
+              stays.add(pair.copyPath)
+              continue
+            }
             // Offline the recorded base stays: the next push sees the new bytes and sends them on top of it.
             if (online) this.state.files[pair.path] = { ...this.state.files[pair.path], size: stat.size, mtimeMs: stat.mtimeMs }
             written.push(pair.path)
           }
           for (const pair of group.pairs) {
-            if (await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
+            if (!stays.has(pair.copyPath) && await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
           }
         } else if (keep === 'original') {
           for (const pair of group.pairs) {
@@ -5169,7 +5255,7 @@ export class SyncEngine {
           }
         }
 
-        const copies = new Set(group.pairs.map((pair) => pair.copyPath))
+        const copies = new Set(group.pairs.map((pair) => pair.copyPath).filter((path) => !stays.has(path)))
         this.state.conflicts = this.state.conflicts.filter((conflict) => !copies.has(conflict.copyPath))
         await this.persistState()
         if (written.length || removed.length) this.options?.onApplied?.({ written, removed })
