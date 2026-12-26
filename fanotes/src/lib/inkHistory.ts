@@ -18,6 +18,8 @@ export type EncodedInkHistory<T> = {
   extras: T[]
   undo: InkStrokeRef[][]
   redo: InkStrokeRef[][]
+  /** Which strokes the places stand for (electron/inkHistoryMark.mjs). Without it, or on another page, the steps are not used. */
+  page?: string
 }
 
 const isIndex = (value: unknown, length: number): value is number => (

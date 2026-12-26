@@ -11,6 +11,7 @@ import {
   defaultKeymap,
   history,
   historyKeymap,
+  isolateHistory,
   redo,
   redoDepth,
   undo,
@@ -79,7 +80,7 @@ import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../
 import { isExternalNotePath } from '../lib/externalNote'
 import { bareUrlsIn } from '../lib/hyperlinks'
 import { docFlags, primeDocFlags } from '../lib/cmDocFlags'
-import { TableWidget, flushTableEdits, focusTableCell, tableBlocksOf, tableWidgetState } from './markdownTableWidget'
+import { TableWidget, flushTableEdits, formatTableCell, focusTableCell, tableBlocksOf, tableWidgetState } from './markdownTableWidget'
 import { newTableText } from '../lib/markdownTable'
 import { htmlTableToMarkdown } from '../lib/markdownTableDom'
 import { htmlToMarkdown } from '../lib/htmlToMarkdown'
@@ -110,10 +111,11 @@ import { announcePaperCameraMoved } from '../lib/paperViewMemory'
 import { fenceIsOpen, isFenceLine, liveMathPairs, toggleTaskLine } from '../lib/noteEveryday'
 import { clientYFromTextAnchor, registerPaperTextAnchorProvider, textAnchorFromView } from '../lib/paperTextAnchor'
 import { editorLineEndings, outsideUpdate, withOpenEnd } from '../lib/outsideText'
+import { caretAfterLineFormat, formatLines, type LineFormat } from '../lib/lineFormat'
 import { minimalReplacement } from '../lib/textReplacement'
 import { inkMarkerBypass, inkMarkerExtension, repairInkMarkers, snapOutOfInkMarkers } from '../lib/inkMarkers'
-import { uiText } from '../i18n'
-import { analyzeLine, noteMarkdownExtensions, type FormatKind, type LineInfo } from '../lib/wordFormat'
+import { translateUiText, uiText } from '../i18n'
+import { analyzeLine, linkAddressAt, noteMarkdownExtensions, type FormatKind, type LineInfo } from '../lib/wordFormat'
 import {
   FANOTES_MARKDOWN_MIME,
   activeActions,
@@ -132,6 +134,8 @@ import {
   wordCharLeft,
   wordCharRight,
   wordDelete,
+  wordLinkEnter,
+  wordEditAnnotation,
   wordEditingState,
   wordGroupLeft,
   wordGroupRight,
@@ -395,29 +399,53 @@ function insertTemplate(view: EditorView, template: string, placeholder: string)
   const { from, to } = view.state.selection.main
   const selected = view.state.sliceDoc(from, to)
   const body = selected || placeholder
-  const insert = template.replace('{{selection}}', body)
-  const selectionOffset = insert.indexOf(body)
+  // As a function: `$$` or `$&` in the text is no replacement pattern.
+  const insert = template.replace('{{selection}}', () => body)
+  const selectionOffset = template.indexOf('{{selection}}')
   return commitEditorChange(
     view,
     from,
     to,
     insert,
-    from + Math.max(0, selectionOffset),
-    from + Math.max(0, selectionOffset) + body.length,
+    from + selectionOffset,
+    from + selectionOffset + body.length,
   )
 }
 
-function transformSelectedLines(
-  view: EditorView,
-  transform: (line: string, index: number) => string,
-) {
-  const { from, to } = view.state.selection.main
-  const startLine = view.state.doc.lineAt(from)
-  const effectiveEnd = to > from && to === view.state.doc.lineAt(to).from ? to - 1 : to
-  const endLine = view.state.doc.lineAt(Math.max(from, effectiveEnd))
-  const original = view.state.sliceDoc(startLine.from, endLine.to)
-  const next = original.split('\n').map(transform).join('\n')
-  return commitEditorChange(view, startLine.from, endLine.to, next, startLine.from, startLine.from + next.length)
+/** A block button of the formatting bar on the lines of the selection (lib/lineFormat.ts). The caret stays at its letter,
+ *  and the press is one undo step of its own. */
+function formatSelectedLines(view: EditorView, action: LineFormat) {
+  const { state } = view
+  const { anchor, head, from, to } = state.selection.main
+  const first = state.doc.lineAt(from).number
+  const end = state.doc.lineAt(to)
+  const last = to > from && to === end.from ? end.number - 1 : end.number
+  const before: string[] = []
+  for (let number = 1; number < first; number += 1) before.push(state.doc.line(number).text)
+  const lines: string[] = []
+  for (let number = first; number <= last; number += 1) lines.push(state.doc.line(number).text)
+  const next = formatLines(lines, action, fenceIsOpen(before))
+  const changes: Array<{ from: number; to: number; insert: string }> = []
+  const starts: number[] = []
+  let delta = 0
+  next.forEach((text, index) => {
+    const line = state.doc.line(first + index)
+    starts.push(line.from + delta)
+    // Only the start of a line changes: what stands behind it (and its place in a shared note) is not written again.
+    let kept = 0
+    while (kept < text.length && kept < line.length && text[text.length - 1 - kept] === line.text[line.length - 1 - kept]) kept += 1
+    if (text !== line.text) changes.push({ from: line.from, to: line.to - kept, insert: text.slice(0, text.length - kept) })
+    delta += text.length - line.length
+  })
+  const place = (position: number) => {
+    const line = state.doc.lineAt(position)
+    const index = line.number - first
+    return index < next.length ? starts[index] + caretAfterLineFormat(line.text, next[index], position - line.from) : position + delta
+  }
+  if (changes.length) view.dispatch({ changes, selection: EditorSelection.single(place(anchor), place(head)), userEvent: 'format', annotations: [wordEditAnnotation.of(true), isolateHistory.of('full')], scrollIntoView: true })
+  view.focus()
+  editorFormatStore.publish(activeActions(view.state))
+  return true
 }
 
 function toggleTasksInView(view: EditorView) {
@@ -451,10 +479,6 @@ function toggleTasksInView(view: EditorView) {
   return true
 }
 
-function stripBlockPrefix(line: string) {
-  return line.replace(/^(\s*)(?:#{1,6}\s+|>\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/u, '$1')
-}
-
 /** Inserts an empty pipe table at the selection, with a blank line on both sides, and moves into its first cell. */
 export function insertTable(view: EditorView, rows: number, columns: number) {
   const { state } = view
@@ -486,12 +510,16 @@ export function applyMarkdownFormat(view: EditorView, action: MarkdownFormatActi
   if (sized) return insertTable(view, Number(sized[1]), Number(sized[2]))
   if (view.state.readOnly) return false
   switch (action) {
-    case 'heading1': return transformSelectedLines(view, (line) => `# ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading2': return transformSelectedLines(view, (line) => `## ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading3': return transformSelectedLines(view, (line) => `### ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading4': return transformSelectedLines(view, (line) => `#### ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading5': return transformSelectedLines(view, (line) => `##### ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading6': return transformSelectedLines(view, (line) => `###### ${stripBlockPrefix(line).trimStart()}`)
+    case 'heading1':
+    case 'heading2':
+    case 'heading3':
+    case 'heading4':
+    case 'heading5':
+    case 'heading6':
+    case 'quote':
+    case 'bulletList':
+    case 'numberedList':
+    case 'checklist': return formatSelectedLines(view, action)
     case 'bold': return runInlineToggle(view, 'strong')
     case 'italic': return runInlineToggle(view, 'emphasis')
     case 'strike': return runInlineToggle(view, 'strike')
@@ -507,19 +535,25 @@ export function applyMarkdownFormat(view: EditorView, action: MarkdownFormatActi
     }
     case 'link': {
       const { from, to } = view.state.selection.main
-      const label = view.state.sliceDoc(from, to) || 'Linktext'
+      // In a link already: its address, to change it.
+      const info = analyzeLine(view.state, view.state.doc.lineAt(from))
+      const inside = info.spans.find((span) => !span.loose && span.kind === 'link' && span.close.startsWith('](') && from >= span.from && to <= span.to)
+      if (inside) {
+        view.dispatch({ selection: EditorSelection.single(inside.closeFrom + 2, inside.to - 1), scrollIntoView: true })
+        view.focus()
+        return true
+      }
+      const label = view.state.sliceDoc(from, to) || translateUiText('Linktext')
+      // A selected address is the target; its text can be typed over at once.
+      if (/^https?:\/\/\S+$/iu.test(label)) return commitEditorChange(view, from, to, `[${label}](${label})`, from + 1, from + 1 + label.length)
       const url = 'https://'
       const insert = `[${label}](${url})`
       return commitEditorChange(view, from, to, insert, from + insert.length - url.length - 1, from + insert.length - 1)
     }
-    case 'quote': return transformSelectedLines(view, (line) => `> ${stripBlockPrefix(line).trimStart()}`)
-    case 'bulletList': return transformSelectedLines(view, (line) => `- ${stripBlockPrefix(line).trimStart()}`)
-    case 'numberedList': return transformSelectedLines(view, (line, index) => `${index + 1}. ${stripBlockPrefix(line).trimStart()}`)
-    case 'checklist': return transformSelectedLines(view, (line) => `- [ ] ${stripBlockPrefix(line).trimStart()}`)
     case 'codeBlock': return insertTemplate(view, '\n```\n{{selection}}\n```\n', 'Code')
     case 'table': return insertTable(view, 3, 3)
     case 'mathBlock': return insertTemplate(view, '\n$$\n{{selection}}\n$$\n', 'f(x) = x^2')
-    case 'details': return insertTemplate(view, '\n<details>\n<summary>Titel</summary>\n\n{{selection}}\n\n</details>\n', 'Einklappbarer Inhalt')
+    case 'details': return insertTemplate(view, `\n<details>\n<summary>${translateUiText('Titel')}</summary>\n\n{{selection}}\n\n</details>\n`, translateUiText('Einklappbarer Inhalt'))
     case 'horizontalRule': return insertTemplate(view, '\n\n---\n\n{{selection}}', '')
     default: return false
   }
@@ -1212,6 +1246,26 @@ export const insideMarkdownCode = (state: EditorState, position: number): boolea
   return false
 }
 
+/** Markdown pasted into a list item, heading or quote with no text yet replaces its mark when it brings its own. */
+const pasteMarkdown = (view: EditorView, markdown: string) => {
+  const { state } = view
+  const { from, to } = state.selection.main
+  const line = state.doc.lineAt(from)
+  const info = analyzeLine(state, line)
+  const bare = isWordMode(state) && from === to && !info.raw && info.prefix && from >= info.prefix.to && !state.sliceDoc(info.prefix.to, line.to).trim()
+    && /^(?:#{1,6} |> ?|[-*+] |\d{1,9}[.)] )/u.test(markdown)
+  const start = bare ? info.prefix!.from : from
+  const indent = bare ? state.sliceDoc(line.from, start) : ''
+  const insert = bare && !indent.trim() ? markdown.replace(/\n(?=[^\n])/gu, `\n${indent}`) : markdown
+  view.dispatch({
+    changes: { from: start, to: bare ? line.to : to, insert },
+    selection: EditorSelection.cursor(start + insert.length),
+    scrollIntoView: true,
+    userEvent: 'input.paste',
+    annotations: bare ? [richPasteAnnotation.of(true), wordEditAnnotation.of(true)] : richPasteAnnotation.of(true),
+  })
+}
+
 /** Ctrl+Shift+V pastes the plain-text flavour: remembered from the key press to the paste event right after it. */
 let plainPasteRequestedAt = 0
 
@@ -1226,11 +1280,20 @@ const tablePaste = EditorView.domEventHandlers({
     if (Date.now() - plainPasteRequestedAt < 1000) { plainPasteRequestedAt = 0; return false }
     // Inside code the clipboard's plain text goes in as typed: no Markdown from the HTML flavour (it would nest fences).
     if (insideMarkdownCode(view.state, view.state.selection.main.from)) return false
+    // In the address of a link the plain text too, without the line break a copied address often ends with.
+    const main = view.state.selection.main
+    if (isWordMode(view.state) && linkAddressAt(analyzeLine(view.state, view.state.doc.lineAt(main.from)), main.from, main.to)) {
+      const address = (event.clipboardData?.getData('text/plain') ?? '').trim().replace(/\s+/gu, '%20')
+      if (!address) return false
+      event.preventDefault()
+      view.dispatch(view.state.update(view.state.replaceSelection(address), { userEvent: 'input.paste', scrollIntoView: true }))
+      return true
+    }
     // Copied in FaNotes: the Markdown itself, formatting included.
     const internal = event.clipboardData?.getData(FANOTES_MARKDOWN_MIME) ?? ''
     if (internal) {
       event.preventDefault()
-      view.dispatch(view.state.update(view.state.replaceSelection(internal), { userEvent: 'input.paste', annotations: richPasteAnnotation.of(true), scrollIntoView: true }))
+      pasteMarkdown(view, internal)
       return true
     }
     const html = event.clipboardData?.getData('text/html') ?? ''
@@ -1240,14 +1303,7 @@ const tablePaste = EditorView.domEventHandlers({
       const markdown = htmlToMarkdown(html)
       if (!markdown) return false
       event.preventDefault()
-      const { from, to } = view.state.selection.main
-      view.dispatch({
-        changes: { from, to, insert: markdown },
-        selection: EditorSelection.cursor(from + markdown.length),
-        scrollIntoView: true,
-        userEvent: 'input.paste',
-        annotations: richPasteAnnotation.of(true),
-      })
+      pasteMarkdown(view, markdown)
       return true
     }
     event.preventDefault()
@@ -2127,7 +2183,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     format: (action) => {
       const view = viewRef.current
       if (!view || readOnly) return false
-      return applyMarkdownFormat(view, action)
+      // The caret is in a cell of a table: the button works there, never on the line the editor had its caret in before.
+      return formatTableCell(view, action) ?? applyMarkdownFormat(view, action)
     },
     focus: () => viewRef.current?.focus(),
     flushChanges: () => {
@@ -2405,7 +2462,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         // In a box the bar floats clear of it (lib/boxTableToolbar.ts).
         search({ top: true, createPanel: createEditorFindPanel }),
         // Enter on an empty list item ends the list, like in a text box; the default of the language package adds a line first.
-        Prec.high(keymap.of([{ key: 'Enter', run: insertNewlineContinueMarkupCommand({ nonTightLists: false }) }])),
+        // In the address of a link it ends the address, also in a list.
+        Prec.high(keymap.of([{ key: 'Enter', run: wordLinkEnter }, { key: 'Enter', run: insertNewlineContinueMarkupCommand({ nonTightLists: false }) }])),
         markdown({ extensions: noteMarkdownExtensions }),
         compartments.marks.of(showMarksFacet.of(Boolean(settings.showFormattingMarks))),
         wordEditingState(),

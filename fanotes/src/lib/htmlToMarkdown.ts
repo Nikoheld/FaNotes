@@ -99,6 +99,18 @@ const isWrapper = (node: Node) => node.nodeType === 1 && WRAPPERS.has((node as E
 
 const indentBlock = (text: string, first: string, rest: string) => text.split('\n').map((line, index) => (index === 0 ? `${first}${line}` : (line ? `${rest}${line}` : ''))).join('\n')
 
+/** The tick box of a copied checklist item (web pages: an <input>, Google Docs: a role on the item itself), or ''. */
+function taskBox(item: Element): string {
+  if (item.getAttribute('role') === 'checkbox') return item.getAttribute('aria-checked') === 'true' ? '[x] ' : '[ ] '
+  for (const input of Array.from(item.getElementsByTagName('input'))) {
+    if ((input.getAttribute('type') ?? '').toLowerCase() !== 'checkbox') continue
+    let owner = input.parentNode as Element | null
+    while (owner && owner !== item && owner.tagName?.toLowerCase() !== 'li') owner = owner.parentNode as Element | null
+    if (owner === item) return input.hasAttribute('checked') ? '[x] ' : '[ ] '
+  }
+  return ''
+}
+
 function listItems(list: Element, ctx: Ctx): string[] {
   const ordered = list.tagName.toLowerCase() === 'ol'
   let number = Number(list.getAttribute('start')) || 1
@@ -117,7 +129,7 @@ function listItems(list: Element, ctx: Ctx): string[] {
     const marker = ordered ? `${number}. ` : '- '
     previousMarker = marker
     number += 1
-    const body = blocks(child, { listDepth: ctx.listDepth + 1 }).join('\n')
+    const body = `${taskBox(child)}${blocks(child, { listDepth: ctx.listDepth + 1 }).join('\n')}`
     lines.push(indentBlock(body || '', marker, ' '.repeat(marker.length)).replace(/\s+$/u, ''))
   }
   return lines
