@@ -2592,6 +2592,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             splitSaveMutex.withLock {
                 val next = withContext(Dispatchers.IO) { move() }
                 if (next != path) {
+                    relocations += path to next
                     open.value?.let { note ->
                         remapPath(note.path, path, next)?.let { moved -> open.value = note.copy(path = moved, title = ch.fasrv.fanotes.vault.titleOf(moved)) }
                     }
@@ -2896,15 +2897,22 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val splitSaveMutex = Mutex()
 
+    /** Every move and rename of this run, old to new path, in order (see [writeSplit]). */
+    private val relocations = ArrayList<Pair<String, String>>()
+
     /**
      * Writes the split note's edit, one save at a time and never cancelled halfway. A note whose files changed since
      * the split read them (sync, another app) is not written over: the edit goes to a conflict copy, and the split
      * shows the note as it is on disk again. Throws when nothing could be written.
      */
-    private suspend fun writeSplit(note: OpenNote, text: String, document: ch.fasrv.fanotes.ink.InkDocument, reloadOnConflict: Boolean = true) {
+    private suspend fun writeSplit(asked: OpenNote, text: String, document: ch.fasrv.fanotes.ink.InkDocument, reloadOnConflict: Boolean = true) {
         splitAutosaveLimit.taken()
+        val known = relocations.size
         withContext(kotlinx.coroutines.NonCancellable) {
             splitSaveMutex.withLock {
+                // Renamed or moved while this save waited for its turn: the work belongs to the note, not to its old name.
+                val path = relocations.drop(known).fold(asked.path) { at, (from, to) -> remapPath(at, from, to) ?: at }
+                val note = if (path == asked.path) asked else asked.copy(path = path, title = ch.fasrv.fanotes.vault.titleOf(path))
                 val current = splitNote?.takeIf { it.path == note.path } ?: note
                 // The boxes as last read or saved: a fold moved some in the payload, and the disk may hold newer typing.
                 val base = splitTextFieldBase?.takeIf { it.first == current.path }?.second

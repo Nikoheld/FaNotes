@@ -222,7 +222,7 @@ private fun keepArchiveBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, 
  * path is left alone; one that cannot be moved stays, the move of the note itself stands. For a folder see [HistoryMoves].
  * Returns the folder the history has left, or null when none was moved.
  */
-fun relocateNoteHistory(io: VaultIo, from: String, to: String): String? {
+fun relocateNoteHistory(io: VaultIo, from: String, to: String, changes: NoteChanges = NoteChanges.NONE): String? {
     val source = historyDirectory(from.replace('\\', '/').trim('/'))
     val new = to.replace('\\', '/').trim('/')
     val directory = historyDirectory(new)
@@ -230,7 +230,10 @@ fun relocateNoteHistory(io: VaultIo, from: String, to: String): String? {
     var left: String? = null
     runCatching {
         if (!io.exists(source) || io.exists(directory)) return null
-        io.move(source, directory)
+        changes.leaving(listOf(source)) {
+            io.move(source, directory)
+            changes.gone(listOf(source))
+        }
         left = source
         for (name in listOf("index.json", ARCHIVE_HISTORY_INDEX)) runCatching {
             // Everything but the path stays as it is, also what a newer app wrote. A damaged list is not touched.

@@ -5475,6 +5475,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       sourceHeightRef.current = adopted.pageHeight
       setSourceWidth(adopted.pageWidth)
       setSourceHeight(adopted.pageHeight)
+      // The sheet holds the page from now on, not one render later: when the window or the sidebar made it narrower in
+      // between, a PDF's page height was reckoned from the narrow sheet and all ink was stretched down the pages.
+      applyInkExtentStylesRef.current(adopted.pageHeight, adopted.pageWidth)
     }
     canvasQualityKeyRef.current = ''
     committedCanvasDirtyRef.current = true

@@ -229,6 +229,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         },
         changes = object : ch.fasrv.fanotes.vault.NoteChanges {
             override fun gone(paths: List<String>) = engine.goneHere(paths)
+            override fun going(paths: List<String>) = engine.goingFrom(paths)
+            override fun stayed(paths: List<String>) = engine.stayedHere(paths)
         },
     )
 
@@ -307,6 +309,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     /** A note saved more recently than this waits too (0 in tests, which convert what they just wrote). */
     @Volatile internal var fanoteQuietMs = ch.fasrv.fanotes.vault.MIGRATION_QUIET_MS
 
+    /** Says when the next round of the conversion is due. */
+    internal val listsBesideArchives = ch.fasrv.fanotes.sync.ListsBesideArchives { baseVault }
+
     /** Kanti+'s notes convert like the tablet's (see FanoteRollout): only with the flag on. */
     suspend fun runFanoteRollout() {
         if (!fanoteEnabled()) {
@@ -377,7 +382,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     foreground.first { it }
                     runFanoteRollout()
                     // Notes left open in an editor are tried again in a few minutes, not at the next hourly round.
-                    kotlinx.coroutines.delay(if (fanoteRolloutStatus.value.retrySoon()) 5L * 60_000L else 60L * 60_000L)
+                    listsBesideArchives.pause(soon = fanoteRolloutStatus.value.retrySoon())
                 }
             }
             while (true) {
@@ -517,6 +522,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             automatic = { true },
             isPathBusy = { path -> path in busy },
             onApplied = { written, removed ->
+                listsBesideArchives.applied(written)
                 vaultChanges.tryEmit(Unit)
                 // Downloads and deletions reach the search index also while Kanti+ is closed (background sync).
                 runCatching { docSearch.onVaultChanged(written + removed) }

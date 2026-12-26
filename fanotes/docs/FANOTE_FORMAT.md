@@ -1132,7 +1132,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 8. **New notes** (review 2) are `.fanote` only with the flag on and once the state is `converted`, or in a vault that
    never synced; never under a shared root or in `Mit mir geteilt/`. The renderer's controller tells main (per vault,
    after every run, undo and sync cycle, at most once a minute); until it did, main creates legacy files, which a
-   later straggler run converts.
+   later straggler run converts. Every way in the desktop app follows this answer (`newNotesAreArchives` in `main.cjs`):
+   notes, copies, PDF notes, subject books, stories (written whole), kept versions as a new note, OneNote pages. The AI
+   access runs without the app and reads the last answer from `new-notes.json` in the app data folder. The web app cannot
+   write archives and creates plain files.
 9. **Linked folders** ("Ordnerpfad", `electron/folder-locations.cjs`). A vault folder can live elsewhere on disk; the
    tree and sync read it from its locations and hide the vault folder of that name. The conversion does the same
    (`createLocator` in `fanote-convert.cjs`): it plans by logical path, reads the legacy files in the linked folder,
