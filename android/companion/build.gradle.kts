@@ -76,6 +76,8 @@ android {
             // Robolectric needs the merged resources and manifest to render the real UI on the JVM.
             isIncludeAndroidResources = true
             all { test ->
+                // As in the tablet app: all classes run in one JVM, and Gradle's 512 MB were full with the working-copy tests.
+                test.maxHeapSize = "1536m"
                 // Robolectric runs offline: android-all jars come from Gradle (cached by CI), never from Maven at test time.
                 test.dependsOn(syncRobolectricAndroidAll)
                 test.systemProperty("robolectric.offline", "true")

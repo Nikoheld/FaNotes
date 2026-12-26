@@ -4869,7 +4869,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * last one. Returns once the first pages are on screen (or the PDF failed or needs a password); the rest keeps
      * rendering in [backdropJob]. The final pages, sizes and page height are the same as a render in one go.
      */
+    /** Which PDF [note] was opened with: read once in the background, so that a save never puts the ink beside another one. */
+    private fun rememberPdf(note: OpenNote) {
+        val pdf = note.pdf?.takeIf { it.hash == null } ?: return
+        viewModelScope.launch(Dispatchers.IO) { runCatching { pdf.remember(graph.vault, note.path) } }
+    }
+
     private suspend fun loadPdfBackdrop(note: OpenNote, generation: Int) {
+        rememberPdf(note)
         val firstShown = kotlinx.coroutines.CompletableDeferred<Unit>()
         backdropJob = viewModelScope.launch {
             try {
@@ -7320,7 +7327,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             splitWorkCopy = WorkCopy()
             turnSplit()
             replaceSplitInk(note.document)
-            splitNote = note.takeIf { read.missing == null }
+            splitNote = note.takeIf { read.missing == null }?.also(::rememberPdf)
             splitUnloaded.value = read.missing?.let { UnloadedNote(note.path, note.title, note.kind, it) }
             splitTextFieldBase = note.path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
             splitMarkdown.value = note.markdown

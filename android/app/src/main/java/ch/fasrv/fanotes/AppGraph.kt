@@ -639,6 +639,7 @@ class AppGraph(context: Context) {
                 // Packs run only after start-up; the guard covers a recovery that would finish first.
                 runCatching { engine.notifyLocalChange() }
             },
+            recovery = { noteRecovery },
             onProblem = { what, error -> android.util.Log.w("FaNotes", "fanote session ${what.hashCode()}: ${error.javaClass.simpleName}") },
         ),
     )
