@@ -991,7 +991,8 @@ class TabletPanelsTest {
         answer(asked, camera)
         settle("the picture in its note; message: ${model.message.value}") { pictures("Eins.md").size == 1 }
         assertEquals("and in no other", 0, pictures("Zwei.md").size)
-        assertEquals("no photo is left behind", emptyList<File>(), photosKept())
+        // It goes only once the note's file is written.
+        settle("no photo left behind") { photosKept().isEmpty() }
     }
 
     @Test
@@ -1019,7 +1020,7 @@ class TabletPanelsTest {
             assertTrue("a note with the picture: $made", made.isNotEmpty())
             assertEquals("the note that is gone does not come back", false, file("Eins.md").exists())
             assertEquals(0, pictures("Zwei.md").size)
-            assertEquals(emptyList<File>(), photosKept())
+            settle("no photo left behind") { photosKept().isEmpty() }
             texts.forEach { (path, bytes) -> file(path).writeBytes(bytes) }
         }
     }
