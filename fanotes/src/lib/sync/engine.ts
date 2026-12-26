@@ -4245,23 +4245,24 @@ export class SyncEngine {
     // The same bytes from the same base were refused (409) before and nothing settled it: sending them again can only
     // be refused again. They wait until the file changes here or a pull moves the base, and the file is listed with
     // the reason instead of being sent on every cycle.
-    let { bytes, sha256 } = await canonicalNote(entry.path, raw, judged)
+    const { bytes, sha256 } = await canonicalNote(entry.path, raw, judged)
     // Converted twice, this file has a date of its own (see `datesOf`). The server keeps the one the other devices know: with a
     // new date they would take the edit for another note. The file here stays as it is.
+    let sent = { bytes, sha256 }
     if (!another && !this.isReplaced(entry.path) && madeAtAnotherTime(here, dates[0])) {
       const dated = await runNoteWork('withDate', { archive: raw, created: dates[0], maxBytes: this.maxFileBytes() })
-      if (dated) [bytes, sha256] = [dated, await sha256Hex(dated)]
+      if (dated) sent = { bytes: dated, sha256: await sha256Hex(dated) }
     }
-    const refusalKey = `${id}:${base?.revision ?? 0}:${sha256}`
+    const refusalKey = `${id}:${base?.revision ?? 0}:${sent.sha256}`
     const refusals = this.uploadRefusals.get(entry.path)
     if (refusals && refusals.key === refusalKey && refusals.count >= MAX_UPLOAD_REFUSALS) {
       this.failures.set(entry.path, refusals.reason ?? UPLOAD_REFUSED_MESSAGE)
       return 'held'
     }
-    const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
+    const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: sent.bytes.byteLength, sha256: sent.sha256 })
     let baseRevision = base?.revision ?? 0
     let freed = false
-    const blob = await this.encryptForUpload(entry.path, id, baseRevision, bytes, sha256)
+    const blob = await this.encryptForUpload(entry.path, id, baseRevision, sent.bytes, sent.sha256)
     const blobSha256 = await sha256Hex(blob)
     // A 409 is resolved here from the entry the server sends back. Waiting for
     // the next pull is not enough: that entry can be older than the pull cursor
@@ -4269,25 +4270,25 @@ export class SyncEngine {
     // upload would be refused on every cycle and the note would never sync.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: freed || (clearing && kind === 'blank') || storyClear || trimmed || previewGone === 'lost' || movedAside === 'kept' }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
+        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: freed || (clearing && kind === 'blank') || storyClear || trimmed || previewGone === 'lost' || movedAside === 'kept' }, sent.sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
         if (isInkNote(entry.path)) this.inkBytes += blob.byteLength
         if (isInkRecord(entry.path)) this.inkRecords.set(entry.path, { at: Date.now(), bytes: blob.byteLength })
         this.cleared.delete(entry.path)
         this.forgetReplaced(entry.path)
         this.forgetEdited(entry.path)
         this.uploadRefusals.delete(entry.path)
-        this.rememberStoryBase(entry.path, revision, bytes)
-        this.keepBase(entry.path, id, revision, sha256, { blob, archive: bytes })
+        this.rememberStoryBase(entry.path, revision, sent.bytes)
+        this.keepBase(entry.path, id, revision, sent.sha256, { blob, archive: sent.bytes })
         this.state.files[entry.path] = {
           id,
           revision,
-          sha256,
+          sha256: sent.sha256,
           size: entry.size,
           mtimeMs: entry.mtimeMs,
           contentSha256: identity,
           ...(kind === 'blank' ? { blank: true } : {}),
           ...fanoteFacts(entry.path, raw),
-          ...noteDates(entry.path, raw, noteDate(entry.path, bytes), another || replaced ? [] : dates),
+          ...noteDates(entry.path, raw, noteDate(entry.path, sent.bytes), another || replaced ? [] : dates),
         }
         return 'uploaded'
       } catch (error) {
@@ -4367,7 +4368,7 @@ export class SyncEngine {
         if (current?.deleted) {
           if (kind === 'blank') {
             // Nothing to put back over the tombstone. Track the blank file so it is not sent again.
-            this.state.files[entry.path] = { id, revision: current.revision, sha256, size: entry.size, mtimeMs: entry.mtimeMs, contentSha256: identity, blank: true }
+            this.state.files[entry.path] = { id, revision: current.revision, sha256: sent.sha256, size: entry.size, mtimeMs: entry.mtimeMs, contentSha256: identity, blank: true }
             return 'skipped'
           }
           if (attempt === 0) {
