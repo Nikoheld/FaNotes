@@ -79,6 +79,56 @@ class CancelEraseTest {
         same(before + other)
     }
 
+    private fun dot(y: Double) = InkStroke(listOf(StrokePoint(0.3, y, 0.0, 0.5, 0.0, 0.0, "pen")), 3.0, true, "#112233")
+    private fun insert(at: Int, stroke: InkStroke) = session.updateDocument(session.document.copy(strokes = page.toMutableList().also { it.add(at, stroke) }))
+
+    /** Each sample shortens the list: the second stroke was at the first place when it was taken. */
+    @Test fun oneAfterTheOtherInTheirOrder() {
+        for (stroke in listOf(dot(0.2), dot(0.4), dot(0.6))) insert(page.size, stroke)
+        val before = page
+        session.beginErase()
+        assertTrue(rub(0.3, 0.2)); assertTrue(rub(0.3, 0.4))
+        assertEquals(1, page.size)
+        val other = foreign(0.8)
+        assertTrue(session.cancelErase(now))
+        same(before + other)
+    }
+
+    /** The last strokes, or all of them, are gone when another one comes to the end: they were there before it. */
+    @Test fun rubbedOutAtTheEndAndAForeignStrokeAfterIt() {
+        for (stroke in listOf(dot(0.2), dot(0.4), dot(0.6))) insert(page.size, stroke)
+        val before = page
+        for (from in listOf(0.6, 0.4, 0.2)) {
+            session.beginErase()
+            assertTrue(rub(0.3, 0.6)); if (from < 0.6) assertTrue(rub(0.3, from))
+            assertEquals(before.count { it.y(0) < from - 0.01 }, page.size)
+            val other = foreign(0.8)
+            assertTrue(session.cancelErase(now))
+            same(before + other)
+            assertTrue(session.undo()); assertTrue(session.undo()); assertTrue(session.undo())
+            same(before)
+        }
+    }
+
+    /** Pieces lengthen the list, other strokes come in between and are rubbed out too, before and after the page changed. */
+    @Test fun piecesAndForeignStrokesInBetween() {
+        for (stroke in listOf(line(0.1), dot(0.2), dot(0.3), line(0.4), dot(0.5), dot(0.6))) insert(page.size, stroke)
+        val (a, b, c, d, e) = page
+        val f = page[5]
+        session.beginErase()
+        assertTrue(rub(0.3, 0.1)); assertTrue(rub(0.45, 0.1)); assertTrue(rub(0.3, 0.3))
+        assertEquals(listOf(b, d, e, f).map { it.key }, page.map { it.key }.filter { key -> key in listOf(a, b, c, d, e, f).map { it.key } })
+        val x = dot(0.7); val y = dot(0.8); val z = dot(0.9)
+        insert(page.indexOf(d), x); insert(page.indexOf(e), y)
+        // The nib sweeps from one place to the next and takes what lies between, the foreign ones too.
+        assertTrue(rub(0.3, 0.4)); assertTrue(rub(0.3, 0.8)); assertTrue(rub(0.3, 0.2))
+        assertFalse(listOf(b, e, f, x, y).any { it in page })
+        insert(page.size, z)
+        assertTrue(rub(0.45, 0.4))
+        assertTrue(session.cancelErase(now))
+        same(listOf(a, b, c, x, d, y, e, f, z))
+    }
+
     /** The page got longer meanwhile: the stroke comes back where it lay on the paper. */
     @Test fun aPageThatGrewMeanwhile() {
         write(0.4)
