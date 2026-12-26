@@ -47,7 +47,9 @@ try {
       for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
         window.addEventListener(type, (event) => {
           if (type === 'pointerdown') landed = event.timeStamp
-          window.seen.events.push({ type, at: Math.round(event.timeStamp - landed), late: Math.round(performance.now() - event.timeStamp) })
+          // A busy page gets several moves as one event; the first of them says how quick the finger was.
+          const first = event.getCoalescedEvents?.()[0] ?? event
+          window.seen.events.push({ type, first: Math.round(first.timeStamp - landed), at: Math.round(event.timeStamp - landed), late: Math.round(performance.now() - event.timeStamp) })
         }, true)
       }
       window.addEventListener('dragstart', () => { window.seen.drag = true })
@@ -90,7 +92,7 @@ try {
   const expect = async (name, make, planned, rule) => {
     for (let attempt = 1; ; attempt += 1) {
       const result = await make()
-      const text = `${name}: ${JSON.stringify({ ...result, events: result.events.map((e) => `${e.type}@${e.at}+${e.late}`).join(' ') })}`
+      const text = `${name}: ${JSON.stringify({ ...result, events: result.events.map((e) => `${e.type}@${e.first === e.at ? '' : `${e.first}-`}${e.at}+${e.late}`).join(' ') })}`
       const missed = planned(result)
       if (missed && attempt < 6) { console.log(`again, ${missed}: ${text}`); continue }
       console.log(text)
@@ -98,8 +100,9 @@ try {
       return
     }
   }
-  const event = (result, type) => result.events.find((entry) => entry.type === type) ?? { at: Number.NaN, late: Number.NaN }
+  const event = (result, type) => result.events.find((entry) => entry.type === type) ?? { first: Number.NaN, at: Number.NaN, late: Number.NaN }
   const lateMove = (ms) => (result) => (event(result, 'pointermove').late >= ms ? '' : 'the page was not busy during the swipe')
+  const quick = (result) => (event(result, 'pointermove').first < 200 ? '' : 'the swipe was not quick')
   const swipe = async (touch) => { for (let y = 480; y >= 200; y -= 40) { touch('touchMove', y); await delay(8) } }
 
   // The page gets busy right after the finger landed; the whole swipe waits and is handled 300 ms later.
@@ -108,7 +111,7 @@ try {
     await swipe(touch)
     await settled()
     touch('touchEnd')
-  }), (result) => lateMove(200)(result) || (event(result, 'pointermove').at < 200 ? '' : 'the swipe was not quick'), (swiped) => {
+  }), (result) => lateMove(200)(result) || quick(result), (swiped) => {
     assert.equal(swiped.drag, false, 'a quick swipe that is handled late must not pick a row up')
     assert.equal(swiped.menus, 0, 'a quick swipe that is handled late must not open the menu')
     assert.ok(swiped.scrolled > 0, 'a quick swipe that is handled late scrolls')
@@ -121,7 +124,7 @@ try {
     await delay(200); touch('touchMove', 198)
     await settled()
     touch('touchEnd')
-  }), lateMove(50), (rested) => {
+  }), (result) => lateMove(50)(result) || quick(result), (rested) => {
     assert.equal(rested.drag, false, 'a quick swipe whose finger then rests must not pick a row up')
   })
 
@@ -143,7 +146,7 @@ try {
     await swipe(touch)
     await settled()
     touch('touchEnd')
-  }), (result) => lateMove(500)(result) || (event(result, 'pointermove').at < 200 ? '' : 'the swipe was not quick'), (late) => {
+  }), (result) => lateMove(500)(result) || quick(result), (late) => {
     assert.equal(late.menus, 0, 'a quick swipe must not open the menu when the page was busy')
     assert.equal(late.drag, false, 'a quick swipe must not pick a row up when the page was busy')
   })
@@ -164,7 +167,7 @@ try {
     await swipe(touch)
     await settled()
     touch('touchEnd')
-  }), (result) => (event(result, 'pointerdown').late < 550 ? 'the page was not busy past the menu time' : event(result, 'pointermove').at < 200 ? '' : 'the swipe was not quick'), (whole) => {
+  }), (result) => (event(result, 'pointerdown').late < 550 ? 'the page was not busy past the menu time' : quick(result)), (whole) => {
     assert.equal(whole.menus, 0, 'a quick swipe that is handled late as a whole must not open the menu')
     assert.equal(whole.drag, false, 'a quick swipe that is handled late as a whole must not pick a row up')
   })
@@ -208,7 +211,7 @@ try {
     await swipe(touch)
     await settled()
     touch('touchEnd')
-  }), (result) => (event(result, 'pointermove').at < 200 ? '' : 'the swipe was not quick'), (plain) => {
+  }), quick, (plain) => {
     assert.equal(plain.drag, false, 'a quick swipe picks nothing up')
     assert.ok(plain.scrolled > 0, 'a quick swipe scrolls')
   })
