@@ -7021,7 +7021,7 @@
   "Seiten eines PDFs an der Schreibmarke einfügen": "Inserisci pagine di un PDF al cursore",
   "Seiten eines PDFs hinter die letzte Seite anhängen": "Aggiungi pagine di un PDF dopo l’ultima pagina",
   "Seiten einfügen": "Inserisci pagine",
-  "Seiten löschen, duplizieren, drehen, leere Seiten einfügen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert.": "Elimina, duplica, ruota, inserisci pagine vuote o riordina trascinando o con le frecce. Il risultato viene salvato come nuova nota PDF; l’originale resta invariato.",
+  "Seiten löschen, duplizieren, drehen, leere Seiten einfügen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert. Handschrift, Markierungen und Textfelder bleiben im Original und kommen nicht mit.": "Elimina, duplica, ruota, inserisci pagine vuote o riordina trascinando o con le frecce. Il risultato viene salvato come nuova nota PDF; l’originale resta invariato. La scrittura a mano, le evidenziazioni e i campi di testo restano nell’originale e non vengono ripresi.",
   "Seiten oder einen Seitenbereich eines PDFs in die offene Notiz einfügen": "Inserisci le pagine o un intervallo di pagine di un PDF nella nota aperta",
   "Seiten und Notizen": "Pagine e note",
   "Seiten und Zielordner wählen, Handschrift bleibt Handschrift": "Scegli pagine e cartella, la scrittura resta scrittura",

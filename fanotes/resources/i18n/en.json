@@ -7021,7 +7021,7 @@
   "Seiten eines PDFs an der Schreibmarke einfügen": "Insert pages of a PDF at the text cursor",
   "Seiten eines PDFs hinter die letzte Seite anhängen": "Append pages of a PDF after the last page",
   "Seiten einfügen": "Insert pages",
-  "Seiten löschen, duplizieren, drehen, leere Seiten einfügen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert.": "Delete, duplicate, rotate, insert blank pages or reorder by dragging or with the arrows. The result is saved as a new PDF note; the original stays unchanged.",
+  "Seiten löschen, duplizieren, drehen, leere Seiten einfügen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert. Handschrift, Markierungen und Textfelder bleiben im Original und kommen nicht mit.": "Delete, duplicate, rotate, insert blank pages or reorder by dragging or with the arrows. The result is saved as a new PDF note; the original stays unchanged. Handwriting, marks and text boxes stay in the original and are not carried over.",
   "Seiten oder einen Seitenbereich eines PDFs in die offene Notiz einfügen": "Insert the pages or a page range of a PDF into the open note",
   "Seiten und Notizen": "Pages and notes",
   "Seiten und Zielordner wählen, Handschrift bleibt Handschrift": "Choose pages and destination folder, handwriting stays handwriting",
