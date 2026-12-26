@@ -385,6 +385,13 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     var disconnectNotice by mutableStateOf(DisconnectNotice.NONE)
     /** Bumps when the stored change history grew; the Updates page re-reads it. */
     var changeTick by mutableStateOf(0)
+    /** The old and the new school while "keep your lists?" is open. */
+    var listsQuestion by mutableStateOf<Pair<String, String>?>(null)
+    /** The copies of lists that can be brought back, and whether there is anything to put away. */
+    internal var listCopies by mutableStateOf<List<PutAwayCopy>>(emptyList())
+        private set
+    var hasLists by mutableStateOf(false)
+        private set
     /** False until the cached school snapshot has been read and shown. */
     var schoolReady by mutableStateOf(false)
     /** Invented school data for app review; see CompanionGraph.demoActive(). */
@@ -1218,14 +1225,6 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             } finally { busy = false }
         }
     }
-
-    /** The old and the new school while "keep your lists?" is open. */
-    var listsQuestion by mutableStateOf<Pair<String, String>?>(null)
-    /** The copies of lists that can be brought back, and whether there is anything to put away. */
-    internal var listCopies by mutableStateOf<List<PutAwayCopy>>(emptyList())
-        private set
-    var hasLists by mutableStateOf(false)
-        private set
 
     fun refreshListCopies() {
         viewModelScope.launch {

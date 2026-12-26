@@ -807,7 +807,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val (_, added) = connections.value.add(provider, "", baseUrl, newConnectionId(), isoNow())
         // A further school whose lists "Delete my Kanti+ data" left gets its place, and so its lists, back. Its sign-in,
         // cookies and data are gone; a disconnect still waiting there keeps the place until it is through.
-        val kept = listsAccount()?.let { listsMemory.keptSlot(it, baseUrl) }?.takeIf {
+        val kept = keptListsSlot(baseUrl)?.takeIf {
             added.slot != PRIMARY_SLOT && connections.value.bySlot(it) == null && !pending.containsKey(it) &&
                 SlotPrefs(globalPrefs, it).getString(DISCONNECT_WAITING_PREF, null) == null
         }
@@ -895,6 +895,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     /** Putting away did not work: the question waits for the next start or the next sign-in. */
     @Volatile private var listsAskLater = false
 
+    /** How long "Put away" waits for its copy to reach the account. Tests make it short. */
+    @Volatile internal var copyUploadWaitMs = COPY_UPLOAD_WAIT_MS
+
     /** Held while lists are put away: a second tap does not make a second copy, and nothing is asked meanwhile. */
     private val puttingAway = kotlinx.coroutines.sync.Mutex()
 
@@ -933,18 +936,57 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         listsMemory.belongTo(seen.school, seen.account, seen.entries)
     }
 
+    /**
+     * The further slot whose lists "Delete my Kanti+ data" left for [school]. One noted while signed out also counts
+     * for the account signed in since, while its files are in this vault and the vault is not another account's.
+     */
+    private fun keptListsSlot(school: String): String? {
+        val account = listsAccount() ?: return null
+        listsMemory.keptSlot(account, school)?.let { return it }
+        if (account.isEmpty() || engine.state.value.foreignVault != null) return null
+        return listsMemory.keptSlot("", school)?.takeIf(::hasSlotLists)
+    }
+
+    private fun hasSlotLists(slot: String): Boolean = SLOT_LIST_PATHS.any { vault.exists(slotVaultPath(slot, it)) }
+
+    /**
+     * A school with kept lists connected as the first one, which has its own place for lists: they are offered as a copy
+     * to bring back.
+     */
+    private fun copyKeptLists(school: String) {
+        val slot = keptListsSlot(school)?.takeIf { connections.value.bySlot(it) == null } ?: return
+        runCatching {
+            val slotFiles = object : VaultIo by vault {
+                override fun read(path: String) = vault.read(slotVaultPath(slot, path))
+            }
+            val at = java.time.Instant.now()
+            val copy = copyOfLists(slotFiles, null, school, at)
+            if (copy != null) vault.write(newCopyPath(school, at), copy.stringify().encodeToByteArray())
+            listsMemory.forgetKept(slot)
+            if (copy != null) {
+                engine.notifyLocalChange()
+                listsDidChange()
+            }
+        }.onFailure(schulnetzLog::error)
+    }
+
     /** The user's sign-in at [address] in the first slot worked. */
     private fun listsSchoolConnected(address: String) {
         synchronized(schoolFilesLock) {
             if (demoActive()) return
             val account = listsAccount() ?: return
             listsAskLater = false
+            copyKeptLists(address)
             listsMemory.connected(address, account)
         }
         updateListsQuestion()
     }
 
-    fun updateListsQuestion(): Unit = synchronized(schoolFilesLock) { listsQuestion.value = openListsQuestion() }
+    fun updateListsQuestion(): Unit = synchronized(schoolFilesLock) {
+        // What was noted while signed out is the account's once its first sync is through, and no later account's.
+        if (listsSettled()) listsAccount()?.takeIf { it.isNotEmpty() }?.let { listsMemory.claimKept(it, ::hasSlotLists) }
+        listsQuestion.value = openListsQuestion()
+    }
 
     private fun openListsQuestion(): Pair<String, String>? {
         val asking = listsMemory.asking ?: return null
@@ -1008,14 +1050,18 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             val bytes = copy.stringify().encodeToByteArray()
             check(!vault.exists(path))
             vault.write(path, bytes)
-            val safe = vault.read(path)?.contentEquals(bytes) == true && (account.isEmpty() || uploaded(path, bytes, account))
-            if (!safe) {
-                if (listsAccount() == account) dropCopy(path)
-                return false
-            }
-            synchronized(schoolFilesLock) {
-                if (listsAccount() != account) return false
-                removeCopied(vault, copy)
+            var removing = false
+            try {
+                val safe = vault.read(path)?.contentEquals(bytes) == true && (account.isEmpty() || uploaded(path, bytes, account))
+                if (!safe) return false
+                synchronized(schoolFilesLock) {
+                    if (listsAccount() != account) return false
+                    removing = true
+                    removeCopied(vault, copy)
+                }
+            } finally {
+                // Failed or cancelled with the lists untouched: the copy is taken back.
+                if (!removing && listsAccount() == account) dropCopy(path)
             }
             engine.notifyLocalChange()
         }
@@ -1031,7 +1077,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private suspend fun uploaded(path: String, bytes: ByteArray, account: String): Boolean {
         engine.notifyLocalChange()
         val cycle = scope.async { engine.syncNow() }
-        withTimeoutOrNull(COPY_UPLOAD_WAIT_MS) { cycle.join() }
+        withTimeoutOrNull(copyUploadWaitMs) { cycle.join() }
         if (engine.state.value.account?.accountId != account) return false
         val file = File(stateDir, fingerprint(vaultId) + ".json")
         val state = runCatching { parseJson(file.readText()) as? JsonValue.Obj }.getOrNull() ?: return false
@@ -1524,8 +1570,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val account = listsAccount()
         for (connection in listed.filter { it.slot != PRIMARY_SLOT }) {
             val school = sessionFor(connection.slot).baseUrl()
-            removeConnection(connection.id, UnlinkHistory.NONE, keepLists = true)
+            // Noted first: killed in between, no lists are left that nothing points to.
             if (account != null) listsMemory.keepSlot(account, school, connection.slot)
+            removeConnection(connection.id, UnlinkHistory.NONE, keepLists = true)
         }
         sessionFor(PRIMARY_SLOT).deleteKantiData(hidesMarks)
         commute.clearLocal()
@@ -2094,6 +2141,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val SNAPSHOT_VAULT_PATH = ".fanotes/schulnetz/snapshot.json"
         /** How long "Put away" waits for its copy to reach the account. */
         private const val COPY_UPLOAD_WAIT_MS = 90_000L
+        /** When a TAM read last asked the account which school it names (see [SchoolSession.noteListsSeen]). */
+        private const val LISTS_ASKED_AT_PREF = "lists-asked-at"
+        private const val LISTS_ASK_EVERY_MS = 3 * 60 * 60_000L
+        private val SLOT_LIST_PATHS = listOf(HYPOTHETICAL_PATH, GRADE_BOOK_PATH, HIDDEN_PATH, PLANNED_PATH)
         const val GUESS_GRADES_PREF = NotifyPrefs.GUESS
         const val COMMUTE_ACCOUNT_PREF = "commute-account"
         const val UNREVEALED_PREF = "unrevealed-grades"
@@ -2663,13 +2714,20 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /**
          * Notes what the lists hold as this school's. With a FaNotes account only once the account's link, asked after
          * the lists were read, does not name another school: what another phone added there after switching stays out.
+         * The user may be waiting: asked with a short timeout, and nothing is moved to the account from here.
          */
         internal suspend fun noteListsSeen() {
             if (slot != PRIMARY_SLOT) return
             try {
                 val seen = seenNow() ?: return
-                if (seen.account.isNotEmpty() && seen.entries.isNotEmpty() && onOtherSchool(withContext(Dispatchers.IO) { client.status(schoolAuth()) })) listsMemory.noteElsewhere()
-                else noteSeen(seen)
+                if (seen.account.isNotEmpty() && seen.entries.isNotEmpty()) {
+                    if (linkUnsettled()) return
+                    val auth = accountAuth() ?: return
+                    val remote = withContext(Dispatchers.IO) { client.status(auth, quick = true) }
+                    if (linkUnsettled()) return
+                    if (onOtherSchool(remote)) return listsMemory.noteElsewhere()
+                }
+                noteSeen(seen)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -2677,6 +2735,24 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 schulnetzLog.error(error)
             }
         }
+
+        /** After a TAM read, which needs no server: with an account the server is asked at most every few hours. */
+        private suspend fun noteListsSeenAfterRead() {
+            if (slot != PRIMARY_SLOT) return
+            if (listsAccount()?.isEmpty() != true) {
+                val now = System.currentTimeMillis()
+                if (now - prefs.getLong(LISTS_ASKED_AT_PREF, 0L) in 0 until LISTS_ASK_EVERY_MS) return
+                prefs.edit().putLong(LISTS_ASKED_AT_PREF, now).apply()
+            }
+            noteListsSeen()
+        }
+
+        /**
+         * The account's link does not yet say what this phone did: its sign-in or a disconnect has not arrived, or its
+         * school has not moved to the account. Another school named now is no sign that another phone switched.
+         */
+        private fun linkUnsettled(): Boolean =
+            signInPending() || waitingDisconnects().isNotEmpty() || connection.provider == SchoolProvider.SCHULNETZ && readGuestFile() != null
 
         /** The account's school on the server is not this phone's: another phone switched it. */
         private fun onOtherSchool(remote: SchulnetzLinkState): Boolean = remote.reachable && remote.linked && !sameSchool(remote.baseUrl, baseUrl())
@@ -2854,7 +2930,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private suspend fun refreshLocked(caller: String): RefreshResult {
             awaitBoot()
             // A TAM connection reads on the device only; it has no server identity or push.
-            if (connection.provider == SchoolProvider.TAM) { noteListsSeen(); val ok = refreshTam(caller); return RefreshResult(ok, ok) }
+            if (connection.provider == SchoolProvider.TAM) { val ok = refreshTam(caller); noteListsSeenAfterRead(); return RefreshResult(ok, ok) }
             val session = runCatching { schoolAuth() }.getOrElse { error ->
                 prefs.edit().putString("last-check-error", error.message ?: "Schulnetz nicht erreichbar").apply()
                 schulnetzLog.error(error)
@@ -2882,8 +2958,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 noteServerSchool(remote)
             }
             if (seen != null) {
-                if (seen.account.isEmpty() || statusOk && !onOtherSchool(remote)) noteSeen(seen)
-                else if (statusOk) listsMemory.noteElsewhere()
+                if (seen.account.isEmpty()) noteSeen(seen)
+                else if (statusOk && !linkUnsettled()) {
+                    if (onOtherSchool(remote)) listsMemory.noteElsewhere() else noteSeen(seen)
+                }
             }
             link.value = remote.copy(needsReauth = false)
             if (remote.linked) syncShared(session, remote)
@@ -3512,11 +3590,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             stopDemo()
             schulnetzLog.info("visible login queued caller=$caller lockHeld=${gate.isLocked} holder=${gate.holder.orEmpty()}")
             gate.exclusive("visible-login:$caller") {
+                // Leaving this address: what the lists hold now is still this school's. Before anything is changed: this may
+                // wait for the server, and a sign-in cancelled meanwhile leaves everything as it was.
+                if (address != null && !sameSchool(address, baseUrl())) noteListsSeen()
                 loginSession = this
                 val stillLeaving = schoolDisconnected() && waitingDisconnects().isNotEmpty()
                 prefs.edit().putBoolean("school-disconnected", false).apply()
-                // Leaving this address: what the lists hold now is still this school's.
-                if (address != null && !sameSchool(address, baseUrl())) noteListsSeen()
                 val before = AddressBefore()
                 address?.let(::setBaseUrl)
                 var signedIn = false
@@ -3551,10 +3630,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                                 userSignedIn()
                                 // The connection is listed once its first sign-in worked.
                                 registerConnection(this)
+                                // Until the server confirms this school, the phone may bring it there by itself. Noted before the
+                                // question about the lists opens: an answer is not judged by the server's old school.
+                                if (connection.provider == SchoolProvider.SCHULNETZ) noteSignInPending()
                                 if (slot == PRIMARY_SLOT) listsSchoolConnected(baseUrl())
                                 withContext(Dispatchers.IO) {
-                                    // Until the server confirms this school, the phone may bring it there by itself.
-                                    if (connection.provider == SchoolProvider.SCHULNETZ) noteSignInPending()
                                     val auth = if (connection.provider == SchoolProvider.SCHULNETZ) runCatching { schoolAuth() }.getOrNull() else null
                                     if (auth != null) {
                                         sendSignIn(auth)

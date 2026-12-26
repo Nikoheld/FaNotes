@@ -6,7 +6,6 @@ import androidx.test.core.app.ApplicationProvider
 import ch.fasrv.fanotes.schulnetz.WebSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -37,14 +36,32 @@ internal val ALL_ENTRIES = setOf(
 /** The real graph in front of a made-up school server, and what both test classes do with it. */
 internal class PutAwayPhone : AutoCloseable {
     val app: Application = ApplicationProvider.getApplicationContext()
-    private val graphs = mutableListOf<CompanionGraph>()
+    private val apps = OpenedApps()
 
-    /** The school the server says it reads for this account; null while it knows nothing. */
+    /** The school the server says it reads for this account, as the last sign-in sent to it left it; null: none. */
     @Volatile var serverSchool: String? = null
+    /** Every request the school server got, as "METHOD /last-part". */
+    val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** Runs while a request is under way, before the server has done anything with it. */
+    @Volatile var meanwhile: ((String) -> Unit)? = null
+    /** While true the server says nothing to anyone asking for the status, until that one gives up. */
+    @Volatile var statusHangs = false
 
     private val school = Interceptor { chain ->
         val request = chain.request()
         val path = request.url.encodedPath
+        val asked = "${request.method} /${path.substringAfterLast('/')}"
+        requests += asked
+        meanwhile?.invoke(asked)
+        if (statusHangs && asked == "GET /status") {
+            val until = System.currentTimeMillis() + 30_000
+            while (!chain.call().isCanceled() && System.currentTimeMillis() < until) Thread.sleep(20)
+            if (chain.call().isCanceled()) throw java.io.IOException("made up: given up")
+        }
+        if (asked == "PUT /link") {
+            val sent = okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            serverSchool = org.json.JSONObject(sent).optString("baseUrl").ifEmpty { serverSchool }
+        }
         val read = serverSchool
         val text = when {
             request.method == "POST" && path.endsWith("/guest") -> """{"accountId":"${"f".repeat(32)}","token":"${"g".repeat(43)}"}"""
@@ -65,7 +82,7 @@ internal class PutAwayPhone : AutoCloseable {
     /** The app opening, also again after it was closed or killed. */
     fun start(prepare: (CompanionGraph) -> Unit = {}): CompanionGraph {
         val graph = CompanionGraph(app, SchulnetzClient(OkHttpClient.Builder().addInterceptor(school).build()).apply { onMainThread = { false } })
-        graphs += graph
+        apps.add(graph)
         graph.commuteRequestsAllowed = false
         prepare(graph)
         waitFor("the snapshot") { graph.snapshotReady.value }
@@ -73,14 +90,11 @@ internal class PutAwayPhone : AutoCloseable {
         return graph
     }
 
-    fun stop(graph: CompanionGraph) {
-        graph.scope.cancel()
-        graph.engine.close()
-        graphs -= graph
-        shadowOf(Looper.getMainLooper()).idle()
-    }
+    /** The screens of [graph], closed with everything else. */
+    fun screens(graph: CompanionGraph): CompanionModel = apps.add(CompanionModel(graph)).also { shadowOf(Looper.getMainLooper()).idle() }
 
-    override fun close() = graphs.toList().forEach(::stop)
+    /** Closes the app, as when it is left or killed. */
+    override fun close() = apps.release()
 
     fun waitFor(what: String, condition: () -> Boolean) {
         val until = System.currentTimeMillis() + 90_000
@@ -102,7 +116,6 @@ internal class PutAwayPhone : AutoCloseable {
 
     /** The user signs in at [address], on the screen that does it; [session] is the first connection unless another is added. */
     fun signInAtSchool(graph: CompanionGraph, address: String, session: CompanionGraph.SchoolSession = graph.current()) {
-        serverSchool = address
         val scope = CoroutineScope(Dispatchers.Unconfined)
         val screen = scope.launch { graph.loginRequests.collect { graph.finishVisibleLogin(WebSession(address, "p", "1", "2")) } }
         try {

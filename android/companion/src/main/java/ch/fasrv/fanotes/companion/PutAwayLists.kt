@@ -129,7 +129,11 @@ internal fun bringBackCopy(vault: VaultIo, copy: JsonValue.Obj): Boolean {
         val file = readList(vault, path) ?: emptyList(path).encodeToByteArray().let { ListFile(it, parsed(it)) }
         var changed = false
         for (list in lists) {
-            val array = file.value.fields[list.field] as? JsonValue.Arr ?: JsonValue.Arr().also { file.value.put(list.field, it) }
+            val array = when (val field = file.value.fields[list.field]) {
+                null -> JsonValue.Arr().also { file.value.put(list.field, it) }
+                is JsonValue.Arr -> field
+                else -> throw IOException("A list file cannot be read")
+            }
             val there = array.items.mapNotNullTo(HashSet()) { list.idOf(it) }
             for (item in copiedList(copy, list)) {
                 val id = list.idOf(item) ?: continue
@@ -236,6 +240,21 @@ internal class ListsMemory(private val prefs: SharedPreferences) {
 
     fun keepSlot(account: String, school: String, slot: String) {
         prefs.edit().putString(keptKey(account, school), slot).commit()
+    }
+
+    fun forgetKept(slot: String) {
+        val edit = prefs.edit()
+        prefs.all.forEach { (key, value) -> if (key.startsWith(KEPT) && value == slot) edit.remove(key) }
+        edit.commit()
+    }
+
+    /** What was noted without an account becomes [account]'s, where [there] finds the slot's files. */
+    fun claimKept(account: String, there: (String) -> Boolean) {
+        val unclaimed = "$KEPT:"
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith(unclaimed) || value !is String || !there(value)) continue
+            prefs.edit().remove(key).putString("$KEPT$account:${key.removePrefix(unclaimed)}", value).commit()
+        }
     }
 
     private fun keptKey(account: String, school: String) = "$KEPT$account:${schoolName(school)}"

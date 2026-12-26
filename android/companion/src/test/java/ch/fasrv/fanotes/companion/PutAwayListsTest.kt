@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.companion
 
 import android.app.Application
+import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
@@ -12,6 +13,9 @@ import ch.fasrv.fanotes.vault.VaultIo
 import java.io.File
 import java.io.IOException
 import java.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -69,9 +73,19 @@ class PutAwayListsTest {
         phone.await { graph.deleteKantiData() }
         phone.signInAtSchool(graph, SCHOOL_A)
         same("data deleted and added again")
-        phone.stop(graph)
+        phone.close()
         graph = phone.start()
         same("closed and opened")
+    }
+
+    @Test fun theScreensGetTheQuestionAlsoWhenItWasOpenBeforeThem() {
+        val graph = atSchoolA()
+        phone.signInAtSchool(graph, SCHOOL_B)
+        val model = phone.screens(graph)
+        assertEquals(SCHOOL_A to SCHOOL_B, model.listsQuestion)
+        model.keepLists()
+        phone.waitFor("the dialog to close") { model.listsQuestion == null }
+        assertEquals(original, graph.listTexts())
     }
 
     @Test fun aNewPhoneDoesNotKnowTheOldSchoolAndAsksNothing() {
@@ -95,7 +109,7 @@ class PutAwayListsTest {
         phone.signInAtSchool(graph, SCHOOL_B)
         assertEquals(SCHOOL_A to SCHOOL_B, graph.question())
         assertEquals(original, graph.listTexts())
-        phone.stop(graph)
+        phone.close()
 
         graph = phone.start()
         assertEquals("still to be answered", SCHOOL_A to SCHOOL_B, graph.question())
@@ -174,7 +188,7 @@ class PutAwayListsTest {
         assertEquals(original, graph.listTexts())
         assertNull("not asked again at once", graph.question())
 
-        phone.stop(graph)
+        phone.close()
         assertTrue(blocker.delete())
         graph = phone.start()
         assertEquals("but at the next start", SCHOOL_A to SCHOOL_B, graph.question())
@@ -258,6 +272,71 @@ class PutAwayListsTest {
         assertFalse(again.link.value.linked)
         assertTrue(again.snapshot.value.fetchedAt.isBlank())
         assertEquals("the first school's lists are untouched", original, graph.listTexts())
+    }
+
+    private fun slotLists(slot: String) = ".fanotes/schulnetz/connections/$slot/hypothetical.json"
+
+    /** A second school B with a guess of its own, then "Delete my Kanti+ data": its slot. */
+    private fun keptSecondSchool(graph: CompanionGraph): String {
+        val added = graph.beginConnection(SchoolProvider.SCHULNETZ, SCHOOL_B)
+        phone.signInAtSchool(graph, SCHOOL_B, added)
+        File(graph.root, slotLists(added.slot)).parentFile!!.mkdirs()
+        graph.vault.write(slotLists(added.slot), """{"version":1,"grades":[{"id":"of-b","courseId":"D","title":"B","mark":4,"weight":1}]}""".encodeToByteArray())
+        phone.await { graph.deleteKantiData() }
+        return added.slot
+    }
+
+    @Test fun aKeptSecondSchoolConnectedFirstIsOfferedToBringBack() {
+        val graph = atSchoolA()
+        val slot = keptSecondSchool(graph)
+        phone.signInAtSchool(graph, SCHOOL_B)
+        val copy = graph.putAwayLists().single()
+        assertEquals(SCHOOL_B, copy.school)
+        assertEquals("the first school's lists are asked about as ever", SCHOOL_A to SCHOOL_B, graph.question())
+        assertEquals(original, graph.listTexts())
+        assertTrue(graph.bringBack(copy.path))
+        assertTrue("hypothetical.json/grades/of-b" in graph.entries())
+        assertTrue("the slot's own file is left", graph.vault.exists(slotLists(slot)))
+
+        phone.signInAtSchool(graph, SCHOOL_B)
+        assertEquals("offered once", listOf(copy), graph.putAwayLists())
+    }
+
+    @Test fun theSlotIsNotedBeforeItsConnectionGoes() {
+        val graph = atSchoolA()
+        val added = graph.beginConnection(SchoolProvider.SCHULNETZ, SCHOOL_B)
+        phone.signInAtSchool(graph, SCHOOL_B, added)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val answer = java.util.concurrent.CountDownLatch(1)
+        phone.meanwhile = { request -> if (request.startsWith("DELETE")) { asked.countDown(); answer.await() } }
+        val deleting = CoroutineScope(Dispatchers.Default).launch { graph.deleteKantiData() }
+        phone.waitFor("the server to be asked") { asked.count == 0L }
+        // Ended while the second school is being removed.
+        deleting.cancel()
+        phone.meanwhile = null
+        answer.countDown()
+        phone.waitFor("the end") { deleting.isCompleted }
+        val prefs = phone.app.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
+        assertEquals(added.slot, ListsMemory(prefs).keptSlot("", SCHOOL_B))
+    }
+
+    @Test fun aListThatIsNotAListStopsBringingBack() {
+        val (_, vault) = files()
+        val copy = copyOfLists(vault, null, SCHOOL_A, Instant.EPOCH)!!
+        val strange = """{"version":1,"grades":{"made":"up"}}"""
+        vault.write(CompanionGraph.HYPOTHETICAL_PATH, strange.encodeToByteArray())
+        assertTrue(runCatching { bringBackCopy(vault, copy) }.isFailure)
+        assertEquals(strange, vault.read(CompanionGraph.HYPOTHETICAL_PATH)!!.decodeToString())
+    }
+
+    @Test fun inTheDemoNothingIsAskedOrPutAway() {
+        val graph = phone.start()
+        assertTrue(graph.startDemo())
+        graph.writeLists()
+        assertNull(graph.question())
+        assertFalse(graph.putAway(onlySeen = false))
+        assertEquals(original, graph.listTexts())
+        assertEquals(emptyList<PutAwayCopy>(), graph.putAwayLists())
     }
 
     @Test fun removingASecondSchoolStillDeletesItsListsAsBefore() {
