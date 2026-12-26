@@ -230,6 +230,54 @@ class ManagedMergeTest {
         assertTrue(openFanote(joined).has("assets/bild.png"), "the picture of the server's list stays")
     }
 
+    private fun take(kind: ManagedKind, local: String, server: String) = takeListInto(kind, kind.path, local.toByteArray(), server.toByteArray(), 0L)?.decodeToString()
+
+    /** The same task on both sides: the later change counts. Without one both files stay. */
+    @Test
+    fun aTaskOfBothListsIsTakenFromTheLaterChange() {
+        fun task(id: String, hour: Int?, done: Boolean = false, title: String = id) =
+            HomeworkTask(id, title, done = done, createdAt = "2026-12-01T08:00:00Z", updatedAt = hour?.let { "2026-12-01T$it:00:00Z" }.orEmpty())
+        fun list(vararg tasks: HomeworkTask) = serializeHomeworkMarkdown(HomeworkDocument(tasks.toList()))
+        fun taken(mine: HomeworkTask, theirs: HomeworkTask) = take(ManagedKind.HOMEWORK, list(mine, task("new", 12)), list(theirs, task("other", 9)))?.let(::parseHomeworkMarkdown)?.tasks
+        val done = assertNotNull(taken(task("a", 11, done = true), task("a", 10)))
+        assertEquals(setOf("a", "other", "new"), done.map { it.id }.toSet())
+        assertTrue(done.single { it.id == "a" }.done, "ticked off later in the short list")
+        assertEquals("neu", taken(task("a", 11, title = "neu"), task("a", 10, title = "alt"))!!.single { it.id == "a" }.title)
+        assertEquals("neu", taken(task("a", 10, title = "alt"), task("a", 11, title = "neu"))!!.single { it.id == "a" }.title)
+        assertNull(taken(task("a", 10, done = true), task("a", 10)), "the same time")
+        assertNull(taken(task("a", 10, title = "neu"), task("a", 10, title = "alt")), "the same time, another text")
+        assertNull(taken(task("a", null, title = "neu"), task("a", 10, title = "alt")), "no time")
+        assertNotNull(taken(task("a", 10), task("a", 10)), "the same task")
+    }
+
+    /** An event both sides have differently is kept twice, and what the user wrote around the list is never lost. */
+    @Test
+    fun aNewListLosesNoEventAndNoTextAroundIt() {
+        val events = events(take(ManagedKind.CALENDAR, note(event("x", "neu")), note(event("x", "alt"), event("y"))))
+        assertEquals(setOf("neu", "alt", "y"), events.map { it.title }.toSet())
+        val tasks = serializeHomeworkMarkdown(HomeworkDocument(listOf(HomeworkTask("t", "T", updatedAt = "2026-12-01T10:00:00Z"))))
+        for ((kind, list, more) in listOf(Triple(ManagedKind.CALENDAR, note(event("x")), note(event("x"), event("y"))), Triple(ManagedKind.HOMEWORK, tasks, tasks))) {
+            val joined = assertNotNull(take(kind, "Oben von mir\n\n$list\nUnten von mir\n", more), "$kind")
+            assertTrue(joined.startsWith("Oben von mir\n") && joined.endsWith("Unten von mir\n"), joined)
+            assertTrue("Text vom Server" in assertNotNull(take(kind, list, "Text vom Server\n\n$more")))
+            // Both sides have a text of their own: null, so the short list stays as a copy.
+            assertNull(take(kind, "Oben von mir\n\n$list", "Text vom Server\n\n$more"))
+        }
+    }
+
+    /** Every new calendar list starts with the three standard calendars. They are not the user's choice. */
+    @Test
+    fun theStandardCalendarsOfANewListChangeNothing() {
+        val own = emptyCalendar().let { it.copy(calendars = listOf(it.calendars[0], it.calendars[1].copy(name = "Gymnasium", color = "#123456"))) }
+        val server = note(event("x"), document = own)
+        val joined = parseCalendarMarkdown(assertNotNull(take(ManagedKind.CALENDAR, note(event("new")), server)))
+        assertEquals(setOf("x", "new"), joined.events.map { it.id }.toSet())
+        assertEquals(own.calendars.toSet(), joined.calendars.toSet(), "renamed stays renamed, deleted stays deleted")
+        assertEquals(server, take(ManagedKind.CALENDAR, note(), server))
+        val work = parseCalendarMarkdown(take(ManagedKind.CALENDAR, note(event("new", calendar = "work")), server)!!)
+        assertEquals("Arbeit", work.calendars.single { it.id == "work" }.name, "an event is in it")
+    }
+
     @Test
     fun aScreenSavesItsEventOverAChangedFile() {
         val base = note(event("x"), event("y"))

@@ -11,10 +11,12 @@ import ch.fasrv.fanotes.desk.HomeworkDocument
 import ch.fasrv.fanotes.desk.ManagedAround
 import ch.fasrv.fanotes.desk.NoteMarkdownLoad
 import ch.fasrv.fanotes.desk.cleanCalendarDocument
+import ch.fasrv.fanotes.desk.emptyCalendar
 import ch.fasrv.fanotes.desk.loadCalendarMarkdown
 import ch.fasrv.fanotes.desk.loadHomeworkMarkdown
 import ch.fasrv.fanotes.desk.locateEmbeddedJsonComment
 import ch.fasrv.fanotes.desk.mergeHomeworkDocuments
+import ch.fasrv.fanotes.desk.parseHomeworkInstant
 import ch.fasrv.fanotes.desk.serializeCalendarMarkdown
 import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
 import ch.fasrv.fanotes.desk.withUnknownOf
@@ -355,21 +357,37 @@ private fun mergeManagedFanoteOrThrow(kind: ManagedKind, stored: FanoteBase?, lo
  * the merge is not certain.
  */
 fun uniteManagedLists(kind: ManagedKind, old: ByteArray, current: ByteArray): ByteArray? = try {
-    mergeManagedNote(kind, if (kind == ManagedKind.CALENDAR) eventsTakenIn(old, current)?.encodeToByteArray() else null, old, current)
+    if (kind == ManagedKind.CALENDAR) withoutStandardCalendars(old, current).let { mergeManagedNote(kind, eventsTakenIn(it, current)?.encodeToByteArray(), it, current) }
+    else mergeManagedNote(kind, null, old, current)
 } catch (error: kotlinx.coroutines.CancellationException) {
     throw error
 } catch (_: Exception) {
     null
 }
 
+/** A task both lists have with different content and no time that says which one is later: the merge would drop one of them. */
+private fun undecidedTask(kind: ManagedKind, local: ByteArray, server: ByteArray): Boolean {
+    if (kind != ManagedKind.HOMEWORK) return false
+    fun tasks(bytes: ByteArray) = (readSide(kind, strictText(bytes) ?: return emptyList())?.document as? HomeworkDocument)?.tasks.orEmpty()
+    val theirs = tasks(server).associateBy { it.id }
+    return tasks(local).any { mine ->
+        val other = theirs[mine.id] ?: return@any false
+        val (at, otherAt) = parseHomeworkInstant(mine.updatedAt) to parseHomeworkInstant(other.updatedAt)
+        mine.copy(createdAt = "", updatedAt = "", extra = emptyMap()) != other.copy(createdAt = "", updatedAt = "", extra = emptyMap()) && (at == null || otherAt == null || at == otherAt)
+    }
+}
+
 /**
  * [server], the account's list at [path], with the entries of [local], a list written anew under the same name. An entry
  * [local] lacks is not deleted. Returns [server] itself when it holds everything, also for an empty or blank [local]; null
- * when it is not certain (a damaged list, another note, a drawing or picture only [local] has).
+ * when it is not certain (a damaged list, another note, a drawing or picture only [local] has, a task that differs with no
+ * later change on either side).
+ *
+ * The same id with different content: a task is taken from the side that changed it later, an event is kept twice.
  */
 fun takeListInto(kind: ManagedKind, path: String, local: ByteArray, server: ByteArray, nowMs: Long): ByteArray? = try {
     if (local.isEmpty()) server
-    else if (!ch.fasrv.fanotes.vault.isFanotePath(path)) uniteManagedLists(kind, local, server)
+    else if (!ch.fasrv.fanotes.vault.isFanotePath(path)) if (undecidedTask(kind, local, server)) null else uniteManagedLists(kind, local, server)
     else if (local.size > MAX_FANOTE_MERGE_BYTES || server.size > MAX_FANOTE_MERGE_BYTES) null
     else {
         val mine = openFanote(local)
@@ -378,7 +396,8 @@ fun takeListInto(kind: ManagedKind, path: String, local: ByteArray, server: Byte
         if (mine.readOnly || theirs.readOnly || mine.kind != theirs.kind || fingerprintsOf(mine).any { (name, print) -> name != ENTRY_NOTE_MD && held[name] != print }) null
         else {
             val before = theirs.read(ENTRY_NOTE_MD)
-            val after = uniteManagedLists(kind, mine.read(ENTRY_NOTE_MD), before)
+            val new = mine.read(ENTRY_NOTE_MD)
+            val after = if (undecidedTask(kind, new, before)) null else uniteManagedLists(kind, new, before)
             if (after == null || after === before) after?.let { server }
             else replaceFanoteEntries(server, mapOf(ENTRY_NOTE_MD to after), theirs.manifest.generator, isoMillis(nowMs)) ?: server
         }
@@ -387,6 +406,26 @@ fun takeListInto(kind: ManagedKind, path: String, local: ByteArray, server: Byte
     throw error
 } catch (_: Exception) {
     null
+}
+
+/**
+ * [old] without the calendars every new list starts with. They are no edit: one that [current] has under the same id, perhaps
+ * renamed by the user, stays as it is there, and one the user deleted comes back only for an event that is in it.
+ */
+private fun withoutStandardCalendars(old: ByteArray, current: ByteArray): ByteArray {
+    val side = readSide(ManagedKind.CALENDAR, strictText(old) ?: return old) ?: return old
+    val mine = side.document as CalendarDocument
+    val around = side.around ?: return old
+    val held = (readSide(ManagedKind.CALENDAR, strictText(current) ?: return old)?.takeIf { !it.empty }?.document as? CalendarDocument ?: return old).calendars
+    val standard = emptyCalendar().calendars.toSet()
+    val used = mine.events.mapTo(HashSet()) { it.calendarId }
+    val calendars = mine.calendars.mapNotNull { calendar ->
+        if (calendar !in standard) calendar else held.firstOrNull { it.id == calendar.id } ?: calendar.takeIf { it.id in used }
+    }.ifEmpty { held }
+    if (calendars == mine.calendars) return old
+    val text = serializeCalendarMarkdown(CalendarDocument(calendars, mine.events))
+    val block = locateEmbeddedJsonComment(text, ManagedKind.CALENDAR.marker) ?: return old
+    return (around.before + text.substring(block.start, block.end) + around.after).encodeToByteArray()
 }
 
 /** The events of [old] that [current] has beside its own version of them (id `ID-2`, ...), as a list; null without any. */
