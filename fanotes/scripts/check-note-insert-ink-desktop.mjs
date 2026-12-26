@@ -9,7 +9,7 @@
 //   draw-waiting      (no PDF: its strokes wait too) Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
 //   erase, lasso      (small, no PDF) an eraser path, or a drag of the selected ink, right after Ctrl+Z does nothing at all
 //   draw-quit         a stroke right after Ctrl+Z, then the app is closed at once: the stroke is in the file
-//   draw-quit-late    (PDF) the same after some seconds on the page: closing the note writes the reading time as well
+//   draw-quit-late    (PDF) the same while the undo takes some seconds: closing the note writes the reading time as well
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
 //   write-on, write-redo  24 strokes in a row right after Ctrl+Z (or its redo), the processor four times slower
 //                     (NOTE_INSERT_INK_CPU): each is in the file once, whole, and where the sheet was under it at the press
@@ -648,6 +648,13 @@ const run = async (format, size) => {
           }, note)
         }
         if (name.startsWith('button')) await undoByButton(); else await history('Control+z')
+        if (name === 'draw-quit-late') {
+          // The step itself takes more than the 3 s after which closing the note writes the reading time (a slow computer).
+          const told = (mark) => fs.existsSync(calls) && fs.readFileSync(calls, 'utf8').includes(`${mark} note-insert-undo`)
+          await until(() => told('>'), 'the undo has begun', 15_000, 5)
+          inkWrites({ delay: 3500 })
+          void until(() => told('<'), 'the undo is written', 30_000, 20).catch(() => {}).then(() => inkWrites(null))
+        }
         if (name.startsWith('draw-switch')) {
           await until(() => page.evaluate(() => window.__switched), 'a stroke while the note is closed', 15_000, 20)
           if (name === 'draw-switch') await page.locator('.file-tree__entry-button', { hasText: 'Start' }).first().click()
