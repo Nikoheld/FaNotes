@@ -1400,6 +1400,22 @@ export class UserShareManager {
   }
 
   /**
+   * Another note is about to be shown at this path: the shares of the old one stand still, and leave its live session, until
+   * `recheck` has found their own note there again. A shared folder goes on: whatever lies in it belongs to it.
+   */
+  leaveNote(path: string) {
+    let left = false
+    for (const entry of this.opened.values()) {
+      const { id, role, kind } = entry.view
+      if (!shareSourceLookup() || role !== 'owner' || kind === 'folder' || this.standing.has(id) || !this.noteRootFor(entry, path)) continue
+      this.standing.set(id, 'unchecked')
+      this.closeLive(id)
+      left = true
+    }
+    if (left) this.set({})
+  }
+
+  /**
    * A note or folder was moved, renamed or deleted in the app (`file`: the entry on disk): a new one at its path must not follow
    * its shares. An archive is recognised by itself. Returns the shares, for `foundSources` (undo). A shared folder it lies in
    * takes the change along (`to`, `inside`, `there`: see movedInFolder). A share that rests in this vault has nothing at that path.

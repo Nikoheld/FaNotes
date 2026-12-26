@@ -978,6 +978,14 @@ const recurrenceRuleKey = (event: CalendarEvent) => JSON.stringify([
   event.recurrenceNthWeekdays ?? null, event.recurrenceUntil ?? null,
 ])
 
+/**
+ * The repeat rule was changed for one event of a series. A single event has no rule of its own, so the editor asks before it
+ * saves: the whole series, or back. (`saveOccurrenceEdit` would drop the rule, or on the first day change every event.)
+ */
+export const ruleChangeNeedsSeries = (opened: CalendarEvent, edited: CalendarEvent, scope: OccurrenceScope): boolean => (
+  scope === 'one' && opened.recurrence !== 'none' && recurrenceRuleKey(opened) !== recurrenceRuleKey(edited)
+)
+
 /** Writes a popover edit. A later repeat instance becomes its own event; the series skips that day. */
 export const saveOccurrenceEdit = (
   document: CalendarDocument,

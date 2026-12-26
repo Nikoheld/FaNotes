@@ -3,14 +3,17 @@
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const core = require('./fanote-core.bundle.cjs')
 const { makeFolders } = require('./folder-guard.cjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
 const {
   MAX_FORCED_SNAPSHOT_BYTES,
   MAX_SNAPSHOT_BYTES,
+  SHORT_RETENTION_MS,
   nextSnapshotTier,
   retainSnapshots,
   snapshotExtension,
+  versionsOfNote,
 } = require('./noteHistoryPolicy.mjs')
 
 const historyFolderName = (relativePath) => crypto
@@ -21,6 +24,9 @@ const historyFolderName = (relativePath) => crypto
 const historyRoot = (vaultRoot) => path.join(vaultRoot, '.fanotes', 'history')
 
 const snapshotDir = (vaultRoot, relativePath) => path.join(historyRoot(vaultRoot), historyFolderName(relativePath))
+
+/** A folder for versions of a note that is gone and whose path another one has: no path leads to its name, the index says which it was. */
+const apartDir = (vaultRoot, relativePath) => snapshotDir(vaultRoot, `${relativePath}\n${crypto.randomBytes(8).toString('hex')}`)
 
 const indexPath = (directory) => path.join(directory, 'index.json')
 
@@ -123,8 +129,16 @@ const readSnapshotFile = async (directory, entry) => fsp.readFile(path.join(dire
 
 const indexesDiffer = (left, right) => JSON.stringify(left) !== JSON.stringify(right)
 
-const applyRetention = async (directory, index, nowMs) => {
-  const kept = retainSnapshots(index.snapshots, nowMs)
+/** A date the shared rule can read: it differs from one of two others. */
+const isDate = (created) => ['1970-01-01T00:00:00Z', '1971-01-01T00:00:00Z'].some((other) => core.madeAtAnotherTime(created, other))
+
+/** The note of a path for the clean-up. `created`: of its `.fanote`; a loose note and an unreadable date have none. */
+const noteOf = (created) => ({ madeAtAnotherTime: core.madeAtAnotherTime, ...(isDate(created) ? { created } : {}) })
+
+/** `note`: the note the path has now, as in noteHistoryPolicy.mjs. `there`: false when none is certainly there; then nothing goes. */
+const applyRetention = async (index, nowMs, note, there = true) => {
+  if (!there) return { kept: index.snapshots, removed: [] }
+  const kept = retainSnapshots(index.snapshots, nowMs, note)
   const removed = index.snapshots.filter((snapshot) => !kept.some((item) => item.id === snapshot.id))
   return { kept, removed }
 }
@@ -143,6 +157,7 @@ const commitIndex = async (directory, index, snapshots, removed) => {
 }
 
 const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, options = {}) => {
+  const note = noteOf(options.noteCreated)
   const text = typeof content === 'string' ? content : ''
   const companion = typeof options.companion === 'string' && options.companion.trim() ? options.companion : ''
   const nowMs = resolveNow(options.now)
@@ -151,7 +166,7 @@ const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, op
   if (!text.trim() && !companion) {
     if (!exists) return
     const index = await readIndex(directory)
-    const { kept, removed } = await applyRetention(directory, index, nowMs)
+    const { kept, removed } = await applyRetention(index, nowMs, note, options.there)
     await commitIndex(directory, index, kept, removed)
     return
   }
@@ -164,9 +179,11 @@ const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, op
   if (!exists && bytes <= 0 && companionBytes === 0) return
   await makeFolders(directory, { mode: 0o700 })
   const index = await readIndex(directory)
-  const { kept, removed } = await applyRetention(directory, index, nowMs)
+  const { kept, removed } = await applyRetention(index, nowMs, note, options.there)
   const ext = snapshotExtension(relativePath)
-  const last = kept.at(-1)
+  // A version of another note says nothing about this one: neither whether it changed nor how old its last version is.
+  const own = versionsOfNote(kept, note)
+  const last = [...own, ...(note.created ? versionsOfNote(kept, noteOf()) : [])].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)).at(-1)
   let changed = true
   if (last) {
     try {
@@ -180,7 +197,7 @@ const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, op
     }
   }
   // `force` (a restore is about to replace this state) skips the 12-hour pacing; a weekly entry never expires.
-  const tier = changed ? (options.force ? 'week' : nextSnapshotTier(kept, nowMs)) : null
+  const tier = changed ? (options.force ? 'week' : nextSnapshotTier(own, nowMs)) : null
   const canStoreCompanion = ext !== '.famd' && companion && companionBytes > 0 && companionBytes <= limit
   if (!changed || !tier || (bytes <= 0 && !canStoreCompanion)) {
     index.path = index.path || relativePath
@@ -196,6 +213,7 @@ const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, op
     tier,
     ext,
     ...(canStoreCompanion ? { companion: true } : {}),
+    ...(note.created ? { noteCreated: note.created } : {}),
   }
   const primaryPath = path.join(directory, snapshotFileName(entry))
   const companionPath = canStoreCompanion ? path.join(directory, `${id}.famd`) : ''
@@ -236,19 +254,27 @@ const losesMuch = (before, after) => {
   return gone * 4 >= Math.max(lines.length, 8) || (drawn(before) > 1000 && drawn(after) * 2 < drawn(before))
 }
 
-const listNoteHistory = (vaultRoot, relativePath, now = Date.now()) => {
+/** The entries that are surely another note's than the one made at `noteCreated`: both dates readable and different. */
+const versionsOfAnother = (snapshots, noteCreated) => snapshots.filter((entry) => core.madeAtAnotherTime(entry.noteCreated, noteCreated))
+
+/**
+ * The versions of the note at the path. `noteCreated`: of its `.fanote`; those of another note are left out, they are listed
+ * with the versions without a note. `there`: false when no note is certainly there; then all are shown and none cleaned up.
+ */
+const listNoteHistory = (vaultRoot, relativePath, now = Date.now(), { noteCreated, there = true } = {}) => {
   const directory = snapshotDir(vaultRoot, relativePath)
-  return exclusive(directory, () => listNoteHistoryNow(directory, now))
+  return exclusive(directory, () => listNoteHistoryNow(directory, now, noteOf(noteCreated), there))
 }
 
-const listNoteHistoryNow = async (directory, now) => {
+const listNoteHistoryNow = async (directory, now, note, there) => {
   const index = await readIndex(directory)
   const nowMs = resolveNow(now)
-  const { kept, removed } = await applyRetention(directory, index, nowMs)
+  const { kept, removed } = await applyRetention(index, nowMs, note, there)
   if (removed.length > 0 || indexesDiffer(index.snapshots, kept)) {
     await commitIndex(directory, index, kept, removed)
   }
-  return [...kept].reverse().map(({ id, createdAt, bytes }) => ({ id, createdAt, bytes }))
+  const another = there ? versionsOfAnother(kept, note.created) : []
+  return kept.filter((entry) => !another.includes(entry)).reverse().map(({ id, createdAt, bytes }) => ({ id, createdAt, bytes }))
 }
 
 const readNoteHistory = (vaultRoot, relativePath, snapshotId) => readNoteHistoryIn(vaultRoot, historyFolderName(relativePath), snapshotId)
@@ -283,32 +309,33 @@ const listAllNoteHistories = async (vaultRoot) => {
   const result = []
   for (const folder of names.filter((name) => /^[0-9a-f]{40}$/u.test(name))) {
     const index = await readIndex(path.join(historyRoot(vaultRoot), folder)).catch(() => null)
-    if (index?.snapshots.length) result.push({ folder, path: typeof index.path === 'string' ? toPosix(index.path) : '', snapshots: index.snapshots.map(({ id, createdAt, bytes }) => ({ id, createdAt, bytes })) })
+    if (index?.snapshots.length) result.push({ folder, path: typeof index.path === 'string' ? toPosix(index.path) : '', snapshots: index.snapshots.map(({ id, createdAt, bytes, noteCreated }) => ({ id, createdAt, bytes, noteCreated })) })
   }
   return result
 }
 
-const pruneHistoryDirectory = (directory, nowMs = Date.now()) => exclusive(directory, async () => {
-  const index = await readIndex(directory)
-  const { kept, removed } = await applyRetention(directory, index, nowMs)
-  if (removed.length === 0 && !indexesDiffer(index.snapshots, kept)) return
-  await commitIndex(directory, index, kept, removed)
-})
+/** A 12-hour version that is over its time, or one without a tier: only then the note is looked for. */
+const mayThin = (index, nowMs) => index.snapshots.some((snapshot) => snapshot.tier !== 'week' && !(nowMs - Date.parse(snapshot.createdAt) < SHORT_RETENTION_MS))
 
-const pruneVaultHistory = async (vaultRoot, now = Date.now()) => {
-  const root = historyRoot(vaultRoot)
-  let entries
-  try {
-    entries = await fsp.readdir(root, { withFileTypes: true })
-  } catch (error) {
-    if (error?.code === 'ENOENT') return
-    throw error
-  }
+/**
+ * The clean-up at the start. `noteAt(path)` answers `{ there: true, noteCreated }` for a note that is certainly there, and
+ * `{ there: false }` in every other case: the versions of a note that is gone may be all that is left of it, so nothing of them goes.
+ */
+const pruneVaultHistory = async (vaultRoot, now = Date.now(), noteAt = async () => ({ there: false })) => {
   const nowMs = resolveNow(now)
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
+  for (const { folder, path: notePath } of await listAllNoteHistories(vaultRoot)) {
+    // A folder set apart is of a note that is gone, whatever is at its path.
+    if (!notePath || historyFolderName(notePath) !== folder) continue
+    const directory = path.join(historyRoot(vaultRoot), folder)
     try {
-      await pruneHistoryDirectory(path.join(root, entry.name), nowMs)
+      await exclusive(directory, async () => {
+        const index = await readIndex(directory)
+        if (!mayThin(index, nowMs)) return
+        const { there, noteCreated } = await noteAt(notePath)
+        if (!there) return
+        const { kept, removed } = await applyRetention(index, nowMs, noteOf(noteCreated))
+        if (removed.length > 0 || indexesDiffer(index.snapshots, kept)) await commitIndex(directory, index, kept, removed)
+      })
     } catch (error) {
       console.warn('FaNotes: Verlauf konnte nicht aufgeräumt werden:', error?.message ?? error)
     }
@@ -389,7 +416,7 @@ const rewriteIndexPath = (directory, notePath) => exclusive(directory, async () 
 
 /**
  * Moves the version history along with a renamed or moved note (or every note of a folder).
- * An existing history at the destination is never replaced. Returns the number of folders moved.
+ * An existing history at the destination is never replaced or lost. Returns the number of folders moved.
  */
 const relocateNoteHistory = async (vaultRoot, fromPath, toPath, nested = false) => {
   const from = toPosix(fromPath)
@@ -399,8 +426,9 @@ const relocateNoteHistory = async (vaultRoot, fromPath, toPath, nested = false) 
   for (const item of await historyFoldersFor(vaultRoot, from, nested, { archives: true })) {
     const nextPath = swapPrefix(item.notePath, from, to)
     const destination = snapshotDir(vaultRoot, nextPath)
-    if (await fsp.stat(destination).then(() => true, () => false)) continue
     try {
+      // A note can only be moved to a free path: a history that lies there is of one that is gone. It stays, in a folder of its own.
+      if (await fsp.stat(destination).then(() => true, () => false)) await exclusive(destination, () => renameWithRetry(destination, apartDir(vaultRoot, nextPath)))
       // After whatever still writes into the folder.
       await exclusive(item.directory, () => renameWithRetry(item.directory, destination))
       await rewriteIndexPath(destination, nextPath)
@@ -433,11 +461,27 @@ const copyNoteHistory = async (vaultRoot, fromPath, toPath, nested = false) => {
   return copied
 }
 
-/** Removes the history folders `historyFoldersFor` finds (after a trash snapshot kept them). */
-const removeNoteHistory = async (vaultRoot, relativePath, nested = false) => {
-  for (const item of await historyFoldersFor(vaultRoot, relativePath, nested)) {
-    await fsp.rm(item.directory, { recursive: true, force: true }).catch(() => {})
-  }
+/** The ids of the text versions kept for an entry now, as `[{ path, ids }]`: for `setLaterApart`. */
+const versionIdsOf = async (folders) => Promise.all(folders.map(async ({ directory, notePath }) => ({ path: notePath, ids: (await readIndex(directory)).snapshots.map(({ id }) => id) })))
+
+/**
+ * A note is back at `notePath` and had the versions `ids` when it went. What was kept there since is of another note that had
+ * the name for a while: it goes into a folder of its own and is listed with the versions without a note.
+ */
+const setLaterApart = (vaultRoot, notePath, ids) => {
+  const directory = snapshotDir(vaultRoot, notePath)
+  return exclusive(directory, async () => {
+    const index = await readIndex(directory)
+    const later = index.snapshots.filter((snapshot) => !ids.includes(snapshot.id))
+    if (!later.length) return
+    const apart = apartDir(vaultRoot, notePath)
+    await makeFolders(apart, { mode: 0o700 })
+    for (const { id } of later) {
+      for (const name of [`${id}.md`, `${id}.famd`]) await fsp.copyFile(path.join(directory, name), path.join(apart, name)).catch((error) => { if (error?.code !== 'ENOENT') throw error })
+    }
+    await writeIndex(apart, { ...index, path: toPosix(notePath), snapshots: later })
+    await commitIndex(directory, index, index.snapshots.filter((snapshot) => !later.includes(snapshot)), later)
+  })
 }
 
 module.exports = {
@@ -448,7 +492,9 @@ module.exports = {
   historyFoldersFor,
   relocateNoteHistory,
   copyNoteHistory,
-  removeNoteHistory,
+  setLaterApart,
+  versionIdsOf,
+  versionsOfAnother,
   recordNoteHistorySnapshot,
   losesMuch,
   listAllNoteHistories,
