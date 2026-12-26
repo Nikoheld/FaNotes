@@ -881,8 +881,9 @@ class FanoteSessions {
         return { written: false, reason: 'archive-unreadable' }
       }
     }
-    // The file is gone and nothing was edited: a preview that was being made must not bring the note back.
-    if (!onDisk && !session.dirty && this.isOpenInWindow(archivePath)) return { written: false, reason: 'gone' }
+    // The file is gone and nothing was edited: the note was deleted, and a preview that was being made must not bring it back.
+    // Asked of the files now: something may have been written while the preview was made.
+    if (!onDisk && !await this.refreshDirty(session)) return { written: false, reason: 'gone' }
     let remoteTaken = null
     if (onDisk && await this.finishPending(session, entries, state, onDisk)) {
       ({ entries: working, state } = await this.readWorkingCopy(session))
@@ -1195,6 +1196,8 @@ class FanoteSessions {
     session.firstDirtyAt = editedSince ? this.now() : 0
     if (editedSince) session.lastEditAt = this.now()
     await this.persist(session).catch(() => {})
+    // A page that read the note before this (the task list, the calendar) has the old version, and nobody else tells it.
+    if ([...written].some((name) => name !== ENTRY.preview)) this.onReloaded({ archivePath: session.archivePath, contentHash: manifest.contentHash, kind: session.manifest.kind, legacyExtension: session.manifest.legacyExtension, entries: Object.keys(baseEntries) })
   }
 
   /**

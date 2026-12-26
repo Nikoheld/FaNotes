@@ -412,3 +412,76 @@ test('the same note changed elsewhere never waits for the window', async (t) => 
   assert.equal(told.length, 0)
   assert.equal(fs.readFileSync(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'vom Tablet')
 })
+
+// A preview is rendered beside everything else and then packed into the archive. Is the note deleted meanwhile (another
+// device, a file manager), that is no reason to write it again: it would come back on every device.
+/** Starts the preview of an unchanged note and runs `meanwhile` when it is rendered, before it is packed. */
+const previewWhile = async (t, name, meanwhile, inWindow = false) => {
+  const { root, vault, sync } = await setup(t)
+  const file = path.join(root, `${name}.fanote`)
+  const bytes = await noteOf({ 'note.md': 'alter Text' })
+  fs.writeFileSync(file, bytes)
+  const sessions = vault.sessions(root)
+  await sessions.open(file)
+  if (inWindow) vault.setWindowNotes(root, [file])
+  const packed = []
+  sessions.onPacked = (info) => packed.push(info.reason)
+  sessions.renderPreview = async () => { await meanwhile({ file, sync, sessions, root, vault, bytes }); return Buffer.from('%PDF-1.4 neu') }
+  sessions.startPreview(sessions.get(file))
+  await sessions.previewWork
+  return { file, sessions, packed, root, vault }
+}
+const byHand = async ({ file }) => fs.rmSync(file)
+
+for (const [name, what] of [['Hausaufgaben', 'the task list'], ['Kalender', 'the calendar'], ['Notiz', 'a note without a tab']]) {
+  test(`${what}, deleted while its preview is made, stays deleted`, async (t) => {
+    const { file, packed, root, vault, sessions } = await previewWhile(t, name, byHand)
+    assert.equal(fs.existsSync(file), false)
+    assert.deepEqual(packed, [])
+    await vault.archiveChanged(root, file)
+    assert.equal(sessions.get(file), null, 'its working copy goes')
+  })
+
+  test(`${what}, deleted by the sync while the pack of its preview waits for its turn, stays deleted`, async (t) => {
+    let removing
+    const { file } = await previewWhile(t, name, async ({ sync, bytes }) => {
+      // The pack is asked for while the sync has the file in its hands (trash of the desktop).
+      removing = sync.remove(`${name}.fanote`, undefined, { sha256: hashOf(bytes) })
+    })
+    await removing
+    assert.equal(fs.existsSync(file), false)
+  })
+}
+
+test('a preview that nothing disturbs is packed', async (t) => {
+  const { file, packed } = await previewWhile(t, 'Hausaufgaben', async () => undefined)
+  assert.deepEqual(packed, ['preview'])
+  assert.equal(await textOf(file), 'alter Text')
+})
+
+test('what was typed into a note that is deleted while its preview is made is not lost', async (t) => {
+  const { file, sessions } = await previewWhile(t, 'Hausaufgaben', async ({ file: at, sessions: held }) => {
+    // Written past the session: only a look at the files tells.
+    fs.writeFileSync(held.entryPath(held.get(at), 'note.md'), 'eben getippt')
+    fs.rmSync(at)
+  })
+  await sessions.pack(file)
+  assert.equal(await textOf(file), 'eben getippt')
+})
+
+test('a version from elsewhere that the pack takes in is told to the window, like one that is reloaded', async (t) => {
+  const reloaded = []
+  const { file, sessions } = await previewWhile(t, 'Hausaufgaben', async ({ file: at, sessions: held }) => {
+    held.onReloaded = (info) => reloaded.push(info)
+    fs.writeFileSync(`${at}.neu`, await noteOf({ 'note.md': 'von einem anderen Programm' }))
+    fs.renameSync(`${at}.neu`, at)
+  })
+  assert.equal(fs.readFileSync(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'von einem anderen Programm')
+  assert.deepEqual(reloaded.map((info) => [info.archivePath, info.kind, info.entries]), [[file, 'markdown', ['note.md']]])
+})
+
+test('a pack that takes nothing in tells the window nothing', async (t) => {
+  const reloaded = []
+  await previewWhile(t, 'Hausaufgaben', async ({ sessions: held }) => { held.onReloaded = (info) => reloaded.push(info) })
+  assert.deepEqual(reloaded, [])
+})
