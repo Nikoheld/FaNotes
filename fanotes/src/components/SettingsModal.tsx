@@ -51,7 +51,7 @@ import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
 import { BehaviourResetDialog } from './BehaviourResetDialog'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
+import { getUiDateLocale, getUiLocale, translateUiText, uiText, uiFormat } from '../i18n'
 import { LinuxDisplaySettingsSection } from './LinuxDisplaySettingsSection'
 import {
   generateHomeworkApiChannelId,
@@ -183,14 +183,14 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
   { id: 'drawing', label: 'Stift & Erkennung', description: 'Tablet, Papier und Handschrift', icon: Brush },
   { id: 'files', label: 'Dateien & Vault', description: 'Import, Ordner und Speichern', icon: FolderOpen },
   { id: 'sync', label: 'Konto & Sync', description: 'Benutzername, Synchronisierung, Geräte und Profil', icon: Cloud },
-  { id: 'mcp', label: 'MCP-Server', description: 'Claude, Cursor und andere KI-Programme', icon: Bot },
+  { id: 'mcp', label: 'MCP-Server', description: 'Claude, Cursor und andere AI-Programme', icon: Bot },
   { id: 'conflicts', label: 'Konflikte', description: 'Zwei Fassungen vergleichen und eine behalten', icon: GitCompareArrows },
   { id: 'statistics', label: 'Statistik', description: 'Vault, Aktivität und Schule', icon: BarChart3 },
   { id: 'senddata', label: 'Daten senden', description: 'Absturzberichte, Fehler- und Leistungsdaten', icon: ShieldCheck },
   { id: 'share', label: 'Teilen', description: 'Link, Kopie oder Live', icon: Share2 },
   { id: 'addons', label: 'Add-ons', description: 'Store, Quelle und Updates', icon: Puzzle },
   { id: 'updates', label: 'Updates', description: 'Stable, Beta und Sicherheit', icon: RefreshCw },
-  { id: 'experimental', label: 'Experimentell', description: 'Unfertige Funktionen, standardmässig aus', icon: FlaskConical },
+  { id: 'experimental', label: 'Experimentell', description: 'Neue Funktionen, die sich noch ändern können', icon: FlaskConical },
   { id: 'advanced', label: 'Erweitert', description: 'Ressourcen, Datenschutz und App-Daten', icon: Code2 },
 ]
 
@@ -215,7 +215,7 @@ type SettingsSearchItem = {
 const BEHAVIOUR_RESET_TARGET = 'behaviour-reset'
 
 const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
-  { label: 'MCP-Server', detail: 'Claude, Cursor und andere KI-Programme', section: 'mcp', target: 'settings-mcp-local', keywords: 'mcp ki ai claude cursor chatgpt grok server stdio http token lokal notizen aufgaben schreibzugriff' },
+  { label: 'MCP-Server', detail: 'Claude, Cursor und andere AI-Programme', section: 'mcp', target: 'settings-mcp-local', keywords: 'mcp ki ai claude cursor chatgpt grok server stdio http token lokal notizen aufgaben schreibzugriff' },
   { label: 'Statistik', detail: 'Statistik', section: 'statistics', target: 'settings-stat-activity', keywords: 'statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync' },
   { label: 'Daten senden', detail: 'Absturzberichte, Fehler- und Leistungsdaten', section: 'senddata', target: 'settings-diagnostics', keywords: 'diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz' },
   { label: 'Protokoll auf diesem Gerät', detail: 'Daten senden', section: 'senddata', target: 'settings-audit-journal', keywords: 'protokoll führen gespeichertes log journal fehlersuche ereignisse löschen ordner lokal' },
@@ -241,7 +241,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Akzentfarben', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'farbe primär sekundär eigene accent zweite akzentfarbe' },
   { label: 'Kompakte Oberfläche', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'dichte platz klein kompakt' },
   { label: 'Glas-Effekte', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'transparenz blur unschärfe glass' },
-  { label: 'Schriften & Textgrößen', detail: 'Darstellung', section: 'appearance', target: 'settings-typography', keywords: 'typografie font editor schrift zeilenhöhe vorschau oberflächen-schrift editor-schrift editor-schriftgröße ki-vorschau-schriftgröße schriftgrösse' },
+  { label: 'Schriften & Textgrößen', detail: 'Darstellung', section: 'appearance', target: 'settings-typography', keywords: 'typografie font editor schrift zeilenhöhe vorschau oberflächen-schrift editor-schrift editor-schriftgröße ki-vorschau-schriftgröße ai-vorschau-schriftgröße schriftgrösse' },
   { label: 'Inhaltsbreite & Zeilenlänge', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'breite lesen zeile word seite lesbare zeilenlänge maximale inhaltsbreite' },
   { label: 'Zoom-Geschwindigkeit', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'zoom geschwindigkeit mausrad pinch trackpad' },
   { label: 'Zoom-Limit', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'zoom limit maximum hinein 50 325 600 prozent' },
@@ -380,7 +380,7 @@ const formatUpdateMoment = (value: string | null) => {
   if (!value) return null
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return null
-  return new Intl.DateTimeFormat(getUiLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+  return new Intl.DateTimeFormat(getUiDateLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
 
 const backgroundUpdateDescription = (state: UpdateState) => {
@@ -1027,7 +1027,7 @@ export function SettingsModal({
           <button
             type="button"
             className="reset-settings"
-            title="Setzt nur Verhaltens- und Feinabstimmungs-Optionen auf ihren Standard. Farbschema, Sprache, Konto, Sync, Pfade, KI-Zugänge, Werkzeugleisten und Fensteraufteilung bleiben."
+            title="Setzt nur Verhaltens- und Feinabstimmungs-Optionen auf ihren Standard. Farbschema, Sprache, Konto, Sync, Pfade, AI-Zugänge, Werkzeugleisten und Fensteraufteilung bleiben."
             onClick={() => setFullResetOpen(true)}
           ><RotateCcw size={15} /> Verhalten zurücksetzen</button>
         </aside>
@@ -1133,7 +1133,7 @@ export function SettingsModal({
                       <input aria-label="Eigene Akzentfarbe" type="color" value={settings.accent} onChange={(event) => update('accent', event.target.value)} />
                     </div>
                   </SettingRow>
-                  <SettingRow title="Zweite Akzentfarbe" keys={['accentSecondary']} description="Für Verläufe und mathematische Auszeichnungen.">
+                  <SettingRow title="Zweite Akzentfarbe" keys={['accentSecondary']} description="Für Verläufe und Hervorhebungen in Formeln.">
                     <input className="color-input" type="color" value={settings.accentSecondary} onChange={(event) => update('accentSecondary', event.target.value)} />
                   </SettingRow>
                   <SettingRow title="Kompakte Oberfläche" keys={['compactMode']} description="Mehr Inhalt auf kleineren Displays.">
@@ -1166,7 +1166,7 @@ export function SettingsModal({
                     </select>
                   </SettingRow>
                   <SettingRow title="Editor-Schriftgröße" keys={['editorFontSize']} description="Textgröße im Editor."><Range value={settings.editorFontSize} min={12} max={26} suffix=" px" onChange={(value) => update('editorFontSize', value)} /></SettingRow>
-                  <SettingRow title="KI-Vorschau-Schriftgröße" keys={['previewFontSize']} description="Textgröße der Vorschau und der KI-Ergebnisse."><Range value={settings.previewFontSize} min={13} max={28} suffix=" px" onChange={(value) => update('previewFontSize', value)} /></SettingRow>
+                  <SettingRow title="AI-Vorschau-Schriftgröße" keys={['previewFontSize']} description="Textgröße der Vorschau und der AI-Ergebnisse."><Range value={settings.previewFontSize} min={13} max={28} suffix=" px" onChange={(value) => update('previewFontSize', value)} /></SettingRow>
                   <SettingRow title="Zeilenhöhe" keys={['lineHeight']} description="Abstand zwischen den Textzeilen."><Range value={settings.lineHeight} min={1.3} max={2.2} step={0.05} onChange={(value) => update('lineHeight', value)} /></SettingRow>
                 </div>
               </>
@@ -1317,7 +1317,7 @@ export function SettingsModal({
                   </SettingRow>
                   <SettingRow
                     title="Alte Notizen auf den aktuellen Standard"
-                    description="Bringt vorhandene Handschrift auf die aktuelle scharfe HiDPI-Anzeige. Markdown, Tinte, Arbeitsblätter und Seitenstatistik bleiben erhalten. Es wird zuerst eine Kopie geprüft, bevor die Notiz ersetzt wird."
+                    description="Bringt vorhandene Handschrift auf die aktuelle scharfe Anzeige. Text, Handschrift, Arbeitsblätter und Seitenstatistik bleiben erhalten. Es wird zuerst eine Kopie geprüft, bevor die Notiz ersetzt wird."
                   >
                     <button
                       type="button"
@@ -1355,7 +1355,7 @@ export function SettingsModal({
                   )}
                   <SettingRow
                     title="Notizen ins kompakte Format"
-                    description="Speichert vorhandene Notizen im kleineren .famd-Format. Text und Handschrift bleiben gleich. Eine Datei wird erst ersetzt, wenn sie neu gelesen und verglichen wurde."
+                    description="Speichert vorhandene Notizen platzsparender. Text und Handschrift bleiben gleich. Eine Datei wird erst ersetzt, wenn sie neu gelesen und verglichen wurde."
                   >
                     <button
                       type="button"
@@ -1477,7 +1477,7 @@ export function SettingsModal({
                     <div className="settings-resource-note">
                       <ShieldCheck size={14} />
                       <span>
-                        Empfohlen für Text · Qwen3-VL 2B · OpenVINO INT4 · nur Intel-NPU · Apache-2.0 · OpenVINO-Pakete auto · Modell ~1,8&nbsp;GB · SHA-256-geprüft.
+                        Empfohlen für Text · Qwen3-VL 2B · OpenVINO INT4 · nur Intel-NPU · Apache-2.0 · OpenVINO-Pakete auto · Modell ~1,8 GB · SHA-256-geprüft.
                         {' '}
                         <button type="button" className="settings-link-button" onClick={() => void window.fanotes.openExternal(qwenVisionState?.homepage ?? 'https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct')}>Modellkarte</button>
                         {qwenVisionState?.supported && qwenVisionState?.npu && (
@@ -1502,7 +1502,7 @@ export function SettingsModal({
                           <span>OpenVINO-Geräte: {qwenVisionState.devices.join(', ')}</span>
                         )}
                         {Array.isArray(qwenVisionState.host?.hints) && qwenVisionState.host.hints.length > 0 && (
-                          <span>{qwenVisionState.host.hints.join(' ')}</span>
+                          qwenVisionState.host.hints.map((hint) => <span key={hint}>{hint}</span>)
                         )}
                       </div>
                     )}
@@ -1516,8 +1516,8 @@ export function SettingsModal({
               <>
                 <div id="settings-vault" className="setting-card vault-card">
                   <div className="setting-card-title"><FolderOpen size={16} /><span>Aktueller Vault</span></div>
-                  <div className="vault-path"><code>{vaultPath}</code><button type="button" className="secondary-button" onClick={onSelectVault}>{isWeb ? 'Vault neu laden' : 'Ordner wechseln'}</button></div>
-                  <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Alle Notizen sind normale Markdown-Dateien. Du kannst den Ordner jederzeit mit Git, Syncthing oder deinem NAS synchronisieren.'}</p>
+                  <div className="vault-path"><code data-i18n-ignore="">{vaultPath}</code><button type="button" className="secondary-button" onClick={onSelectVault}>{isWeb ? 'Vault neu laden' : 'Ordner wechseln'}</button></div>
+                  <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Jede Notiz ist eine eigene Datei in diesem Ordner. Du kannst den Ordner sichern oder verschieben. Für mehrere Geräte gibt es „Konto & Sync“.'}</p>
                 </div>
                 {!isWeb && <OsSearchSettingsSection settings={settings} update={update} />}
                 {!isWeb && <MarkdownDefaultSettings />}
@@ -1531,12 +1531,12 @@ export function SettingsModal({
                     <div className="setting-card-title"><NotebookTabs size={16} /><span>Microsoft OneNote Import</span><small className="settings-feature-badge">Seiten wählen</small></div>
                     <div className="onenote-import-intro">
                       <span><NotebookTabs size={20} /></span>
-                      <div><strong>Ein Notizbuch, vollständig in deinem Vault</strong><p>Wähle Seiten und Zielordner. Jede OneNote-Seite wird eine normale FaNotes-Notiz mit Überschriften, Listen, Tabellen, Aufgaben, Links, Formeln und Bildern; Handschrift wird zu .famd-Ink.</p></div>
+                      <div><strong>Ein Notizbuch, vollständig in deinem Vault</strong><p>Wähle Seiten und Zielordner. Jede OneNote-Seite wird eine normale FaNotes-Notiz mit Überschriften, Listen, Tabellen, Aufgaben, Links, Formeln und Bildern; Handschrift bleibt Handschrift.</p></div>
                     </div>
                     <div className="onenote-preservation-grid">
                       <div><b>Struktur</b><small>Notizbuch · Gruppen · Abschnitte · Seiten</small></div>
                       <div><b>Normale Notizen</b><small>Markdown · Tabellen · Formeln · Bilder</small></div>
-                      <div><b>Handschrift</b><small>Wird zu .famd-Ink, wo die Datei sie enthält</small></div>
+                      <div><b>Handschrift</b><small>Bleibt Handschrift, wo die Datei sie enthält</small></div>
                     </div>
                     <div className="onenote-import-actions">
                       <div><strong>.one · .onetoc2 · .onepkg · OneDrive-ZIP</strong><small>Für aktuelle OneNote- und OneDrive-Exporte unter Linux und Windows.</small></div>
@@ -1572,7 +1572,7 @@ export function SettingsModal({
                     </div>
                   </div> : <div className="server-backup-body">
                     <div className="server-backup-summary">
-                      <div><small>Letzte Sicherung</small><strong>{backupState.lastBackupAt ? new Intl.DateTimeFormat(getUiLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(backupState.lastBackupAt)) : 'Noch keine'}</strong></div>
+                      <div><small>Letzte Sicherung</small><strong>{backupState.lastBackupAt ? new Intl.DateTimeFormat(getUiDateLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(backupState.lastBackupAt)) : 'Noch keine'}</strong></div>
                       <div><small>Gesicherter Umfang</small><strong>{formatBytes(backupState.sizeBytes)}</strong></div>
                       <div><small>Synchronisation</small><strong>{backupState.automatic ? 'Nach Änderungen automatisch' : 'Wartet auf Wiederherstellung'}</strong></div>
                     </div>
@@ -1880,7 +1880,6 @@ export function SettingsModal({
                 <div className="setting-card-title">
                   <FlaskConical size={16} />
                   <span>Experimentelle Funktionen</span>
-                  <small className="settings-feature-badge">Standard aus</small>
                 </div>
                 {!isWeb && window.fanotes.fanoteConvert && <FanoteFormatSettings settings={settings} onToggle={(value) => update('experimentalFanoteFormat', value)} />}
                 <SettingRow
@@ -2094,7 +2093,7 @@ export function SettingsModal({
                   <div className="danger-zone-body">
                     <div>
                       <strong>FaNotes auf den Ausgangszustand setzen</strong>
-                      <p>Löscht Einstellungen, das persönliche Handschrifttraining, lokale Browserdaten, Caches und heruntergeladene Updates. Deine Markdown-Notizen, Bilder, PDFs und Zeichnungen im Vault bleiben erhalten.</p>
+                      <p>Löscht Einstellungen, das persönliche Handschrifttraining, lokale Browserdaten, Caches und heruntergeladene Updates. Deine Notizen, Bilder, PDFs und Zeichnungen im Vault bleiben erhalten.</p>
                       {!isWeb && <p>Dein Sync-Konto mit dem Geräteschlüssel und die verknüpften Ordnerpfade bleiben erhalten. Zum Entfernen des Kontos melde dich vorher unter Sync ab.</p>}
                     </div>
                     {!resetConfirmOpen ? (

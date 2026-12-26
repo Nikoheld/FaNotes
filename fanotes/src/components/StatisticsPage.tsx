@@ -1,7 +1,7 @@
 import { readableError } from '../lib/fileErrors'
 import { BarChart3, BookOpenCheck, Cloud, FileText, Flame, GraduationCap, HardDrive, Layers, PenLine, Timer } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
-import { getUiLanguage, getUiLocale } from '../i18n'
+import { getUiDateLocale, getUiLocale, uiSentence, uiWeekdays } from '../i18n'
 import type { SyncPublicState } from '../lib/sync/engine'
 import type { AppSettings } from '../types'
 import { recordFeature } from '../lib/diagnosticsClient'
@@ -17,18 +17,15 @@ const KIND_LABELS: Array<{ kind: StatsKind; label: string; color: string }> = [
   { kind: 'story', label: 'Geschichten', color: 'var(--stat-4)' },
   { kind: 'image', label: 'Bilder', color: 'var(--stat-5)' },
 ]
-const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa']
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
 
 const useFormat = () => {
   const locale = getUiLocale()
-  const en = getUiLanguage() === 'en'
   return useMemo(() => {
     const number = new Intl.NumberFormat(locale)
-    const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
-    const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
+    const date = new Intl.DateTimeFormat(getUiDateLocale(), { dateStyle: 'medium' })
+    const dateTime = new Intl.DateTimeFormat(getUiDateLocale(), { dateStyle: 'medium', timeStyle: 'short' })
     return {
-      en,
       n: (value: number) => number.format(Math.round(value)),
       bytes: (value: number) => {
         const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -44,7 +41,7 @@ const useFormat = () => {
       date: (value: number | string) => date.format(typeof value === 'string' ? new Date(`${value}T12:00:00`) : new Date(value)),
       dateTime: (value: number | string) => dateTime.format(new Date(value)),
     }
-  }, [locale, en])
+  }, [locale])
 }
 
 type Fmt = ReturnType<typeof useFormat>
@@ -82,14 +79,14 @@ function Heatmap({ cells, fmt }: { cells: HeatCell[]; fmt: Fmt }) {
     const month = Number(cell.date.slice(5, 7))
     if (month !== lastMonth && column < columns - 2) {
       lastMonth = month
-      months.push({ x: column * (size + gap), label: new Intl.DateTimeFormat(getUiLocale(), { month: 'short' }).format(new Date(`${cell.date}T12:00:00`)) })
+      months.push({ x: column * (size + gap), label: new Intl.DateTimeFormat(getUiDateLocale(), { month: 'short' }).format(new Date(`${cell.date}T12:00:00`)) })
     }
   }
   const total = cells.filter((cell) => !cell.future && cell.count > 0).length
   const perMonth = new Map<string, number>()
   for (const cell of cells) if (!cell.future && cell.count > 0) perMonth.set(cell.date.slice(0, 7), (perMonth.get(cell.date.slice(0, 7)) ?? 0) + 1)
-  const monthFormat = new Intl.DateTimeFormat(getUiLocale(), { month: 'long', year: 'numeric' })
-  const label = fmt.en ? `Activity calendar of the last year, ${total} active days` : `Aktivitätskalender des letzten Jahres, ${total} aktive Tage`
+  const monthFormat = new Intl.DateTimeFormat(getUiDateLocale(), { month: 'long', year: 'numeric' })
+  const label = uiSentence(`Aktivitätskalender des letzten Jahres, ${total} aktive Tage`, `Activity calendar of the last year, ${total} active days`)
   return (
     <figure className="stat-heatmap">
       <svg role="img" aria-label={label} viewBox={`0 0 ${columns * (size + gap)} ${7 * (size + gap) + 14}`} preserveAspectRatio="xMinYMin meet">
@@ -97,13 +94,13 @@ function Heatmap({ cells, fmt }: { cells: HeatCell[]; fmt: Fmt }) {
         <g transform="translate(0 14)">
           {cells.map((cell, index) => (
             <rect key={cell.date} x={Math.floor(index / 7) * (size + gap)} y={(index % 7) * (size + gap)} width={size} height={size} rx={2.5} className={`stat-cell level-${cell.level}${cell.future ? ' is-future' : ''}`}>
-              {!cell.future && <title>{`${fmt.date(cell.date)}: ${cell.count}${cell.words > 0 ? ` · ${fmt.n(cell.words)} ${fmt.en ? 'words' : 'Wörter'}` : ''}`}</title>}
+              {!cell.future && <title>{`${fmt.date(cell.date)}: ${cell.count}${cell.words > 0 ? ` · ${fmt.n(cell.words)} ${uiSentence('Wörter', 'words')}` : ''}`}</title>}
             </rect>
           ))}
         </g>
       </svg>
-      <ul className="sr-only" aria-label={fmt.en ? 'Active days per month' : 'Aktive Tage pro Monat'} data-i18n-ignore>
-        {[...perMonth].map(([month, days]) => <li key={month}>{monthFormat.format(new Date(`${month}-15T12:00:00`))}: {days} {fmt.en ? (days === 1 ? 'active day' : 'active days') : (days === 1 ? 'aktiver Tag' : 'aktive Tage')}</li>)}
+      <ul className="sr-only" aria-label={uiSentence('Aktive Tage pro Monat', 'Active days per month')} data-i18n-ignore>
+        {[...perMonth].map(([month, days]) => <li key={month}>{monthFormat.format(new Date(`${month}-15T12:00:00`))}: {days} {days === 1 ? uiSentence('aktiver Tag', 'active day') : uiSentence('aktive Tage', 'active days')}</li>)}
       </ul>
       <figcaption className="stat-legend" aria-hidden="true"><span>Weniger</span>{[0, 1, 2, 3, 4].map((level) => <i key={level} className={`stat-cell level-${level}`} />)}<span>Mehr</span></figcaption>
     </figure>
@@ -185,11 +182,11 @@ export function StatisticsPage({ settings, update, syncState }: {
             <span className="stat-account-line" role="note">
               <Cloud size={13} aria-hidden="true" />
               <span>{syncedStats ? 'Statistik mit deinem Konto synchronisiert' : 'Statistik nur auf diesem Gerät'}</span>
-              {stats?.time.devices ? <span data-i18n-ignore>· {fmt.n(stats.time.devices)} {fmt.en ? (stats.time.devices === 1 ? 'device' : 'devices') : (stats.time.devices === 1 ? 'Gerät' : 'Geräte')}</span> : null}
+              {stats?.time.devices ? <span data-i18n-ignore>· {fmt.n(stats.time.devices)} {stats.time.devices === 1 ? uiSentence('Gerät', 'device') : uiSentence('Geräte', 'devices')}</span> : null}
             </span>
           )}
           {accountStore && (syncedStats || (stats?.time.devices ?? 0) > 1 || scope === 'device') && (
-            <div className="segmented stat-scope" role="group" aria-label={fmt.en ? 'Statistics of' : 'Statistik von'}>
+            <div className="segmented stat-scope" role="group" aria-label={uiSentence('Statistik von', 'Statistics of')}>
               <button type="button" className={scope === 'all' ? 'active' : ''} aria-pressed={scope === 'all'} onClick={() => { if (scope !== 'all') { setScope('all'); setForce(false); setReload((value) => value + 1) } }}>Alle Geräte</button>
               <button type="button" className={scope === 'device' ? 'active' : ''} aria-pressed={scope === 'device'} onClick={() => { if (scope !== 'device') { setScope('device'); setForce(false); setReload((value) => value + 1) } }}>Dieses Gerät</button>
             </div>
@@ -204,7 +201,7 @@ export function StatisticsPage({ settings, update, syncState }: {
             <Tile icon={<FileText size={15} />} value={fmt.n(stats.totals.notes)} label="Notizen" />
             <Tile icon={<HardDrive size={15} />} value={fmt.bytes(stats.totals.bytes)} label="Größe des Vaults" />
             <Tile icon={<PenLine size={15} />} value={fmt.n(stats.writing.wordsTyped + stats.writing.storyWords)} label="Wörter getippt" />
-            <Tile icon={<Flame size={15} />} value={fmt.n(stats.activity.streak.current)} label="Tage in Folge" hint={`${fmt.en ? 'best' : 'Rekord'} ${stats.activity.streak.longest}`} />
+            <Tile icon={<Flame size={15} />} value={fmt.n(stats.activity.streak.current)} label="Tage in Folge" hint={`${uiSentence('Rekord', 'best')} ${stats.activity.streak.longest}`} />
             <Tile icon={<Timer size={15} />} value={fmt.duration(stats.time.dwellMs)} label="Zeit in Notizen" />
           </>
         ) : [0, 1, 2, 3, 4].map((index) => <div className="stat-tile" key={index}><Skeleton rows={2} /></div>)}
@@ -217,7 +214,7 @@ export function StatisticsPage({ settings, update, syncState }: {
             <div className="stat-two">
               <div>
                 <h4>Bearbeitet pro Woche</h4>
-                <Bars values={stats.activity.weeks.map((week) => week.edited + week.created)} labels={stats.activity.weeks.map((week) => `${Number(week.start.slice(8))}.${Number(week.start.slice(5, 7))}.`)} fmtValue={fmt.n} ariaLabel={fmt.en ? 'Notes touched per week' : 'Bearbeitete Notizen pro Woche'} />
+                <Bars values={stats.activity.weeks.map((week) => week.edited + week.created)} labels={stats.activity.weeks.map((week) => `${Number(week.start.slice(8))}.${Number(week.start.slice(5, 7))}.`)} fmtValue={fmt.n} ariaLabel={uiSentence('Bearbeitete Notizen pro Woche', 'Notes touched per week')} />
               </div>
               <dl className="stat-facts">
                 <div><dt>Aktive Tage</dt><dd>{fmt.n(stats.activity.streak.activeDays)}</dd></div>
@@ -235,7 +232,7 @@ export function StatisticsPage({ settings, update, syncState }: {
       <Card icon={<Layers size={16} />} title="Vault" id="settings-stat-vault">
         {stats ? (
           <>
-            <div className="stat-kinds" role="img" aria-label={`${fmt.en ? 'Notes by type' : 'Notizen nach Art'}: ${KIND_LABELS.map((item) => `${item.label} ${stats.kinds[item.kind].count}`).join(', ')}`}>
+            <div className="stat-kinds" role="img" aria-label={`${uiSentence('Notizen nach Art', 'Notes by type')}: ${KIND_LABELS.map((item) => `${item.label} ${stats.kinds[item.kind].count}`).join(', ')}`}>
               {KIND_LABELS.map((item) => {
                 const share = stats.totals.files ? (stats.kinds[item.kind].count / stats.totals.files) * 100 : 0
                 return share > 0 ? <span key={item.kind} style={{ width: `${share}%`, background: item.color }} /> : null
@@ -252,7 +249,7 @@ export function StatisticsPage({ settings, update, syncState }: {
                 {stats.subjects.slice(0, 12).map((subject) => (
                   <li key={subject.name}>
                     <i style={{ background: subject.color || 'var(--text-muted)' }} aria-hidden="true" />
-                    <span data-i18n-ignore>{subject.name === 'Eingang' ? (fmt.en ? 'Inbox' : 'Eingang') : subject.name}</span>
+                    <span data-i18n-ignore>{subject.name === 'Eingang' ? uiSentence('Eingang', 'Inbox') : subject.name}</span>
                     <span className="stat-meter" aria-hidden="true"><span style={{ width: `${(subject.count / stats.subjects[0].count) * 100}%`, background: subject.color || 'var(--accent-readable)' }} /></span>
                     <b>{fmt.n(subject.count)}</b>
                     <small>{fmt.bytes(subject.bytes)}</small>
@@ -275,7 +272,7 @@ export function StatisticsPage({ settings, update, syncState }: {
             <div className="stat-two">
               <div>
                 <h4>Zeit pro Wochentag</h4>
-                <Bars values={WEEKDAY_ORDER.map((day) => stats.time.byWeekday[day])} labels={WEEKDAY_ORDER.map((day) => WEEKDAYS[day])} fmtValue={fmt.duration} ariaLabel={fmt.en ? 'Time per weekday' : 'Zeit pro Wochentag'} />
+                <Bars values={WEEKDAY_ORDER.map((day) => stats.time.byWeekday[day])} labels={WEEKDAY_ORDER.map((day) => uiWeekdays()[day])} fmtValue={fmt.duration} ariaLabel={uiSentence('Zeit pro Wochentag', 'Time per weekday')} />
               </div>
               <div>
                 <h4>Zeit pro Fach</h4>
@@ -304,8 +301,8 @@ export function StatisticsPage({ settings, update, syncState }: {
                   <ul className="stat-subjects">
                     {stats.school.bySubject.slice(0, 10).map((row) => (
                       <li key={row.name} title={`${row.done} / ${row.open} / ${row.overdue}`}>
-                        <span data-i18n-ignore>{row.name === 'Ohne Fach' ? (fmt.en ? 'No subject' : 'Ohne Fach') : row.name}</span>
-                        <span className="stat-meter stacked" role="img" aria-label={fmt.en ? `${row.done} done, ${row.open} open, ${row.overdue} overdue` : `${row.done} erledigt, ${row.open} offen, ${row.overdue} überfällig`}>
+                        <span data-i18n-ignore>{row.name === 'Ohne Fach' ? uiSentence('Ohne Fach', 'No subject') : row.name}</span>
+                        <span className="stat-meter stacked" role="img" aria-label={uiSentence(`${row.done} erledigt, ${row.open} offen, ${row.overdue} überfällig`, `${row.done} done, ${row.open} open, ${row.overdue} overdue`)}>
                           {row.done > 0 && <span className="done" style={{ flexGrow: row.done }} />}{row.open - row.overdue > 0 && <span className="open" style={{ flexGrow: row.open - row.overdue }} />}{row.overdue > 0 && <span className="late" style={{ flexGrow: row.overdue }} />}
                         </span>
                         <b>{row.done}/{row.done + row.open}</b>
@@ -315,9 +312,9 @@ export function StatisticsPage({ settings, update, syncState }: {
                 )}
                 {stats.school.bySubject.length > 0 && (
                   <p className="stat-meter-key" aria-hidden="true" data-i18n-ignore>
-                    <span className="done"><i />{fmt.en ? 'Done' : 'Erledigt'}</span>
-                    <span className="open"><i />{fmt.en ? 'Open' : 'Offen'}</span>
-                    <span className="late"><i />{fmt.en ? 'Overdue' : 'Überfällig'}</span>
+                    <span className="done"><i />{uiSentence('Erledigt', 'Done')}</span>
+                    <span className="open"><i />{uiSentence('Offen', 'Open')}</span>
+                    <span className="late"><i />{uiSentence('Überfällig', 'Overdue')}</span>
                   </p>
                 )}
                 <h4>Anstehende Termine und Prüfungen</h4>
@@ -334,7 +331,7 @@ export function StatisticsPage({ settings, update, syncState }: {
                 <Tile icon={<Layers size={14} />} value={fmt.n(stats.cards.reviewed)} label="Schon geübt" />
                 <Tile icon={<Layers size={14} />} value={stats.cards.retention === null ? '–' : `${Math.round(stats.cards.retention * 100)} %`} label="Behaltensquote" />
               </div>
-            ) : <Empty>Noch keine Karteikarten. Sie entstehen aus den Lernfragen einer Notiz.</Empty>}
+            ) : <Empty>Noch keine Karteikarten. Markiere Text in einer Notiz und lege daraus eine an.</Empty>}
           </>
         ) : <Skeleton rows={4} />}
       </Card>

@@ -1076,7 +1076,7 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     ? (
       <img
         src={source}
-        alt={initialDocument.title}
+        data-i18n-ignore-attrs="alt" alt={initialDocument.title}
         draggable={false}
         decoding="async"
         onLoad={(event) => {
@@ -1167,7 +1167,7 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
 
   const documentChrome = !isImage && !error && !loading ? (
     <div className="sheet-doc-chrome" ref={chromeRef}>
-      <span className="sheet-doc-chip" title={document.title}>
+      <span className="sheet-doc-chip" data-i18n-ignore-attrs="title" title={document.title}>
         <FileText size={13} aria-hidden="true" />
         <span>{infoLabel}</span>
       </span>

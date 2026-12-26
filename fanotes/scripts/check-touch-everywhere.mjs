@@ -165,8 +165,11 @@ try {
   await T.tapOn('.file-tree__entry-button:has-text("Welcome")')
   await page.locator('.note-tab-main:has-text("Welcome")').first().waitFor({ timeout: 15_000 })
   assert.deepEqual((await settledNames(tabNames)).filter((name) => name === 'Welcome'), ['Welcome'], 'one tap opens the note once')
-  await expand('Mathematics', 'Analysis'); await T.tapOn('.file-tree__entry-button:has-text("Analysis")'); await settle(500)
-  await expand('German', 'Literature'); await T.tapOn('.file-tree__entry-button:has-text("Literature")'); await settle(500)
+  // A second tap at once (double tap) keeps the tab; a single one is a preview that the next note replaces.
+  const keepOpen = async (name) => { await T.tapOn(`.file-tree__entry-button:has-text("${name}")`); await T.tapOn(`.file-tree__entry-button:has-text("${name}")`) }
+  await keepOpen('Welcome'); await settle(500)
+  await expand('Mathematics', 'Analysis'); await keepOpen('Analysis'); await settle(500)
+  await expand('German', 'Literature'); await keepOpen('Literature'); await settle(500)
   assert.deepEqual((await tabNames()).sort(), ['Analysis', 'Literature', 'Welcome'])
 
   // Hit areas: the small controls are at least 32 px in the touch layout.
@@ -281,13 +284,77 @@ try {
     }
     return null
   })
-  const blank = await page.evaluate(() => {
-    const el = [...document.querySelectorAll('.cm-line')].find((l) => l.getBoundingClientRect().top > 160 && !l.innerText.trim())
-    const r = el.getBoundingClientRect()
-    return { x: r.left + 20, y: r.top + r.height / 2 }
+  // An empty line the finger can really reach: the menu of the last selection is still open and may lie over the first one.
+  const blankPoint = () => page.evaluate(() => {
+    for (const el of document.querySelectorAll('.cm-line')) {
+      const r = el.getBoundingClientRect()
+      if (r.top <= 160 || el.innerText.trim()) continue
+      const point = { x: r.left + 20, y: r.top + r.height / 2 }
+      if (el.contains(document.elementFromPoint(point.x, point.y))) return point
+    }
+    return null
   })
+  // What the page saw and where the menu stands, printed when the menu is not in the expected state.
+  await page.evaluate(() => {
+    window.__menuLog = []
+    const name = (t) => t instanceof Element ? t.dataset?.action ?? (String(t.className).slice(0, 40) || t.tagName) : 'document'
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'contextmenu', 'click']) {
+      window.addEventListener(type, (e) => window.__menuLog.push(`${Math.round(e.timeStamp)} ${type}${e.isTrusted ? '' : ' (from the app)'} ${name(e.target)} ${Math.round(e.clientX)},${Math.round(e.clientY)}`), true)
+    }
+  })
+  const menuState = () => page.evaluate(() => {
+    const menu = document.querySelector('.cm-touch-menu')
+    const r = menu.getBoundingClientRect()
+    return { open: !menu.hidden, buttons: [...menu.querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.dataset.action), place: [r.left, r.top, r.right, r.bottom].map(Math.round), selected: String(getSelection()).length }
+  })
+  // The menu can close and open again within a moment: read it until it has stayed the same for a while.
+  const expectMenu = async (open, message) => {
+    let last = ''
+    let since = Date.now()
+    const deadline = since + 10_000
+    while (Date.now() < deadline) {
+      const now = JSON.stringify(await menuState())
+      if (now !== last) { last = now; since = Date.now() }
+      if (Date.now() - since >= 400) break
+      await page.waitForTimeout(50)
+    }
+    assert.equal(JSON.parse(last).open, open, `${message}: ${last}, events: ${(await page.evaluate(() => window.__menuLog.slice(-14))).join(' | ')}`)
+  }
+  const tapBlank = async (how) => {
+    const point = await blankPoint()
+    assert.ok(point, `an empty line is in reach of the finger: ${JSON.stringify(await menuState())}`)
+    await how(point.x, point.y)
+  }
+  // Chromium raises its own contextmenu when a single tap lands on selected text. It must not bring the menu back.
+  await tapBlank(T.tap); await expectMenu(false, 'a tap on an empty line closes the menu')
+  const selectedText = () => page.evaluate(() => String(getSelection()))
+  const marked = await wordPoint()
+  assert.equal(await selectedText(), '', 'nothing is selected before the long press')
+  await T.press(marked.x, marked.y); await expectMenu(true, 'a long press on a word that is not selected opens the menu')
+  assert.match(await selectedText(), /^\p{L}{5,}$/u, 'the long press selects the word')
+  const inSelection = await page.evaluate(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })
+  await page.waitForTimeout(600)
+  await T.tap(inSelection.x, inSelection.y); await expectMenu(false, 'a single tap on the selected word closes the menu')
+  assert.equal(await selectedText(), '', 'a single tap on the selected word leaves nothing selected that typing would replace')
+  // A long press on a word that is already selected opens the menu too, and a pen tap there closes it like a finger tap.
+  const again = await wordPoint()
+  await T.press(again.x, again.y); await expectMenu(true, 'a long press opens the menu again')
+  const selectedPoint = await page.evaluate(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } })
+  await T.press(selectedPoint.x, selectedPoint.y); await expectMenu(true, 'a long press on the selected word opens the menu')
+  for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, ...selectedPoint, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, pointerType: 'pen', pressure: 0.5, clickCount: 1 })
+  await expectMenu(false, 'a pen tap on the selected word closes the menu')
+  // A double tap still selects the word and opens the menu.
+  // The caret goes there first: the live preview then shows "**" or "###" and the text no longer moves between the two taps.
+  const near = await wordPoint()
+  await T.tap(near.x, near.y); await page.waitForTimeout(600)
+  const twice = await wordPoint()
+  assert.equal(await selectedText(), '', 'nothing is selected before the double tap')
+  await T.tap(twice.x, twice.y); await page.waitForTimeout(60); await T.tap(twice.x, twice.y)
+  await expectMenu(true, 'a double tap opens the menu')
+  assert.match(await selectedText(), /^\p{L}{5,}$/u, 'the double tap selects the word')
+
   for (const action of ['cut', 'copy', 'paste']) {
-    await T.tap(blank.x, blank.y); await settle()
+    await tapBlank(T.tap); await expectMenu(false, 'a tap elsewhere closes the menu')
     const at = await wordPoint()
     await T.press(at.x, at.y); await settle()
     // The first word is in a heading: selecting it shows "###" and moves the text under the finger.
@@ -296,7 +363,7 @@ try {
     assert.equal(await page.locator('.cm-touch-menu').isVisible(), false, `the menu closes after ${action}`)
   }
   assert.deepEqual(await page.evaluate(() => window.__edits), ['cut', 'copy', 'paste'], 'the touch menu uses the native edit commands')
-  await T.press(blank.x, blank.y); await settle()
+  await tapBlank(T.press); await expectMenu(true, 'a long press on an empty line opens the menu')
   assert.deepEqual(await page.locator('.cm-touch-menu button:visible').evaluateAll((buttons) => buttons.map((b) => b.dataset.action)), ['paste', 'all'], 'without a selection only Paste and Select all show')
   await page.evaluate(() => { delete window.fanotes.editCommand })
 

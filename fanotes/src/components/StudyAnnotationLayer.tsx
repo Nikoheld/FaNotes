@@ -765,7 +765,7 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
         <div key={item.id} data-study-object data-study-kind="image" className={`study-image ${selectedId === item.id ? 'is-selected' : ''} ${item.locked ? 'is-locked' : ''}`}
           style={{ left: p.x, top: p.y, width, height: width / item.aspect, opacity: item.opacity, pointerEvents: item.locked ? 'none' : 'auto' }}
           onPointerDown={(e) => beginDrag(e, item.page, (point, origin) => ({ x: clamp01(item.x + point[0] - origin[0]), y: clamp01(item.y + point[1] - origin[1]) }), item.id)}>
-          <img src={item.src} alt={item.title || 'Referenzbild'} draggable={false} />
+          <img src={item.src} data-i18n-ignore-attrs={item.title ? 'alt' : undefined} alt={item.title || 'Referenzbild'} draggable={false} />
           {!item.locked && <span className="study-image-resize" onPointerDown={(e) => beginDrag(e, item.page, (point) => ({ w: Math.min(1, Math.max(0.05, point[0] - item.x)) }), item.id)} />}
         </div>
       )
@@ -821,7 +821,7 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
               <span style={{ color: row.color }}>{row.glyph}</span>
               {stampById(row.key)
                 ? <input value={row.label} aria-label={`Legende ${row.glyph}`} onChange={(e) => patchItem(item.id, { names: { ...item.names, [row.key]: e.target.value.slice(0, 60) } } as Partial<LegendAnnotation>, undefined, false)} onBlur={() => queueSave()} />
-                : <em>{row.label || '...'}</em>}
+                : <em data-i18n-ignore="">{row.label || '...'}</em>}
             </div>
           ))}
         </div>
@@ -948,7 +948,7 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
                 <div key={image.id} className={`study-image-row ${selectedId === image.id ? 'is-selected' : ''}`} data-study-image-row={image.id}>
                   <img src={image.src} alt="" onClick={() => setSelectedId(image.id)} />
                   <div>
-                    <small>{image.title || 'Bild'} (S. {image.page})</small>
+                    <small>{image.title ? <span data-i18n-ignore="">{image.title}</span> : 'Bild'} (S. {image.page})</small>
                     <input type="range" min={10} max={100} value={Math.round(image.opacity * 100)} aria-label="Deckkraft"
                       onChange={(e) => patchItem(image.id, { opacity: Number(e.target.value) / 100 } as Partial<ImageAnnotation>, undefined, false)} onPointerUp={() => queueSave()} onKeyUp={() => queueSave()} />
                   </div>
@@ -977,8 +977,8 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
       )}
       {compare && (
         <aside className="study-compare" aria-label="Vergleich">
-          <header><strong>{compare.title || 'Referenz'}</strong><button type="button" aria-label="Vergleich schließen" onClick={() => setCompareId(null)}><X size={14} /></button></header>
-          <img src={compare.src} alt={compare.title || 'Referenz'} />
+          <header><strong>{compare.title ? <span data-i18n-ignore="">{compare.title}</span> : 'Referenz'}</strong><button type="button" aria-label="Vergleich schließen" onClick={() => setCompareId(null)}><X size={14} /></button></header>
+          <img src={compare.src} data-i18n-ignore-attrs={compare.title ? 'alt' : undefined} alt={compare.title || 'Referenz'} />
         </aside>
       )}
     </>

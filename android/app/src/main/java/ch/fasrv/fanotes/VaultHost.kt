@@ -5,13 +5,17 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import ch.fasrv.fanotes.sync.SyncHost
 import ch.fasrv.fanotes.sync.SyncScanEntry
+import ch.fasrv.fanotes.vault.FanoteWorkspace
 import ch.fasrv.fanotes.vault.VaultIo
+import ch.fasrv.fanotes.vault.ifFileUnchanged
 import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Sync host over either the app-private directory or a user-selected tree. */
 class IoSyncHost(
@@ -19,6 +23,8 @@ class IoSyncHost(
     private val currentVaultId: () -> String,
     private val stateFile: (String) -> File,
     private val secrets: VaultSecrets,
+    /** The working copies of this vault's `.fanote` notes: what the sync changes is changed under the note's lock. */
+    private val workspace: () -> FanoteWorkspace? = { null },
 ) : SyncHost {
     override suspend fun vaultId(): String = currentVaultId()
 
@@ -42,9 +48,28 @@ class IoSyncHost(
         return SyncScanEntry(path, vault.size(path).takeIf { it >= 0 } ?: size, vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
     }
 
+    /** Never waits for a note's lock on the sync's own thread: that one answers the app meanwhile. */
+    private suspend fun <T : Any> ifUnchanged(path: String, expectedSha256: String?, change: () -> T): T? =
+        withContext(Dispatchers.IO) { ifFileUnchanged(io(), workspace(), path, expectedSha256, change) }
+
+    override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? = ifUnchanged(path, expectedSha256) {
+        io().write(path, bytes)
+        SyncScanEntry(path, bytes.size.toLong(), io().mtime(path).takeIf { it > 0 } ?: mtimeMs)
+    }
+
+    override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? =
+        ifUnchanged(path, expectedSha256) {
+            io().writeDownloaded(path, open, size, sha256)
+            SyncScanEntry(path, io().size(path).takeIf { it >= 0 } ?: size, io().mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
+
     override suspend fun remove(path: String) {
         io().delete(path)
     }
+
+    override suspend fun removeIfUnchanged(path: String, expectedSha256: String): Boolean = ifUnchanged(path, expectedSha256) { io().delete(path) } != null
+
+    override suspend fun trashIfUnchanged(path: String, expectedSha256: String): Boolean = ifUnchanged(path, expectedSha256) { trashNow(path) } != null
 
     override fun unfinishedWrite(path: String): Boolean = io().hasUnfinishedWrite(path)
 
@@ -58,8 +83,13 @@ class IoSyncHost(
 
     override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = io().openSource(path)
 
+    override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ch.fasrv.fanotes.vault.keepVersionBeforeMerge(io(), path, bytes, merged) }
+
     /** A merged conflict copy goes to the app's trash, where it can be restored. */
-    override suspend fun trash(path: String) {
+    override suspend fun trash(path: String) = trashNow(path)
+
+    private fun trashNow(path: String) {
         ch.fasrv.fanotes.vault.trashVaultFile(io(), path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
     }
 
@@ -91,17 +121,14 @@ class IoSyncHost(
 class VaultSecrets(context: Context) {
     private val file = File(context.filesDir, "sync-secrets.bin")
 
+    /** Null: not signed in. Throws when there is a stored sign-in that cannot be opened now (the engine tries again). */
     fun read(): String? {
         if (!file.isFile) return null
-        return try {
-            val bytes = file.readBytes()
-            if (bytes.size < 13) return null
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-            cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
-        } catch (_: Exception) {
-            null
-        }
+        val bytes = file.readBytes()
+        if (bytes.size < 13) return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, storedKey() ?: throw java.io.IOException("The key is not available"), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        return cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
     }
 
     fun write(json: String?) {
@@ -116,9 +143,10 @@ class VaultSecrets(context: Context) {
         ch.fasrv.fanotes.vault.writeFileAtomically(file, iv + body)
     }
 
+    private fun storedKey(): SecretKey? = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey(ALIAS, null) as? SecretKey
+
     private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        storedKey()?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

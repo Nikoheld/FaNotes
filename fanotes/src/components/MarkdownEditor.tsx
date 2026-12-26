@@ -2548,7 +2548,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const boxSelection = box
       ? (box.caret === 'all' ? EditorSelection.single(0, content.length) : EditorSelection.single(box.caret === 'end' ? content.length : Math.max(0, Math.min(box.caret, content.length))))
       : undefined
-    const state = restoreHistoryState(historyKey, content, stateExtensions)
+    const restored = restoreHistoryState(historyKey, content, stateExtensions)
+    // A new note under a name that was in use before: its selected title counts, not the caret kept with the old undo history.
+    const state = (restored && rememberedSelection && !boxSelection ? restored.update({ selection: rememberedSelection }).state : restored)
       ?? EditorState.create({ doc: content, selection: boxSelection ?? rememberedSelection, extensions: stateExtensions })
     window.addEventListener('pagehide', persistCaret)
 

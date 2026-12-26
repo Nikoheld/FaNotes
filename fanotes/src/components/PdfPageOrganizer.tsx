@@ -207,7 +207,7 @@ export function PdfPageOrganizer({
               <option value="grid">Kariert</option>
             </select>
           </label>
-          <span className="pdf-organizer__count">{entries.length} {entries.length === 1 ? 'Seite' : 'Seiten'}</span>
+          <span className="pdf-organizer__count">{`${entries.length} ${entries.length === 1 ? 'Seite' : 'Seiten'}`}</span>
           <button type="button" className="primary-button" disabled={busy || !changed} onClick={() => void save()}>
             {busy ? <LoaderCircle className="spin" size={14} /> : null} Als neue PDF-Notiz speichern
           </button>

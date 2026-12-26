@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { bindHandGestures } from '../../../src/lib/handGestures'
-import { getUiLanguage, getUiSourceLanguage } from '../i18n'
+import { getUiDateLocale, getUiSourceLanguage, localizedCopy, uiText, uiWeekdays } from '../i18n'
 import { dueReminders, formatMoreReminders, formatReminder } from '../lib/calendarReminders'
 import { applyIcsImport, exportIcs } from '../lib/icsCalendar'
 import { ManagedClashError, createManagedNoteStore, type ManagedNoteFormat, type ManagedNoteState } from '../lib/managedNoteStore'
@@ -141,12 +141,12 @@ const COPY = {
     ruleNeedsSeries: 'Die Wiederholung gehört zur ganzen Serie. Für diesen Termin allein lässt sie sich nicht ändern.',
     ruleToSeries: 'Ganze Serie ändern',
     ruleBack: 'Zurück',
-    changedOutside: 'Kalender.md wurde außerhalb geändert und neu geladen. Bitte die Änderung noch einmal ausführen.',
+    changedOutside: 'Der Kalender wurde anderswo geändert und neu geladen. Bitte die Änderung noch einmal ausführen.',
     location: 'Ort',
     notes: 'Notizen',
     note: 'Notizpfad',
     openNote: 'Notiz öffnen',
-    repeat: 'Wiederholen',
+    repeat: 'Wiederholung',
     until: 'Bis',
     start: 'Beginn',
     end: 'Ende',
@@ -158,12 +158,11 @@ const COPY = {
     exportIcs: 'Als .ics exportieren',
     importIcs: '.ics importieren',
     doubleClickHint: 'Doppelklick: neuer ganztägiger Termin',
-    unreadable: 'Kalender.md konnte nicht gelesen werden. Die Datei bleibt unverändert.',
+    unreadable: 'Der Kalender konnte nicht gelesen werden. Die Datei bleibt unverändert.',
     openFile: 'Als Notiz öffnen',
     importEmpty: 'Keine Termine in dieser Kalenderdatei.',
     importFailed: 'Die Kalenderdatei konnte nicht gelesen werden.',
     repeats: { none: 'Nie', daily: 'Täglich', weekly: 'Wöchentlich', monthly: 'Monatlich', yearly: 'Jährlich' } as Record<RecurrenceFreq, string>,
-    weekdays: ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'],
   },
   en: {
     aria: 'Calendar',
@@ -214,7 +213,7 @@ const COPY = {
     ruleNeedsSeries: 'The repeat rule belongs to the whole series. It cannot be changed for this event only.',
     ruleToSeries: 'Change the whole series',
     ruleBack: 'Back',
-    changedOutside: 'Kalender.md was changed elsewhere and reloaded. Please repeat the change.',
+    changedOutside: 'The calendar was changed elsewhere and reloaded. Please repeat the change.',
     location: 'Location',
     notes: 'Notes',
     note: 'Note path',
@@ -231,29 +230,35 @@ const COPY = {
     exportIcs: 'Export as .ics',
     importIcs: 'Import .ics',
     doubleClickHint: 'Double-click: new all-day event',
-    unreadable: 'Kalender.md could not be read. The file was left unchanged.',
+    unreadable: 'The calendar could not be read. The file was left unchanged.',
     openFile: 'Open as note',
     importEmpty: 'No events in that calendar file.',
     importFailed: 'That calendar file could not be read.',
     repeats: { none: 'Never', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' } as Record<RecurrenceFreq, string>,
-    weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
   },
 }
 
 type Copy = (typeof COPY)['de']
 type EditorState = { key: string | null, event: CalendarEvent, /** The event as the dialog opened it: what the user changed is the difference to this. */ opened?: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope, /** Save was pressed with a changed repeat rule for one event only: the choice is shown. */ askRule?: boolean }
 
-const text = (): Copy => (getUiLanguage() === 'en' ? COPY.en : COPY.de)
+const text = (): Copy => localizedCopy(COPY.de, COPY.en)
 
-const locale = () => getUiLanguage()
+/** The two calendars every new vault starts with show their name in the UI language; a renamed calendar keeps its own name. */
+const shownCalendarName = (calendar: { id: string; name: string }) => (
+  (calendar.id === 'personal' && calendar.name === 'Persönlich') ? uiText('Persönlich', 'Personal')
+    : (calendar.id === 'school' && calendar.name === 'Schule') ? uiText('Schule', 'School')
+      : calendar.name
+)
+/** Short weekday names in the order of the calendar, Monday first. */
+const mondayFirstWeekdays = () => { const [sunday, ...rest] = uiWeekdays(); return [...rest, sunday] }
 
-const timeLabel = (date: Date) => new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit' }).format(date)
+const timeLabel = (date: Date) => new Intl.DateTimeFormat(getUiDateLocale(), { hour: '2-digit', minute: '2-digit' }).format(date)
 
 const dayLabel = (date: Date, style: 'short' | 'long' = 'short') => (
-  new Intl.DateTimeFormat(locale(), { weekday: style === 'long' ? 'long' : 'short', day: 'numeric', month: style === 'long' ? 'long' : 'short' }).format(date)
+  new Intl.DateTimeFormat(getUiDateLocale(), { weekday: style === 'long' ? 'long' : 'short', day: 'numeric', month: style === 'long' ? 'long' : 'short' }).format(date)
 )
 
-const monthLabel = (date: Date) => new Intl.DateTimeFormat(locale(), { month: 'long', year: 'numeric' }).format(date)
+const monthLabel = (date: Date) => new Intl.DateTimeFormat(getUiDateLocale(), { month: 'long', year: 'numeric' }).format(date)
 
 const minutesFromPointer = (column: HTMLElement, clientY: number) => {
   const rect = column.getBoundingClientRect()
@@ -640,7 +645,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
             <span>{monthLabel(cursor)}</span>
             <button type="button" aria-label={copy.next} onClick={() => setCursor((current) => shiftCursor('month', current, 1))}><ChevronRight size={14} /></button>
           </div>
-          <div className="cal-mini-week">{copy.weekdays.map((day) => <span key={day}>{day}</span>)}</div>
+          <div className="cal-mini-week">{mondayFirstWeekdays().map((day) => <span key={day}>{day}</span>)}</div>
           <div className="cal-mini-grid">
             {miniDays.map((day) => {
               const count = occurrences.filter((item) => occurrenceOnDay(item, day)).length
@@ -674,7 +679,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
               <i style={{ background: calendar.color }} />
               <input
                 aria-label={copy.rename}
-                value={calendar.name}
+                value={shownCalendarName(calendar)}
                 onChange={(event) => setDocument({
                   ...pendingDocument.current,
                   calendars: pendingDocument.current.calendars.map((item) => item.id === calendar.id ? { ...item, name: event.target.value } : item),
@@ -682,6 +687,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
                 onBlur={(event) => {
                   if (windowIsInactive()) return
                   const name = event.target.value.trim()
+                  // Leaving an untouched field must not store the default name in another language.
+                  if (calendar.name === committedDocument.current.calendars.find((item) => item.id === calendar.id)?.name) return
                   if (!name) {
                     const restored = committedDocument.current.calendars.find((item) => item.id === calendar.id)?.name ?? ''
                     if (!restored) return
@@ -788,7 +795,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
               <span />
               {range.days.map((day) => (
                 <button key={dateKey(day)} type="button" className={sameDay(day, now) ? 'is-today' : ''} onClick={() => setCursor(day)}>
-                  <small>{copy.weekdays[(day.getDay() + 6) % 7]}</small>
+                  <small>{uiWeekdays()[day.getDay()]}</small>
                   <b>{day.getDate()}</b>
                 </button>
               ))}
@@ -800,7 +807,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
                   {occurrences.filter((item) => item.event.allDay && occurrenceOnDay(item, day)).map((item) => {
                     const calendar = calendarById(viewDocument, item.event.calendarId)
                     return (
-                      <button key={item.key} type="button" className={`cal-chip${schoolClasses(item.event)}`} style={chipStyle(eventColor(item.event, calendar?.color))} onClick={() => openOccurrence(item)}>{item.event.title}</button>
+                      <button key={item.key} type="button" data-i18n-ignore="" className={`cal-chip${schoolClasses(item.event)}`} style={chipStyle(eventColor(item.event, calendar?.color))} onClick={() => openOccurrence(item)}>{item.event.title}</button>
                     )
                   })}
                   <button type="button" className="cal-allday-add" aria-label={copy.newEvent} onClick={() => openComposer(day, addDays(day, 1), true)}><Plus size={12} /></button>
@@ -837,14 +844,15 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
                             key={slice.key}
                             type="button"
                             className={`cal-event${schoolClasses(slice.event)}`}
+                          data-i18n-ignore-attrs="title"
                             title={`${slice.event.title}\n${timeLabel(slice.start)} – ${timeLabel(slice.end)}${slice.event.location ? `\n${slice.event.location}` : ''}`}
                             style={{ ...blockStyle(slice.start, slice.end), background: tint(eventColor(slice.event, calendar?.color) ?? '#7f6df2' /* theme-ok */), borderColor: eventColor(slice.event, calendar?.color), left: `calc(${(slice.column / slice.columns) * 100}% + 2px)`, width: `calc(${100 / slice.columns}% - 4px)` }}
                             onPointerDown={(event) => onEventPointerDown(slice, day, event)}
                             onClick={() => { if (suppressClick.current) { suppressClick.current = false; return } openOccurrence(slice) }}
                           >
-                            <b>{slice.event.title}</b>
+                            <b data-i18n-ignore="">{slice.event.title}</b>
                             {isSchoolEvent(slice.event)
-                              ? <small className="cal-school-line">{slice.event.location}<SchoolBadge copy={copy} event={slice.event} /></small>
+                              ? <small className="cal-school-line"><span data-i18n-ignore="">{slice.event.location}</span><SchoolBadge copy={copy} event={slice.event} /></small>
                               : <small>{timeLabel(slice.start)} – {timeLabel(slice.end)}</small>}
                             {!isSchoolEvent(slice.event) && <span className="cal-resize" onPointerDown={(event) => onResizePointerDown(slice, day, event)} />}
                           </button>
@@ -941,7 +949,7 @@ function MonthGrid({
 }) {
   return (
     <div className="cal-month">
-      <div className="cal-month-week">{copy.weekdays.map((day) => <span key={day}>{day}</span>)}</div>
+      <div className="cal-month-week">{mondayFirstWeekdays().map((day) => <span key={day}>{day}</span>)}</div>
       <div className="cal-month-grid">
         {days.map((day) => {
           const items = occurrences.filter((item) => occurrenceOnDay(item, day))
@@ -950,7 +958,7 @@ function MonthGrid({
               <button type="button" onClick={() => onSelectDay(startOfDay(day))}>{day.getDate()}</button>
               {items.slice(0, 3).map((item) => {
                 const calendar = calendarById({ version: 1, calendars, events: [] }, item.event.calendarId)
-                return <button key={item.key} type="button" className={`cal-chip${schoolClasses(item.event)}`} style={chipStyle(eventColor(item.event, calendar?.color))} onClick={() => onOpen(item)}>{item.event.allDay ? item.event.title : `${timeLabel(item.start)} ${item.event.title}`}</button>
+                return <button key={item.key} type="button" data-i18n-ignore="" className={`cal-chip${schoolClasses(item.event)}`} style={chipStyle(eventColor(item.event, calendar?.color))} onClick={() => onOpen(item)}>{item.event.allDay ? item.event.title : `${timeLabel(item.start)} ${item.event.title}`}</button>
               })}
               {items.length > 3 && <button type="button" className="cal-more" onClick={() => onSelectDay(startOfDay(day))}>+{items.length - 3} {copy.more}</button>}
             </div>
@@ -987,9 +995,9 @@ function Agenda({
               <button key={item.key} type="button" className={`cal-agenda-item${schoolClasses(item.event)}`} onClick={() => onOpen(item)}>
                 <i style={{ background: eventColor(item.event, calendar?.color) }} />
                 <span>{item.event.allDay ? copy.allDay : `${timeLabel(item.start)} – ${timeLabel(item.end)}`}</span>
-                <strong>{item.event.title}</strong>
+                <strong data-i18n-ignore="">{item.event.title}</strong>
                 {isSchoolEvent(item.event) && <SchoolBadge copy={copy} event={item.event} />}
-                {item.event.location && <em><MapPin size={12} />{item.event.location}</em>}
+                {item.event.location && <em data-i18n-ignore=""><MapPin size={12} />{item.event.location}</em>}
               </button>
             )
           })}
@@ -1056,7 +1064,7 @@ function Editor({
         <input className="cal-editor-title" value={event.title} onChange={(input) => onChange({ title: input.target.value })} aria-label={copy.newEvent} autoFocus onFocus={(input) => input.currentTarget.select()} />
         <label>{copy.calendar}
           <select value={event.calendarId} onChange={(input) => onChange({ calendarId: input.target.value })}>
-            {calendars.map((calendar) => <option key={calendar.id} value={calendar.id}>{calendar.name}</option>)}
+            {calendars.map((calendar) => <option key={calendar.id} value={calendar.id} data-i18n-ignore="">{shownCalendarName(calendar)}</option>)}
           </select>
         </label>
         <label className="cal-check"><input type="checkbox" checked={event.allDay} onChange={(input) => setWhen(input.target.checked, startDate, endDate, startTime, endTime)} />{copy.allDay}</label>
@@ -1126,18 +1134,18 @@ function SchoolCard({ copy, occurrence, onClose, onOpenLesson, onOpenExam }: { c
   const color = info.kind === 'exam' ? SCHOOL_EXAM_COLOR : SCHOOL_COLOR
   return (
     <div className="cal-editor-backdrop" onPointerDown={onClose}>
-      <div className="cal-editor cal-school-card" role="dialog" aria-modal="true" aria-label={info.subject} onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() } }}>
+      <div className="cal-editor cal-school-card" role="dialog" aria-modal="true" data-i18n-ignore-attrs="aria-label" aria-label={info.subject} onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() } }}>
         <header>
           <i style={{ background: color }} />
-          <strong>{info.subject}</strong>
+          <strong data-i18n-ignore="">{info.subject}</strong>
           <span className="cal-badge">{kind}</span>
           {label && <span className="cal-badge is-state">{label}</span>}
           <button type="button" className="cal-icon" aria-label={copy.close} onClick={onClose}><X size={16} /></button>
         </header>
         <p>{dayLabel(occurrence.start, 'long')} · {timeLabel(occurrence.start)} – {timeLabel(occurrence.end)}</p>
-        {info.room && <p><MapPin size={13} /> {copy.room}: {info.room}</p>}
+        {info.room && <p><MapPin size={13} /> {copy.room}: <span data-i18n-ignore="">{info.room}</span></p>}
         {(info.teachers.length > 0 || info.substitute) && (
-          <p><GraduationCap size={13} /> {copy.teacher}: {info.substitute ? `${info.substitute} (${copy.substituted})` : info.teachers.join(', ')}</p>
+          <p><GraduationCap size={13} /> {copy.teacher}: <span data-i18n-ignore="">{info.substitute ? `${info.substitute} (${copy.substituted})` : info.teachers.join(', ')}</span></p>
         )}
         {info.kind === 'exam' && onOpenExam ? (
           <button type="button" className="cal-primary" autoFocus onClick={() => { onClose(); void onOpenExam({ subject: info.subject, when: wallKey(occurrence.start), courseId: info.courseId, room: info.room }) }}><BookOpen size={14} />{copy.openExamNote}</button>

@@ -92,6 +92,8 @@ class RecoveredWork(
     /** The note's other data without its ink; null in copies of older versions. */
     val payload: JsonValue.Obj?,
     val complete: Boolean,
+    /** The note it was written for; null in copies of older versions. */
+    val mark: ch.fasrv.fanotes.vault.NoteMark? = null,
 )
 
 /** Reads a recovery copy stroke by stroke, without a JSON tree of its ink. A damaged one gives what stands before the fault. */
@@ -322,7 +324,7 @@ private class FastFamdReader(
         }
         val savedAt = fields.string("savedAt")
         val document = finishInk(JsonValue.Obj(), parts, "dots", savedAt ?: isoNow())
-        return RecoveredWork(fields.string("path"), savedAt, fields.string("markdown"), document, fields.obj("payload"), whole)
+        return RecoveredWork(fields.string("path"), savedAt, fields.string("markdown"), document, fields.obj("payload"), whole, ch.fasrv.fanotes.vault.NoteMark.read(fields))
     }
 
     var recordShell: JsonValue.Obj? = null
