@@ -25,6 +25,8 @@ import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import java.io.File
 import java.time.Duration
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,10 +88,14 @@ class TabletPanelsTest {
     private fun start(open: String? = null, after: android.os.Bundle? = null) {
         // AndroidX keeps one factory with the application of the first test in this process.
         ViewModelProvider.AndroidViewModelFactory::class.java.getDeclaredField("_instance").apply { isAccessible = true }.set(null, null)
+        // So does the FileProvider with the folders of the first test that took a photo.
+        (androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>).clear()
         graph.writeDesk(mapOf("welcomed" to "yes", "ui-language" to "de", "reduce-motion" to "on"))
         // A finger is in use: without touch mode Android gives the first text field the focus at the start.
         InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         earlier += windows()
+        // A window is attached with its first frame, which must not wait for time to pass (a second start in one test).
+        ShadowChoreographer.setPaused(false)
         window = Robolectric.buildActivity(MainActivity::class.java).let { if (after == null) it.setup() else it.setup(after) }
         // An open menu waits for the next frame for ever: frames have to cost time.
         ShadowChoreographer.setPaused(true)
@@ -779,8 +785,9 @@ class TabletPanelsTest {
 
     @Test
     fun aTaskTickedOnThePaperKeepsTheFoldedTextOfTheNote() {
-        val text = "# Kapitel\nerste Zeile\nzweite Zeile\n# Liste\n- [ ] Aufgabe\n- [ ] Rest\n"
-        put("Aufgaben.md", text)
+        // The app reads a note without the line break that ends its file, and writes it again when it saves.
+        val text = "# Kapitel\nerste Zeile\nzweite Zeile\n# Liste\n- [ ] Aufgabe\n- [ ] Rest"
+        put("Aufgaben.md", text + "\n")
         put("Andere.md", "andere\n")
         start("Aufgaben.md")
         model.fingerDraws.value = false
@@ -798,7 +805,7 @@ class TabletPanelsTest {
         tickOnThePaper { "- [x]" in model.markdown.value }
         val ticked = text.replace("- [ ] Aufgabe", "- [x] Aufgabe")
         assertEquals("the note still has its folded text", ticked, model.markdown.value)
-        settle("saved") { !model.unsaved.value && file("Aufgaben.md").readText() == ticked }
+        settle("saved") { !model.unsaved.value && file("Aufgaben.md").readText() == ticked + "\n" }
         model.openPath("Andere.md")
         settle("another note") { model.open.value?.path == "Andere.md" && model.openJob?.isCompleted == true }
         model.openPath("Aufgaben.md")
@@ -806,41 +813,53 @@ class TabletPanelsTest {
         assertEquals(ticked, model.markdown.value)
     }
 
-    /** [path] is the open note, and the page has not had its next frame: it still shows the note before. */
-    private fun openedBeforeTheNextFrame(path: String) {
-        model.openPath(path)
+    /**
+     * Runs [act] as a touch or key that comes right after [change] turned [state] to what [until] waits for: after that piece
+     * of work on the main thread, and before everything it left for later, so before the page hears of it.
+     */
+    private fun <T> beforeThePageHears(state: kotlinx.coroutines.flow.StateFlow<T>, until: (T) -> Boolean, change: () -> Unit, act: () -> Unit) {
+        val main = android.os.Handler(Looper.getMainLooper())
+        var result: Result<Unit>? = null
+        val watch = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+            state.first { until(it) }
+            main.postAtFrontOfQueue { result = runCatching(act) }
+        }
+        change()
         val end = System.currentTimeMillis() + 10_000
-        // No time passes for the screen, so nothing is composed.
-        while (model.open.value?.path != path && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
-        assertEquals(path, model.open.value?.path)
+        while (result == null && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
+        watch.cancel()
+        (result ?: throw AssertionError("the change never came")).getOrThrow()
     }
+
+    private fun openedBeforeThePageHears(path: String, act: () -> Unit) = beforeThePageHears(model.open, { it?.path == path }, { model.openPath(path) }, act)
 
     private fun assertUntouched(path: String, text: String) {
         assertEquals("the note opened meanwhile", text, model.markdown.value)
         rest()
-        assertEquals(text, file(path).readText().substringBefore("\n<!-- fanotes-famd"))
+        assertEquals(text + "\n", file(path).readText())
     }
 
     @Test
     fun aLetterTypedWhileAnotherNoteOpensStaysInItsOwnNote() {
-        put("Eins.md", "Text eins")
+        put("Eins.md", "Text eins\n")
         put("Zwei.md", "Text zwei\n")
         start("Eins.md")
         model.showText.value = true
         settle("the text to type in") { focusedView() is EditText }
         val editor = pageEditor("Text eins")
         editor.setSelection(editor.length())
-        openedBeforeTheNextFrame("Zwei.md")
-        assertEquals("the page still shows the note before", "Text eins", editor.text.toString())
-        editor.text.insert(editor.length(), " a")
-        editor.text.insert(editor.length(), "b")
-        assertUntouched("Zwei.md", "Text zwei\n")
-        settle("typed text in its own note: ${file("Eins.md").readText()}") { file("Eins.md").readText() == "Text eins ab" }
+        openedBeforeThePageHears("Zwei.md") {
+            assertEquals("the page still shows the note before", "Text eins", editor.text.toString())
+            editor.text.insert(editor.length(), " a")
+            editor.text.insert(editor.length(), "b")
+        }
+        assertUntouched("Zwei.md", "Text zwei")
+        settle("typed text in its own note: ${file("Eins.md").readText()}") { file("Eins.md").readText() == "Text eins ab\n" }
         // The page has the new note now, and typing goes there.
-        val now = pageEditor("Text zwei\n")
+        val now = pageEditor("Text zwei")
         now.text.insert(0, "c")
         settle("the next letter") { file("Zwei.md").readText() == "cText zwei\n" }
-        assertEquals("Text eins ab", file("Eins.md").readText())
+        assertEquals("Text eins ab\n", file("Eins.md").readText())
         assertEquals("no copy was needed", listOf("Eins.md", "Zwei.md"), graph.defaultRoot.list()!!.filter { it.endsWith(".md") }.sorted())
     }
 
@@ -851,11 +870,12 @@ class TabletPanelsTest {
         start("Eins.md")
         openBox()
         key(KeyEvent.KEYCODE_MOVE_END)
-        openedBeforeTheNextFrame("Zwei.md")
-        val marks = page()!!.ink.study
-        // Both notes come from one template: their boxes have the same id.
-        page()!!.onNoteTextFieldText("feld", "Box eins neu")
-        marks.onChange(marks.items, marks.items + ch.fasrv.fanotes.study.StudyStamp("an-eins", 1, 0.2, 0.2, "event"))
+        openedBeforeThePageHears("Zwei.md") {
+            val marks = page()!!.ink.study
+            // Both notes come from one template: their boxes have the same id.
+            page()!!.onNoteTextFieldText("feld", "Box eins neu")
+            marks.onChange(marks.items, marks.items + ch.fasrv.fanotes.study.StudyStamp("an-eins", 1, 0.2, 0.2, "event"))
+        }
         assertEquals("Box zwei", boxText())
         assertEquals(emptyList<Any>(), model.studyAnnotations.value)
         rest()
@@ -876,13 +896,12 @@ class TabletPanelsTest {
         start("Haupt.md")
         model.openInSplit("Eins.md")
         fun pane() = under(activity.window.decorView).filterIsInstance<InkSurfaceView>().first { it.splitPane }
-        settle("the split") { pane().markdown == "- [ ] eins\n" }
-        model.loadSplit("Zwei.md")
-        val end = System.currentTimeMillis() + 10_000
-        while (model.splitMarkdown.value != "- [ ] zwei\n" && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
-        assertEquals("the pane still shows the note before", "- [ ] eins\n", pane().markdown)
-        pane().onTogglePaperTask(0)
-        assertEquals("- [ ] zwei\n", model.splitMarkdown.value)
+        settle("the split") { pane().markdown == "- [ ] eins" }
+        beforeThePageHears(model.splitPath, { it == "Zwei.md" }, { model.loadSplit("Zwei.md") }) {
+            assertEquals("the pane still shows the note before", "- [ ] eins", pane().markdown)
+            pane().onTogglePaperTask(0)
+        }
+        assertEquals("- [ ] zwei", model.splitMarkdown.value)
         settle("ticked in its own note") { file("Eins.md").readText() == "- [x] eins\n" }
         assertEquals("- [ ] zwei\n", file("Zwei.md").readText())
     }
@@ -906,7 +925,9 @@ class TabletPanelsTest {
 
     /** Asks for a picture as the Lernen menu does; the answer comes later, from the other app. */
     private fun ask(camera: Boolean): org.robolectric.shadows.ShadowActivity.IntentForResult {
+        model.message.value = null
         page()!!.run { if (camera) onStudyCamera() else onStudyImage() }
+        model.message.value?.let { throw AssertionError("no other app: $it") }
         settle("the other app") { shadowOf(activity).peekNextStartedActivityForResult() != null }
         return shadowOf(activity).nextStartedActivityForResult
     }
@@ -1045,15 +1066,22 @@ class TabletPanelsTest {
     }
 
     @Test
-    fun aPickedPictureNeverGoesIntoAnotherFolder() {
+    fun aPickedPictureNeverGoesIntoAnotherFolder() = aPictureNeverGoesIntoAnotherFolder(camera = false, "Das Bild wurde nicht eingefügt, weil inzwischen ein anderer Ordner geöffnet ist.")
+
+    @Test
+    fun aPhotoNeverGoesIntoAnotherFolder() = aPictureNeverGoesIntoAnotherFolder(camera = true, "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist.")
+
+    /** The page that asked for the picture is gone with its folder when the answer comes. */
+    private fun aPictureNeverGoesIntoAnotherFolder(camera: Boolean, said: String) {
         val other = anotherFolder()
         start("Eins.md")
-        val asked = ask(camera = false)
+        val asked = ask(camera)
         backToTheFirstFolder()
         val before = content(other) to content(graph.defaultRoot)
-        answer(asked, camera = false)
-        settle("said that it is not inserted; message: ${model.message.value}") { model.message.value == "Das Bild wurde nicht eingefügt, weil inzwischen ein anderer Ordner geöffnet ist." }
+        answer(asked, camera)
+        settle("said that it is not inserted") { model.message.value == said }
         rest()
+        assertEquals("only a photo is kept, nobody else has it", if (camera) 1 else 0, photosKept().size)
         assertEquals(before, content(other) to content(graph.defaultRoot))
     }
 
@@ -1136,11 +1164,16 @@ class TabletPanelsTest {
         settle("the text to type in") { focusedView() is EditText }
         val editor = pageEditor(model.markdown.value)
         val before = content(graph.defaultRoot)
-        model.usePrivateVault()
-        val end = System.currentTimeMillis() + 10_000
-        while (graph.vault.exists("Zwei.md").not() && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
-        editor.text.insert(editor.length(), "spät")
-        settle("the text in its own folder: ${File(other, "Eins.md").readText()}") { File(other, "Eins.md").readText().trimEnd().endsWith("spät") }
+        beforeThePageHears(model.open, { it == null }, { model.usePrivateVault() }) {
+            editor.text.insert(editor.length(), "sp")
+            assertEquals("typed before the page heard of it", null, model.open.value)
+        }
+        // The page has heard of it, but it is still there until the next frame: what is typed belongs to the note it shows.
+        repeat(8) { shadowOf(Looper.getMainLooper()).idle() }
+        assertEquals("no note of the new folder is open yet", null, model.open.value)
+        assertTrue("the page is still there", editor.isAttachedToWindow)
+        editor.text.insert(editor.length(), "ät")
+        settle("the text in its own folder: ${File(other, "Eins.md").readText()}") { "# Einsspät" in File(other, "Eins.md").readText().lines() }
         rest()
         assertEquals("the folder that is open now", before, content(graph.defaultRoot))
         assertEquals("no copy was needed", emptyList<Any>(), graph.noteRecovery.list())

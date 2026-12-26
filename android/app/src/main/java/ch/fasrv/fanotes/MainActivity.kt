@@ -436,7 +436,7 @@ class MainActivity : WatchedActivity() {
                 ch.fasrv.fanotes.desk.parseCustomChrome(css),
             ) {
                 val touchscreen = androidx.compose.ui.platform.LocalContext.current.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
-                CompositionLocalProvider(LocalTouch provides ch.fasrv.fanotes.desk.TouchMetrics(ch.fasrv.fanotes.desk.touchLarge(desk["touch-large"], touchscreen))) {
+                CompositionLocalProvider(LocalStudyPictures provides rememberStudyPictures(model), LocalTouch provides ch.fasrv.fanotes.desk.TouchMetrics(ch.fasrv.fanotes.desk.touchLarge(desk["touch-large"], touchscreen))) {
                 WatchTyping((application as FaNotesApplication).graph.quiet::touched) {
                 FaNotesScreen(
                     model = model,
@@ -3270,7 +3270,9 @@ internal fun SplitPane(
                     onChanged = { model.splitChanged() }
                 }
             },
-            update = { view ->
+            update = update@{ view ->
+                // The split was closed: this pane goes with the next frame, and until then it belongs to the note it shows.
+                if (model.splitPath.value == null) return@update
                 val shownSplit = model.shownSplit
                 val path = freshest(path, model.splitPath.value)
                 val visible = splitVisible(model, markdown, folded, composed)
@@ -3782,6 +3784,65 @@ private fun MoreAction(label: String, onClick: () -> Unit) {
     TextButton(onClick = onClick, modifier = Modifier.heightIn(min = 48.dp)) { Text(ch.fasrv.fanotes.desk.ChromeText.ui(label)) }
 }
 
+/** Asks the picker or the camera for a picture for a note; null: no note is open. */
+private class StudyPictures(val pick: (StudyTarget?) -> Unit, val photograph: (StudyTarget?) -> Unit)
+
+private val LocalStudyPictures = androidx.compose.runtime.staticCompositionLocalOf { StudyPictures({}, {}) }
+
+/**
+ * The picker and the camera belong to the window, not to the page: the page can be gone when they answer (its note was closed
+ * or removed, another folder was opened), and an answer nobody waits for is lost.
+ */
+@Composable
+private fun rememberStudyPictures(model: FaNotesViewModel): StudyPictures {
+    // The note and page a picture is being picked for; saved, because the app can be killed while the picker is in front.
+    var studyTarget by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = studyTarget
+        studyTarget = null
+        if (uri != null) StudyTarget.of(target)?.let { model.importStudyImage(uri, it) }
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // The file of a photo being taken; saved so a recreated activity can still import it. Its note is written beside it.
+    var cameraTarget by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        // Drop photos left by an interrupted capture (the pending one is kept).
+        val keep = cameraTarget
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { model.studyPhotos.tidy(keep) }
+    }
+    val camera = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val target = cameraTarget
+        cameraTarget = ""
+        if (target.isEmpty()) return@rememberLauncherForActivityResult
+        val file = java.io.File(target)
+        if (saved) model.importStudyPhoto(file) else model.studyPhotos.drop(file)
+    }
+    return remember(model, context, picker, camera) {
+        StudyPictures(
+            pick = { target ->
+                if (target != null) {
+                    studyTarget = target.text()
+                    picker.launch(arrayOf("image/png", "image/jpeg", "image/webp", "image/*"))
+                }
+            },
+            photograph = { target ->
+                val file = target?.let(model.studyPhotos::begin)
+                if (file == null) model.message.value = PHOTO_IMPOSSIBLE_NOTICE
+                else {
+                    cameraTarget = file.path
+                    try {
+                        camera.launch(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+                    } catch (error: Exception) {
+                        cameraTarget = ""
+                        model.studyPhotos.drop(file)
+                        model.message.value = if (error is android.content.ActivityNotFoundException) "Keine Kamera-App gefunden." else PHOTO_IMPOSSIBLE_NOTICE
+                    }
+                }
+            },
+        )
+    }
+}
+
 @Composable
 private fun PageSurface(
     model: FaNotesViewModel,
@@ -3850,29 +3911,7 @@ private fun PageSurface(
     val studyHistory by model.studyHistory.collectAsStateWithLifecycle()
     // Tool, selection, measure points, crop and open label editor of the Lernen menu survive a recreated activity.
     val studyState = androidx.compose.runtime.saveable.rememberSaveable(saver = StudyStateBox.Saver) { StudyStateBox() }
-    // The note and page a picture is being picked for; saved, because the app can be killed while the picker is in front.
-    var studyTarget by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    val pickStudyImage = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val target = studyTarget
-        studyTarget = null
-        if (uri != null) StudyTarget.of(target)?.let { model.importStudyImage(uri, it) }
-    }
-    val appContext = androidx.compose.ui.platform.LocalContext.current
-    // The file of a photo being taken; saved so a recreated activity can still import it. Its note is written beside it.
-    var cameraTarget by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        // Drop photos left by an interrupted capture (the pending one is kept).
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            model.studyPhotos.tidy(keep = cameraTarget)
-        }
-    }
-    val takeStudyPhoto = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
-        val target = cameraTarget
-        cameraTarget = ""
-        if (target.isEmpty()) return@rememberLauncherForActivityResult
-        val file = java.io.File(target)
-        if (saved) model.importStudyPhoto(file) else model.studyPhotos.drop(file)
-    }
+    val studyPictures = LocalStudyPictures.current
     val pdfCamera by model.pdfCameraCommand.collectAsStateWithLifecycle()
     val studyTimer by model.studyTimer.collectAsStateWithLifecycle()
     val timerChip = remember(studyTimer, settledMarkdown) {
@@ -3917,7 +3956,9 @@ private fun PageSurface(
                 onUnfoldHeading = { model.unfoldHeading(it) }
             }
         },
-        update = { page ->
+        update = update@{ page ->
+            // No note is open: this page goes with the next frame, and until then it belongs to the note it shows.
+            if (model.open.value == null) return@update
             // The note as it is now, all of it from one moment. What the page sends from here on belongs to this opening of it:
             // another note can be open by then, before the page has heard of it.
             val shown = model.shownPage
@@ -4088,26 +4129,10 @@ private fun PageSurface(
             page.studyCanRedo = studyHistory.canRedo
             page.onStudyUndo = { if (model.shows(shown)) model.undoStudy() }
             page.onStudyRedo = { if (model.shows(shown)) model.redoStudy() }
-            page.onStudyCamera = {
-                val file = model.studyTargetHere(page.ink.study.visiblePage())?.let(model.studyPhotos::begin)
-                if (file == null) model.message.value = "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz."
-                else {
-                    cameraTarget = file.path
-                    try {
-                        takeStudyPhoto.launch(androidx.core.content.FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", file))
-                    } catch (_: Exception) {
-                        cameraTarget = ""
-                        model.studyPhotos.drop(file)
-                        model.message.value = "Keine Kamera-App gefunden."
-                    }
-                }
-            }
+            page.onStudyCamera = { studyPictures.photograph(model.studyTargetHere(page.ink.study.visiblePage())) }
             page.onStudyCrop = { pageNumber, rect -> if (model.shows(shown)) model.cropStudyPdfRegion(pageNumber, rect) }
             page.syncCompare()
-            page.onStudyImage = {
-                studyTarget = model.studyTargetHere(page.ink.study.visiblePage())?.text()
-                pickStudyImage.launch(arrayOf("image/png", "image/jpeg", "image/webp", "image/*"))
-            }
+            page.onStudyImage = { studyPictures.pick(model.studyTargetHere(page.ink.study.visiblePage())) }
             page.ink.noteTextFields = noteFields
             page.ink.onPlaceTextField = { if (model.shows(shown)) model.storePlacedTextField(it) }
             page.ink.onTextFieldMessage = { model.message.value = it }
