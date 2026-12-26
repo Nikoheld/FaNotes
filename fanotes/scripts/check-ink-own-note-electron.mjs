@@ -209,6 +209,9 @@ try {
     const click = () => page.locator('.note-tab', { hasText: old }).first().locator('.note-tab-main').dispatchEvent('click')
     // The pen stays down, so the switch waits; everything else goes by events and keys, without the mouse.
     if (late) { await throttle(8); await stroke(6, 4); await click(); await down(); await throttle(1) } else { await down(); await click() }
+    // It goes on writing in place: silent for 1.6 s it would count as lifted, and the switch would rightly go on.
+    let writes = true
+    const writing = (async () => { for (let i = 0; writes; i += 1) { await pen('mouseMoved', x + 45 + (i % 2) * 4, y + 9); await sleep(100) } })().catch(() => { /* the app is gone: the check says why */ })
     await page.locator(`.file-tree__entry-button[data-path="${old}.famd"]`).first().dispatchEvent('contextmenu', { bubbles: true, button: 2, clientX: 60, clientY: 200 })
     await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().dispatchEvent('click')
     await page.locator('.file-tree__rename-input').fill(to)
@@ -218,6 +221,8 @@ try {
     await page.locator('.note-tab', { hasText: to }).first().waitFor({ timeout: 10_000 })
     const waiting = await page.locator('.note-tab.active').first().textContent()
     ok(`forced, ${name}: the switch still waits for the pen`, waiting.includes(NOTES[0]), waiting)
+    writes = false
+    await writing
     for (let i = 6; i <= 10; i += 1) { await pen('mouseMoved', x + i * 9, y + (i % 2) * 9); await sleep(20) }
     await pen('mouseReleased', x + 90, y)
     const there = await page.waitForFunction((title) => document.querySelector('.note-tab.active')?.textContent?.includes(title) && document.querySelectorAll('.lw-drawing-board').length === 1, to, { timeout: 15_000 }).then(() => true, () => false)
