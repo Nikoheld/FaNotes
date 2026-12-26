@@ -800,7 +800,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
 }
 
 const homeworkStyles = `
-.homework-board{position:absolute;inset:0;overflow:auto;background:var(--bg)}
+.homework-board{--page-inset:max(24px,calc((100% - 1080px)/2));position:absolute;inset:0;overflow:auto;background:var(--bg)}
 .homework-shell{width:min(1080px,calc(100% - 48px));margin:0 auto;padding:16px 0 56px;animation:homework-enter .34s cubic-bezier(.22,1,.36,1) both}
 @keyframes homework-enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .homework-secondary,.homework-primary,.homework-check,.homework-delete,.homework-filters>button,.homework-views>button,.homework-linkish{border:1px solid var(--border);background:color-mix(in srgb,var(--panel-strong) 88%,transparent);color:var(--text-soft);cursor:pointer}
@@ -889,6 +889,7 @@ const homeworkStyles = `
 .homework-priority{color:var(--warning);font-weight:800}
 .homework-card-body p{margin:0;color:var(--text-soft);font-size: 12px;line-height:1.5;white-space:pre-wrap}
 @media(max-width:760px){
+  .homework-board{--page-inset:12px}
   .homework-shell{width:calc(100% - 24px);padding-top:18px}
   .homework-composer-row{grid-template-columns:1fr 1fr}
 }

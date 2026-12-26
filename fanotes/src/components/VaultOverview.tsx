@@ -122,6 +122,7 @@ function summarizeFolders(entries: VaultEntry[]): FolderRow[] {
 const styles = `
 .vault-overview {
   --vault-overview-card-radius: 10px;
+  --page-inset: max(20px, calc((100% - 980px) / 2));
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -325,7 +326,8 @@ const styles = `
   to { opacity: 1; transform: translateY(0); }
 }
 @media (max-width: 860px) {
-  .vault-overview__shell { width: min(100% - 28px, 860px); padding-top: 20px; }
+  .vault-overview { --page-inset: 14px; }
+  .vault-overview__shell { width: calc(100% - 28px); padding-top: 20px; }
   .vault-overview__top-grid { grid-template-columns: 1fr; }
   .vault-overview__list-head, .vault-overview__folder-row { grid-template-columns: minmax(0, 1.4fr) 52px minmax(0, 1fr); }
   .vault-overview__date { display: none; }

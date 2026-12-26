@@ -1,7 +1,8 @@
 /**
  * Screens that looked right in the code and were wrong in the app, tried in the real desktop app with real keys and clicks:
  *  - the study time page shows all its cards, none lies over another or over the ✕, and the ✕ closes it,
- *  - "Gliederung anzeigen" in the note menu opens the outline, also with the old switch showOutline off.
+ *  - "Gliederung anzeigen" in the note menu opens the outline, also with the old switch showOutline off,
+ *    and with that switch off it stays closed until it is asked for.
  * Needs a build (dist/), xvfb-run and playwright-core. FANOTES_LOOK_SHOTS=dir keeps the pictures.
  */
 import fs from 'node:fs'
@@ -24,6 +25,9 @@ try {
   const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, `${name}.png`) }) } }
   await page.locator('.file-tree__row', { hasText: 'Fuchs' }).first().dblclick()
   await page.locator('.cm-content').waitFor()
+
+  await sleep(500)
+  check('with the old switch off the outline does not open by itself', await page.locator('.right-inspector').count() === 0)
 
   await page.keyboard.press('Control+p')
   await page.keyboard.type('Lernzeit')

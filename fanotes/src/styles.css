@@ -456,7 +456,9 @@ body:has(.wm-root) .snow-layer { display: none; }
 }
 
 .app-shell.no-motion *, .app-shell.no-motion *::before, .app-shell.no-motion *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
-.app-shell.no-glass .modal-backdrop, .app-shell.no-glass .toast { backdrop-filter: none; }
+.app-shell.no-glass .toast { backdrop-filter: none; }
+/* The page behind a dialog is only blurred with "Glaseffekte" on, whether the dialog sits in the app or at the end of the page. */
+.app-shell.with-glass :is(.modal-backdrop, .lm-studio-backdrop) { backdrop-filter: blur(2px); }
 .app-shell.compact { --row-height: 27px; }
 
 .ribbon {
@@ -1426,7 +1428,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .paper-picker__menu { position: absolute; z-index: var(--layer-local-menu); right: 0; top: calc(100% + 6px); width: 248px; padding: 4px; border: 1px solid var(--border-strong); border-radius: var(--radius-card); color: var(--text); background: var(--panel-strong); box-shadow: var(--shadow); }
 .paper-picker__hint { display: block; padding: 5px 9px 3px; color: var(--text-muted); font-size: 12px; font-weight: 600; }
 .paper-picker__menu button { width: 100%; min-height: 36px; display: flex; align-items: center; gap: 9px; padding: 3px 9px; border: 0; border-radius: var(--radius-sm); color: var(--text); background: transparent; text-align: left; cursor: pointer; }
-.paper-picker__menu button:hover { background: var(--panel-hover); }
+.paper-picker__menu button:hover:not(.is-active) { background: var(--panel-hover); }
 .paper-picker__menu button.is-active { color: var(--accent-readable); background: var(--toolbar-active-bg); }
 .paper-picker__menu strong { display: block; font-size: 12.5px; font-weight: 500; }
 .paper-picker__menu small { display: block; color: var(--text-muted); font-size: 12px; }
@@ -2173,7 +2175,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   font-size: 12px;
 }
 .pdf-note-toolbar button svg { width: 16px; height: 16px; }
-.pdf-note-toolbar button:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
+.pdf-note-toolbar button:hover:not(:disabled, .is-active) { color: var(--text); background: var(--panel-hover); }
 .pdf-note-toolbar button.is-active { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); }
 .pdf-note-toolbar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .pdf-note-toolbar button:disabled { cursor: default; opacity: .48; }
@@ -4011,7 +4013,7 @@ label.cal-icon { position: relative; }
 .primary-button { border: 1px solid var(--accent); color: var(--on-accent); background: var(--accent); box-shadow: none; border-radius: var(--radius-sm); font-weight: 500; }
 .primary-button:hover { filter: none; transform: none; border-color: color-mix(in srgb, var(--accent) 88%, black); background: color-mix(in srgb, var(--accent) 88%, black); box-shadow: none; }
 .secondary-button { border-radius: var(--radius-sm); font-weight: 500; box-shadow: none; }
-.modal-backdrop { background: rgba(15, 15, 15, .35); backdrop-filter: blur(2px); }
+.modal-backdrop { background: rgba(15, 15, 15, .35); }
 .settings-modal { border-radius: var(--radius-panel); background: var(--bg); box-shadow: 0 24px 80px rgba(0, 0, 0, .16); }
 .command-palette { border-radius: var(--radius-panel); background: var(--bg); box-shadow: 0 16px 70px rgba(0, 0, 0, .16); }
 .palette-search input { font-size: 15px; }
@@ -4068,7 +4070,7 @@ label.cal-icon { position: relative; }
 }
 .worksheet-import-dialog > header,
 .lm-studio-header { background: var(--bg); }
-.lm-studio-backdrop { background: rgba(15, 15, 15, .35); backdrop-filter: blur(2px); }
+.lm-studio-backdrop { background: rgba(15, 15, 15, .35); }
 .addon-btn--primary { border-color: var(--accent); color: var(--on-accent); background: var(--accent); }
 .addon-btn--primary:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 88%, black); background: color-mix(in srgb, var(--accent) 88%, black); color: var(--on-accent); }
 .primary-button:disabled, .secondary-button:disabled,
@@ -5698,10 +5700,11 @@ body[class*="app-theme-"] {
 .ftb-menu > button svg,
 .lw-draw-toolbar.is-docked-chrome .lw-segmented button svg,
 .lw-draw-toolbar.is-docked-chrome .lw-draw-icon svg { width: 16px; height: 16px; }
-.formatting-toolbar button:hover:not(:disabled),
-.ftb-menu > button:hover:not(:disabled),
-.lw-draw-toolbar.is-docked-chrome .lw-segmented button:hover:not(:disabled),
-.lw-draw-toolbar.is-docked-chrome .lw-draw-icon:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); transform: none; }
+/* A tool that is on keeps its colour under the pointer. */
+.formatting-toolbar button:hover:not(:disabled, .is-active),
+.ftb-menu > button:hover:not(:disabled, .is-open),
+.lw-draw-toolbar.is-docked-chrome .lw-segmented button:hover:not(:disabled, .is-active),
+.lw-draw-toolbar.is-docked-chrome .lw-draw-icon:hover:not(:disabled, .is-active) { color: var(--text); background: var(--panel-hover); transform: none; }
 .formatting-toolbar button:active:not(:disabled) { transform: none; background: var(--panel-active); }
 .formatting-toolbar button.is-active,
 .editor-toolbar.is-type .formatting-toolbar button.is-active,
@@ -5750,7 +5753,7 @@ body[class*="app-theme-"] {
 }
 .mode-switch button span { display: none; }
 .mode-switch button svg { width: 16px; height: 16px; }
-.mode-switch button:hover { color: var(--text); background: var(--panel-hover); }
+.mode-switch button:hover:not(.is-active) { color: var(--text); background: var(--panel-hover); }
 .mode-switch button.is-active,
 .editor-toolbar.is-type .mode-switch button.is-active,
 .editor-toolbar.is-ink .mode-switch button.is-active {
@@ -5794,7 +5797,7 @@ body[class*="app-theme-"] {
   width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: 0; border-radius: var(--radius-md); color: var(--text-soft); background: transparent; box-shadow: none; font-size: 0;
 }
 .lw-draw-toolbar.is-docked-chrome .lw-eraser-modes button span { display: none; }
-.lw-draw-toolbar.is-docked-chrome .lw-eraser-modes button:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
+.lw-draw-toolbar.is-docked-chrome .lw-eraser-modes button:hover:not(:disabled, .is-active) { color: var(--text); background: var(--panel-hover); }
 .lw-draw-toolbar.is-docked-chrome .lw-eraser-modes button.is-active { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); box-shadow: none; }
 
 /* Pen size chip (dot + number); the slider lives in its popover. */
@@ -5822,7 +5825,7 @@ body[class*="app-theme-"] {
 .lw-size-dot.is-max { width: 10px; height: 10px; }
 .lw-size-presets { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; }
 .lw-size-presets button { height: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; padding: 0; border: 0; border-radius: var(--radius-md); color: var(--text-soft); background: var(--panel); font: 12px/1 var(--ui-font); font-variant-numeric: tabular-nums; cursor: pointer; }
-.lw-size-presets button:hover { color: var(--text); background: var(--panel-hover); }
+.lw-size-presets button:hover:not(.is-active) { color: var(--text); background: var(--panel-hover); }
 .lw-size-presets button.is-active { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); }
 .lw-size-presets button.is-active .lw-size-dot { background: currentColor; }
 .lw-size-palette { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
@@ -6085,7 +6088,9 @@ body[class*="app-theme-"] {
 @media (prefers-reduced-motion: reduce) { .pen-dialog { animation: none; } }
 
 /* The one slim head of every full page (tasks, overview, study time; the calendar and Kanti+ have the same measures). */
-.page-head { position: sticky; z-index: 5; top: 0; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.page-head { position: sticky; z-index: 5; top: 0; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px var(--page-inset, 22px); border-bottom: 1px solid var(--border); background: var(--bg); }
+/* The ✕ ends where the content ends: its own free edge does not count. */
+.page-head > .icon-button:last-child { margin-right: -8px; }
 .page-head h1 { min-width: 0; margin: 0; overflow: hidden; font-size: 15px; font-weight: 650; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
 .page-head__spacer { flex: 1; }
 .page-head > button { flex: none; }
