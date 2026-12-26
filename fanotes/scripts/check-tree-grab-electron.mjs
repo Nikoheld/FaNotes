@@ -125,7 +125,6 @@ try {
   }
   const end = await page.evaluate(() => { const wrap = document.querySelector('.file-tree-wrap'); return wrap.scrollHeight - wrap.clientHeight })
   await reached('wheel', async () => { await page.mouse.move(area.x + 100, area.y + 200); for (let step = 0; step < 5; step += 1) { await page.mouse.wheel(0, 100); await sleep(250) } }, (now) => Math.abs(now - 1500) <= 2)
-  await reached('finger', () => cdp.send('Input.synthesizeScrollGesture', { x: Math.round(area.x + 100), y: Math.round(area.y + 400), yDistance: -300, speed: 300, gestureSourceType: 'touch', preventFling: true }), (now) => now > 1250)
   await reached('End', async () => { await page.evaluate(() => { const frame = document.querySelector('.file-tree-wrap').getBoundingClientRect(); [...document.querySelectorAll('.file-tree__entry-button')].find((item) => item.getBoundingClientRect().top > frame.top + 40).focus() }); await page.keyboard.press('End') }, (now) => now >= end - 40)
   await reached('Home', async () => { await page.keyboard.press('Home') }, (now) => now <= 40)
   await scrollTo(1000)
@@ -141,6 +140,33 @@ try {
   if (!bar.width) console.log('NOTE the scroll bar takes no room here')
   await page.evaluate(() => { window.__busy = false })
   await sleep(300)
+  // The finger, against the same swipe without any refresh.
+  const swipe = async (during) => {
+    await scrollTo(1000)
+    const x = Math.round(area.x + 100)
+    const y = Math.round(area.y + 420)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    for (let step = 1; step <= 25; step += 1) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - step * 12 }] })
+      await during?.(step)
+      await sleep(16)
+    }
+    // At rest before the finger lifts: no fling, whose length depends on the machine.
+    await sleep(250)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await sleep(900)
+    return scrollTop()
+  }
+  const refresh = () => page.evaluate(() => { const wrap = document.querySelector('.file-tree-wrap'); const mark = document.createElement('i'); mark.hidden = true; wrap.append(mark); requestAnimationFrame(() => mark.remove()) })
+  const plain = await swipe()
+  reporter.ok('a finger scrolls the list', plain > 1200, `1000 -> ${plain}`)
+  for (const [name, steps] of [['one refresh', [12]], ['four refreshes', [4, 9, 15, 21]], ['a refresh at every step', Array.from({ length: 25 }, (_, step) => step + 1)]]) {
+    const now = await swipe(async (step) => { if (steps.includes(step)) await refresh() })
+    reporter.ok(`${name} during a swipe: the list gets as far as without`, Math.abs(now - plain) <= 2, `${now}, without ${plain}`)
+  }
+  const withRow = await swipe(async (step) => { if (step === 12) await rowAbove() })
+  reporter.ok('a row arriving above during a swipe: the same rows are in view as without', Math.abs(withRow - 31 - plain) <= 2, `${withRow}, without ${plain}`)
+  await rowGone()
 
   // --- A folder that opens and closes stays where it is ---
   const folder = folderName(6)
@@ -186,7 +212,7 @@ try {
     const held = await dragTo(from, short ? folderName(9) : folderName(2))
     const moved = `${short ? folderName(9) : folderName(2)}/${path.basename(target)}`
     await until(() => onDisk(moved), 'the moved note', 6000).catch(() => undefined)
-    reporter.ok(`${name}: the pressed note is moved, its neighbour is not`, onDisk(moved) && !onDisk(target) && onDisk(neighbour) && (room > 0) !== short, JSON.stringify({ held, moved: onDisk(moved), neighbour: onDisk(neighbour), room }))
+    reporter.ok(`${name}: the pressed note is moved, its neighbour is not`, onDisk(moved) && !onDisk(target) && onDisk(neighbour) && (short ? room < 15 : room > 200), JSON.stringify({ held, moved: onDisk(moved), neighbour: onDisk(neighbour), room }))
     await sleep(900)
   }
   await quit(app, page)
