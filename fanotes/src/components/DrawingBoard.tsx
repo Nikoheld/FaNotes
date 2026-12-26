@@ -1881,6 +1881,9 @@ const wheelScrollsSideways = (node: HTMLElement | null) => {
 }
 
 export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProps>(function DrawingBoard({
+/** The longest a lasso drag or the eraser keeps a growing page waiting. */
+const GESTURE_HOLDS_PAGE_MS = 60_000
+
   settings,
   drawingId,
   title = 'Handschrift',
@@ -2973,6 +2976,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (!liveNote) return undefined
+  /** A lasso drag or the eraser is under the pen: a page that grows from outside (a friend's stroke, typed text, the window) waits for its end. */
+  const gestureHoldsPageRef = useRef<() => boolean>(() => false)
+  /** Ends a lasso drag where it is on screen; the eraser goes on from its next point. */
+  const letGoOfPageRef = useRef<() => void>(() => {})
     liveAttachedRef.current = false
     const revive = (value: Record<string, unknown>, framed: boolean) => {
       const raw = value as { baseWidth?: number; width?: number }
@@ -3019,7 +3026,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (!arrived.some(offPage)) return
       window.clearTimeout(fitTimer)
       const fit = () => {
-        if (activeStrokeRef.current || exportingCanvasRef.current || restoringCanvasRef.current) { fitTimer = window.setTimeout(fit, 250); return }
+        if (activeStrokeRef.current || gestureHoldsPageRef.current() || exportingCanvasRef.current || restoringCanvasRef.current) { fitTimer = window.setTimeout(fit, 250); return }
         if (fitLivePageRef.current()) liveBumpRef.current()
       }
       fit()
@@ -3117,6 +3124,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   )
   useEffect(() => {
     if (!liveNote || !inline) { setLivePaper(null); return }
+    // A lasso drag under way is not sent half done (a friend's stroke arriving in it brings a new revision too): its end sends it.
+    if (inkDragRef.current?.committed) return
     setLivePaper(surfaceRef.current?.closest('.unified-paper') ?? null)
   }, [inline, liveNote, revision])
 
@@ -5533,7 +5542,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         return
       }
       if (resizeDebounceRef.current !== null) window.clearTimeout(resizeDebounceRef.current)
-      resizeDebounceRef.current = window.setTimeout(() => {
+      const measure = () => {
         resizeDebounceRef.current = null
         flushPaintedLayoutGrow()
         settleBlankSheetRef.current()
@@ -5541,7 +5550,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // slice when needed, and the redraw below paints it in the same task.
         planInkWindowNow()
         redraw(true)
-      }, 90)
+      }
+      // The sheet has its new size already, so a lasso drag or the eraser cannot keep it waiting: its points would be read
+      // on the new sheet and the ink on the old one. It lets go, and the ink follows in this frame.
+      const sheet = resolvePaperElement()
+      if (sheet && (sheet.offsetWidth !== paintedLayoutRef.current.w || sheet.offsetHeight !== paintedLayoutRef.current.h) && gestureHoldsPageRef.current()) {
+        letGoOfPageRef.current()
+        measure()
+        return
+      }
+      resizeDebounceRef.current = window.setTimeout(measure, 90)
     }
     const observer = new ResizeObserver(scheduleMeasure)
     if (surfaceRef.current) observer.observe(surfaceRef.current)
@@ -9521,7 +9539,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       forceEndActivePointer('blur')
     }
     const onVisibility = () => {
-      if (document.visibilityState === 'hidden') forceEndActivePointer('blur')
+      if (document.visibilityState !== 'hidden') return
+      forceEndActivePointer('blur')
+      letGoOfPageRef.current()
     }
     const onWatchdog = () => {
       const now = performance.now()
@@ -9541,6 +9561,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       releaseStuckInputFocus(boardRef.current)
     }
     window.addEventListener('pointermove', onWindowPointerMove, true)
+      letGoOfPageRef.current()
     window.addEventListener('pointerup', onWindowPointerEnd, true)
     window.addEventListener('pointercancel', onWindowPointerEnd, true)
     window.addEventListener('lostpointercapture', onWindowPointerEnd, true)
@@ -11345,7 +11366,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     dragProxyRef.current?.dispose()
     dragProxyRef.current = null
     if (hadProxy) { committedCanvasDirtyRef.current = true; scheduleRedraw() }
-  }, [scheduleRedraw, showInkTurn])
+    // What the frames of the drag changed stays, and is sent and saved now.
+    if (half) bumpInkRevision()
+  }, [bumpInkRevision, scheduleRedraw, showInkTurn])
   useEffect(() => {
     if (!selectionRect) abortInkDrag()
   }, [selectionRect, abortInkDrag])
@@ -11361,6 +11384,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const endInkDrag = useCallback((box: HTMLElement) => {
     const drag = inkDragRef.current
     const proxy = dragProxyRef.current
+    const half = Boolean(inkDragRef.current?.committed)
     if (drag?.mode === 'proxy' && proxy) {
       if (inkProxyFrameRef.current) { cancelAnimationFrame(inkProxyFrameRef.current); inkProxyFrameRef.current = 0 }
       proxy.freeze()
@@ -11437,6 +11461,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const box = (anchor?.closest('.lw-selection-rect, .lw-lasso-selection') ?? anchor)?.getBoundingClientRect()
     askAiAboutInk({ imageDataUrl, rect: box ? { left: box.left, top: box.top, bottom: box.bottom } : { left: window.innerWidth / 2 - 180, top: 80, bottom: 80 } })
   }, [])
+
+  // Both keep places of the page as it was at pen-down: the page grown in between, the ink was saved beside where the screen
+  // showed it, and the eraser cut lines it never touched. A drag that lost its pointer, or one of over a minute, ends here.
+  const gestureHeldSinceRef = useRef(0)
+  gestureHoldsPageRef.current = () => {
+    const drag = inkDragRef.current
+    const dragging = Boolean(drag?.box?.isConnected && drag.box.hasPointerCapture(drag.pointerId))
+    const erasing = activePointerRef.current !== null && gestureToolRef.current === 'eraser'
+    const now = performance.now()
+    if (dragging || erasing) {
+      gestureHeldSinceRef.current ||= now
+      if (now - gestureHeldSinceRef.current < GESTURE_HOLDS_PAGE_MS) return true
+    }
+    letGoOfPageRef.current()
+    return false
+  }
+  letGoOfPageRef.current = () => {
+    gestureHeldSinceRef.current = 0
+    eraserAnchorRef.current = null
+    const box = inkDragRef.current?.box
+    if (box) endInkDrag(box)
+  }
 
   /** One undo step for an edit of the selected ink: the page as the selection found it, then the redo stack is cleared. */
   const pushInkUndo = useCallback(() => {
