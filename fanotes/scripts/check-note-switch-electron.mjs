@@ -159,19 +159,65 @@ try {
     // The refresh of the tree that the rename brings is over before anything is grabbed.
     await until(async () => await button(notePath(15, 10)).count() === 0 && await button(`${folderName(15)}/Umbenannt.md`).count() === 1, 'the refreshed tree')
     // Drag and drop with the real mouse: the list scrolls during the drag until the grabbed row is far out of view.
-    await button(notePath(1, 7)).scrollIntoViewIfNeeded()
     const centre = async (target) => { const box = await button(target).boundingBox(); return [box.x + 60, box.y + box.height / 2] }
-    const from = await centre(notePath(1, 7))
-    await page.mouse.move(...from)
-    await page.mouse.down()
-    // Like a hand that keeps moving: the list scrolls only once the note is really in the hand.
     let nudge = 0
     const dragging = () => page.evaluate(() => document.querySelector('.file-tree__item.is-dragging > .file-tree__row [data-path]')?.dataset.path ?? '')
-    await until(async () => {
-      nudge += 1
-      await page.mouse.move(from[0] + 8 + nudge % 2, from[1] + 12, { steps: 4 })
-      return await dragging() === notePath(1, 7)
-    }, 'the drag of the note')
+    /** Goes to the note, waits until its row rests, presses, and moves like a hand that keeps moving. Says what is in the hand. */
+    const grab = async (target, afterPress) => {
+      await button(target).scrollIntoViewIfNeeded()
+      let from = await centre(target)
+      await until(async () => { const last = from; await sleep(100); from = await centre(target); return from[1] === last[1] }, 'the list at rest')
+      await page.mouse.move(...from)
+      await page.mouse.down()
+      if (afterPress) await afterPress()
+      await until(async () => {
+        nudge += 1
+        await page.mouse.move(from[0] + 8 + nudge % 2, from[1] + 12, { steps: 4 })
+        return await dragging() !== ''
+      }, 'a note in the hand', 3000).catch(() => undefined)
+      return dragging()
+    }
+    const letGo = async () => { await page.keyboard.press('Escape'); await page.mouse.up(); await sleep(300) }
+
+    // The list goes elsewhere and the tree changes in the same frame: the list stays where it went.
+    const went = await page.evaluate(async () => {
+      const wrap = document.querySelector('.file-tree-wrap')
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+      wrap.scrollTop = 7000
+      await wait(1000)
+      const before = wrap.scrollTop
+      const mark = document.createElement('i')
+      mark.hidden = true
+      wrap.scrollTop = 200
+      wrap.append(mark)
+      await wait(300)
+      const after = wrap.scrollTop
+      mark.remove()
+      return { before, after }
+    })
+    reporter.ok('a change of the tree does not undo a scroll of the same moment', went.before === 7000 && went.after === 200, JSON.stringify(went))
+    // A row arrives above right after the press: the note that was pressed is the one in the hand.
+    await sleep(900)
+    const pressed = await grab(notePath(1, 12), () => page.evaluate(() => {
+      const row = document.createElement('div')
+      row.id = 'row-from-outside'
+      row.style.height = '31px'
+      document.querySelector('.file-tree').prepend(row)
+    }))
+    reporter.ok('a row arriving above right after the press does not change the note in the hand', pressed === notePath(1, 12), pressed || 'nothing')
+    await letGo()
+    await page.evaluate(() => document.getElementById('row-from-outside').remove())
+    await sleep(900)
+
+    // The list may still move for a good reason between measuring and pressing. A person then grabs again; so does this.
+    let held = ''
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      held = await grab(notePath(1, 7))
+      if (held === notePath(1, 7)) break
+      console.log(`note switch: try ${attempt}, in the hand: ${held || 'nothing'}`)
+      await letGo()
+    }
+    if (held !== notePath(1, 7)) throw new Error(`the note cannot be grabbed, in the hand: ${held || 'nothing'}`)
     // Another device adds a note meanwhile: the tree is read again, and the note stays in the hand.
     fs.writeFileSync(path.join(profile.vault, folderName(18), 'Von aussen.md'), '# Von aussen\n')
     await until(async () => await button(`${folderName(18)}/Von aussen.md`).count() === 1, 'the note from outside in the tree')
