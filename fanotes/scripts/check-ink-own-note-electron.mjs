@@ -55,6 +55,8 @@ try {
   browser = connected.browser
   const { page } = connected
   await dismissNotices(page)
+  // Every note was left in pen mode the last time: a note has a mode of its own, the one in use is not carried over.
+  await page.evaluate((paths) => localStorage.setItem('fanotes.docInputMode.v1', JSON.stringify(Object.fromEntries(paths.map((path) => [path, true])))), [...NOTES.map((name) => `${name}.famd`)])
   await openFile(page, NOTES[0])
   await page.locator('button[aria-label="Stift"]').first().waitFor({ timeout: 30_000 })
   await sleep(1200)
