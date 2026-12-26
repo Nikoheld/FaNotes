@@ -1,5 +1,6 @@
 import { keepMarkOnPage } from './noteCanvas'
 import { sameNoteTextFieldContent } from '../../electron/noteTextFieldMerge.mjs'
+import type { NoteLinkRecord } from './noteLink'
 
 /** A keyboard text box placed on a markdown note or a PDF note. */
 export type NoteTextField = {
@@ -439,6 +440,39 @@ export const takeNoteTextFieldPlaces = (
     return { ...rest, x: moved.x, y: moved.y, width: moved.width, ...(moved.aspect !== undefined ? { aspect: moved.aspect } : {}) }
   })
   return changed ? next : current
+}
+
+type MarkPlace = { x: number; y: number; width?: number; aspect?: number }
+/**
+ * Where the links and boxes stood before the ink board grew the page (`from`), and where they stand on it (`to`). Goes with the
+ * save of that page: a version of another device with the page as it was can have replaced the file meanwhile.
+ */
+export type GrownMarks = Record<'links' | 'fields', { id: string; from: { x: number; y: number }[]; to: MarkPlace }[]>
+
+/** The marks and their places before one more grow, added to the ones already known (id -> places). */
+export const rememberGrownPlaces = (known: Map<string, { x: number; y: number }[]>, before: readonly (MarkPlace & { id: string })[], after: readonly (MarkPlace & { id: string })[]) => {
+  for (const mark of before) {
+    const now = after.find((candidate) => candidate.id === mark.id)
+    if (now && !samePlace(mark, now)) known.set(mark.id, [...(known.get(mark.id) ?? []).filter((place) => !samePlace(place, now)), { x: mark.x, y: mark.y }])
+  }
+}
+export const samePlace = (left: { x: number; y: number }, right: { x: number; y: number }) => Math.abs(left.x - right.x) < 1e-6 && Math.abs(left.y - right.y) < 1e-6
+export const grownPlaces = (known: Map<string, { x: number; y: number }[]>, marks: readonly (MarkPlace & { id: string })[]): GrownMarks['links'] => (
+  marks.flatMap((mark) => {
+    const from = known.get(mark.id)
+    return from ? [{ id: mark.id, from, to: { x: mark.x, y: mark.y, ...(mark.width !== undefined ? { width: mark.width } : {}), ...(mark.aspect !== undefined ? { aspect: mark.aspect } : {}) } }] : []
+  })
+)
+
+/**
+ * Comes with new places of boxes or links that must not be written yet, because the opened page grew on screen only.
+ * `savePage` saves the grown page; called with the first write of the boxes or links.
+ */
+export type HeldPlaces = {
+  savePage: () => void
+  /** Boxes and links as the file has them, moved to where the grown page shows them. */
+  placeFields: (fields: readonly NoteTextField[]) => readonly NoteTextField[]
+  placeLinks: (links: readonly NoteLinkRecord[]) => readonly NoteLinkRecord[]
 }
 
 /**
