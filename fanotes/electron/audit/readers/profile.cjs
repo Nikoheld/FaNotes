@@ -10,7 +10,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { mapFor } = require('../../folder-locations.cjs')
 const { isOwn, own, version } = require('../own-words.cjs')
-const { isObject, listDir, readJson, readText, rootOf, sizeOf, statOf } = require('../readonly.cjs')
+const { isObject, listDir, passing, readJson, readText, rootOf, sizeOf, statOf } = require('../readonly.cjs')
 
 const MB = 1024 * 1024
 const REMOTE_ID = /^[A-Za-z0-9_-]{8,80}$/u
@@ -93,12 +93,15 @@ function readUpdates(userData) {
     version: value.version, ...(own(value.reason) ? { reason: own(value.reason) } : {}), ...(typeof value.ok === 'boolean' ? { ok: value.ok } : {}), ...(version(value.fromVersion) ? { from: value.fromVersion } : {}), at: time(value.at ?? value.updatedAt),
   } : null)
   const { value: state, error } = read('state.json')
-  const { value: status } = read('background-status.json')
+  const { value: status, error: ofStatus } = read('background-status.json')
+  const { value: result, error: ofResult } = read('install-result.json')
+  const { value: begun, error: ofAttempt } = read('install-attempt.json')
+  const unread = error ?? [ofStatus, ofResult, ofAttempt].find(passing)
   const seen = isObject(state?.highestSeenVersions) ? Object.entries(state.highestSeenVersions).filter(([channel, item]) => isOwn(channel) && version(item)) : []
   return {
-    ...(error ? { error } : {}),
+    ...(unread ? { error: unread } : {}),
     highestSeen: Object.fromEntries(seen), pending: attempt(state?.pendingInstall), failed: attempt(state?.failedInstall),
-    lastInstall: attempt(read('install-result.json').value), unfinishedAttempt: attempt(read('install-attempt.json').value),
+    lastInstall: attempt(result), unfinishedAttempt: attempt(begun),
     background: isObject(status) ? { at: time(status.lastRunAt), result: own(status.result), latest: version(status.latestVersion), failures: number(status.failures), nextAllowedAt: time(status.nextAllowedAt) } : null,
     runs: lastLines(folder.at('background.log'), logLine), downloadFailures: lastLines(folder.at('download-failures.log'), logLine),
     installLog: (() => { const info = statOf(folder.at('install.log')); return info ? { bytes: info.size, at: time(info.mtimeMs) } : null })(),

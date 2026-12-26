@@ -3,8 +3,8 @@
 // Runs one tool after the other on one profile. It lives in the worker of runner.cjs and keeps what it has read, so a
 // second call on a big vault is quick.
 
-const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope, sealOf } = require('./core.cjs')
-const { rootOf } = require('./readonly.cjs')
+const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope, sealOf, unreadable } = require('./core.cjs')
+const { parts, rootOf } = require('./readonly.cjs')
 const { version } = require('./own-words.cjs')
 const { secretsOf } = require('./settings-classes.cjs')
 const { toolOf } = require('./tools.cjs')
@@ -65,6 +65,12 @@ function createReader({ userData, now: clock = Date.now }) {
     const now = clock()
     const until = performance.now() + budgetMs
     const late = () => performance.now() > until || stopped()
+    parts.late = late
+    try { return await runIn({ tool, args, now, late, budgetMs, stopped, via, who, onLogged, onFile }) } finally { if (parts.late === late) parts.late = () => false }
+  }
+
+  async function runIn({ tool, args, now, late, budgetMs, stopped, via, who, onLogged, onFile }) {
+    const { name } = tool
     const config = readConfig(userData)
     let current = null
     let ids = null
@@ -95,6 +101,7 @@ function createReader({ userData, now: clock = Date.now }) {
       const found = await look(fresh)
       if (!found) {
         if (optional) return null
+        if (config.error) throw unreadable('The settings', config.error, true)
         throw new AuditError('not-found', config.chosen ? 'The vault cannot be reached.' : 'No vault is chosen.')
       }
       return createPicture({ scanned: found.scanned, notes: found.notes, families: found.families, contents: contents.during(late), conversions: readConversions(config.root, late), sync: readSyncState(userData, config.root), settings: config.settings, left: readLeftBehind(userData), linkError: found.linkError, late, now })

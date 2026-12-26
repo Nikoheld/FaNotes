@@ -3129,8 +3129,9 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [tabHoldsRef, toast])
 
   const openRequestRef = useRef(0)
-  const openNoteUntracked = useCallback(async (path: string): Promise<boolean> => {
+  const openNoteUntracked = useCallback(async (path: string, own = false): Promise<boolean> => {
     const request = ++openRequestRef.current
+    const openAgain = (now: string) => own ? openNoteNowRef.current(now, true) : openNoteRef.current(now)
     // Renamed while the pen was still writing in the note that leaves: it opens under its new name, once the tabs have it. Deleted: nothing opens.
     const turn = noteMoveTurn()
     const moved = () => notePathNow(path, turn) !== path
@@ -3232,7 +3233,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const session = vaultSessionGenerationRef.current
     const structureRevision = vaultStructureRevisionRef.current
-    closeMainViews()
+    // A page the user opened stays in front of a note the app opens by itself.
+    if (!own) closeMainViews()
     // Activating the note shown in the second pane swaps the panes instead of
     // showing the same note twice.
     // Another note is just taking the place of this one: it opens once its tab has the new one.
@@ -3302,7 +3304,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current
-      ) return namedMeanwhile() ? openNoteRef.current(path) : false
+      ) return namedMeanwhile() ? openAgain(path) : false
       const { content } = tab
       if (!isPdfNotePath(path)) await loadMarkdownEditor()
       await prepareDocumentOpen(path, content)
@@ -3310,13 +3312,13 @@ export default function App({ startupBootstrap }: AppProps) {
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
         opening.sequence !== openSequenceRef.current
-      ) return namedMeanwhile() ? openNoteRef.current(path) : false
+      ) return namedMeanwhile() ? openAgain(path) : false
       if (!await settleLeavingInk(path, () => opening.sequence === openSequenceRef.current)) return false
       if (
         session !== vaultSessionGenerationRef.current ||
         structureRevision !== vaultStructureRevisionRef.current ||
         opening.sequence !== openSequenceRef.current
-      ) return namedMeanwhile() ? openNoteRef.current(path) : false
+      ) return namedMeanwhile() ? openAgain(path) : false
       // Nothing waits between here and `deliver`: the pen is not kept off the boards by an open that ended.
       const strokes = path === previousActive ? null : keepStrokesFor(path)
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(content) }))
@@ -3328,6 +3330,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const asPreview = !keepOnOpenRef.current.delete(path) && fromSidebar
       const replaced = fromSidebar ? tabsRef.current.filter((item) => item.preview && !item.popout && item.path !== splitPathRef.current && item.path !== path).map((item) => item.path) : []
       setTabs((current) => addTab(current, asPreview ? { ...tab, preview: true } : tab, replaced[0] ?? null))
+      if (own && document.activeElement?.closest('[aria-modal="true"], input, textarea, select')) quietNoteRef.current = path
       revealOpenedNote(path, content, swapIntoSplit ? previousActive : null)
       strokes?.deliver()
       for (const earlier of replaced) void closePreviewRef.current(earlier)
@@ -3395,15 +3398,46 @@ export default function App({ startupBootstrap }: AppProps) {
     sidebarOpenRef.current = { path, open }
     return open
   }, [])
-  const openNote = useCallback((path: string) => {
-    if (!/\.story$/iu.test(path)) window.dispatchEvent(new Event(CLOSE_WRITING_EVENT))
-    if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
+  /** A note the app opened by itself while the user was in a dialog or a field: it does not take the focus. */
+  const quietNoteRef = useRef<string | null>(null)
+  const openNoteNow = useCallback((path: string, own = false): Promise<boolean> => {
+    quietNoteRef.current = null
+    if (!own && !/\.story$/iu.test(path)) window.dispatchEvent(new Event(CLOSE_WRITING_EVENT))
+    if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path, own))
     return insertStepDone().then((done) => {
-      if (done) return trackActivity('open', openNoteUntracked(path))
+      if (done) return trackActivity('open', openNoteUntracked(path, own))
       toast('Handschrift konnte nicht gespeichert werden.', 'error')
       return false
     })
   }, [insertStepDone, openNoteUntracked, toast])
+  const openNoteNowRef = useRef(openNoteNow)
+  useEffect(() => { openNoteNowRef.current = openNoteNow }, [openNoteNow])
+  /** What was chosen (in the list, a tab, a search hit, a link, a file from the file manager): how often, and what is still opening. */
+  const choicesRef = useRef({ count: 0, opening: new Set<Promise<boolean>>() })
+  const openNote = useCallback((path: string) => {
+    const choices = choicesRef.current
+    choices.count += 1
+    const opening = openNoteNow(path)
+    choices.opening.add(opening)
+    const over = () => { choices.opening.delete(opening) }
+    opening.then(over, over)
+    return opening
+  }, [openNoteNow])
+  /**
+   * A note the app opens by itself (start, first run, another folder). What the user chose wins, whichever is read first: a
+   * note goes on opening and stays, a page stays in front. Only when a choice did not open, and nothing else is there, does
+   * the app's own note come after it.
+   */
+  const openOwnNote = useCallback(async (path: string) => {
+    const choices = choicesRef.current
+    const session = vaultSessionGenerationRef.current
+    for (let seen = -1; seen !== choices.count;) {
+      while (choices.opening.size) await Promise.allSettled(choices.opening)
+      if (activePathRef.current || session !== vaultSessionGenerationRef.current) return
+      seen = choices.count
+      if (await openNoteNow(path, true)) return
+    }
+  }, [openNoteNow])
 
   const closeHtmlTab = useCallback((path: string) => {
     setHtmlTabs((current) => current.filter((tab) => tab.path !== path))
@@ -3652,7 +3686,7 @@ export default function App({ startupBootstrap }: AppProps) {
             }
             if (!sync.accept(freshTicket, nextTree)) nextTree = treeRef.current
             // This runs up to 48 s after the start: a page the user opened meanwhile is not replaced by a note.
-            if (nextNote && !activePathRef.current && !mainViewOpenRef.current) await openNote(nextNote)
+            if (nextNote && !activePathRef.current && !mainViewOpenRef.current) await openOwnNote(nextNote)
             if (alive) await restoreWorkspace(data.vaultPath, nextTree)
           }
 
@@ -3668,7 +3702,7 @@ export default function App({ startupBootstrap }: AppProps) {
               collectNotePaths(startupTree),
               firstNote(startupTree),
             )
-            if (start.openLastNote && startupNote) await openNote(startupNote)
+            if (start.openLastNote && startupNote) await openOwnNote(startupNote)
             if (alive) await restoreWorkspace(data.vaultPath, startupTree)
 
             // Cached starts and the first optimized Dirent scan both receive
@@ -3696,7 +3730,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (freshTreeIdle !== null) window.cancelIdleCallback(freshTreeIdle)
       if (editorWarmupFrame !== null) window.cancelAnimationFrame(editorWarmupFrame)
     }
-  }, [openNote, startupBootstrap, toast])
+  }, [openOwnNote, startupBootstrap, toast])
 
   useEffect(() => {
     if (!bootstrap) return
@@ -3737,10 +3771,10 @@ export default function App({ startupBootstrap }: AppProps) {
       initialNote = created.relativePath
     }
     onboardingSync.accept(onboardingTicket, initialTree)
-    if (initialNote) await openNote(initialNote)
+    if (initialNote) await openOwnNote(initialNote)
     // A fresh vault has no workspace to restore, but from here on it remembers one.
     await restoreWorkspace(data.vaultPath, initialTree)
-  }, [openNote, restoreWorkspace])
+  }, [openOwnNote, restoreWorkspace])
 
   /**
    * The people of a share session, but only while the note in front of you (main pane or split) belongs to it, and
@@ -8537,7 +8571,9 @@ export default function App({ startupBootstrap }: AppProps) {
       setActivePath(null)
       setSplitPath(null)
       setHtmlTabs([])
-      setHtmlActivePath(null)
+      // Pages of the folder being left; one opened from here on stays in front of the first note.
+      closeMainViews()
+      window.dispatchEvent(new Event(CLOSE_WRITING_EVENT))
       noteHistoryRef.current = EMPTY_NOTE_HISTORY
       setNoteHistory(EMPTY_NOTE_HISTORY)
       closedTabsRef.current = []
@@ -8548,7 +8584,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const nextTree = await refreshTree()
       const start = chooseStartSurface(Boolean(selected.onboardingRequired))
       const remembered = chooseRestoredNote(preferredVaultNote(loadWorkspaceMemory(selected.vaultPath), selectedSettings.lastOpenNotePath), collectNotePaths(nextTree), firstNote(nextTree))
-      if (start.openLastNote && remembered) await openNote(remembered)
+      if (start.openLastNote && remembered) await openOwnNote(remembered)
       await restoreWorkspace(selected.vaultPath, nextTree)
       toast(`Vault „${selected.vaultName}“ geöffnet.`, 'success')
     } catch (error) {
@@ -8556,7 +8592,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       vaultSwitchInProgressRef.current = false
     }
-  }, [flushDocumentLayers, flushPendingWrites, flushSettings, openNote, refreshTree, restoreWorkspace, toast])
+  }, [closeMainViews, flushDocumentLayers, flushPendingWrites, flushSettings, openOwnNote, refreshTree, restoreWorkspace, toast])
 
   const checkForUpdates = useCallback(async () => {
     try {
@@ -12168,7 +12204,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath || quietNoteRef.current === activeTab.path ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
                     </SafeBoundary>
                   </div>
                   )}
