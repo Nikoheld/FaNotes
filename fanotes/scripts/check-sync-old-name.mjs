@@ -115,13 +115,14 @@ const computer = async (name, account) => {
   const { host, directory } = secretStore()
   const root = join(directory, '..', '..', 'vault')
   if (account) await host.writeSecrets(account)
-  const d = { root, host, name, downloads: 0 }
+  const d = { root, host, name, downloads: 0, uploads: 0 }
   let clock = Date.now() - 1e6
   const fetchImpl = async (input, init) => {
     if (/\/files\//u.test(String(input)) && (init?.method ?? 'GET') === 'GET') {
       d.downloads += 1
       await d.whileDownloading?.()
     }
+    if (/\/files\//u.test(String(input)) && (init?.method ?? 'GET') !== 'GET') d.uploads += 1
     return globalThis.fetch(input, init)
   }
   d.launch = async () => {
@@ -216,6 +217,25 @@ const archive = async (body, created = new Date(born += 60_000).toISOString(), f
 const archiveText = async (d, path) => Buffer.from(await fanoteStore.core.openFanote(new Uint8Array(await fsp.readFile(join(d.root, path)))).read('note.md')).toString()
 /** An edit of the note at `path`: the archive keeps its moment of creation. */
 const sameNote = async (d, path, body) => archive(body, fanoteStore.core.openFanote(new Uint8Array(await fsp.readFile(join(d.root, path)))).manifest.created)
+
+const archiveDate = async (d, path) => fanoteStore.core.openFanote(new Uint8Array(await fsp.readFile(join(d.root, path)))).manifest.created
+/**
+ * The note at `path` was converted here as well: the same text with a date of its own, which an older version left as it is. That
+ * version records no date (`created`, `common`).
+ */
+const convertedTwice = async (d, path, created) => {
+  d.engine.dispose()
+  await sleep(30)
+  await d.put(path, await archive(await archiveText(d, path), created))
+  const vaultId = await d.host.vaultId()
+  const state = JSON.parse(await d.host.readState(vaultId))
+  const { created: _created, common: _common, ...record } = state.files[path]
+  const { size, mtimeMs } = (await d.host.scan()).find((entry) => entry.path === path)
+  state.files[path] = { ...record, size, mtimeMs }
+  delete state.ctimes
+  await d.host.writeState(vaultId, JSON.stringify(state))
+  await d.launch()
+}
 
 const OLD_TEXT = `# Heft\n\n${randomBytes(3000).toString('base64')}\n`
 const NEW_NOTE = '# Heft\n\nNeu.\n'
@@ -530,6 +550,98 @@ try {
           if (copies.length) assert.equal(await archiveText(d, copies[0]), edited)
         }
       })
+    }
+    // One note, converted on both computers: one text, two dates. `at once`: the first the new version hears of is the other's change.
+    const lines = ['eins', 'zwei', 'drei', 'vier', 'fuenf'].map((word) => `${word} ${randomBytes(600).toString('base64')}`)
+    const note = (edits = {}) => `# Heft\n\n${lines.map((line, at) => edits[at] ?? line).join('\n\n')}\n`
+    const COMMON = '2026-11-01T10:00:00.000Z'
+    for (const [word, own] of [['later', '2026-12-08T09:00:00.000Z'], ['earlier', '2026-10-01T10:00:00.000Z']]) {
+      const twice = async (known) => {
+        const [one, two] = await pair(async (d) => d.put('Heft.fanote', await archive(note(), COMMON)), true)
+        await convertedTwice(one, 'Heft.fanote', own)
+        if (known) {
+          const sent = one.uploads
+          await one.sync()
+          assert.equal(one.uploads, sent, 'nothing to send')
+          assert.equal(await archiveDate(one, 'Heft.fanote'), own, 'the file is left as it is')
+        }
+        return [one, two]
+      }
+      const same = async (one, two, body) => { for (const d of [one, two]) { assert.deepEqual(await d.files(), ['Heft.fanote'], d.name); assert.equal(await archiveText(d, 'Heft.fanote'), body, d.name) } }
+      await check(`converted twice, ${word} here: an edit goes up once, with the common date`, async () => {
+        const [one, two] = await twice(true)
+        for (const edits of [{ 0: 'EINS' }, { 0: 'EINS', 1: 'ZWEI' }]) {
+          await one.put('Heft.fanote', await sameNote(one, 'Heft.fanote', note(edits)))
+          const [file, sent] = [await fsp.readFile(join(one.root, 'Heft.fanote')), one.uploads]
+          await one.sync()
+          assert.equal(one.uploads, sent + 1)
+          await two.sync()
+          const before = [one.uploads, one.downloads, two.uploads, two.downloads]
+          await settle(one, two)
+          assert.deepEqual([one.uploads, one.downloads, two.uploads, two.downloads], before, 'nothing goes to and fro')
+          assert.deepEqual(await fsp.readFile(join(one.root, 'Heft.fanote')), file, 'the file here is not written')
+          assert.deepEqual([await archiveDate(one, 'Heft.fanote'), await archiveDate(two, 'Heft.fanote')], [own, COMMON])
+          await same(one, two, note(edits))
+        }
+      })
+      for (const known of [true, false]) {
+        const when = known ? '' : ', at once after the update'
+        await check(`converted twice, ${word} here${when}: the other computer edits, one note`, async () => {
+          const [one, two] = await twice(known)
+          await two.put('Heft.fanote', await sameNote(two, 'Heft.fanote', note({ 4: 'FUENF' })))
+          await two.sync()
+          await settle(one, two)
+          await same(one, two, note({ 4: 'FUENF' }))
+        })
+        await check(`converted twice, ${word} here${when}: the other computer trashes it, it is gone on both`, async () => {
+          const [one, two] = await twice(known)
+          await change(two, 'Heft.fanote', null)
+          await two.sync()
+          await settle(one, two)
+          for (const d of [one, two]) assert.deepEqual(await d.files(), [], d.name)
+        })
+      }
+      await check(`converted twice, ${word} here: trashed here, it is gone on both`, async () => {
+        const [one, two] = await twice(true)
+        await change(one, 'Heft.fanote', null)
+        await settle(one, two)
+        for (const d of [one, two]) assert.deepEqual(await d.files(), [], d.name)
+      })
+      for (const first of ['Laptop', 'Tower']) {
+        await check(`converted twice, ${word} here, ${first} syncs first: edits on both are merged, twice in a row`, async () => {
+          const [one, two] = await twice(true)
+          await one.put('Heft.fanote', await sameNote(one, 'Heft.fanote', note({ 0: 'A0' })))
+          await two.put('Heft.fanote', await sameNote(two, 'Heft.fanote', note({ 4: 'B0' })))
+          if (first === 'Tower') await two.sync()
+          await settle(one, two)
+          await same(one, two, note({ 0: 'A0', 4: 'B0' }))
+          await one.put('Heft.fanote', await sameNote(one, 'Heft.fanote', note({ 0: 'A0', 1: 'A1', 4: 'B0' })))
+          await two.put('Heft.fanote', await sameNote(two, 'Heft.fanote', note({ 0: 'A0', 3: 'B1', 4: 'B0' })))
+          if (first === 'Tower') await two.sync()
+          await settle(one, two)
+          await same(one, two, note({ 0: 'A0', 1: 'A1', 3: 'B1', 4: 'B0' }))
+        })
+      }
+      // Another note of the same template takes the name: with the app's rename (a mark) or by another program (none).
+      for (const marked of [true, false]) for (const act of ['edited', 'trashed']) for (const first of ['Laptop', 'Tower']) {
+        await check(`a note made ${word}, of the same template, takes the name ${marked ? 'in the app' : 'by another program'}, ${first} syncs first, the other computer ${act} the old one: both are kept`, async () => {
+          const [one, two] = await pair(async (d) => d.put('Heft.fanote', await archive(note(), COMMON)), true)
+          if (act === 'edited') await two.put('Heft.fanote', await sameNote(two, 'Heft.fanote', note({ 0: 'EINS' })))
+          else await change(two, 'Heft.fanote', null)
+          if (marked) await change(one, 'Heft.fanote', null)
+          await one.put('Heft.fanote', await archive(note(), own))
+          if (first === 'Tower') await two.sync()
+          await settle(one, two)
+          await settle(one, two)
+          for (const d of [one, two]) {
+            assert.equal(await archiveDate(d, 'Heft.fanote'), own, `${d.name}: the new note became the old one`)
+            assert.equal(await archiveText(d, 'Heft.fanote'), note(), d.name)
+            const copies = (await d.files()).filter((file) => file !== 'Heft.fanote')
+            assert.equal(copies.length, act === 'edited' ? 1 : 0, copies.join(', '))
+            if (copies.length) assert.equal(await archiveText(d, copies[0]), note({ 0: 'EINS' }))
+          }
+        })
+      }
     }
     await check('an unreadable file of the old name waits: not sent, and not replaced by the old note', async () => {
       const [one, two] = await pair(fillNote('Heft.md'))

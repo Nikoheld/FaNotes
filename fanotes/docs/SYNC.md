@@ -279,16 +279,23 @@ The server still has the old note under that path. Nobody may take the new note 
    server still has exactly that delete. A name freed on *another* device is not covered: a short note there is listed as not
    uploaded until it has grown.
 4. When the other device edited the old note meanwhile, the new note keeps the name and the edited old one becomes a conflict
-   copy. The device with the new note knows that from 2. The other device knows it from the archive: with a common version, and
-   when the `created` of one side is **later** than the `created` of the common version (compared as times), the two are not
-   merged, whatever the entries are (text, ink, pictures, side pages). The same date decides whether a remote version with the
-   text of the common one "differs only in its preview": a later one is another note. "Later", not "different", because a merge
-   may take the earlier date. With an earlier date the two merge, and this device's version goes whole into its history first.
-   A missing or unreadable date says nothing, and the lists are exempt. A merge writes the `created` of the common version,
-   so the date does not get later for the same note. (Exception: undo a conversion and convert again. The harm is a copy.)
+   copy. The device with the new note knows that from 2. Both devices also know it from the archive: with a common version, a side
+   whose `created` is a readable time and **different** from every date the common note is known by, later or earlier, is another
+   note. The two are not merged, whatever the entries are (text, ink, pictures, side pages); a delete meant for the old note does
+   not take it; and it goes up also when its text is that of the common version (a template). A missing or unreadable date
+   (anything but date, time and offset) proves nothing, and the lists are exempt.
    Shared cases: `scripts/fixtures/fanote-another-note-cases.json`.
+5. The dates a note is known by are that of the common version and that of this device's own file at the last sync (`created` in the
+   sync state, `common` beside it when the two differ; older versions ignore both). They differ when one note was converted on two
+   devices: a file with equal content is left as it is. An edit of such a file goes up with the date of the common version and
+   nothing else changed (`withDate`; an archive this version can only read goes up as it is), and a merge writes that date too, so
+   the other devices never see a new one. The file here keeps its own.
+   The record of an older version has no `created`. The date is added while the file is unchanged since the last sync (its bytes are
+   the common version's, or its content, size and time are those recorded), a part of the files per cycle, and never while a mark
+   from 1 or 2 is open.
 
-Limits: an *older* note that was renamed to the freed name is merged like an edit on the other device. A loose `.md`/`.famd`
+Limits: a note whose conversion was undone and that was converted again, or that was converted twice and edited before this version
+first saw it unchanged, counts as another note: when both sides changed, both are kept. A loose `.md`/`.famd`
 has no such date: when the device with the new note syncs first and both notes share lines, the other device still merges its
 edit into the new note. Its own version goes whole into the note's history first when the merge takes a quarter of its lines
 or half of its ink away (`losesMuch` in `electron/note-history.cjs`), not only every 12 hours.

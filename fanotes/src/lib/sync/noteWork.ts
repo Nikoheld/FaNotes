@@ -7,7 +7,7 @@ import type { MergeWhy } from './conflictInfo'
 import { mergeManagedNote, mergeNoteStrict, sameNoteContent, sameTextIgnoringLineEndings } from './autoMerge'
 import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from './conflictPreview'
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
-import { fanoteKindOf, mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withNoteText, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
+import { fanoteKindOf, mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withDate, withNoteText, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
 import { extractZipEntry, openFanote, type FanoteGenerator } from '../fanote'
 import { hasUndecidedTask, managedKindOfPath, withoutStandardCalendars } from './managedMerge'
 import { canonicalMetaBytes, mergeMetaJson, type MetaMergeTie } from './metaMerge'
@@ -106,13 +106,13 @@ export const noteWork = {
    * `base` is the stored base of the archive with the hash `baseSha256`; null when it is not that. `managed`: the task
    * list or the calendar, which can also be merged without a base (managedMerge.ts).
    */
-  async mergeFanote({ base, baseSha256, managed = false, local, remote, generator, now, maxBytes }: { base: Uint8Array | null; managed?: boolean; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number; maxBytes?: number }): Promise<Merged> {
+  async mergeFanote({ base, baseSha256, managed = false, dates, local, remote, generator, now, maxBytes }: { base: Uint8Array | null; managed?: boolean; dates?: readonly string[]; baseSha256: string; local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; now: number; maxBytes?: number }): Promise<Merged> {
     const stored = base && parseFanoteBase(base, baseSha256)
     // The name belonged to a note of another kind before (a PDF called Kalender): for the two lists that is no common version.
     const record = managed && stored && stored.kind !== fanoteKindOf(local) ? null : stored
     if (!record && !managed) return { result: null, reason: 'base-unusable' }
     const why: MergeWhy = {}
-    const result = await mergeFanote({ base: record, managed, local, remote, generator, now: new Date(now), maxBytes }, why)
+    const result = await mergeFanote({ base: record, managed, dates, local, remote, generator, now: new Date(now), maxBytes }, why)
     return { result, reason: why.reason }
   },
 
@@ -137,6 +137,11 @@ export const noteWork = {
   /** This device's archive with the rendered preview of the server's; null when it has one, or there is none. */
   async keepPreview({ local, remote, generator, maxBytes }: { local: Uint8Array; remote: Uint8Array; generator: FanoteGenerator; maxBytes: number }): Promise<Uint8Array | null> {
     return withPreviewOf(local, remote, generator, maxBytes)
+  },
+
+  /** `archive` with another date and nothing else changed; null when that cannot be done. */
+  async withDate({ archive, created, maxBytes }: { archive: Uint8Array; created: string; maxBytes: number }): Promise<Uint8Array | null> {
+    return withDate(archive, created, maxBytes)
   },
 
   fanoteBase({ parts }: { parts: FanoteBaseParts }): Uint8Array | null {
