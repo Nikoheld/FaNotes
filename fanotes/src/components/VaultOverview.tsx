@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import type { NoteTab, VaultEntry } from '../types'
 import { getUiDateLocale, uiText } from '../i18n'
+import { isPdfNotePath, noteStem } from '../lib/famd'
 
 type MaybePromise = void | Promise<void>
 
@@ -16,7 +17,8 @@ export type VaultOverviewProps = {
   entries: VaultEntry[]
   openTabs: NoteTab[]
   onOpen: (path: string) => void | Promise<unknown>
-  onCreateNote: () => MaybePromise
+  /** In this folder; without one, where new notes go. */
+  onCreateNote: (folder?: string) => MaybePromise
   onClose: () => void
 }
 
@@ -43,21 +45,22 @@ const dateFormatter = () => {
 
 const MAX_FOLDER_DEPTH = 2
 
-function isMarkdown(entry: VaultEntry) {
+function isNote(entry: VaultEntry) {
   return (
     entry.kind === 'file' &&
     (['md', '.md', 'famd', '.famd', 'markdown'].includes(entry.extension?.toLowerCase() || '')
-      || /\.(md|markdown|famd)$/i.test(entry.name))
+      || /\.(md|markdown|famd)$/i.test(entry.name)
+      || isPdfNotePath(entry.name))
   )
 }
 
 function noteTitle(entry: VaultEntry) {
-  return entry.name.replace(/\.(md|markdown|famd)$/i, '') || 'Unbenannte Notiz'
+  return noteStem(entry.name) || 'Unbenannte Notiz'
 }
 
 function collectNotes(entries: VaultEntry[]): VaultEntry[] {
   return entries.flatMap((entry) => {
-    if (isMarkdown(entry)) return [entry]
+    if (isNote(entry)) return [entry]
     return entry.kind === 'folder' ? collectNotes(entry.children ?? []) : []
   })
 }
@@ -112,7 +115,7 @@ function collectFolderRows(entries: VaultEntry[], depth = 0, hueOffset = 0): Fol
 
 function summarizeFolders(entries: VaultEntry[]): FolderRow[] {
   const rows = collectFolderRows(entries)
-  const looseNotes = entries.filter(isMarkdown).sort(byNewest)
+  const looseNotes = entries.filter(isNote).sort(byNewest)
   if (looseNotes.length) {
     rows.push({
       id: '__root-notes__',
@@ -418,7 +421,7 @@ export function VaultOverview({
     () => new Map(allNotes.map((entry) => [entry.relativePath, entry])),
     [allNotes],
   )
-  const topFolders = useMemo(() => folders.filter((row) => row.depth === 0).length, [folders])
+  const topFolders = useMemo(() => folders.filter((row) => row.depth === 0 && row.id !== '__root-notes__').length, [folders])
   const recentTabs = useMemo(() => {
     const seen = new Set<string>()
     return openTabs
@@ -437,8 +440,8 @@ export function VaultOverview({
     onClose()
   }
 
-  const createAndClose = () => {
-    void onCreateNote()
+  const createAndClose = (folder?: string) => {
+    void onCreateNote(folder)
     onClose()
   }
 
@@ -452,7 +455,7 @@ export function VaultOverview({
             <p>Alle Ordner auf einen Blick. Tippe eine Zeile an, um die letzte Notiz zu öffnen.</p>
           </div>
           <div className="vault-overview__header-actions">
-            <button className="vault-overview__new-note" type="button" onClick={createAndClose}>
+            <button className="vault-overview__new-note" type="button" onClick={() => createAndClose()}>
               <FilePlus2 aria-hidden="true" size={14} />
               <span>Neue Notiz</span>
             </button>
@@ -515,7 +518,7 @@ export function VaultOverview({
                         onClick={() =>
                           folder.latest
                             ? openAndClose(folder.latest.relativePath)
-                            : createAndClose()
+                            : createAndClose(folder.id)
                         }
                       >
                         <span className="vault-overview__folder-main">
@@ -550,7 +553,7 @@ export function VaultOverview({
                   <p>
                     Lege einen Fachordner an oder schreibe eine Notiz. Die Übersicht füllt sich automatisch.
                   </p>
-                  <button type="button" onClick={createAndClose}>
+                  <button type="button" onClick={() => createAndClose()}>
                     <FilePlus2 aria-hidden="true" size={12} /> Erste Notiz erstellen
                   </button>
                 </div>

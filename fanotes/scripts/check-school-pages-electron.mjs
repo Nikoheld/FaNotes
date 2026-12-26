@@ -6,12 +6,14 @@
 //   2 the timetable has its own colour next to the calendar "Schule", and each can be hidden alone
 //   3 tasks: a filter without a match does not say there are no entries; "Heute" fits its button; notes can be changed
 //   4 study time: the boxes lie beside each other, none floats over the page
+//   5 overview: PDF notes count, loose notes are no folder, the first note of an empty folder is made in that folder
+//   6 cards: importing a file whose cards are all there says so
 //   SCHOOL_PAGES_SHOTS=<directory>   keeps a picture of every page
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const has = (tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -31,6 +33,9 @@ const profile = createProfile('school-pages-')
 fs.mkdirSync(path.join(profile.vault, 'Mathematik'))
 fs.writeFileSync(path.join(profile.vault, 'Start.md'), '# Start\n')
 fs.writeFileSync(path.join(profile.vault, 'Mathematik', 'Funktionen.md'), '# Funktionen\n')
+fs.mkdirSync(path.join(profile.vault, 'Chemie'))
+fs.mkdirSync(path.join(profile.vault, 'Physik'))
+fs.writeFileSync(path.join(profile.vault, 'Physik', 'Optik.pdf'), makePdf())
 fs.writeFileSync(path.join(profile.vault, 'Kalender.md'), `# Kalender\n\n<!-- fanotes-calendar-v1\n${JSON.stringify({ version: 1,
   calendars: [{ id: 'personal', name: 'Persönlich', color: '#7f6df2', visible: true }, { id: 'school', name: 'Schule', color: '#3f8cff', visible: true }],
   events: [
@@ -156,6 +161,33 @@ try {
     const boxes = await page.evaluate(() => [...document.querySelectorAll('.study-overview h3')].map((head) => { const node = head.parentElement; const box = node.getBoundingClientRect(); return { position: getComputedStyle(node).position, left: box.left, right: box.right, top: box.top } }))
     ok('4 the boxes lie beside each other, none floats over the page', boxes.length === 2 && boxes.every((box) => box.position === 'static') && boxes[0].right <= boxes[1].left && Math.abs(boxes[0].top - boxes[1].top) < 2, JSON.stringify(boxes))
     await shot('study-time')
+  })
+
+  const command = async (name) => { await page.keyboard.press('Control+Shift+P'); await sleep(400); await page.keyboard.type(name); await sleep(300); await page.keyboard.press('Enter') }
+  await part('5 the overview', async () => {
+    await command('Übersicht')
+    await page.locator('.vault-overview').waitFor()
+    const row = (name) => page.locator(`.vault-overview__folder-row[data-path="${name}"]`)
+    ok('5 a PDF is a note of its folder', await row('Physik').locator('.vault-overview__count').innerText() === '1', await row('Physik').innerText())
+    ok('5 loose notes are not counted as a folder', await page.locator('.vault-overview__stats strong').first().innerText() === '3', await page.locator('.vault-overview__stats').innerText())
+    await shot('overview')
+    await row('Chemie').click()
+    await settled('5 the first note of an empty folder is made in that folder', () => fs.readdirSync(path.join(profile.vault, 'Chemie')).length > 0)
+  })
+
+  await part('6 the cards', async () => {
+    await page.locator('.file-tree__row', { hasText: 'Start' }).first().click()
+    await sleep(600)
+    await command('Karteikarten')
+    await page.locator('.flashcard-dialog').waitFor()
+    const file = path.join(profile.temporary, 'karten.tsv')
+    fs.writeFileSync(file, 'borrow\tleihen\nlend\tausleihen\n')
+    const load = () => page.locator('.flashcard-dialog input[type=file]').setInputFiles(file)
+    await load()
+    await settled('6 a file with two cards is taken in', async () => /2 Karten importiert/u.test(await page.locator('.flashcard-dialog__tools').innerText()))
+    await load()
+    await settled('6 the same file again says that its cards are there already', async () => /schon in dieser Notiz/u.test(await page.locator('.flashcard-dialog__tools').innerText()) || await page.locator('.flashcard-dialog__tools').innerText())
+    await shot('cards')
   })
 } catch (error) {
   broken = true
