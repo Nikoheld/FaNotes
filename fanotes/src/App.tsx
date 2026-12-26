@@ -133,6 +133,7 @@ import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
 import { decideUntypedSave, isStatisticsOnlySave, noteTextFingerprint, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
 import { isStaleNoteError, saveAfterStale } from './lib/tabSaveFlow'
+import { againWhenReplaced, NoteInUseError, rewriteNoteText } from './lib/lateNoteWrite'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
 import { createAppAddonBridge, safeSettingsView, type AppAddonDeps } from './lib/addons/appBridge'
@@ -4021,7 +4022,7 @@ export default function App({ startupBootstrap }: AppProps) {
         continue
       }
       const readPath = isPdfNotePath(path) ? companionNotePath(path, '.famd') : path
-      try {
+      try { await againWhenReplaced(async () => {
         const open = tabsRef.current.find((tab) => tab.path === path)
         const live = pendingWrites.current.get(path) ?? (open && open.content !== open.savedContent ? open.content : null)
         let markdown = ''
@@ -4029,7 +4030,7 @@ export default function App({ startupBootstrap }: AppProps) {
           markdown = live ?? await window.fanotes.readFile(readPath)
         } catch {
           skipped += 1
-          continue
+          return
         }
         // Handwriting lives in the companion, and readFile strips that payload.
         // Without it the upgrade always looks like a note that has no ink.
@@ -4047,18 +4048,22 @@ export default function App({ startupBootstrap }: AppProps) {
         const latest = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content
         if (noteEditedSinceRead(markdown, latest)) {
           skipped += 1
-          continue
+          return
         }
         const result = convertNoteSourceToCurrentStandard(source)
         if (!result.converted) {
           skipped += 1
-          continue
+          return
         }
         if (!result.source || result.source === source) {
           skipped += 1
-          continue
+          return
         }
-        await window.fanotes.writeFile(readPath, result.source)
+        // Only over the text read above (for an unsaved tab: the one it was made from), and with the handwriting that arrived since.
+        await window.fanotes.writeFile(readPath, result.source, {
+          expect: [markdown, ...(live !== null && open ? [open.savedContent] : [])].map(noteTextFingerprint),
+          inkBase: embedded?.inkVersion ?? '',
+        })
         converted += 1
         const visibleSource = stripFamdPayload(result.source)
         // Keystrokes typed while the write was in flight armed a newer autosave: leave it alone.
@@ -4076,7 +4081,7 @@ export default function App({ startupBootstrap }: AppProps) {
           if (tab.content !== markdown && pendingWrites.current.get(path) !== markdown) return { ...tab, savedContent: visibleSource }
           return { ...tab, content: visibleSource, savedContent: visibleSource }
         }))
-      } catch {
+      }) } catch {
         failed += 1
       }
     }
@@ -4286,17 +4291,17 @@ export default function App({ startupBootstrap }: AppProps) {
    * Changes the text of one note, whichever note is open by now. `updateContent` writes the open note: after a wait that
    * is another one, and it got the whole text of the first.
    */
-  const changeNoteText = useCallback(async (path: string, change: (text: string) => string) => {
-    if (activePathRef.current === path || tabsRef.current.some((tab) => tab.path === path)) {
-      const text = noteContentFlushed(path)
-      const next = change(text)
-      if (next !== text) updateContentFor(path, next)
-      return
-    }
-    const text = await window.fanotes.readFile(path)
-    const next = change(text)
-    if (next !== text) await window.fanotes.writeFile(path, next)
-  }, [noteContentFlushed, updateContentFor])
+  const changeNoteText = useCallback((path: string, change: (text: string) => string) => rewriteNoteText({
+    read: (target) => window.fanotes.readFile(target),
+    write: (target, text, guard) => window.fanotes.writeFile(target, text, guard),
+    inOpenNote: (target, edit) => {
+      if (activePathRef.current !== target && !tabsRef.current.some((tab) => tab.path === target)) return false
+      const text = noteContentFlushed(target)
+      const next = edit(text)
+      if (next !== text) updateContentFor(target, next)
+      return true
+    },
+  }, path, change), [noteContentFlushed, updateContentFor])
 
   // The eraser in pen mode also takes PDF text highlights off, undoable with the ink.
   const updateContentForRef = useRef(updateContentFor)
@@ -4361,10 +4366,12 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     await atLast?.()
     // Typed while the tab was being saved: it stays open, like after any newer edit.
-    const savedPending = pendingWrites.current.get(path)
+    // Also what was typed while the neighbour was prepared: a closed note with a save still to come would take a quick entry
+    // written to its file meanwhile away again.
     if (activePathRef.current === path) editorRef.current?.settleHeldTyping()
     if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
-    if (!held && pendingWrites.current.get(path) !== savedPending) return
+    const unsaved = pendingWrites.current.get(path)
+    if (!held && unsaved !== undefined && unsaved !== tabsRef.current.find((tab) => tab.path === path)?.savedContent) return
     // A note with a window of its own goes on there: it only leaves the tab bar.
     const goesOn = !held && Boolean(tabsRef.current.find((tab) => tab.path === path)?.popout)
     if (!goesOn) closedTabsRef.current = rememberClosedTab(closedTabsRef.current, path)
@@ -4736,11 +4743,12 @@ export default function App({ startupBootstrap }: AppProps) {
         ? window.fanotes.readFile(companionNotePath(path, '.famd')).catch(() => null)
         : isTextNotePath(path) ? window.fanotes.readFile(path).catch(() => null) : Promise.resolve(null)),
       pickSource: async (path) => (window.fanotes.shareSource ? (await chooseShareSource(path, await window.fanotes.getTree()))?.source : undefined),
-      writeFile: async (path, text) => {
+      writeFile: async (path, text, over) => {
         if (!isTextNotePath(path) && !isPdfNotePath(path)) return
         publicShareDepsRef.current.noteOwnWrite(path, stripFamdPayload(text))
-        await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, text)
+        await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, text, { expect: [noteTextFingerprint(over)] })
       },
+      onBusy: (error) => publicShareDepsRef.current.toast(errorMessage(error), 'info'),
       readPage: (path) => readSharedNotePage(path),
       writePage: (path, page) => writeSharedNotePage(path, page),
       isOpen: (path) => tabsRef.current.some((tab) => tab.path === path) && (activePathRef.current === path || splitPathRef.current === path),
@@ -6597,26 +6605,21 @@ export default function App({ startupBootstrap }: AppProps) {
       const inboxPath = 'Inbox.md'
       // An open Inbox hands its changes over in coalesced batches: flush the editor first so the last keystrokes are not overwritten.
       const inboxOpen = tabsRef.current.some((tab) => tab.path === inboxPath)
-      let current = inboxOpen ? noteContentFlushed(inboxPath) : latestNoteContent(inboxPath)
-      if (current === null && filePaths(treeRef.current).has(inboxPath)) current = await window.fanotes.readFile(inboxPath)
-      if (current === null) {
+      const current = inboxOpen ? noteContentFlushed(inboxPath) : latestNoteContent(inboxPath)
+      if (current === null && !filePaths(treeRef.current).has(inboxPath)) {
         const created = await window.fanotes.createNote(undefined, 'Inbox')
         if (session !== vaultSessionGenerationRef.current) return false
         await window.fanotes.writeFile(created.relativePath, appendCapture('', entry, 'Inbox'))
         vaultStructureRevisionRef.current += 1
         await refreshTree()
-      } else if (inboxOpen) {
-        updateContentFor(inboxPath, appendCapture(current, entry, 'Inbox'))
-      } else {
-        await window.fanotes.writeFile(inboxPath, appendCapture(current, entry, 'Inbox'))
-      }
+      } else await changeNoteText(inboxPath, (text) => appendCapture(text, entry, 'Inbox'))
       if (session === vaultSessionGenerationRef.current) toast('Zum Posteingang hinzugefügt.', 'success')
       return true
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Der Posteingang konnte nicht gespeichert werden.', 'error')
       return false
     }
-  }, [latestNoteContent, noteContentFlushed, refreshTree, toast, updateContentFor])
+  }, [changeNoteText, latestNoteContent, noteContentFlushed, refreshTree, toast])
 
   /** Opens "Verschieben nach …" for entries that can move (flushes nothing itself; moveEntry saves first). */
   const openMoveTo = useCallback((paths: string[]) => {
@@ -6979,16 +6982,14 @@ export default function App({ startupBootstrap }: AppProps) {
           const current = pendingWrites.current.get(nextPath) ?? openTab.content
           const updated = retitleGeneratedHeading(current, oldStem, newStem)
           if (updated !== null) updateContentFor(nextPath, updated)
-        } else {
-          const updated = retitleGeneratedHeading(await window.fanotes.readFile(nextPath), oldStem, newStem)
-          if (updated !== null) await window.fanotes.writeFile(nextPath, updated)
-        }
+        } else await changeNoteText(nextPath, (text) => retitleGeneratedHeading(text, oldStem, newStem) ?? text)
       } catch (error) {
         console.warn('FaNotes: Überschrift der umbenannten Notiz konnte nicht angepasst werden:', error)
+        if (error instanceof NoteInUseError) toast(error.message, 'info')
       }
     }
     return nextPath
-  }, [flushDocumentLayers, followRenamedPath, toast, updateContentFor])
+  }, [changeNoteText, flushDocumentLayers, followRenamedPath, toast, updateContentFor])
 
   nameFreshNoteRef.current = async (path, stem) => {
     // Its last words and its statistics are written first: a write still under way would look for the old name.
@@ -9427,17 +9428,14 @@ export default function App({ startupBootstrap }: AppProps) {
         // is not saved yet: put the marker into that text (its own autosave writes it) instead of into the file on disk,
         // which would overwrite the unsaved text or lose the marker.
         updateContentFor(targetPath, attachWorksheet(noteContentFlushed(targetPath), document.id))
-      } else {
-        const currentContent = await window.fanotes.readFile(targetPath)
-        await window.fanotes.writeFile(targetPath, attachWorksheet(currentContent, document.id))
-      }
+      } else await changeNoteText(targetPath, (text) => attachWorksheet(text, document.id))
       toast(`Arbeitsblatt „${document.title}“ wurde in die Notiz eingefügt.`, 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Das Arbeitsblatt konnte nicht importiert werden.', 'error')
     } finally {
       setWorksheetImportBusy(false)
     }
-  }, [activeTab, noteContentFlushed, openNote, refreshTree, settings.defaultFolder, toast, updateContentFor, worksheetImportBusy])
+  }, [activeTab, changeNoteText, noteContentFlushed, openNote, refreshTree, settings.defaultFolder, toast, updateContentFor, worksheetImportBusy])
 
   const attachImportedWorksheet = useCallback(async (document: WorksheetDocument) => {
     const targetPath = activePathRef.current
@@ -10560,14 +10558,15 @@ export default function App({ startupBootstrap }: AppProps) {
       const tab = tabsRef.current.find((candidate) => candidate.path === path)
       return tab ? tab.content : null
     },
+    openText: (path) => (tabsRef.current.some((tab) => tab.path === path) ? noteContentFlushed(path) : null),
     updateOpenNote: (path, content) => {
       if (!tabsRef.current.some((tab) => tab.path === path)) return false
       updateContentFor(path, content)
       return true
     },
     readFile: (path) => window.fanotes.readFile(path),
-    writeFile: async (path, content) => {
-      await window.fanotes.writeFile(path, content)
+    writeFile: async (path, content, version) => {
+      await window.fanotes.writeFile(path, content, { expect: [version] })
       await refreshTree().catch(() => undefined)
     },
     createNote: async (folder, name) => {
@@ -10644,11 +10643,18 @@ export default function App({ startupBootstrap }: AppProps) {
         throw error
       }
     },
-    writeCalendar: async (document) => {
+    writeCalendar: async (document, mayReplace) => {
       const clean = sanitizeCalendarDocument(document)
-      await rewriteManagedNote(CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, (text) => serializeCalendarMarkdown(clean, text))
+      let stored = ''
+      await rewriteManagedNote(CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, (text) => {
+        const held = text === null ? null : loadCalendarMarkdown(text)
+        mayReplace(held?.ok ? held.document : text === null ? emptyCalendarDocument() : null)
+        stored = serializeCalendarMarkdown(clean, text)
+        return stored
+      })
       setCalendarReloadToken((value) => value + 1)
-      return true
+      const loaded = loadCalendarMarkdown(stored)
+      return loaded.ok ? loaded.document : clean
     },
     readHomework: async () => {
       try {
@@ -10660,10 +10666,17 @@ export default function App({ startupBootstrap }: AppProps) {
         throw error
       }
     },
-    writeHomework: async (document) => {
-      if (!document || typeof document !== 'object') return false
-      await rewriteManagedNote(HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, (text) => serializeHomeworkMarkdown(document as HomeworkDocument, text))
-      return true
+    writeHomework: async (document, mayReplace) => {
+      if (!document || typeof document !== 'object') return null
+      let stored = ''
+      await rewriteManagedNote(HOMEWORK_NOTE_PATH, HOMEWORK_NOTE_TITLE, (text) => {
+        const held = text === null ? null : loadHomeworkMarkdown(text)
+        mayReplace(held?.ok ? held.document : text === null ? { version: 1 as const, tasks: [] } : null)
+        stored = serializeHomeworkMarkdown(document as HomeworkDocument, text)
+        return stored
+      })
+      const loaded = loadHomeworkMarkdown(stored)
+      return loaded.ok ? loaded.document : document
     },
     pageStats: (path) => {
       const session = pageStatsRef.current.get(path)

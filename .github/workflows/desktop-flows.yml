@@ -33,6 +33,7 @@ on:
       - 'fanotes/scripts/check-save-follows-rename-electron.mjs'
       - 'fanotes/scripts/check-two-apps-tasks-electron.mjs'
       - 'fanotes/scripts/check-list-arrival-electron.mjs'
+      - 'fanotes/scripts/check-late-note-writes-electron.mjs'
       - 'fanotes/scripts/check-replaced-note*.mjs'
       - 'fanotes/scripts/check-start-keeps-page-electron.mjs'
       - 'fanotes/scripts/check-account-sync-panel-electron.mjs'
