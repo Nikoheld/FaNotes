@@ -118,6 +118,21 @@ class ArchiveLockTest {
     fun aVersionOfTheSyncWithTheSameSizeAndTimeIsNotWrittenOver() =
         aVersionWithTheSameSizeAndTime { assertNotNull(sync(sha256Hex(disk.read(path)!!)) { disk.write(path, remote) }) }
 
+    /** The time is trusted by now, so nothing but the sync's own word says that the file is another one. */
+    @Test
+    fun aVersionOfTheSyncIsSeenAtOnceAlthoughTheTimeWasTrusted() {
+        sameStamp = true
+        edit("vom Tablet\n")
+        workspace.pack(path)
+        clock += 3_000
+        workspace.settleTimes()
+        assertEquals(0L, assertNotNull(workspace.sessionIfOpen(path)).meta.archiveSeenAt)
+        val open = store.readNote(path)
+        assertNotNull(sync(sha256Hex(disk.read(path)!!)) { disk.write(path, remote) })
+        assertEquals("vom Laptop", store.readNote(path).markdown.trim())
+        assertFailsWith<NoteChangedOnDiskException> { store.save(open, open.document, "vom Tablet, weiter\n") }
+    }
+
     @Test
     fun aVersionOfAnotherAppWithTheSameSizeAndTimeIsNotWrittenOver() = aVersionWithTheSameSizeAndTime { disk.write(path, remote) }
 
