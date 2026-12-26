@@ -16,3 +16,6 @@
 .doc-hit-where { color: var(--accent-readable, var(--text-soft)); font-weight: 600; }
 .search-results button > small.doc-hit-also { margin: 4px 0 0 20px; font-size: 11px; }
 @media (prefers-reduced-motion: reduce) { .doc-search-status .spin { animation: none; } }
+
+.search-results > .search-more { display: flex; align-items: center; gap: 6px; padding-block: 6px; color: var(--text-muted); font-size: 12px; }
+.search-results > .search-more:is(:hover, :focus-visible) { color: var(--text); }

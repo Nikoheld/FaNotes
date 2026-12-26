@@ -97,12 +97,22 @@ const createFakeHost = (id, { protectedSecrets = true } = {}) => {
     },
     async scanNow() { return [...files.entries()].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
     async read(path, expected) { this.check('read', expected); if (!files.has(path)) throw new Error(`missing ${path}`); return files.get(path).bytes },
-    async write(path, bytes, mtimeMs, expected) {
+    /** The compare-and-swap of the desktop host (electron/sync.cjs); `justBefore` is a save that is through right before it. */
+    justBefore: null,
+    async compare(op, path, expect) {
+      const save = this.justBefore
+      if (save && save(op, path)) this.justBefore = null
+      if (!expect) return
+      const there = files.has(path) ? Buffer.from(await globalThis.crypto.subtle.digest('SHA-256', files.get(path).bytes)).toString('hex') : null
+      if (there !== expect.sha256) throw new Error(`SYNC_STALE: ${path} changed since it was read.`)
+    },
+    async write(path, bytes, mtimeMs, expected, expect) {
       this.check('write', expected)
+      await this.compare('write', path, expect)
       files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || (clock += 1000) })
       return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs }
     },
-    async remove(path, expected) { this.check('remove', expected); files.delete(path) },
+    async remove(path, expected, expect) { this.check('remove', expected); await this.compare('remove', path, expect); files.delete(path) },
     async readState(vaultId) { return store.state.get(vaultId) ?? null },
     async writeState(vaultId, json) { if (json === null) store.state.delete(vaultId); else store.state.set(vaultId, json) },
     async readSecrets(slot = 'account') { return store.secrets.get(slot) ?? null },
@@ -206,6 +216,47 @@ try {
   await until(() => ben.host.text(copy) === 'Version zwei vom Besitzer.', 'the owner version arrives')
   const kept = [...ben.host.files.keys()].filter((path) => path.includes('Konflikt'))
   assert.ok(kept.some((path) => ben.host.text(path) === 'Ben hat gerade lokal gespeichert.'), `the local save is kept as a conflict copy (files: ${[...ben.host.files.keys()].join(', ')})`)
+
+  // A save (the pack of an open .fanote is one) that is through after the pull looked at the file, right before the pull
+  // writes: the shared version went over it, and nothing kept it.
+  const texts = () => [...ben.host.files.values()].map((file) => decoder.decode(file.bytes))
+  const saveBefore = (op, target, text) => { ben.host.justBefore = (what, path) => { if (what !== op || path !== target) return false; ben.host.put(target, text); return true } }
+  const copiesBefore = [...ben.host.files.keys()].filter((path) => path.includes('Konflikt')).length
+  saveBefore('write', copy, 'Ben speichert im letzten Moment.')
+  anna.host.put('Schule/Mathe.md', 'Version drei vom Besitzer.')
+  anna.engine.notifyLocalChange()
+  await anna.shares.syncShare(shareId)
+  await until(() => ben.host.justBefore === null, 'the pull wrote')
+  await until(async () => { await ben.shares.syncShare(shareId); return ben.host.text(copy) === 'Version drei vom Besitzer.' }, 'the owner version arrives at the next pull')
+  assert.ok(texts().includes('Ben speichert im letzten Moment.'), `the save right before the write is kept (files: ${[...ben.host.files.keys()].join(', ')})`)
+  assert.equal([...ben.host.files.keys()].filter((path) => path.includes('Konflikt')).length, copiesBefore + 1, 'in one copy')
+
+  // A file that comes into being right before a new shared file is written is not replaced either.
+  const second = 'Mit mir geteilt/Anna_F/Physik/Physik.md'
+  anna.host.put('Schule/Physik.md', 'Physik vom Besitzer.')
+  saveBefore('write', second, 'Schon da.')
+  const physics = await anna.shares.share({ path: 'Schule/Physik.md', kind: 'note', username: 'ben.k', permission: 'read' })
+  const accept = (id) => until(async () => {
+    if (!ben.shares.getState().pending.some((share) => share.id === id)) return ben.shares.getState().shares.some((share) => share.id === id)
+    await ben.shares.respond(id, true)
+    return true
+  }, 'the share arrives')
+  await accept(physics)
+  await until(async () => { await ben.shares.syncShare(physics); return ben.host.text(second) === 'Physik vom Besitzer.' }, 'the second share appears')
+  assert.ok(texts().includes('Schon da.'), 'the file that was there first is kept')
+
+  // The owner deletes the note; a save here right before the removal stays as a file of its own.
+  const folder = 'Mit mir geteilt/Anna_F/Fach'
+  anna.host.put('Fach/Eins.md', 'Eins.')
+  anna.host.put('Fach/Zwei.md', 'Zwei.')
+  const folderShare = await anna.shares.share({ path: 'Fach', kind: 'folder', username: 'ben.k', permission: 'read' })
+  await accept(folderShare)
+  await until(() => ben.host.text(`${folder}/Eins.md`) === 'Eins.' && ben.host.text(`${folder}/Zwei.md`) === 'Zwei.', 'the folder appears')
+  saveBefore('remove', `${folder}/Eins.md`, 'Eins, hier noch bearbeitet.')
+  anna.host.files.delete('Fach/Eins.md')
+  await anna.shares.syncShare(folderShare)
+  await until(async () => { await ben.shares.syncShare(folderShare); return ben.host.justBefore === null }, 'the delete arrives')
+  assert.equal(ben.host.text(`${folder}/Eins.md`), 'Eins, hier noch bearbeitet.', 'a save right before the removal is not removed')
 
   console.log('share sync safety checks passed')
 } finally {

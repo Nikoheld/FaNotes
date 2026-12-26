@@ -456,6 +456,8 @@ export const openPageStats = (state: PageStats | PageStatsSession, now: number):
  */
 /** One tick never adds more than this: a sleeping laptop or an idle open note is not study time. */
 export const MAX_TICK_GAP_MS = 2 * 60_000
+/** Without a key, a click, a scroll or a pen for this long the person is not at the note: the time does not count and nothing is written. */
+export const IDLE_AFTER_MS = 3 * 60_000
 /** A single uninterrupted session stops counting after this long. */
 export const MAX_SESSION_DWELL_MS = 4 * 60 * 60_000
 

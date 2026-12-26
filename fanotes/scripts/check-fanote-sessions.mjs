@@ -302,6 +302,9 @@ await test('an edit typed while a pack writes is not overwritten by the entry ta
   assert.equal(await archive.readText('note.md'), 'getippt waehrend des Packens', 'the typed text reaches the archive')
   assert.equal(await archive.readText('extra.md'), 'lokal geaendert', 'the other local edit is kept')
   assert.equal(text(await fsp.readFile(sessions.entryPath(session, 'note.md'))), 'getippt waehrend des Packens')
+  const copies = (await fsp.readdir(vault)).filter((name) => name.includes('Konflikt'))
+  assert.equal(copies.length, 1, 'the text of the other device, which the typed text replaced, is kept beside it')
+  assert.equal(await (await readArchive(path.join(vault, copies[0]))).readText('note.md'), 'remote neu')
   sessions.stop()
 })
 
@@ -643,7 +646,7 @@ await test('a pack reads and replaces the archive inside the per-path write queu
 const inkOf = (...ids) => ({ strokes: ids.map((id) => ({ id })), sourceWidth: 100, sourceHeight: 100 })
 const strokeIds = (source) => famdModule.parseFamd(source).payload.ink.strokes.map((stroke) => stroke.id)
 /** An open ink note with one stroke of our own (`mine`) not packed yet; `during` runs once a pack is about to replace the archive. */
-const packWhile = async (name, during, { local = inkOf('a', 'b', 'mine'), extra = {} } = {}) => {
+const packWhile = async (name, during, { local = inkOf('a', 'b', 'mine'), extra = {}, before = null } = {}) => {
   const { vault, work } = await fresh()
   const file = path.join(vault, `${name}.fanote`)
   const archive = (ink, more = {}) => ({ kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Ink\n', { opens: 1 }, ink)), ...more } })
@@ -655,7 +658,8 @@ const packWhile = async (name, during, { local = inkOf('a', 'b', 'mine'), extra 
   if (local) await fsp.writeFile(sessions.entryPath(session, 'note.famd'), famdWith('# Ink\n', { opens: 2 }, local))
   for (const [entry, value] of Object.entries(extra)) { await fsp.mkdir(path.dirname(sessions.entryPath(session, entry)), { recursive: true }); await fsp.writeFile(sessions.entryPath(session, entry), value) }
   await sessions.markEdited(file)
-  const result = await sessions.pack(file)
+  before?.({ sessions, session })
+  const result = await sessions.pack(file).catch((error) => { if (error.message !== 'killed') throw error; return { killed: true } })
   const onDisk = async (target = file) => strokeIds(await (await readArchive(target)).readText('note.famd'))
   const leftovers = (await fsp.readdir(vault)).filter((entry) => entry.endsWith('.tmp'))
   assert.deepEqual(leftovers, [], 'no temp file stays')
@@ -678,6 +682,39 @@ await test('a stroke another program removed while a pack writes stays removed, 
   assert.deepEqual(await onDisk(result.conflictPath), ['a', 'b', 'mine'])
   sessions.stop()
 })
+
+// The pack takes the page of the other device; the board (or the page statistics) saves the page from before once more in that
+// moment. That save won the next pack: the other device's stroke was gone from the note, and nothing kept it.
+for (const [what, ink, copies, last] of [
+  ['a stroke', inkOf('a', 'b', 'mine'), 1, ['a', 'b', 'mine']],
+  ['page statistics', inkOf('a', 'b'), 0, ['a', 'b', 'tablet']],
+  ['the same strokes', inkOf('a', 'b', 'tablet'), 0, ['a', 'b', 'tablet']],
+]) {
+  for (const killed of [false, true]) {
+    await test(`${what} saved while a pack takes ink of another device: that ink is never lost${killed ? ', also after a kill' : ''}`, async () => {
+      let running = null
+      const { sessions, onDisk, file } = await packWhile(`Moment ${what}`, async ({ calls, outside }) => {
+        if (calls === 1) await outside(inkOf('a', 'b', 'tablet'))
+        if (calls !== 2) return
+        await fsp.writeFile(running.path, famdWith('# Ink\n', { opens: 9 }, ink))
+        if (killed) running.stop()
+      }, { local: null, extra: { 'pictures/ws1.json': '{"id":"ws1"}' }, before: ({ sessions: own, session: open }) => {
+        running = { path: own.entryPath(open, 'note.famd'), stop: () => { own.afterPack = async () => { throw new Error('killed') } } }
+      } })
+      if (killed) delete sessions.afterPack
+      await sessions.markEdited(file)
+      await sessions.pack(file)
+      await sessions.pack(file)
+      const kept = (await fsp.readdir(path.dirname(file))).filter((name) => name.includes('Konflikt'))
+      assert.deepEqual(await onDisk(), last)
+      assert.equal(kept.length, copies)
+      if (copies) assert.deepEqual(await onDisk(path.join(path.dirname(file), kept[0])), ['a', 'b', 'tablet'])
+      assert.equal(await (await readArchive(file)).readText('pictures/ws1.json'), '{"id":"ws1"}')
+      assert.equal(sessions.get(file).dirty, false)
+      sessions.stop()
+    })
+  }
+}
 
 await test('changes to different parts by another program while a pack writes are merged without a conflict copy', async () => {
   const { sessions, session, result, onDisk, file } = await packWhile('Teile', async ({ calls, outside }) => { if (calls === 1) await outside(inkOf('a', 'b', 'tablet')) }, { local: null, extra: { 'pictures/ws1.json': '{"id":"ws1"}' } })

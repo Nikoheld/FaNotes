@@ -72,12 +72,15 @@ const closedError = () => Object.assign(new Error('The archive worker was closed
 /** Copied for the worker in pieces of this size, with a turn for everybody else in between. */
 const PIECE_BYTES = 2 * 1024 * 1024
 
+/** An entry that stays in its file (`core.isStoredSource`) has a length but no bytes. */
+const needsSharing = (data) => ArrayBuffer.isView(data) && data.length > PIECE_BYTES
+
 /**
  * Bytes the worker can read without the main thread copying them in one go (what postMessage does with them: 20 to 100 ms
  * for a page of 15 MB, and more for a PDF). The worker only reads them; the caller keeps its own.
  */
 async function shareable(data) {
-  if (data.length <= PIECE_BYTES) return data
+  if (!needsSharing(data)) return data
   const shared = new Uint8Array(new SharedArrayBuffer(data.length))
   for (let at = 0; at < data.length; at += PIECE_BYTES) {
     if (at) await new Promise((resolve) => { setImmediate(resolve) })
@@ -88,7 +91,7 @@ async function shareable(data) {
 
 /** Asks the worker with `payloadOf(...parts)`, where big parts are handed over in pieces first. Closing the pool meanwhile ends it. */
 async function askWith(parts, payloadOf) {
-  if (parts.every((data) => data.length <= PIECE_BYTES)) return ask(payloadOf(parts))
+  if (!parts.some(needsSharing)) return ask(payloadOf(parts))
   const at = closings
   const shared = []
   for (const data of parts) shared.push(await shareable(data))
@@ -99,7 +102,10 @@ async function askWith(parts, payloadOf) {
 const sizeOf = (entries) => {
   let total = 0
   const list = entries instanceof Map ? entries.values() : entries
-  for (const item of list) total += (item?.data ?? item)?.length ?? 0
+  for (const item of list) {
+    const data = item?.data ?? item
+    if (ArrayBuffer.isView(data)) total += data.length
+  }
   return total
 }
 
@@ -115,14 +121,18 @@ async function writeZip(core, entries) {
 }
 
 /** `core.writeFanote(args)` (`args.entries` is a Map name -> bytes). */
-async function writeFanote(core, args) {
-  if (sizeOf(args.entries) < INLINE_BELOW_BYTES) return core.writeFanote(args)
+const writeFanote = (core, args) => archiveJob(core, 'writeFanote', args)
+/** `core.writeFanoteParts(args)`: the same archive in pieces, with entries that stay in their file. */
+const writeFanoteParts = (core, args) => archiveJob(core, 'writeFanoteParts', args)
+
+async function archiveJob(core, kind, args) {
+  if (sizeOf(args.entries) < INLINE_BELOW_BYTES) return core[kind](args)
   try {
     const names = [...args.entries.keys()]
-    return await askWith([...args.entries.values()], (parts) => ({ kind: 'writeFanote', args: { ...args, entries: new Map(names.map((name, index) => [name, parts[index]])) } }))
+    return await askWith([...args.entries.values()], (parts) => ({ kind, args: { ...args, entries: new Map(names.map((name, index) => [name, parts[index]])) } }))
   } catch (error) {
     if (error?.fromWorker) throw error
-    return core.writeFanote(args)
+    return core[kind](args)
   }
 }
 
@@ -152,4 +162,4 @@ function close() {
   return current ? current.terminate() : Promise.resolve(0)
 }
 
-module.exports = { writeZip, writeFanote, sameFamdNote, pngOf, close, INLINE_BELOW_BYTES }
+module.exports = { writeZip, writeFanote, writeFanoteParts, sameFamdNote, pngOf, close, INLINE_BELOW_BYTES }

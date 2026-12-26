@@ -61,6 +61,7 @@ let suspendUntil = 0
  */
 export function keepRowsInPlace(scroller: HTMLElement): () => void {
   let tracked = new Map<string, number>()
+  let trackedScroll = 0
   let lastOwnAction = -Infinity
   let correcting = false
 
@@ -85,16 +86,21 @@ export function keepRowsInPlace(scroller: HTMLElement): () => void {
     return found
   }
 
-  const capture = () => { tracked = visibleRows() }
+  const capture = () => { tracked = visibleRows(); trackedScroll = scroller.scrollTop }
 
   const settle = () => {
     if (correcting || !tracked.size) { capture(); return }
     if (performance.now() - lastOwnAction < OWN_ACTION_MS || performance.now() < suspendUntil) { capture(); return }
+    // The list was scrolled and its scroll event is still to come: that part of the movement stays, only what the rows
+    // themselves moved is undone. (At the end of a list that became shorter the browser scrolls up: nobody's scroll.)
+    const scrolled = scroller.scrollTop - trackedScroll
+    const shortened = scrolled < 0 && scroller.scrollTop >= scroller.scrollHeight - scroller.clientHeight - 1
+    const ownScroll = shortened ? 0 : scrolled
     const shifts = new Map<number, number>()
     for (const [path, top] of tracked) {
       const button = scroller.querySelector(`[data-path="${CSS.escape(path)}"]`)
       if (!button) continue
-      const shift = Math.round((rowOf(button).getBoundingClientRect().top - top) * 2) / 2
+      const shift = Math.round((rowOf(button).getBoundingClientRect().top - top + ownScroll) * 2) / 2
       shifts.set(shift, (shifts.get(shift) ?? 0) + 1)
     }
     let best = 0
@@ -110,7 +116,11 @@ export function keepRowsInPlace(scroller: HTMLElement): () => void {
 
   const markOwnAction = () => { lastOwnAction = performance.now() }
   const sidebar = scroller.closest('.sidebar') ?? scroller
-  sidebar.addEventListener('pointerdown', markOwnAction, true)
+  // The click, not the press: a folder opens on the click, and a row that slides away under a finger already down would
+  // put another note in the hand. From the press on the rows are held, whatever was done just before.
+  const markPress = () => { lastOwnAction = -Infinity }
+  sidebar.addEventListener('pointerdown', markPress, true)
+  sidebar.addEventListener('click', markOwnAction, true)
   sidebar.addEventListener('keydown', markOwnAction, true)
   sidebar.addEventListener('dragstart', markOwnAction, true)
   sidebar.addEventListener('drop', markOwnAction, true)
@@ -128,7 +138,8 @@ export function keepRowsInPlace(scroller: HTMLElement): () => void {
   capture()
 
   return () => {
-    sidebar.removeEventListener('pointerdown', markOwnAction, true)
+    sidebar.removeEventListener('pointerdown', markPress, true)
+    sidebar.removeEventListener('click', markOwnAction, true)
     sidebar.removeEventListener('keydown', markOwnAction, true)
     sidebar.removeEventListener('dragstart', markOwnAction, true)
     sidebar.removeEventListener('drop', markOwnAction, true)

@@ -96,7 +96,7 @@ import {
   watchSheetZoom,
   zoomFactorFromPinchWheel,
 } from '../lib/paperView'
-import { loadPaperViewMemory, PAPER_VIEW_FIT_ATTR, recallPaperView } from '../lib/paperViewMemory'
+import { announcePaperCameraMoved, loadPaperViewMemory, PAPER_VIEW_FIT_ATTR, recallPaperView } from '../lib/paperViewMemory'
 import { loadPdfTurn, savePdfTurn } from '../lib/pdfTurnMemory'
 import { loadPdfReadingSpot, pdfScrollDeltaForSpot, pdfSpotFromBoxes, savePdfReadingSpot } from '../lib/pdfReadingSpot'
 import { bindHandGestures, pinchFactorFromWheel, shouldTakeSheetZoom } from '../../../src/lib/handGestures'
@@ -925,6 +925,9 @@ export function PdfNoteView({
   const setCameraMode = useCallback((mode: ZoomMode) => {
     cameraModeRef.current = mode
     setCameraModeState(mode)
+    // Right away, not with the next render: a camera saved in between would be taken for the fit it was before.
+    const scroller = resolvePaperZoomScroller(pagesRef.current)
+    if (scroller?.hasAttribute(PAPER_VIEW_FIT_ATTR) && mode === 'custom') scroller.removeAttribute(PAPER_VIEW_FIT_ATTR)
   }, [])
   /** Zoom this view asked the camera for; anything else is the user's own zoom. */
   const expectedZoomRef = useRef<number | null>(null)
@@ -1684,7 +1687,10 @@ export function PdfNoteView({
   const currentZoomValue = cameraHosted ? cameraZoom : appliedScale
   const applyZoomPreset = (value: number) => {
     setZoomMenu(null)
-    if (cameraHosted) applyCameraZoom(value, 'custom')
+    if (cameraHosted) {
+      applyCameraZoom(value, 'custom')
+      announcePaperCameraMoved(resolvePaperZoomScroller(pagesRef.current))
+    }
     else changeScale(value)
   }
   // One list per marked page, rebuilt only when the marks themselves change, so

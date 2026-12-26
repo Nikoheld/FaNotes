@@ -555,7 +555,7 @@ try {
     writeFileSync(join(vault, 'Start.md'), 'x')
     const waiting = secrets.host.scan()
     await sleep(0)
-    createRequire(import.meta.url)('../electron/sync-scan-pool.cjs').close()
+    await createRequire(import.meta.url)('../electron/sync-scan.cjs').stopScanWorker()
     assert.equal((await waiting).length, 1)
     assert.equal((await secrets.host.scan()).length, 1)
   })

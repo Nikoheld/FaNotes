@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Bot, Cloud, Cpu, ExternalLink, KeyRound, LoaderCircle, LogIn, RefreshCw, Server, ShieldCheck, Sparkles, Star, Terminal, Trash2, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, Bot, Cloud, Cpu, ExternalLink, KeyRound, LoaderCircle, LogIn, RefreshCw, Server, ShieldAlert, ShieldCheck, Sparkles, Star, Terminal, Trash2, Zap } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AiCliState, AiConnection, AiModel, AiProviderId, AppSettings } from '../types'
 import { translateUiText, uiText, uiFormat } from '../i18n'
@@ -313,6 +313,13 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
     settings, onSettingsChange, cliState, cliBusy, cliWaiting, refreshCli, loginCli, setCliEnabled, removeProvider,
   } = ctl
   const isCli = isCliProvider(provider)
+  // Without a system keyring the keys are only encoded in config.json: say so where they are typed.
+  const [keysReadable, setKeysReadable] = useState(false)
+  useEffect(() => {
+    let open = true
+    if (!isWeb) void window.fanotes.secretsEncrypted?.().then((encrypted) => { if (open) setKeysReadable(!encrypted) }).catch(() => undefined)
+    return () => { open = false }
+  }, [isWeb])
   return (
             <section className="lm-step ai-provider-step">
               <div className="lm-step-heading"><b>1</b><span><strong>Anbieter wählen</strong><small>Lokal oder Cloud · jederzeit wechselbar</small></span></div>
@@ -384,7 +391,7 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
               {definition.kind === 'local' && <label className="lm-field"><span>Server-Adresse</span><input value={connection.baseUrl} spellCheck={false} placeholder={provider === 'ollama' ? 'http://127.0.0.1:11434' : provider === 'opencode' ? 'http://127.0.0.1:4096' : 'http://127.0.0.1:1234'} onChange={(event) => updateConnection({ baseUrl: event.target.value })} onBlur={() => persist(connection)} /></label>}
               {provider === 'lmstudio' && <p className="ai-hint">LM Studio auf dem PC: Developer, Server starten. Für andere Geräte, etwa das Tablet, „Im lokalen Netzwerk bereitstellen“ einschalten und hier die Adresse des PCs eintragen, zum Beispiel http://192.168.1.20:1234. Ein API-Token ist nur nötig, wenn LM Studio die Authentifizierung verlangt.</p>}
               {provider === 'opencode' && <label className="lm-field"><span>Benutzername <i>Standard: opencode</i></span><input value={connection.username ?? ''} autoComplete="username" onChange={(event) => updateConnection({ username: event.target.value })} onBlur={() => persist(connection)} /></label>}
-              {!(provider === 'grok' && connection.grokUsage === 'build') && <label className="lm-field"><span>{provider === 'opencode' ? 'Server-Passwort' : definition.kind === 'cloud' ? 'API-Schlüssel' : 'API-Token'} <i>{definition.kind === 'local' ? 'optional' : cloudInWeb ? 'nur diese Sitzung' : 'geschützt gespeichert'}</i></span><div className="ai-secret-field"><KeyRound size={13} /><input type="password" value={connection.apiKey} autoComplete="off" placeholder={definition.kind === 'cloud' ? `${definition.title}-Schlüssel eingeben` : 'Nur bei aktivierter Authentifizierung'} onChange={(event) => updateConnection({ apiKey: event.target.value })} onBlur={() => { if (!cloudInWeb) persist(connection) }} /></div></label>}
+              {!(provider === 'grok' && connection.grokUsage === 'build') && <label className="lm-field"><span>{provider === 'opencode' ? 'Server-Passwort' : definition.kind === 'cloud' ? 'API-Schlüssel' : 'API-Token'} <i>{definition.kind === 'local' ? 'optional' : cloudInWeb ? 'nur diese Sitzung' : keysReadable ? 'unverschlüsselt gespeichert' : 'geschützt gespeichert'}</i></span><div className="ai-secret-field"><KeyRound size={13} /><input type="password" value={connection.apiKey} autoComplete="off" placeholder={definition.kind === 'cloud' ? `${definition.title}-Schlüssel eingeben` : 'Nur bei aktivierter Authentifizierung'} onChange={(event) => updateConnection({ apiKey: event.target.value })} onBlur={() => { if (!cloudInWeb) persist(connection) }} /></div></label>}
               <div className="lm-model-row"><label className="lm-field"><span>Modell</span><select value={connection.model} disabled={modelsLoading || !models.length} onChange={(event) => updateConnection({ model: event.target.value }, true, !cloudInWeb)}><option value="">Modell auswählen …</option>{models.map((candidate) => <option key={candidate.key} value={candidate.key}>{candidate.loaded && definition.kind === 'local' ? '● ' : ''}{candidate.displayName}{candidate.vision ? ` · ${uiText('Bild', 'Image')}` : ''}</option>)}</select></label><button type="button" className="lm-refresh" onClick={() => void loadModels()} disabled={modelsLoading} title="Verbindung prüfen und Modelle laden" aria-label="Verbindung prüfen und Modelle laden">{modelsLoading ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}</button></div>
               {status.state !== 'unknown' && (
                 <p className={`ai-status is-${status.state}`} role={status.state === 'error' ? 'alert' : 'status'}>
@@ -394,6 +401,7 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
               )}
               {status.notice && <p className="ai-hint">{uiText(status.notice, 'The saved model no longer exists. Another one was chosen.')}</p>}
               {selectedModel && <div className="lm-model-card"><span className={selectedModel.loaded ? 'is-loaded' : ''} /><div><strong>{selectedModel.displayName}</strong><small>{modelMeta(selectedModel) || selectedModel.key}</small></div><b>{definition.kind === 'local' ? selectedModel.loaded ? 'bereit' : 'lädt bei Nutzung' : provider === 'grok' && connection.grokUsage === 'build' ? 'Abo' : 'API'}</b></div>}
+              {keysReadable && <div className="ai-privacy-note" data-keys-readable><ShieldAlert size={14} /><span><strong>Schlüssel werden hier nicht verschlüsselt</strong><small>Auf diesem Gerät antwortet kein Schlüsselbund (zum Beispiel GNOME Keyring oder KWallet). FaNotes speichert API-Schlüssel darum lesbar in seiner Einstellungsdatei. Nur dein Benutzerkonto darf sie öffnen. Mit einem Schlüsselbund werden sie beim nächsten Speichern verschlüsselt.</small></span></div>}
               {cloudInWeb && <div className="ai-privacy-note"><ShieldCheck size={14} /><span><strong>Nicht im Browser gespeichert</strong><small>Der Schlüssel wird vom FaNotes-Server weder protokolliert noch gesichert und verlässt diesen AI-Dialog nach dem Schließen.</small></span></div>}
               {provider === 'opencode' && <div className="ai-privacy-note"><ShieldCheck size={14} /><span><strong>Sicherer Vorschau-Modus</strong><small>Shell-, Datei-, Web- und Agentenwerkzeuge sind deaktiviert; die temporäre OpenCode-Sitzung wird danach gelöscht.</small></span></div>}
                 </>

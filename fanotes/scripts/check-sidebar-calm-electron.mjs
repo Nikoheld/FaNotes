@@ -128,9 +128,11 @@ try {
   console.log(`visible note rows: ${visible.length}, e.g. ${visible.slice(0, 3).join(', ')}`)
   const pick = (index) => visible[Math.min(visible.length - 1, index)]
   const clickPath = (target) => page.locator(`.file-tree__row [data-path="${target}"]`).click()
-  await clickPath(pick(2)); await sleep(1200)
-  await clickPath(pick(4)); await sleep(1200)
-  await clickPath(pick(6)); await sleep(1200)
+  // Double clicks: tabs that stay (a single click opens the preview tab, which the next note replaces).
+  const keepPath = (target) => page.locator(`.file-tree__row [data-path="${target}"]`).dblclick()
+  await keepPath(pick(2)); await sleep(1200)
+  await keepPath(pick(4)); await sleep(1200)
+  await keepPath(pick(6)); await sleep(1200)
   await park(); await sleep(800)
   await scrollMiddle()
   await shot('before-actions')
@@ -188,7 +190,9 @@ try {
   await clickPath(victim)
   await sleep(1200)
   await page.keyboard.press('Control+w')
-  await sleep(800)
+  // Its tab is gone before anything is counted (closing saves first, which takes longer on a busy machine).
+  await page.locator(`.note-tab[title="${victim}"]`).waitFor({ state: 'detached', timeout: 10_000 })
+  await sleep(300)
   await leaveSidebar()
   await sleep(500)
   await scrollMiddle()

@@ -5,16 +5,16 @@
 import type { FamdPayload } from '../famd'
 import { keepMarkOnPageAxis } from '../inkGrowRemap'
 
-type Ink = Record<string, unknown>
+export type Ink = Record<string, unknown>
 type Point = Record<string, unknown> & { x: number; y: number }
-type Page = { width: number; height: number; originX: number; originY: number }
+export type Page = { width: number; height: number; originX: number; originY: number }
 
 const MARKER = /<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->/gu
 /** What the merging device's value is taken for when both differ. Any other difference is not decided here. */
 const OWN_VALUE_WINS = new Set(['title', 'paperStyle', 'createdAt'])
-const PAGE_KEYS = new Set(['sourceWidth', 'sourceHeight', 'sourceOriginX', 'sourceOriginY'])
+export const PAGE_KEYS = new Set(['sourceWidth', 'sourceHeight', 'sourceOriginX', 'sourceOriginY'])
 
-const markerIds = (text: string) => [...text.matchAll(MARKER)].map((match) => match[1])
+export const markerIds = (text: string) => [...text.matchAll(MARKER)].map((match) => match[1])
 
 /**
  * The three texts with the ink link of `remote` in each, so that the link is no edit of either side. `id`: the link they
@@ -32,19 +32,19 @@ export const linkFirstInk = (base: string, local: string, remote: string): { bas
   return { base: `${linked}${/-->$/u.test(remote) ? '' : '\n'}`, local: local.replace(MARKER, marker), id: theirs[0] }
 }
 
-const pageOf = (ink: Ink): Page | null => {
+export const pageOf = (ink: Ink): Page | null => {
   const [width, height, originX, originY] = [ink.sourceWidth, ink.sourceHeight, ink.sourceOriginX ?? 0, ink.sourceOriginY ?? 0]
   const sizes = [width, height, originX, originY]
   if (!sizes.every((size): size is number => typeof size === 'number' && Number.isFinite(size) && size >= 0)) return null
   return sizes[0] > 0 && sizes[1] > 0 ? { width: sizes[0], height: sizes[1], originX: sizes[2], originY: sizes[3] } : null
 }
 
-const samePage = (left: Page, right: Page) => (
+export const samePage = (left: Page, right: Page) => (
   left.width === right.width && left.height === right.height && left.originX === right.originX && left.originY === right.originY
 )
 
 /** One page that holds both, each at its own place on the paper. */
-const commonPage = (left: Page, right: Page): Page => {
+export const commonPage = (left: Page, right: Page): Page => {
   const [originX, originY] = [Math.max(left.originX, right.originX), Math.max(left.originY, right.originY)]
   return {
     originX,
@@ -60,7 +60,7 @@ const isPoint = (point: unknown): point is Point => {
 }
 
 /** The strokes at the same place of the paper on the page `to`; null when one of them has no place this version can read. */
-const strokesOnPage = (strokes: readonly Ink[], from: Page, to: Page): Ink[] | null => {
+export const strokesOnPage = (strokes: readonly Ink[], from: Page, to: Page): Ink[] | null => {
   if (samePage(from, to)) return [...strokes]
   const x = keepMarkOnPageAxis(from.width, to.width, to.originX - from.originX)
   const y = keepMarkOnPageAxis(from.height, to.height, to.originY - from.originY)
@@ -79,9 +79,9 @@ const strokesOnPage = (strokes: readonly Ink[], from: Page, to: Page): Ink[] | n
   return moved
 }
 
-const filled = (value: unknown) => Array.isArray(value) && value.length > 0
+export const filled = (value: unknown) => Array.isArray(value) && value.length > 0
 /** Things with a place on the page that only the app's own page growth knows how to move. */
-const holdsOtherPlaces = (payload: FamdPayload) => (
+export const holdsOtherPlaces = (payload: FamdPayload) => (
   filled(payload.textFields) || filled(payload.noteLinks) || filled(payload.annotations)
   || filled(payload.ink?.sections) || payload.ink?.pdfLayout !== undefined
 )

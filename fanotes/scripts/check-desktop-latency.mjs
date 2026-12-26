@@ -16,6 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildVault, UNICODE_NOTE, todayStem } from './lib-latency-vault.mjs'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -95,7 +96,7 @@ const rendererRssMb = () => {
 
 let browser = null
 for (let attempt = 0; attempt < 90 && !browser; attempt += 1) {
-  try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(1000) }
+  try { browser = await connectApp(chromium, port) } catch { await sleep(1000) }
 }
 if (!browser) fail('could not connect to Electron')
 let page = null

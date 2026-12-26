@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const [outDir = path.join(os.tmpdir(), 'compass-shots'), prefix = 'shot'] = process.argv.slice(2)
@@ -34,7 +35,7 @@ const launch = async (theme) => {
   child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electron, root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
     env: { ...process.env, HOME: home, XDG_CONFIG_HOME: cfg, XDG_RUNTIME_DIR: run }, stdio: 'ignore', detached: true })
   let browser = null
-  for (let i = 0; i < 90 && !browser; i += 1) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(1000) } }
+  for (let i = 0; i < 90 && !browser; i += 1) { try { browser = await connectApp(chromium, port) } catch { await sleep(1000) } }
   let page = null
   for (let i = 0; i < 90 && !page; i += 1) { page = browser.contexts().flatMap((c) => c.pages()).find((p) => /index\.html|^file:/.test(p.url()) && !/ocr|recognition/.test(p.url())) ?? null; if (!page) await sleep(500) }
   await page.waitForSelector('[role=treeitem]', { timeout: 90_000 })

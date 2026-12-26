@@ -17,6 +17,7 @@ const {
   shapeSnapAllowsLiveSample,
   snapStrokeToShape,
 } = await server.ssrLoadModule('/src/lib/shapeSnap.ts')
+const { inkClosedPolygonCorners } = await server.ssrLoadModule('/src/lib/inkStrokePaint.ts')
 
 const WIDTH = 1000
 const HEIGHT = 800
@@ -79,6 +80,17 @@ const runOnce = () => {
   }
   const circle = snapStrokeToShape({ ...lineStroke(), points: circlePoints }, WIDTH, HEIGHT, 50)
   assert.equal(circle?.kind, 'circle', 'a closed ring still snaps')
+  // A large circle is round at 500 % zoom too: no chord leaves the curve by more than half a screen pixel (0.1 of the sheet).
+  for (const radius of [40, 120, 250, 350]) {
+    const drawn = Array.from({ length: 91 }, (_, index) => point(0.5 + Math.cos(index * Math.PI / 45) * (radius / WIDTH), 0.45 + Math.sin(index * Math.PI / 45) * (radius / HEIGHT), index))
+    const clean = snapStrokeToShape({ ...lineStroke(), points: drawn }, WIDTH, HEIGHT, 50)
+    assert.equal(clean?.kind, 'circle', `a ring of radius ${radius} snaps`)
+    const ring = clean.stroke.points.map((entry) => ({ x: entry.x * WIDTH, y: entry.y * HEIGHT }))
+    const centre = { x: ring.slice(1).reduce((sum, entry) => sum + entry.x, 0) / (ring.length - 1), y: ring.slice(1).reduce((sum, entry) => sum + entry.y, 0) / (ring.length - 1) }
+    const off = Math.max(...ring.slice(1).map((entry, index) => Math.hypot(entry.x - centre.x, entry.y - centre.y) - Math.hypot((entry.x + ring[index].x) / 2 - centre.x, (entry.y + ring[index].y) / 2 - centre.y)))
+    assert.ok(off <= 0.1, `a circle of radius ${radius} is no polygon: its chords leave it by ${off.toFixed(3)} px`)
+    assert.equal(inkClosedPolygonCorners(clean.stroke.points, WIDTH, HEIGHT), null, `a circle of radius ${radius} is not painted with corners`)
+  }
 
   // A hand never moves at one speed: it eases in, slows into the hold and often
   // stops short of the start or runs past it. Samples then bunch up on one side.

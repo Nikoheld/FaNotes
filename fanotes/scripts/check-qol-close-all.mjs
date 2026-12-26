@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
@@ -71,7 +72,7 @@ let browser = null
 try {
   const deadline = Date.now() + 60_000
   while (!browser && Date.now() < deadline) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await pause(250) }
+    try { browser = await connectApp(chromium, port) } catch { await pause(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited: ${output.slice(-400)}`)
   }
   assert.ok(browser, 'no debugging port')
@@ -93,11 +94,12 @@ try {
   const row = (name) => page.locator('.file-tree__row', { has: page.locator('.file-tree__name', { hasText: new RegExp(`^${name}(\\.md)?$`, 'u') }) }).first()
   const button = page.locator('.tabs-close-all')
 
-  await row('Alpha').click()
+  await row('Alpha').dblclick()
   await page.waitForSelector('.cm-content')
   ok('no button with a single tab', await button.count() === 0)
-  await row('Beta').click()
-  await row('Gamma').click()
+  // Double clicks: a single one opens the preview tab, which the next note replaces.
+  await row('Beta').dblclick()
+  await row('Gamma').dblclick()
   await pause(500)
   ok('three tabs are open', await tabCount() === 3, await tabCount())
   ok('the button appears with 2+ tabs', await button.count() === 1)

@@ -15,6 +15,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 // How long after the click the pen goes down depends on the machine: try a few delays until one lands in the restore.
 if (!process.env.FANOTES_INK_OPEN_DRAW_DELAY) {
@@ -103,7 +104,7 @@ const failures = []
 let missed = false
 try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
-    try { browser = await playwright.chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    try { browser = await connectApp(playwright.chromium, port) } catch { await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
   assert.ok(browser, 'Electron did not open a debugging port')
@@ -116,7 +117,7 @@ try {
   await page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
   await sleep(1500)
 
-  // Pen mode on (Ctrl+D) with the plain note open, so it is still on when the heavy note opens.
+  // Pen mode on (Ctrl+D) in the plain note as well: leaving the heavy one goes back to a page with the pen out.
   await page.keyboard.press('Control+KeyD')
   await sleep(500)
   // The renderer runs slower than the driver, as on a busy machine: the restore and the first paint take longer.
@@ -137,6 +138,11 @@ try {
   const point = await page.evaluate(() => {
     const rect = (document.querySelector('.paper-view .unified-paper') ?? document.querySelector('.paper-view')).getBoundingClientRect()
     return { x: rect.left + Math.min(rect.width * 0.5, 400), y: Math.max(rect.top + 400, 450) }
+  })
+  // The heavy note was left in pen mode the last time: a note has a mode of its own, the one in use here is not carried over.
+  await page.evaluate(() => {
+    const key = 'fanotes.docInputMode.v1'
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? '{}'), 'Dicht.famd': true }))
   })
   await page.locator('.file-tree__entry-button[data-path="Dicht.famd"]').first().click()
   // Hands on the paper a moment after the click, as a user starts writing: sent without asking the page anything.

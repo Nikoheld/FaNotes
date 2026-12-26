@@ -209,6 +209,9 @@ const policyFromSettings = (settings) => {
   }
 }
 
+/** Nothing leaves the device before the user has answered the notice about it (closed it, or opened the settings). */
+const mayReport = (settings) => settings?.diagnosticsNoticeSeen === true
+
 // ---------------------------------------------------------------- scrubbing
 
 /** cyrb53: stable 12 hex digits to group equal crashes across installs. */
@@ -447,6 +450,8 @@ const createDiagnosticsService = (options) => {
   /** An automated run collects (so it can be checked) but never sends. */
   const testRun = options.testRun === true
   let policy = policyFromSettings(options.getSettings?.())
+  /** Until the notice is answered everything only collects on this device. */
+  let answered = mayReport(options.getSettings?.())
   let queue = null
   let state = null
   let generation = 0
@@ -572,7 +577,7 @@ const createDiagnosticsService = (options) => {
   }
 
   const schedule = () => {
-    if (testRun || !policy.any || sendTimer || inflight) return
+    if (testRun || !answered || !policy.any || sendTimer || inflight) return
     if (!dueState().due) return
     sendTimer = setTimer(() => { sendTimer = null; void send().catch(() => undefined) }, SEND_DELAY_MS)
   }
@@ -581,6 +586,7 @@ const createDiagnosticsService = (options) => {
   const send = async ({ ignoreIdle = false } = {}) => {
     if (testRun) return { sent: false, reason: 'test-run' }
     if (!policy.any || inflight) return { sent: false, reason: policy.any ? 'busy' : 'off' }
+    if (!answered) return { sent: false, reason: 'notice' }
     const at = now()
     const due = dueState(at)
     if (!due.due) return { sent: false, reason: 'not-due' }
@@ -703,6 +709,7 @@ const createDiagnosticsService = (options) => {
     applySettings(settings) {
       const before = policy
       const next = policyFromSettings(settings)
+      answered = mayReport(settings)
       // What was measured for the journal alone is not sent: the journal gets it now, the switch starts from nothing.
       // Turned off, the journal goes on in its own step.
       if (next.perf !== before.perf && lag) { lag.look(); lag.stop(); lag = null }
@@ -895,6 +902,7 @@ module.exports = {
   diagnosticsAfterUnreadableConfig,
   keepDiagnosticsVersion,
   policyFromSettings,
+  mayReport,
   scrubStack,
   describeMainError,
   safeErrorMessage,

@@ -22,6 +22,7 @@ on:
       - 'fanotes/scripts/eval-ink-recognition.mjs'
       - 'fanotes/scripts/check-ink-recognition.mjs'
       - 'fanotes/scripts/check-ink-line-repair.mjs'
+      - 'fanotes/scripts/check-ink-line-memory.mjs'
       - 'fanotes/scripts/check-handwriting-teach-browser.mjs'
       - 'fanotes/scripts/handwriting-teach-harness/**'
       - 'fanotes/scripts/check-ink-line-ai.mjs'
@@ -72,6 +73,8 @@ jobs:
       - run: npm run build:spelling
       - name: Text lines on difficult pages
         run: npm run check:ink-line-repair
+      - name: Lines that were read are not read again when the page grows
+        run: npm run check:ink-line-memory
       - name: Recognition quality (CER, WER, search, segmentation)
         run: FANOTES_INK_EVAL_OUT="$RUNNER_TEMP/ink-eval.json" npm run eval:ink-recognition
       - name: Whole pages, also the ones nothing is tuned on

@@ -25,6 +25,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
@@ -44,6 +45,9 @@ class FanoteCompanionTest {
     private val now = "2026-12-01T08:00:00.000Z"
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** As the app's `onCreate` does (not run here). Without it `t()` throws unless an earlier class of the run installed it. */
+    @Before fun language() = AppLanguage.install(ApplicationProvider.getApplicationContext<Application>())
 
     /** The flag straight into the settings, whatever its default (the beta switches it on by default). */
     private fun flag(on: Boolean) {

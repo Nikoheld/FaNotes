@@ -28,6 +28,7 @@
 // be merged; each is settled on its own and no transcript line of either side is dropped.
 import type { MergeWhy } from './conflictInfo'
 import { linkFirstInk, shareFirstInkPage } from './firstInk'
+import { pagesDiffer, shareGrownPage } from './grownPage'
 import { managedKindOf, mergeManagedText } from './managedMerge'
 import { strokeForm } from './strokeForm'
 import { renumberCallouts } from '../../../electron/noteAnnotation.mjs'
@@ -351,6 +352,13 @@ const sameStrokes = (left: unknown, right: unknown) => {
   return l === r || (Array.isArray(l) && Array.isArray(r) ? l.length === r.length && l.every((stroke, index) => strokeKey(stroke) === strokeKey(r[index])) : stable(l) === stable(r))
 }
 
+/** Whether two drawings are the same, but for what one app leaves out and for what is no drawing. */
+const sameDrawing = (left: Record<string, unknown>, right: Record<string, unknown>, strokes = true) => (
+  [...new Set([...Object.keys(left), ...Object.keys(right)])].filter((key) => !INK_DERIVED.has(key) && key !== 'updatedAt' && key !== 'inkHistory').every((key) => (
+    key === 'strokes' ? !strokes || sameStrokes(left[key], right[key]) : stable(pagePart(key, left[key])) === stable(pagePart(key, right[key]))
+  ))
+)
+
 const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
   const simple = mergeValue(base, local, remote)
   if (simple !== NO_MERGE) return simple
@@ -362,10 +370,6 @@ const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
   // frame (source size and origin, which grow while one draws), so the drawing of one side is only ever taken whole,
   // or its strokes are united with the other side's when everything else about the drawing is the same on both
   // sides: a stroke from a smaller frame would land in the wrong place.
-  const drawing = [...keys].filter((key) => !INK_DERIVED.has(key) && key !== 'updatedAt' && key !== 'inkHistory')
-  const sameDrawing = (left: Record<string, unknown>, right: Record<string, unknown>, strokes: boolean) => drawing.every((key) => (
-    key === 'strokes' ? !strokes || sameStrokes(left[key], right[key]) : stable(pagePart(key, left[key])) === stable(pagePart(key, right[key]))
-  ))
   // One side left the drawing as it was (it only rewrote the transcript, say): the other side's drawing, as it is.
   const whole = sameDrawing(local, remote, true) || sameDrawing(remote, b, true) ? local : sameDrawing(local, b, true) ? remote : null
   if (!whole && !sameDrawing(local, remote, false)) return NO_MERGE
@@ -522,6 +526,17 @@ const withOneFirstInk = (sides: Parsed[]): Parsed[] | null => {
   ]
 }
 
+/** The three versions of a note whose page grew while both sides drew on it, on one page (grownPage.ts). Null: not certain. */
+const withOnePage = (sides: Parsed[]): Parsed[] | null => {
+  const payloads = sides.map((side) => side.payload!) as [FamdPayload, FamdPayload, FamdPayload]
+  if (!payloads.every((payload) => payload.ink) || !pagesDiffer(payloads)) return sides
+  const [b, l, r] = payloads.map((payload) => payload.ink as Record<string, unknown>)
+  // Only one side changed the drawing: it is taken as it is.
+  if (sameDrawing(l, b) || sameDrawing(r, b) || sameDrawing(l, r)) return sides
+  const inks = shareGrownPage(payloads, (key) => INK_DERIVED.has(key), stable)
+  return inks && sides.map((side, index) => ({ markdown: side.markdown, payload: { ...payloads[index], ink: inks[index] } }))
+}
+
 /** The prose of a note: by lines, or entry by entry when it holds the task list or the calendar (JSON, never by lines). */
 const mergeProse = (base: string | null, local: string, remote: string, why: MergeWhy): string | null => {
   const managed = managedKindOf(local, remote)
@@ -566,7 +581,8 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
   if (parsed.some((item) => item === null)) return null
   const withPayload = parsed.filter((item) => item!.payload).length
   why.reason = 'ink-frame'
-  const sides = withPayload === 3 ? withOneFirstInk(parsed as Parsed[]) : parsed as Parsed[]
+  const linked = withPayload === 3 ? withOneFirstInk(parsed as Parsed[]) : parsed as Parsed[]
+  const sides = linked && withPayload === 3 ? withOnePage(linked) : linked
   if (!sides) return null
   const [pb, pl, pr] = sides
   if (withPayload === 0) {

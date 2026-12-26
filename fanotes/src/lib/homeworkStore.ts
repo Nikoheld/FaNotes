@@ -342,7 +342,7 @@ export const mergeHomeworkFromRemote = (
   return { ...rest, ...(deletedTasks ? { deletedTasks } : {}) }
 }
 
-const taskInstant = (task: HomeworkTask) => {
+export const taskInstant = (task: HomeworkTask) => {
   const at = Date.parse(task.updatedAt)
   return Number.isFinite(at) ? at : null
 }

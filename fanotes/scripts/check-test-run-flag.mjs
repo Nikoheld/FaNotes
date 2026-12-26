@@ -68,7 +68,7 @@ const runOnce = async (testRun) => {
   const service = createDiagnosticsService({
     dir,
     testRun,
-    getSettings: () => ({ diagnosticsEnabled: true, diagnosticsCrashes: true, diagnosticsLogs: true, diagnosticsPerf: true, diagnosticsUsage: true, diagnosticsSettingsVersion: 1 }),
+    getSettings: () => ({ diagnosticsEnabled: true, diagnosticsCrashes: true, diagnosticsLogs: true, diagnosticsPerf: true, diagnosticsUsage: true, diagnosticsSettingsVersion: 1, diagnosticsNoticeSeen: true }),
     appInfo: () => ({ version: '2026.12.1', platform: 'linux', arch: 'x64', language: 'de' }),
     isOnline: () => true,
     isIdle: () => true,

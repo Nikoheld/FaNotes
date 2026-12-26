@@ -73,11 +73,14 @@ __export(fanote_electron_entry_exports, {
   fanoteContentHash: () => fanoteContentHash,
   inflateRaw: () => inflateRaw3,
   inflateRawAsync: () => inflateRawAsync,
+  isAnotherNote: () => isAnotherNote,
   isCanonicalInteger: () => isCanonicalInteger,
   isFanoteKind: () => isFanoteKind,
   isStoredByName: () => isStoredByName,
+  isStoredSource: () => isStoredSource,
   limitedCodeLengths: () => limitedCodeLengths,
   looksLikeFanote: () => looksLikeFanote,
+  madeAtAnotherTime: () => madeAtAnotherTime,
   openFanote: () => openFanote,
   parseManifest: () => parseManifest,
   readZipDirectory: () => readZipDirectory,
@@ -86,7 +89,9 @@ __export(fanote_electron_entry_exports, {
   unknownManifestKeys: () => unknownManifestKeys,
   utf8Length: () => utf8Length,
   writeFanote: () => writeFanote,
-  writeZip: () => writeZip
+  writeFanoteParts: () => writeFanoteParts,
+  writeZip: () => writeZip,
+  writeZipParts: () => writeZipParts
 });
 module.exports = __toCommonJS(fanote_electron_entry_exports);
 
@@ -921,7 +926,8 @@ var ByteSink = class {
     return this.buffer.slice(0, this.length);
   }
 };
-var writeZip = (entries) => {
+var isStoredSource = (data) => !(data instanceof Uint8Array) && data.stored === true;
+var writeZipParts = (entries) => {
   if (entries.length > 65535) throw new FanoteError("too-many-entries", "More than 65535 entries");
   const prepared = entries.map((entry) => {
     const problem = entryNameProblem(entry.name);
@@ -930,6 +936,10 @@ var writeZip = (entries) => {
     if (entry.data.length > MAX_U32) throw new FanoteError("too-large", `Entry ${entry.name} is too large`);
     let method = entry.method;
     let payload = entry.data;
+    if (isStoredSource(entry.data)) {
+      if (method !== METHOD_STORED) throw new FanoteError("invalid-input", `Entry ${entry.name} cannot be copied: it is compressed`);
+      return { name, payload, method, crc: entry.data.crc32, size: entry.data.length };
+    }
     if (method === METHOD_DEFLATED) {
       const deflated = deflateRaw(entry.data);
       if (deflated.length < entry.data.length) payload = deflated;
@@ -939,25 +949,33 @@ var writeZip = (entries) => {
   });
   const total = prepared.reduce((sum, entry) => sum + 30 + entry.name.length + entry.payload.length + 46 + entry.name.length, 22);
   if (total > MAX_U32) throw new FanoteError("too-large", "Archive would exceed 4 GiB");
-  const sink = new ByteSink(total);
+  const parts = [];
   const offsets = [];
+  let at = 0;
+  const push = (part) => {
+    parts.push(part);
+    at += part.length;
+  };
   for (const entry of prepared) {
-    offsets.push(sink.length);
-    sink.u32(LOCAL_SIG);
-    sink.u16(20);
-    sink.u16(FLAG_UTF8);
-    sink.u16(entry.method);
-    sink.u16(0);
-    sink.u16(DOS_DATE_1980_01_01);
-    sink.u32(entry.crc);
-    sink.u32(entry.payload.length);
-    sink.u32(entry.size);
-    sink.u16(entry.name.length);
-    sink.u16(0);
-    sink.bytes(entry.name);
-    sink.bytes(entry.payload);
+    offsets.push(at);
+    const header = new ByteSink(30 + entry.name.length);
+    header.u32(LOCAL_SIG);
+    header.u16(20);
+    header.u16(FLAG_UTF8);
+    header.u16(entry.method);
+    header.u16(0);
+    header.u16(DOS_DATE_1980_01_01);
+    header.u32(entry.crc);
+    header.u32(entry.payload.length);
+    header.u32(entry.size);
+    header.u16(entry.name.length);
+    header.u16(0);
+    header.bytes(entry.name);
+    push(header.result());
+    push(entry.payload);
   }
-  const centralStart = sink.length;
+  const centralStart = at;
+  const sink = new ByteSink(total - centralStart);
   prepared.forEach((entry, index) => {
     sink.u32(CENTRAL_SIG);
     sink.u16(20);
@@ -978,7 +996,7 @@ var writeZip = (entries) => {
     sink.u32(offsets[index]);
     sink.bytes(entry.name);
   });
-  const centralSize = sink.length - centralStart;
+  const centralSize = sink.length;
   sink.u32(END_SIG);
   sink.u16(0);
   sink.u16(0);
@@ -987,7 +1005,19 @@ var writeZip = (entries) => {
   sink.u32(centralSize);
   sink.u32(centralStart);
   sink.u16(0);
-  return sink.result();
+  push(sink.result());
+  return { parts, size: at };
+};
+var writeZip = (entries) => {
+  const { parts, size } = writeZipParts(entries);
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    if (isStoredSource(part)) throw new FanoteError("invalid-input", "An entry was given without its bytes");
+    bytes.set(part, at);
+    at += part.length;
+  }
+  return bytes;
 };
 var u16 = (data, at) => data[at] | data[at + 1] << 8;
 var u32 = (data, at) => (data[at] | data[at + 1] << 8 | data[at + 2] << 16 | data[at + 3] << 24) >>> 0;
@@ -1133,7 +1163,7 @@ var looksLikeFanote = (head) => {
   for (let i = 0; i < MIMETYPE_BYTES.length; i += 1) if (head[at + name.length + i] !== MIMETYPE_BYTES[i]) return false;
   return true;
 };
-var writeFanote = async (input) => {
+var archiveEntries = async (input) => {
   if (!isFanoteKind(input.kind)) throw new FanoteError("invalid-input", `Unknown kind ${String(input.kind)}`);
   const source = input.entries instanceof Map ? [...input.entries] : Object.entries(input.entries);
   const names = source.map(([name]) => name);
@@ -1158,7 +1188,7 @@ var writeFanote = async (input) => {
   }
   const sorted = source.slice().sort((a, b) => compareEntryNames(a[0], b[0]));
   const records = {};
-  for (const [name, data] of sorted) records[name] = { sha256: await sha256Hex(data), size: data.length };
+  for (const [name, data] of sorted) records[name] = { sha256: isStoredSource(data) ? data.sha256 : await sha256Hex(data), size: data.length };
   const contentHash = await fanoteContentHash(records);
   const previewSource = input.preview === "current" ? contentHash : input.preview ? input.preview.source : null;
   if (previewSource !== null && !/^[0-9a-f]{64}$/u.test(previewSource)) throw new FanoteError("invalid-input", "Preview source must be a SHA-256 hex string");
@@ -1189,7 +1219,15 @@ var writeFanote = async (input) => {
       method: data.length === 0 || isStoredByName(name) ? METHOD_STORED : METHOD_DEFLATED
     }))
   ];
+  return { zipEntries, manifest };
+};
+var writeFanote = async (input) => {
+  const { zipEntries, manifest } = await archiveEntries(input);
   return { bytes: writeZip(zipEntries), manifest };
+};
+var writeFanoteParts = async (input) => {
+  const { zipEntries, manifest } = await archiveEntries(input);
+  return { ...writeZipParts(zipEntries), manifest };
 };
 var openFanote = (data, limits = DEFAULT_FANOTE_LIMITS) => {
   const directory = readZipDirectory(data, limits);
@@ -1263,6 +1301,12 @@ var openFanote = (data, limits = DEFAULT_FANOTE_LIMITS) => {
   return archive;
 };
 var sameFanoteContent = (a, b) => a.contentHash === b.contentHash && (a.preview?.source ?? null) === (b.preview?.source ?? null) && a.title === b.title;
+
+// src/lib/fanote/noteDate.ts
+var MOMENT = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d(?::\d\d)?)$/u;
+var momentOf = (created) => created && MOMENT.test(created) ? Date.parse(created.replace(/([+-]\d\d)$/u, "$1:00")) : NaN;
+var madeAtAnotherTime = (one, other) => Math.abs(momentOf(one) - momentOf(other)) > 0;
+var isAnotherNote = (created, dates) => dates.length > 0 && dates.every((date) => madeAtAnotherTime(created, date));
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   DEFAULT_FANOTE_LIMITS,
@@ -1308,11 +1352,14 @@ var sameFanoteContent = (a, b) => a.contentHash === b.contentHash && (a.preview?
   fanoteContentHash,
   inflateRaw,
   inflateRawAsync,
+  isAnotherNote,
   isCanonicalInteger,
   isFanoteKind,
   isStoredByName,
+  isStoredSource,
   limitedCodeLengths,
   looksLikeFanote,
+  madeAtAnotherTime,
   openFanote,
   parseManifest,
   readZipDirectory,
@@ -1321,5 +1368,7 @@ var sameFanoteContent = (a, b) => a.contentHash === b.contentHash && (a.preview?
   unknownManifestKeys,
   utf8Length,
   writeFanote,
-  writeZip
+  writeFanoteParts,
+  writeZip,
+  writeZipParts
 });

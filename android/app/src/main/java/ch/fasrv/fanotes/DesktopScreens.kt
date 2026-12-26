@@ -4056,7 +4056,7 @@ fun OverviewScreen(
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(ui("Ordnerübersicht"), style = MaterialTheme.typography.titleLarge)
+                Text(ui("Übersicht"), style = MaterialTheme.typography.titleLarge)
                 Text(
                     ui("Alle Ordner auf einen Blick. Tippe eine Zeile an, um die letzte Notiz zu öffnen."),
                     fontSize = 12.sp,
@@ -8178,7 +8178,7 @@ private fun SettingsPage(
                         SettingRow("Editor-Schriftgröße") {
                             SettingSlider(metrics.fontSizePx.toFloat(), 12f, 26f, 1f, " px") { model.updateDesk("editor-font", it.toInt().toString()) }
                         }
-                        SettingRow("KI-Vorschau-Schriftgröße") {
+                        SettingRow("AI-Vorschau-Schriftgröße") {
                             SettingSlider(metrics.previewFontPx.toFloat(), 13f, 28f, 1f, " px") { model.updateDesk("preview-font", it.toInt().toString()) }
                         }
                         SettingRow("Zeilenhöhe", divider = false) {

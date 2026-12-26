@@ -17,7 +17,8 @@ import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { managedKindOfPath } from './managedMerge'
 import { isFamdSyncPath, isFanoteSyncPath, type NoteSyncKind } from '../famd'
 import { canonicalHashOf, canonicalNote, identityOf, isUnreadable, judgeNote, type JudgedNote } from './noteJudge'
-import { fanoteBaseParts, fanoteKindOf, isAnotherNote, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
+import { baseCreated, fanoteBaseParts, fanoteCreated, fanoteKindOf, isNoteKept, isOlderOtherKind, lostOnlyItsPreview, muchSmaller } from './fanoteMerge'
+import { isAnotherNote, madeAtAnotherTime } from '../fanote/noteDate'
 import { equalBytes } from './noteWork'
 import { runNoteWork } from './noteWorkClient'
 import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
@@ -45,6 +46,18 @@ const fanoteFacts = (path: string, bytes: Uint8Array): { pdf?: true; previewCrc?
   if (!isFanoteSyncPath(path)) return {}
   const crc = fanotePreviewCrc(bytes)
   return { ...(fanoteHoldsPdf(bytes) ? { pdf: true as const } : {}), ...(crc !== null ? { previewCrc: crc } : {}) }
+}
+/** The date of the note at `path`, "-" for none that can be kept. Undefined for loose files and the two lists: they have no such rule. */
+const noteDate = (path: string, bytes: Uint8Array) => (isFanoteSyncPath(path) && managedKindOfPath(path) === null ? fanoteCreated(bytes) ?? '-' : undefined)
+/**
+ * What the state keeps of the dates of a note: `created` is that of the archive on this device, `dates` all it is known by when there is
+ * more than one, that of the version it shares with the server first. `known`: the earlier ones of the same note.
+ */
+const noteDates = (path: string, here: Uint8Array, common?: string, known: readonly string[] = []): { created?: string; dates?: string[] } => {
+  const created = noteDate(path, here)
+  const [first = created, own] = [common, created]
+  const dates = [...new Set([first, own, ...known])].filter((date, at): date is string => Boolean(date) && (at === 0 || date !== '-')).slice(0, MAX_NOTE_DATES)
+  return { created, dates: dates.length > 1 ? dates : undefined }
 }
 /** The ids of the pictures an archive holds (`pictures/<id>.<ext>`), null when it does not open. */
 const fanotePictureIds = (bytes: Uint8Array): ReadonlySet<string> | null => {
@@ -151,7 +164,7 @@ export type SyncPublicState = {
   formatHeld?: number
 }
 
-type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** CRC-32 of the `preview.pdf` of a `.fanote` at the last sync: a changed preview alone is uploaded, a changed statistic is not. */ previewCrc?: number; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
+type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** CRC-32 of the `preview.pdf` of a `.fanote` at the last sync: a changed preview alone is uploaded, a changed statistic is not. */ previewCrc?: number; /** The date in the manifest of the `.fanote` here at the last sync, "-" for none. Missing: a record of an older version. */ created?: string; /** All dates this note is known by when there is more than one, the common version's first: it was converted twice (see `noteDates`). */ dates?: string[]; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type UnsupportedRemote = { id: string; path: string }
@@ -298,6 +311,12 @@ export const FANOTE_VIEW_MAX_AGE_MS = 60_000
 const MAX_UPLOAD_REFUSALS = 2
 /** How many names the user freed are remembered (`freed` in the sync state), the latest ones. */
 const MAX_FREED_NAMES = 500
+/** How many dates one note is known by at most (converted again and again). */
+const MAX_NOTE_DATES = 4
+/** How much is read per cycle to add the dates an older version did not record. */
+const DATES_PER_CYCLE_BYTES = 16 * 1024 * 1024
+/** Larger archives are not read for it; their date is added when a change arrives while the file is unchanged. */
+const MAX_DATE_FILE_BYTES = 48 * 1024 * 1024
 const TOMBSTONE_REFUSED_MESSAGE = 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.'
 const TOMBSTONE_CORRUPT_MESSAGE = 'Auf den anderen Geräten gelöscht. Diese Fassung ist hier beschädigt oder unvollständig und bleibt nur auf diesem Gerät.'
 const UPLOAD_REFUSED_MESSAGE = 'Der Sync-Server lehnt diese Fassung wiederholt ab (Konflikt mit der Fassung auf dem Server). Sie bleibt auf diesem Gerät und wird erst nach der nächsten Änderung oder neuen Fassung vom Server erneut gesendet.'
@@ -488,6 +507,8 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
         ...(candidate.blank === true ? { blank: true } : {}),
         ...(typeof candidate.previewCrc === 'number' && Number.isFinite(candidate.previewCrc) ? { previewCrc: candidate.previewCrc } : {}),
         ...(candidate.pdf === true ? { pdf: true as const } : {}),
+        ...(typeof candidate.created === 'string' && candidate.created && candidate.created.length <= 64 ? { created: candidate.created } : {}),
+        ...(typeof candidate.created === 'string' && candidate.created && Array.isArray(candidate.dates) && candidate.dates.length > 1 && candidate.dates.every((date) => typeof date === 'string' && date && date.length <= 64) ? { dates: candidate.dates.slice(0, MAX_NOTE_DATES) } : {}),
       }
     }
     const ctimes: Record<string, number> = {}
@@ -567,6 +588,7 @@ const markPendingDelete = (state: Pick<PersistedState, 'files' | 'pendingDeletes
   if (archive && !state.files[normal] && state.files[archive]) marks.push(archive)
   state.pendingDeletes = [...new Set([...state.pendingDeletes, ...marks])]
   if (user) state.gone = [...new Set([...(state.gone ?? []), ...marks])]
+  return marks
 }
 
 /** Whether `raw` is a sync state of `accountId` that holds something worth resuming (a sign-out keeps it, see `forgetSession`). */
@@ -2131,6 +2153,7 @@ export class SyncEngine {
     this.state = null
     this.forgetFanoteView()
     this.uploadRefusals.clear()
+    this.datesLookedAt.clear()
     // The pause belonged to this session. Whoever signs in next starts with an open gate.
     this.throttledUntil = 0
     this.newAccountHold = false
@@ -2379,11 +2402,15 @@ export class SyncEngine {
 
   /** The app calls this after every local write; a short debounce batches bursts of autosaves. */
   notifyLocalChange() {
+    this.localWrites += 1
     this.tellLocalChange()
     if (!this.session || !this.options?.automatic()) return
     if (this.debounce !== null) window.clearTimeout(this.debounce)
     this.debounce = window.setTimeout(() => { this.debounce = null; void this.syncNow('local-change') }, LOCAL_DEBOUNCE_MS)
   }
+
+  /** How often the app has said that it wrote something: work that can wait stops when it grows. */
+  private localWrites = 0
 
   private tellLocalChange() {
     for (const listener of [...this.localChangeListeners]) {
@@ -2414,6 +2441,7 @@ export class SyncEngine {
    */
   notifyInkSaved() {
     const now = Date.now()
+    this.localWrites += 1
     this.inkWaiting = { since: this.inkWaiting?.since ?? now, savedAt: now }
     this.armInk()
   }
@@ -2589,6 +2617,12 @@ export class SyncEngine {
     else delete state.leaving
   }
 
+  /**
+   * Marks set since the push that runs now began to look at the folder. A name can be marked already and be marked again: the user
+   * trashed a list, wrote a new one, and trashes that one while it is uploaded. The push did not see that; the next one settles it.
+   */
+  private readonly markedSinceScan = new Set<string>()
+
   private mark(path: string, user: { goneWith: readonly string[] | null } | null) {
     const normal = path.replace(/^\/+|\/+$/gu, '')
     if (!normal || normal.split('/').some((segment) => !segment || segment === '.' || segment === '..')) return
@@ -2596,7 +2630,7 @@ export class SyncEngine {
       this.markDeletedWhileSignedOut(normal, user)
       return
     }
-    markPendingDelete(this.state, normal, user)
+    for (const mark of markPendingDelete(this.state, normal, user)) this.markedSinceScan.add(mark)
     void this.persistState().catch((error) => this.reportStateFailure(error))
     this.notifyLocalChange()
   }
@@ -3181,7 +3215,7 @@ export class SyncEngine {
       // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.
       // Not to another note that took the name, even one that still is the same template.
       if (this.state.gone) await this.noteReplacedNow(knownPath)
-      if (local.kind !== 'unreadable' && !this.isReplaced(knownPath) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
+      if (local.kind !== 'unreadable' && !this.isReplaced(knownPath) && !isAnotherNote(noteDate(knownPath, local.bytes) ?? null, await this.datesOf(knownPath, local)) && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
         // A save that landed since the snapshot is not removed: the host refuses (SyncStale), the delete waits.
         await this.removeGuarded(knownPath, local.bytes)
         delete this.state.files[knownPath]
@@ -3250,6 +3284,9 @@ export class SyncEngine {
     if (local && this.state.gone) await this.noteReplacedNow(path)
     // Another note of the old name can hold the same text (an untouched template): only the same archive is unchanged.
     const replacedArchive = isFanoteSyncPath(path) && this.isReplaced(path)
+    const dates = local && local.kind !== 'unreadable' ? await this.datesOf(path, local) : []
+    /** Its date is none of the common note's: it took the name without a mark (another program, an app that ended in between). */
+    const localIsAnother = Boolean(local) && isAnotherNote(noteDate(path, local!.bytes) ?? null, dates)
     // A file that is here but cannot be read (permissions, locked, too large) is not
     // "missing": writing the server's version would replace it without a copy.
     if (!local && (await this.presentHere(path))) return this.unreadableHere(path)
@@ -3268,7 +3305,10 @@ export class SyncEngine {
         contentSha256: local.identity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
         ...fanoteFacts(path, local.bytes),
+        ...noteDates(path, local.bytes, undefined, localIsAnother ? [] : dates),
       }
+      // Sent already, before the app ended: from here on this is the common version.
+      if (this.isNewList(path)) this.forgetReplaced(path)
       if (local.sha256 === meta.sha256 && this.mergeBasesOn(path)) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: (await canonicalNote(path, local.bytes, local.judged)).bytes })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
@@ -3277,7 +3317,7 @@ export class SyncEngine {
       !base
       || local!.kind === 'unreadable'
       // The canonical bytes of the base itself are never a local change, whatever an older identity hash says.
-      || (local!.sha256 !== base.sha256 && local!.rawSha256 !== base.sha256 && (base.contentSha256 && !replacedArchive
+      || (local!.sha256 !== base.sha256 && local!.rawSha256 !== base.sha256 && (base.contentSha256 && !replacedArchive && !localIsAnother
         ? local!.identity !== base.contentSha256
         : true))
     )
@@ -3306,6 +3346,7 @@ export class SyncEngine {
         contentSha256: local.identity || plainIdentity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
         ...fanoteFacts(path, local.bytes),
+        ...noteDates(path, local.bytes, noteDate(path, plain), dates),
       }
       // A `.fanote` base is built from the whole archive: a base kept from the ciphertext alone is dropped, and the next clash of this note loses its merge.
       this.keepBase(path, entry.id, download.revision, plainCanonicalSha, plainCanonical === plain ? { blob: download.blob, ...(isFanoteSyncPath(path) ? { archive: plain } : {}) } : { plain: plainCanonical })
@@ -3319,12 +3360,14 @@ export class SyncEngine {
     const why: MergeWhy & { base?: ConflictFacts['base'] } = {}
     const report = (outcome: ConflictFacts['outcome'], reason: string, copyPath?: string, copyHolds?: 'local' | 'remote') => this.diagnoseConflict(path, { type: clash, reason, outcome, base: why.base ?? baseWord(base, Boolean(base)) }, { base, bytes: Math.max(local?.bytes.byteLength ?? 0, plain.byteLength), deviceId: entry.deviceId, copyPath, copyHolds })
     const metaPolicy = metaSyncPolicy(path)
-    if (!metaPolicy && managedKindOfPath(path) === null && base && local && local.kind !== 'unreadable' && localChanged && remoteKind === 'present' && this.isReplaced(path)) {
+    const remoteDate = noteDate(path, plain)
+    const remoteIsAnother = isAnotherNote(remoteDate ?? null, dates)
+    if (!metaPolicy && managedKindOfPath(path) === null && base && local && local.kind !== 'unreadable' && localChanged && remoteKind === 'present' && (this.isReplaced(path) || (localIsAnother && !remoteIsAnother && local.kind === 'present' && !muchSmaller(local.bytes.byteLength, plain.byteLength)))) {
       // The other device edited the note that had this name; here another note has it now. The edit gets a file of its own.
       if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
       const at = new Date(this.options?.now?.() ?? Date.now())
       const copyPath = await this.writeConflictCopy(path, plain, at, meta.mtimeMs || at.getTime())
-      this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}), ...fanoteFacts(path, plain) }
+      this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}), ...fanoteFacts(path, plain), ...noteDates(path, plain) }
       idIndex.set(entry.id, path)
       const conflict = { path, copyPath, at: at.toISOString() }
       this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
@@ -3387,7 +3430,7 @@ export class SyncEngine {
       // A `.fanote` changed on both sides (docs/FANOTE_FORMAT.md 8.4).
       // Not when it is another note that took the name and still has the same text (an untouched template).
       const baseBytes = await this.loadBase(path, base)
-      if (base?.contentSha256 && plainIdentity === base.contentSha256 && !isAnotherNote(plain, baseBytes, local.bytes)) {
+      if (base?.contentSha256 && plainIdentity === base.contentSha256 && !(dates.length ? remoteIsAnother : madeAtAnotherTime(remoteDate, noteDate(path, local.bytes)))) {
         // The server's newer revision differs from the one this device synced only in its preview: that never
         // beats a real edit. The local archive stays, on top of the new revision, and is uploaded next.
         // Without a preview of its own it takes that one: the preview is most of a short note's bytes, and an archive
@@ -3397,12 +3440,12 @@ export class SyncEngine {
           if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
           await this.writeGuarded(path, previewed, Date.now(), local)
         }
-        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, contentSha256: plainIdentity, ...fanoteFacts(path, plain) }
+        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, contentSha256: plainIdentity, ...fanoteFacts(path, plain), ...noteDates(path, local.bytes, remoteDate, dates) }
         this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
         idIndex.set(entry.id, path)
         return { result: previewed ? 'written' : 'noop', path, merged: true }
       }
-      const merging = (baseBytes && base) || managed ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base?.sha256 ?? '', managed, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now(), maxBytes: this.maxFileBytes() }) : null
+      const merging = (baseBytes && base) || managed ? await runNoteWork('mergeFanote', { base: baseBytes, baseSha256: base?.sha256 ?? '', managed, ...(dates.length ? { dates } : {}), local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now(), maxBytes: this.maxFileBytes() }) : null
       const outcome = merging?.result ?? null
       why.base = baseWord(base, Boolean(baseBytes))
       if (merging) why.reason = merging.reason
@@ -3411,7 +3454,7 @@ export class SyncEngine {
         await this.writeGuarded(path, outcome.bytes, Date.now(), local)
         if (outcome.inkRecord) this.mergedInkRecords.set(`.fanotes/assets/${outcome.inkRecord.id}.json`, outcome.inkRecord.json)
         // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
-        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}), ...fanoteFacts(path, plain) }
+        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}), ...fanoteFacts(path, plain), ...noteDates(path, outcome.bytes, remoteDate, dates) }
         this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
         idIndex.set(entry.id, path)
         this.log('info', `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
@@ -3492,6 +3535,8 @@ export class SyncEngine {
       if (error instanceof SyncStale && newCopy) await this.host.remove(newCopy.copyPath).catch(() => undefined)
       throw error
     }
+    // The server's list is here now, so what the user takes out of it from here on is a deletion.
+    if (managed) this.forgetReplaced(path)
     if (newCopy) {
       this.state.conflicts = [...this.state.conflicts, newCopy].slice(-50)
       this.log('warn', `Konflikt bei „${path}“: die lokale Fassung liegt jetzt unter „${newCopy.copyPath}“.`)
@@ -3511,6 +3556,7 @@ export class SyncEngine {
       ...(storedIdentity ? { contentSha256: storedIdentity } : {}),
       ...(stored.kind === 'blank' ? { blank: true } : {}),
       ...fanoteFacts(path, body),
+      ...noteDates(path, body, remoteDate, remoteIsAnother ? [] : dates),
     }
     idIndex.set(entry.id, path)
     return { result, path }
@@ -3744,6 +3790,7 @@ export class SyncEngine {
     if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
     await this.refreshOfflineFolders()
+    this.markedSinceScan.clear()
     const scanStarted = Date.now()
     let scanned = await this.host.scan()
     this.scanMs = Date.now() - scanStarted
@@ -3777,7 +3824,7 @@ export class SyncEngine {
     // the first in sort order) is synced; the other stays here, is listed as failed and is never changed.
     this.twinLosers = this.findUnicodeTwins(entries)
     for (const [loser, winner] of this.twinLosers) this.failures.set(loser, `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
-    if (this.state.gone) for (const entry of entries) this.noteReplaced(entry.path, entry)
+    if (this.state.gone) for (const entry of entries) await this.noteReplaced(entry.path, entry)
     for (const path of this.state.replaced ?? []) if (this.acceptsPath(path) && !present.has(path) && !this.offlineFolderOf(path)) this.forgetReplaced(path)
     for (const entry of entries) {
       if (this.twinLosers.has(entry.path)) continue
@@ -3993,6 +4040,8 @@ export class SyncEngine {
     }
     await this.settlePendingDeletes(consideredDeletes)
     if (uploads || deletes) this.accountStale = true
+    const looked = new Set(changed)
+    await this.addMissingDates(entries.filter((entry) => !this.twinLosers.has(entry.path) && !looked.has(entry)))
     this.scanCache = null
     this.publishFailures()
     await this.persistState()
@@ -4144,7 +4193,10 @@ export class SyncEngine {
     // A `.fanote` that only changed in its statistics or timestamps (every open and close writes them) is the same note
     // on every device: nothing to send. Another preview alone still goes up (doc 6.3).
     const previewCrc = isFanoteSyncPath(entry.path) ? fanotePreviewCrc(raw) : null
-    const fanoteSameNote = Boolean(base) && isFanoteSyncPath(entry.path) && !this.isReplaced(entry.path) && base!.contentSha256 === identity && (previewCrc === null || base!.previewCrc === previewCrc)
+    const [dates, here] = [await this.datesOf(entry.path, { rawSha256, identity, bytes: raw }, entry), noteDate(entry.path, raw)]
+    // The same text with a date of its own is another note, from the same template: it goes up, so the other devices learn of it.
+    const another = isAnotherNote(here ?? null, dates)
+    const fanoteSameNote = Boolean(base) && isFanoteSyncPath(entry.path) && !this.isReplaced(entry.path) && !another && base!.contentSha256 === identity && (previewCrc === null || base!.previewCrc === previewCrc)
     if (base && ((!isFanoteSyncPath(entry.path) && base.contentSha256 === identity) || fanoteSameNote || base.sha256 === judgedSha256 || base.sha256 === rawSha256)) {
       // Touched but the same note (a statistics write, a new timestamp, or the
       // editor saved the same text): nothing to send.
@@ -4155,6 +4207,7 @@ export class SyncEngine {
         size: entry.size,
         mtimeMs: entry.mtimeMs,
         ...(previewCrc !== null ? { previewCrc } : {}),
+        ...(dates.length ? noteDates(entry.path, raw, dates[0], another ? [] : dates) : {}),
         ...(kind === 'blank' ? { blank: true } : { blank: undefined }),
       }
       this.cleared.delete(entry.path)
@@ -4173,6 +4226,8 @@ export class SyncEngine {
     // An archive that lost its preview only (a placeholder in its place, or none) is as much of a note as before.
     const previewGone = severeShrink && !lostPdf && !clearing && !trimmed && kind === 'present' && isFanoteSyncPath(entry.path) ? await this.judgePreviewLoss(base!, raw) : 'guard'
     if (previewGone !== 'guard') severeShrink = false
+    // `joinLists` has measured this one already, as the server does.
+    if (severeShrink && this.isNewList(entry.path) && this.joinedLists.get(entry.path) === rawSha256) severeShrink = false
     // The list that got its name back from a PDF (or another note) which is kept under a name of its own.
     let movedAside = (severeShrink || kind === 'blank') && base && !base.blank && !clearing && !trimmed && managedKindOfPath(entry.path) !== null && isFanoteSyncPath(entry.path) ? await this.judgeMovedAside(entry.path, base, raw) : 'guard'
     // Until the other note is on the server, or while the new list is still empty, this one waits.
@@ -4201,7 +4256,7 @@ export class SyncEngine {
       this.log('warn', kind === 'blank'
         ? `„${entry.path}“ ist leer und wird nicht über die vorhandene Fassung hochgeladen.`
         : `„${entry.path}“ ist viel kürzer als die vorhandene Fassung und wird nicht darüber hochgeladen.`)
-      return this.restoreInstead(entry, base!, raw)
+      return this.restoreInstead(entry, base!, raw, 'blank', false, depth)
     }
     const id = base?.id ?? await fileIdFor(this.keys, entry.path)
     const waiting = this.newerRemoteWaiting(id, base?.revision ?? 0)
@@ -4210,16 +4265,23 @@ export class SyncEngine {
     // be refused again. They wait until the file changes here or a pull moves the base, and the file is listed with
     // the reason instead of being sent on every cycle.
     const { bytes, sha256 } = await canonicalNote(entry.path, raw, judged)
-    const refusalKey = `${id}:${base?.revision ?? 0}:${sha256}`
+    // Converted twice, this file has a date of its own (see `datesOf`). The server keeps the one the other devices know: with a
+    // new date they would take the edit for another note. The file here stays as it is.
+    let sent = { bytes, sha256 }
+    if (!another && !this.isReplaced(entry.path) && madeAtAnotherTime(here, dates[0])) {
+      const dated = await runNoteWork('withDate', { archive: raw, created: dates[0], maxBytes: this.maxFileBytes() })
+      if (dated) sent = { bytes: dated, sha256: await sha256Hex(dated) }
+    }
+    const refusalKey = `${id}:${base?.revision ?? 0}:${sent.sha256}`
     const refusals = this.uploadRefusals.get(entry.path)
     if (refusals && refusals.key === refusalKey && refusals.count >= MAX_UPLOAD_REFUSALS) {
       this.failures.set(entry.path, refusals.reason ?? UPLOAD_REFUSED_MESSAGE)
       return 'held'
     }
-    const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
+    const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: sent.bytes.byteLength, sha256: sent.sha256 })
     let baseRevision = base?.revision ?? 0
     let freed = false
-    const blob = await this.encryptForUpload(entry.path, id, baseRevision, bytes, sha256)
+    const blob = await this.encryptForUpload(entry.path, id, baseRevision, sent.bytes, sent.sha256)
     const blobSha256 = await sha256Hex(blob)
     // A 409 is resolved here from the entry the server sends back. Waiting for
     // the next pull is not enough: that entry can be older than the pull cursor
@@ -4227,24 +4289,25 @@ export class SyncEngine {
     // upload would be refused on every cycle and the note would never sync.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: freed || (clearing && kind === 'blank') || storyClear || trimmed || previewGone === 'lost' || movedAside === 'kept' }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
+        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: freed || (clearing && kind === 'blank') || storyClear || trimmed || previewGone === 'lost' || movedAside === 'kept' }, sent.sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
         if (isInkNote(entry.path)) this.inkBytes += blob.byteLength
         if (isInkRecord(entry.path)) this.inkRecords.set(entry.path, { at: Date.now(), bytes: blob.byteLength })
         this.cleared.delete(entry.path)
         this.forgetReplaced(entry.path)
         this.forgetEdited(entry.path)
         this.uploadRefusals.delete(entry.path)
-        this.rememberStoryBase(entry.path, revision, bytes)
-        this.keepBase(entry.path, id, revision, sha256, { blob, archive: bytes })
+        this.rememberStoryBase(entry.path, revision, sent.bytes)
+        this.keepBase(entry.path, id, revision, sent.sha256, { blob, archive: sent.bytes })
         this.state.files[entry.path] = {
           id,
           revision,
-          sha256,
+          sha256: sent.sha256,
           size: entry.size,
           mtimeMs: entry.mtimeMs,
           contentSha256: identity,
           ...(kind === 'blank' ? { blank: true } : {}),
           ...fanoteFacts(entry.path, raw),
+          ...noteDates(entry.path, raw, noteDate(entry.path, sent.bytes), another || replaced ? [] : dates),
         }
         return 'uploaded'
       } catch (error) {
@@ -4302,7 +4365,7 @@ export class SyncEngine {
               continue
             }
           }
-          if (base) return this.restoreInstead(entry, { ...base, revision: current?.revision ?? base.revision }, raw, 'guard')
+          if (base) return this.restoreInstead(entry, { ...base, revision: current?.revision ?? base.revision }, raw, 'guard', false, depth)
           // A new file here under the name of a note deleted on the server: the server keeps refusing a much shorter
           // note in place of the deleted one. It is not recorded as synced (it exists only here: a note another device
           // puts under this name later must meet it as a local change and become a conflict copy, never replace it).
@@ -4324,7 +4387,7 @@ export class SyncEngine {
         if (current?.deleted) {
           if (kind === 'blank') {
             // Nothing to put back over the tombstone. Track the blank file so it is not sent again.
-            this.state.files[entry.path] = { id, revision: current.revision, sha256, size: entry.size, mtimeMs: entry.mtimeMs, contentSha256: identity, blank: true }
+            this.state.files[entry.path] = { id, revision: current.revision, sha256: sent.sha256, size: entry.size, mtimeMs: entry.mtimeMs, contentSha256: identity, blank: true }
             return 'skipped'
           }
           if (attempt === 0) {
@@ -4374,7 +4437,7 @@ export class SyncEngine {
             return this.holdUpload(entry.path, 'unusable')
           }
         }
-        if (kind === 'blank' && base) return this.restoreInstead(entry, base, raw)
+        if (kind === 'blank' && base) return this.restoreInstead(entry, base, raw, 'blank', false, depth)
         return 'conflict'
       }
     }
@@ -4498,7 +4561,7 @@ export class SyncEngine {
    * A tracked note that cannot be read here. The server copy is written back beside it, unless the note was deleted on
    * another device: that is reported once and the same bytes are not looked up again (no download per cycle).
    */
-  private async restoreUnreadable(entry: SyncScanEntry, base: LocalBase, raw: Uint8Array): Promise<'conflict' | 'skipped' | 'held'> {
+  private async restoreUnreadable(entry: SyncScanEntry, base: LocalBase, raw: Uint8Array): ReturnType<SyncEngine['restoreInstead']> {
     const sha256 = await this.refusalHash(entry.path, raw)
     const refusals = this.uploadRefusals.get(entry.path)
     if (refusals && refusals.key === `${base.id}:${base.revision}:${sha256}` && refusals.count >= MAX_UPLOAD_REFUSALS) {
@@ -4509,7 +4572,7 @@ export class SyncEngine {
   }
 
   /** The blank (or, after a guard rejection, collapsed) local file is kept beside the note. The server copy is written back. */
-  private async restoreInstead(entry: SyncScanEntry, base: LocalBase, localBytes: Uint8Array, why: 'blank' | 'guard' = 'blank', corrupt = false): Promise<'conflict' | 'skipped'> {
+  private async restoreInstead(entry: SyncScanEntry, base: LocalBase, localBytes: Uint8Array, why: 'blank' | 'guard' = 'blank', corrupt = false, depth = 0): Promise<'uploaded' | 'unchanged' | 'conflict' | 'skipped' | 'held' | 'resolved'> {
     if (!this.session || !this.host || !this.state || !this.keys) return 'skipped'
     // The editor still holds this note. Writing under it would be saved over again; try once it is quiet.
     if (this.pathBusy(entry.path)) return 'skipped'
@@ -4541,6 +4604,11 @@ export class SyncEngine {
     // The download took a while: a save (or an editor) since `localBytes` was read is newer than the copy about to
     // be made. The note is left alone and meets the next cycle's fresh look.
     if (this.pathBusy(entry.path) || await this.changedSince(entry.path, localBytes)) return 'skipped'
+    // Only a list written anew. Any other very short list may be the user's own large deletion: the copy is its only trace.
+    // The server refused the joined list itself: joining again would only end the same way.
+    const refused = why === 'guard' && this.joinedLists.get(entry.path) === await sha256Hex(localBytes)
+    const joined = this.isNewList(entry.path) && !refused ? await this.joinLists(entry.path, localBytes, plain) : null
+    if (joined) return this.restoreListWith(entry, base.id, download, localBytes, plain, joined, depth)
     const at = new Date(this.options?.now?.() ?? Date.now())
     const copyPath = await this.writeConflictCopy(entry.path, localBytes, at, at.getTime())
     let stat: SyncScanEntry
@@ -4554,6 +4622,7 @@ export class SyncEngine {
       }
       throw error
     }
+    if (this.isNewList(entry.path)) this.forgetReplaced(entry.path)
     const conflict = { path: entry.path, copyPath, at: at.toISOString() }
     this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
     this.log('warn', why === 'guard'
@@ -4573,8 +4642,52 @@ export class SyncEngine {
       size: stat.size,
       mtimeMs: stat.mtimeMs,
       ...(plainIdentity ? { contentSha256: plainIdentity } : {}),
+      ...noteDates(entry.path, plain),
     }
     return 'conflict'
+  }
+
+  /**
+   * The server's task list or calendar (`server`) with the entries of `local`, a much shorter one of the same name: the app
+   * writes a new list after the old one was trashed or renamed. Without a common version, so an entry `local` lacks is not
+   * deleted. `server` itself when it holds everything. Null when it is not certain (a damaged list,
+   * another note, a task that differs with no later change, still much shorter): then `local` becomes a conflict copy as for any note.
+   */
+  private async joinLists(path: string, local: Uint8Array, server: Uint8Array): Promise<Uint8Array | null> {
+    const { result } = await runNoteWork('joinNewList', { path, local, remote: server, generator: this.fanoteGenerator(), now: this.options?.now?.() ?? Date.now(), maxBytes: this.maxFileBytes() })
+    if (result?.kind !== 'merged') return result ? server : null
+    // As the server measures it: encrypted.
+    return muchSmaller(result.bytes.byteLength + ENCRYPTION_OVERHEAD_BYTES, server.byteLength + ENCRYPTION_OVERHEAD_BYTES) || (await judgeNote(path, result.bytes)).kind !== 'present' ? null : result.bytes
+  }
+
+  /** SHA-256 of the lists `restoreListWith` joined and that are not on the server yet. */
+  private readonly joinedLists = new Map<string, string>()
+
+  /** Writes `joined` (see `joinLists`) over the short list here; entries the server lacks are uploaded in this cycle. */
+  private async restoreListWith(entry: SyncScanEntry, id: string, { revision, blob }: { revision: number; blob: Uint8Array }, localBytes: Uint8Array, server: Uint8Array, joined: Uint8Array, depth: number) {
+    const { path } = entry
+    const judged = await judgeNote(path, server)
+    if (this.pathBusy(path) || !this.state) return 'skipped' as const
+    let stat: SyncScanEntry
+    try {
+      stat = await this.writeGuarded(path, joined, this.options?.now?.() ?? Date.now(), { bytes: localBytes })
+    } catch (error) {
+      // A save landed since: the next cycle takes a fresh look.
+      if (error instanceof SyncStale) return 'skipped' as const
+      throw error
+    }
+    const more = joined !== server
+    if (more) this.joinedLists.set(path, await sha256Hex(joined))
+    else this.forgetReplaced(path)
+    const [sha256, identity] = [canonicalHashOf(judged), isUnreadable(judged) ? '' : identityOf(judged)]
+    // With entries of its own: the server's size and no mtime, so the push sees the list as changed.
+    this.state.files[path] = { id, revision, sha256, size: more ? server.byteLength : stat.size, mtimeMs: more ? 0 : stat.mtimeMs, ...(identity ? { contentSha256: identity } : {}), ...fanoteFacts(path, server) }
+    this.keepBase(path, id, revision, sha256, { blob, ...(isFanoteSyncPath(path) ? { archive: server } : {}) })
+    this.log('info', more
+      ? `Die Einträge der neuen Liste „${path}“ wurden in die Liste vom Server aufgenommen.`
+      : `Die Liste „${path}“ wurde vom Server zurückgeholt; die kurze hier enthielt nichts Neues.`)
+    this.options?.onApplied?.({ written: [path], removed: [] })
+    return more && depth === 0 ? this.uploadPath(stat, depth + 1) : 'resolved' as const
   }
 
   private async deletePath(path: string, renamed = false): Promise<'deleted' | 'conflict' | 'skipped'> {
@@ -4770,6 +4883,8 @@ export class SyncEngine {
     const state = this.state
     state.pendingDeletes = state.pendingDeletes.filter((entry) => (
       !considered.has(entry)
+      || this.markedSinceScan.has(entry)
+      || [...this.unreadLists].some((list) => presentNow.has(list) && (list === entry || list.startsWith(`${entry}/`)))
       || tracked.some((candidate) => (candidate === entry || candidate.startsWith(`${entry}/`)) && !presentNow.has(candidate))
     ))
     const gone = state.gone?.filter((entry) => state.pendingDeletes.includes(entry))
@@ -4828,23 +4943,101 @@ export class SyncEngine {
   /**
    * The user renamed, moved or trashed the note the server still has under this path, and `now` is not the version that
    * was synced: another note took the name. Remembered beside the mark until that note was uploaded or is gone, because the
-   * mark is used up after one cycle, while the note can still be open or its upload can fail. The two lists keep their own rule.
+   * mark is used up after one cycle, while the note can still be open or its upload can fail. The two lists
+   * keep their own rule (docs/MANAGED_NOTES_MERGE.md, "A new list in place of a long one").
    */
-  private noteReplaced(path: string, now: { size: number; mtimeMs: number }) {
+  private async noteReplaced(path: string, now: { size: number; mtimeMs: number }) {
     const base = this.state?.files[path]
-    if (!this.state || !base || managedKindOfPath(path) !== null || this.state.replaced?.includes(path)) return
+    if (!this.state || !base || this.state.replaced?.includes(path)) return
     if (base.size === now.size && base.mtimeMs === now.mtimeMs) return
     if (!this.state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return
+    if (managedKindOfPath(path) !== null) {
+      // The user may also have put the old list back and gone on in it: then it is no other list, and what it lacks was deleted.
+      const { state } = this
+      const local = await this.host?.read(path).catch(() => null)
+      const anew = local && await runNoteWork('listWrittenAnew', { path, base: await this.loadBase(path, base), baseSha256: base.sha256, local })
+      if (this.state !== state || state.files[path] !== base || state.replaced?.includes(path)) return
+      // Not readable now: the mark stays for the next look (see `settlePendingDeletes`).
+      if (typeof anew === 'boolean') this.unreadLists.delete(path)
+      else this.unreadLists.add(path)
+      if (!anew) return
+      // A list written anew: the synced version is no common version of it. An entry it lacks was not deleted.
+      this.dropBase(base.id)
+    }
     this.state.replaced = [...(this.state.replaced ?? []), path]
   }
 
+  /** Lists under an open mark that could not be read yet, so nobody knows whether they are the old one (see `noteReplaced`). */
+  private readonly unreadLists = new Set<string>()
+
   private async noteReplacedNow(path: string) {
     const stat = await this.statOf(path)
-    if (stat) this.noteReplaced(path, stat)
+    if (stat) await this.noteReplaced(path, stat)
   }
 
   private isReplaced(path: string) {
-    return Boolean(this.state?.replaced?.includes(path))
+    return managedKindOfPath(path) === null && Boolean(this.state?.replaced?.includes(path))
+  }
+
+  /** The user's own rename, move or trash of the note at `path` is not settled yet: what lies there can be another note. */
+  private isMarked(path: string) {
+    return this.isReplaced(path) || this.isPendingDelete(path) || Boolean(this.state?.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)))
+  }
+
+  /**
+   * The dates of the note both sides had at `path`, the common version's first. There are more when it was converted twice: a file
+   * with equal content was left as it is, or the server's took its place. None for loose files, for the two lists, and
+   * where the common version is not known. The record of an older version has only the first: the file here, unchanged since the
+   * last sync, is then the same note whatever its date says, and its date is added. An open mark of the user's goes before that.
+   */
+  private async datesOf(path: string, here: { bytes: Uint8Array; rawSha256: string; identity: string }, seen?: { size: number; mtimeMs: number }): Promise<string[]> {
+    const base = this.state?.files[path]
+    if (!base || !isFanoteSyncPath(path) || managedKindOfPath(path) !== null) return []
+    let known = base
+    if (!known.created) {
+      const stored = await this.loadBase(path, base)
+      const common = stored && baseCreated(stored, base.sha256)
+      if (!common) return []
+      const stat = seen ?? await this.statOf(path)
+      const same = here.rawSha256 === base.sha256 || (Boolean(base.contentSha256) && here.identity === base.contentSha256 && base.mtimeMs !== 0 && here.bytes.byteLength === base.size && stat?.size === base.size && stat.mtimeMs === base.mtimeMs)
+      if (!same || this.isMarked(path)) return [common]
+      known = { ...base, ...noteDates(path, here.bytes, common) }
+      if (this.state!.files[path] === base) this.state!.files[path] = known
+    }
+    return known.dates ?? [known.created!]
+  }
+
+  /** The notes whose date an older version did not record and that were looked at in this session (see `addMissingDates`). */
+  private readonly datesLookedAt = new Set<string>()
+
+  /**
+   * Records of an older version know no date of the file here. It is added while the file is unchanged, a part of them in every
+   * cycle, because every archive has to be read for it once. After everything else, and only until the user writes: the rest is
+   * for a later cycle.
+   */
+  private async addMissingDates(entries: readonly SyncScanEntry[]) {
+    let left = DATES_PER_CYCLE_BYTES
+    const writes = this.localWrites
+    for (const entry of entries) {
+      const base = this.state?.files[entry.path]
+      if (!base || base.created || !base.sha256 || !entry.mtimeMs || base.size !== entry.size || base.mtimeMs !== entry.mtimeMs) continue
+      if (!isFanoteSyncPath(entry.path) || managedKindOfPath(entry.path) !== null || entry.size > MAX_DATE_FILE_BYTES || this.datesLookedAt.has(entry.path) || this.isMarked(entry.path) || this.pathBusy(entry.path)) continue
+      // One large file has a cycle for itself.
+      if (left < entry.size && left < DATES_PER_CYCLE_BYTES) return
+      // Room for the window between two files, however small they are.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      if (this.stopRequested || this.queued || this.localWrites !== writes) return
+      left -= entry.size
+      const raw = await this.host?.read(entry.path).catch(() => null)
+      if (!raw || raw.byteLength !== entry.size) continue
+      this.datesLookedAt.add(entry.path)
+      await this.datesOf(entry.path, { bytes: raw, rawSha256: await sha256Hex(raw), identity: base.contentSha256 ?? '' }, entry)
+    }
+  }
+
+  /** A task list or calendar written anew after the user trashed or renamed the old one (see `noteReplaced`), not uploaded yet. */
+  private isNewList(path: string) {
+    return managedKindOfPath(path) !== null && Boolean(this.state?.replaced?.includes(path))
   }
 
   /**
@@ -4859,6 +5052,7 @@ export class SyncEngine {
   }
 
   private forgetReplaced(path: string) {
+    this.joinedLists.delete(path)
     if (!this.state?.replaced) return
     const rest = this.state.replaced.filter((item) => item !== path)
     if (rest.length) this.state.replaced = rest
@@ -4927,6 +5121,7 @@ export class SyncEngine {
         size: stat.size,
         mtimeMs: stat.mtimeMs,
         ...(identity ? { contentSha256: identity } : {}),
+        ...noteDates(path, plain),
       }
     } catch {
       // Leave the tracking entry. Do not upload and do not tombstone.
@@ -5094,6 +5289,8 @@ export class SyncEngine {
         const now = this.options?.now?.() ?? Date.now()
         const written: string[] = []
         const removed: string[] = []
+        /** Copies of files that were saved again in the last moment: still a conflict. */
+        const stays = new Set<string>()
         appliedWritten = written
 
         if (keep === 'copy') {
@@ -5123,8 +5320,10 @@ export class SyncEngine {
           }
           // The upload took a while. An edit that landed on an original in that time (autosave, external tool) is newer
           // than the bytes shown in the preview: nothing local is replaced then (the uploaded revisions are rolled back).
+          const seenNow = new Map<string, string | null>()
           for (const pair of group.pairs) {
             const seen = await host.read(pair.path).catch(() => null)
+            seenNow.set(pair.path, seen && await sha256Hex(seen))
             if (this.conflictBusy(pair.path) || this.conflictBusy(pair.copyPath) || await conflictFingerprint(pair.path, seen) !== expected[pair.path]) {
               await this.revertChosen(uploaded, now)
               return changed
@@ -5135,14 +5334,27 @@ export class SyncEngine {
             // The server archived the replaced version on upload. On desktop it also goes to the
             // system trash; the browser vault deletes for good, so there the file is overwritten in place.
             const browser = this.options?.platform === 'web' || this.options?.platform === 'browser-preview'
-            if (!browser && await this.exists(pair.path)) await host.remove(pair.path)
-            const stat = await host.write(pair.path, bytes, now)
+            // A save that is through since that look (a pack of the open note is one) is not replaced: the copy stays then.
+            const seen = seenNow.get(pair.path) ?? null
+            let stat: SyncScanEntry
+            try {
+              if (!browser && seen !== null) await host.remove(pair.path, undefined, { sha256: seen })
+              stat = await host.write(pair.path, bytes, now, undefined, { sha256: browser ? seen : null })
+            } catch (error) {
+              if (!(error instanceof Error && error.message.includes('SYNC_STALE'))) throw error
+              if (!written.length) {
+                await this.revertChosen(uploaded, now)
+                return changed
+              }
+              stays.add(pair.copyPath)
+              continue
+            }
             // Offline the recorded base stays: the next push sees the new bytes and sends them on top of it.
             if (online) this.state.files[pair.path] = { ...this.state.files[pair.path], size: stat.size, mtimeMs: stat.mtimeMs }
             written.push(pair.path)
           }
           for (const pair of group.pairs) {
-            if (await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
+            if (!stays.has(pair.copyPath) && await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
           }
         } else if (keep === 'original') {
           for (const pair of group.pairs) {
@@ -5169,7 +5381,7 @@ export class SyncEngine {
           }
         }
 
-        const copies = new Set(group.pairs.map((pair) => pair.copyPath))
+        const copies = new Set(group.pairs.map((pair) => pair.copyPath).filter((path) => !stays.has(path)))
         this.state.conflicts = this.state.conflicts.filter((conflict) => !copies.has(conflict.copyPath))
         await this.persistState()
         if (written.length || removed.length) this.options?.onApplied?.({ written, removed })
@@ -5235,6 +5447,7 @@ export class SyncEngine {
       mtimeMs,
       ...(identity ? { contentSha256: identity } : {}),
       ...(kind === 'blank' ? { blank: true } : {}),
+      ...noteDates(path, raw),
     }
   }
 

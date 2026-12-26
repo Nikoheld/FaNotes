@@ -589,7 +589,11 @@ const badSegment = (segment) => (
   || segment.includes(':') || /[. ]$/u.test(segment) || RESERVED_DEVICE.test(segment) || /~\d/u.test(segment)
 )
 
-const createVault = ({ root, excluded = [], now = () => new Date() }) => {
+/**
+ * `folders`: the folders the user linked to another place, { vault path: [absolute folders] } (folder-locations.cjs).
+ * Like in the app, such a folder's notes live there, and the folder of that name inside the vault is not shown.
+ */
+const createVault = ({ root, excluded = [], folders = {}, now = () => new Date() }) => {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new McpError('The vault path is not set.', 'unavailable')
   const excludedList = normalizeExcluded(excluded, root)
   const cache = new Map()
@@ -607,6 +611,28 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   const realRoot = () => {
     realRootPromise ??= fsp.realpath(root).catch(() => { throw new McpError('The FaNotes vault folder is not reachable.', 'unavailable') })
     return realRootPromise
+  }
+
+  const sameName = (value) => (CASE_INSENSITIVE_FS ? foldPath(value) : value)
+  /** The linked folder that holds `rel` (the longest one), as { folder, bases }, or null. */
+  const linkOf = (rel) => {
+    let best = null
+    for (const [folder, bases] of Object.entries(folders ?? {})) {
+      if (rel !== '' && (sameName(rel) === sameName(folder) || sameName(rel).startsWith(`${sameName(folder)}/`)) && (!best || folder.length > best.folder.length)) best = { folder, bases }
+    }
+    return best
+  }
+  /** Where `rel` can lie on disk, as [{ base, prefix, segments }]: `base` is a real folder that stands for the vault path `prefix`. */
+  const placesOf = async (rel) => {
+    const link = linkOf(rel)
+    if (!link) return [{ base: await realRoot(), prefix: '', segments: rel ? rel.split('/') : [] }]
+    const depth = link.folder.split('/').length
+    const places = []
+    for (const folder of link.bases) {
+      const base = await fsp.realpath(folder).catch(() => null)
+      if (base) places.push({ base, prefix: rel.split('/').slice(0, depth).join('/'), segments: rel.split('/').slice(depth) })
+    }
+    return places
   }
 
   const isExcluded = (rel) => {
@@ -633,21 +659,20 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   }
 
   const resolveReal = async (rel) => {
-    const rootReal = await realRoot()
-    let real
-    try {
-      real = await fsp.realpath(path.join(rootReal, ...rel.split('/')))
-    } catch {
-      throw new McpError('That note was not found.', 'not_found')
+    for (const { base, prefix, segments } of await placesOf(rel)) {
+      const expected = path.join(base, ...segments)
+      const real = await fsp.realpath(expected).catch(() => null)
+      if (!real) continue
+      // The real path must be the lexical path: any symlink on the way (even one that
+      // stays inside the vault) could lead into an excluded folder or .fanotes.
+      const fold = (value) => (CASE_INSENSITIVE_FS ? value.toLowerCase() : value)
+      if (fold(real) !== fold(expected)) continue
+      const below = path.relative(base, real).split(path.sep).join('/')
+      const back = [prefix, below].filter(Boolean).join('/')
+      if (!back || below.startsWith('..') || back.split('/').some(badSegment) || isExcluded(back)) continue
+      return real
     }
-    // The real path must be the lexical path: any symlink on the way (even one that
-    // stays inside the vault) could lead into an excluded folder or .fanotes.
-    const fold = (value) => (CASE_INSENSITIVE_FS ? value.toLowerCase() : value)
-    const expected = path.join(rootReal, ...rel.split('/'))
-    if (fold(real) !== fold(expected)) throw new McpError('That note was not found.', 'not_found')
-    const back = path.relative(rootReal, real).split(path.sep).join('/')
-    if (!back || back.startsWith('..') || back.split('/').some(badSegment) || isExcluded(back)) throw new McpError('That note was not found.', 'not_found')
-    return real
+    throw new McpError('That note was not found.', 'not_found')
   }
 
   /** The archive holding a logical path when no plain file does: { real, archive, entry, summary } or null. */
@@ -734,32 +759,43 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
 
   /** Every note, handwriting note, PDF and story in the vault (not excluded). */
   const walk = async () => {
-    const rootReal = await realRoot()
     const out = []
     const archives = []
-    const visit = async (relDir, depth) => {
+    // `places`: the folders on disk that make up this vault folder (more than one only for a linked folder).
+    const visit = async (relDir, places, depth) => {
       if (depth > MAX_WALK_DEPTH || out.length >= MAX_WALK_ENTRIES) return
-      let entries
-      try {
-        entries = await fsp.readdir(path.join(rootReal, ...(relDir ? relDir.split('/') : [])), { withFileTypes: true })
-      } catch {
-        return
+      const entries = []
+      for (const place of places) {
+        for (const entry of await fsp.readdir(place, { withFileTypes: true }).catch(() => [])) entries.push(Object.assign(entry, { place }))
       }
+      // The same name in two places of a linked folder: the first file counts, folders are merged.
+      const files = new Set()
+      const visited = new Set()
       entries.sort((a, b) => a.name.localeCompare(b.name, 'de'))
       for (const entry of entries) {
         if (badSegment(entry.name) || entry.isSymbolicLink() || entry.name.includes('\\')) continue
         const rel = relDir ? `${relDir}/${entry.name}` : entry.name
         if (isExcluded(rel)) continue
         const kind = kindOfName(entry.name)
-        const abs = path.join(rootReal, ...rel.split('/'))
+        const abs = path.join(entry.place, entry.name)
         if (entry.isDirectory()) {
+          if (visited.has(entry.name)) continue
+          visited.add(entry.name)
           if (kind === 'story') {
             const info = await fsp.stat(path.join(abs, 'story.json')).catch(() => null)
             out.push({ path: rel, kind: 'story', size: info?.size ?? 0, mtimeMs: info?.mtimeMs ?? 0 })
           } else {
-            await visit(rel, depth + 1)
+            const link = linkOf(rel)
+            const inside = link && sameName(link.folder) === sameName(rel)
+              ? (await placesOf(rel)).map((place) => place.base)
+              : entries.filter((other) => other.name === entry.name && other.isDirectory()).map((other) => path.join(other.place, other.name))
+            await visit(rel, inside, depth + 1)
           }
-        } else if (entry.isFile() && kind && kind !== 'story') {
+          continue
+        }
+        if (files.has(entry.name)) continue
+        files.add(entry.name)
+        if (entry.isFile() && kind && kind !== 'story') {
           const info = await fsp.stat(abs).catch(() => null)
           if (info) out.push({ path: rel, kind, size: info.size, mtimeMs: info.mtimeMs })
         } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.fanote') && fanote()) {
@@ -773,7 +809,7 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
         if (out.length >= MAX_WALK_ENTRIES) return
       }
     }
-    await visit('', 0)
+    await visit('', [await realRoot()], 0)
     // A plain file wins its path over an archive of the same name (the app shows the archive under its own name then).
     const taken = new Set(out.map((entry) => entry.path.toLowerCase()))
     for (const entry of archives) if (!taken.has(entry.path.toLowerCase()) && out.length < MAX_WALK_ENTRIES) out.push(entry)
@@ -1276,9 +1312,15 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   const createNote = async ({ path: value, content }) => {
     const rel = writablePath(value)
     if (typeof content !== 'string' || content.length > 500_000) throw new McpError('content must be a string of at most 500000 characters.')
-    const rootReal = await realRoot()
-    const segments = rel.split('/')
-    let cursor = rootReal
+    const places = await placesOf(rel)
+    // One of several places missing: it may hold a note of this name, and the first one is where new notes belong.
+    if (places.length < (linkOf(rel)?.bases.length ?? 1)) throw new McpError('The place this folder is linked to is not reachable right now. Nothing was written.', 'unavailable')
+    const isFolder = (folder) => fsp.lstat(folder).then((info) => info.isDirectory(), () => false)
+    let place = places[0]
+    // A subfolder that exists in one of the places of a linked folder is used there, else it is made in the first.
+    for (const other of places) if (await isFolder(path.join(other.base, ...other.segments.slice(0, -1)))) { place = other; break }
+    const { base, segments } = place
+    let cursor = base
     for (const segment of segments.slice(0, -1)) {
       cursor = path.join(cursor, segment)
       const info = await fsp.lstat(cursor).catch(() => null)
@@ -1287,14 +1329,15 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new McpError('That path is not allowed.')
     }
     // Same rule as the app: a prose note must not share its stem with a handwriting note or PDF (they share one .famd).
-    const names = await fsp.readdir(cursor).catch(() => [])
+    const names = (await Promise.all(places.map((other) => fsp.readdir(path.join(other.base, ...other.segments.slice(0, -1))).catch(() => [])))).flat()
     const lowerNames = new Set(names.map((name) => name.normalize('NFC').toLowerCase()))
     const wantedName = segments[segments.length - 1].normalize('NFC').toLowerCase()
     if (lowerNames.has(`${wantedName.replace(/\.(md|markdown)$/u, '')}.fanote`)) throw new McpError('A note with that path already exists.', 'exists')
     if (stemGroupTaken(wantedName, lowerNames)) {
       throw new McpError('A handwriting note, PDF or note with the same name already exists in that folder.', 'conflict')
     }
-    await publishNew(path.join(rootReal, ...segments), content.endsWith('\n') ? content : `${content}\n`)
+    if (lowerNames.has(wantedName)) throw new McpError('A note with that path already exists.', 'exists')
+    await publishNew(path.join(base, ...segments), content.endsWith('\n') ? content : `${content}\n`)
     cacheDrop(rel)
     return { path: rel, created: true }
   }

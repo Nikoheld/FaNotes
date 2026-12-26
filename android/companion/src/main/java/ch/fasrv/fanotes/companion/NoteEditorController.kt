@@ -108,12 +108,19 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         /** The edit the file holds, -1 while there is no file, and when it was written. */
         var revision = -1L
         var atMs = 0L
+        /** The SHA-256 of the note's PDF, once read: every later copy of this reading names it from the start. */
+        @Volatile var pdfHash: String? = null
+        var hashing: Job? = null
     }
     private var recovery = RecoveryCopy()
     /** The recovery copy this reading writes to, if any: its note is open, so it is not lost work (see [RecoveryList]). */
     val openRecoveryFile: File? get() = recovery.file
     /** Runs on IO right before a save writes (tests make it fail as a full disk or memory would). */
     internal var beforeSave: () -> Unit = {}
+    /** Runs on IO before the PDF of a note is hashed for its recovery copy (tests hold it there). */
+    internal var beforePdfHash: () -> Unit = {}
+    /** The hash job of this reading's copy, if one was started (tests wait for it). */
+    internal val pdfHashJob: Job? get() = recovery.hashing
 
     // Section state is declared before `init`: load() resets it.
     /** Armed by the toolbar: the next tap on the sheet places a section or a subsection. */
@@ -752,7 +759,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             }
             runCatching { patched(opened.payload) }.recoverCatching { patched(null) }.getOrNull()
         }
-        suspend fun keep() = keepRecovery(copy, opened.path, text, ink, data, target)
+        suspend fun keep() = keepRecovery(copy, opened, text, ink, data, target)
         // Only a real edit that removes the prose, the strokes and the boxes may replace a note with a blank file.
         if (!noteBlank(opened.markdown, opened.document, parseNoteTextFields(opened.payload.array("textFields"))) && noteBlank(text, ink, sentBoxes)) rememberCleared(opened)
         else ch.fasrv.fanotes.sync.clearedSyncPaths(opened.path).forEach(graph.engine::markEdited)
@@ -812,20 +819,45 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     }
 
     /** At most every 30 seconds while editing, so a large page is not rewritten on every stroke. */
-    private suspend fun keepRecovery(copy: RecoveryCopy, path: String, text: String, ink: InkDocument, data: () -> JsonValue.Obj?, target: Long) {
+    private suspend fun keepRecovery(copy: RecoveryCopy, opened: OpenNote, text: String, ink: InkDocument, data: () -> JsonValue.Obj?, target: Long) {
+        val path = opened.path
         val now = System.currentTimeMillis()
         if (target == copy.revision || (copy.revision >= 0 && now - copy.atMs < 30_000)) return
         try {
             val file = copy.file ?: graph.noteRecovery.newFile(path).also { copy.file = it }
             val payload = data()
             var partial = payload == null
-            withContext(Dispatchers.IO) { graph.noteRecovery.write(path, text, ink, ch.fasrv.fanotes.famd.isoNow(now), payload, file) { partial = true } }
+            // Which note this is: the path alone may name another one by the time the copy is opened.
+            val mark = ch.fasrv.fanotes.vault.NoteMark.of(opened, copy.pdfHash)
+            withContext(Dispatchers.IO) { graph.noteRecovery.write(path, text, ink, ch.fasrv.fanotes.famd.isoNow(now), payload, file, mark) { partial = true } }
             copy.revision = target
             copy.atMs = now
+            if (mark.isPdf && mark.hash == null) addPdfHash(copy, opened, file)
             graph.schulnetzLog.info("notes save failed id=${shortHash(path)} recovery=kept partial=$partial")
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Throwable) {
             graph.schulnetzLog.info("notes save failed id=${shortHash(path)} recovery=failed")
+        }
+    }
+
+    /**
+     * Which PDF the ink belongs to. The copy is whole already and nothing waits for this: not the save, not [close].
+     * On the graph's scope, so it still comes when the screen is gone. A copy deleted meanwhile is not made anew.
+     */
+    private fun addPdfHash(copy: RecoveryCopy, opened: OpenNote, file: File) {
+        val earlier = copy.hashing
+        copy.hashing = graph.scope.launch {
+            earlier?.join()
+            // Without the hash the copy is still restored by the date of its note, so a failure here is let go.
+            runCatching {
+                var hash = copy.pdfHash
+                if (hash == null) {
+                    beforePdfHash()
+                    hash = ch.fasrv.fanotes.vault.notePdfHash(graph.vault, opened) ?: return@launch
+                    copy.pdfHash = hash
+                }
+                graph.noteRecovery.addPdfHash(file, hash)
+            }
         }
     }
 

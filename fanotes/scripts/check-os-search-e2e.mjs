@@ -13,6 +13,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', 'electron')
@@ -81,7 +82,7 @@ const hits = (query) => { try { return JSON.parse(search(query, '--json').stdout
 
 let browser = null
 for (let attempt = 0; attempt < 60 && !browser; attempt += 1) {
-  try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(1000) }
+  try { browser = await connectApp(chromium, port) } catch { await sleep(1000) }
 }
 if (!browser) fail('could not attach to the app')
 let page = null

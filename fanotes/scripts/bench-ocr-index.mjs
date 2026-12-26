@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildOcrIndexVault } from './ocr-index-fixture.mjs'
+import { connectApp } from './lib/connect-app.mjs'
 
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -89,7 +90,7 @@ const launch = async (label) => {
   let browser = null
   const deadline = Date.now() + 90_000
   while (Date.now() < deadline && !browser) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    try { browser = await connectApp(chromium, port) } catch { await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited: ${output.slice(-400)}`)
   }
   let page = null

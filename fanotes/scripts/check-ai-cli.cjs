@@ -46,6 +46,8 @@ function run() {
   process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'CLAUDE:' + input.slice(0, 40), usage: { input_tokens: 3, output_tokens: 4 } }))
 }`)
 fake('codex', `
+if (argv[0] === 'mcp') { if (mode() === 'nolist') process.exit(2); process.stdout.write(JSON.stringify([{ name: 'my-files' }, { name: 'has space' }, { name: 'a.b' }])); process.exit(0) }
+if (argv[0] === 'features') { if (mode() === 'nolist') process.exit(2); process.stdout.write('apps    stable  true\\nplugins    stable  true\\nshell_tool  stable  true\\n'); process.exit(0) }
 if (argv[0] === 'login' && argv[1] === 'status') { process.stderr.write(loggedIn() ? 'Logged in using ChatGPT' : 'Not logged in'); process.exit(loggedIn() ? 0 : 1) }
 ${readStdin}
 function run() {
@@ -115,7 +117,8 @@ const json = (response, status, value) => { response.writeHead(status, { 'Conten
     delete process.env.ANTHROPIC_API_KEY
     assert.match(result.text, /^CLAUDE:/u)
     const [call] = calls()
-    assert.deepEqual(call.argv.slice(0, 6), ['-p', '--output-format', 'json', '--tools', '', '--no-session-persistence'])
+    assert.deepEqual(call.argv.slice(0, 7), ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence'])
+    assert.ok(!call.argv.includes('--mcp-config'), "no MCP server at all, not the user's either (FN-38)")
     assert.ok(!call.argv.join(' ').includes('touch'), 'prompt is not in argv')
     assert.ok(call.stdin.includes(evil) && call.stdin.includes('SYSTEM-RULES'))
     assert.equal(call.env.anthropic, null, 'API keys are not passed to the subscription CLI')
@@ -130,6 +133,14 @@ const json = (response, status, value) => { response.writeHead(status, { 'Conten
     for (const flag of ['exec', '--ephemeral', '--skip-git-repo-check', 'read-only', 'features.shell_tool=false', '-o', '-']) assert.ok(call.argv.includes(flag), flag)
     assert.ok(!call.argv.join(' ').includes('touch'))
     assert.ok(call.stdin.includes(evil))
+    // FN-38: the user's MCP servers, plugins and apps are switched off by name.
+    const values = (argv) => argv.flatMap((arg, index) => (arg === '-c' ? [argv[index + 1]] : []))
+    assert.deepEqual(values(call.argv), ['features.shell_tool=false', 'mcp_servers.my-files.enabled=false', 'features.plugins=false', 'features.apps=false'])
+    // An older version without these lists still answers, and gets no name it could refuse.
+    fresh(); setMode('codex', 'nolist')
+    assert.match((await run('codexcli', evil)).text, /^CODEX:/u)
+    assert.deepEqual(values(calls()[0].argv), ['features.shell_tool=false'])
+    setMode('codex', 'ok')
   })
   await t('Gemini CLI: -p with a fixed text, prompt over stdin, JSON answer after log lines', async () => {
     fresh()
@@ -137,6 +148,7 @@ const json = (response, status, value) => { response.writeHead(status, { 'Conten
     assert.match(result.text, /^GEMINI:/u)
     const [call] = calls()
     assert.deepEqual(call.argv.slice(0, 1), ['-p'])
+    assert.equal(call.argv[call.argv.indexOf('--allowed-mcp-server-names') + 1], 'fanotes-none', 'no MCP server of the user (FN-38)')
     assert.ok(!call.argv.join(' ').includes('touch') && call.stdin.includes(evil))
   })
   await t('pictures reach Claude Code and Codex exactly, the Gemini CLI refuses them; nothing is dropped, the file is gone afterwards', async () => {

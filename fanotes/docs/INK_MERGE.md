@@ -1,8 +1,8 @@
 # Ink drawn on two devices
 
 How one note is made of two when both devices drew on it before either had the other's version. The desktop
-(`src/lib/sync/firstInk.ts`, `strokeForm.ts`, `autoMerge.ts`) and the tablet follow the same rule and read the same cases
-(`scripts/fixtures/first-ink-cases.json`, `same-page-cases.json`). Whenever a step is not certain, both notes are kept
+(`src/lib/sync/firstInk.ts`, `grownPage.ts`, `strokeForm.ts`, `autoMerge.ts`) and the tablet follow the same rule and read the same cases
+(`scripts/fixtures/first-ink-cases.json`, `same-page-cases.json`, `grown-page-cases.json`). Whenever a step is not certain, both notes are kept
 (the conflict copy): no stroke is lost, none comes back, none is there twice.
 
 B is the common version, L the merging device's, R the server's.
@@ -50,17 +50,19 @@ In this order: a number that is missing, no number or 0 becomes the default, the
    erased there, and stays erased. A moved or recoloured stroke is an erased one and a new one.
 3. Refused: the pages differ, or one version holds the same stroke twice.
 
-## The first ink on both devices
+## One page for both
 
-The common version has no ink, both sides have.
-
-Points are fractions of the page, so both are put on one page first. For each axis: origin = the larger origin of L and
-R; size = that origin + the larger of (size - own origin). A side on another page is converted as the apps do it when a
-page grows: new = (old x own size + (common origin - own origin)) / common size. A side that is on the common page
-already keeps its points as they are.
+Points are fractions of the page. A page that grew has moved every one of them, so versions on different pages are put on
+one page first. For each axis: origin = the larger origin of L and R; size = that origin + the larger of (size - own
+origin). A side on another page is converted as the apps do it when a page grows: new = (old x own size + (common origin -
+own origin)) / common size. A side that is on the common page already keeps its points as they are.
 
 Known difference: the tablet refuses a common page larger than its paper can get (18,000 x 50,920 px), the desktop has no
 such limit. Both notes are kept then, so nothing is lost.
+
+## The first ink on both devices
+
+The common version has no ink, both sides have.
 
 1. The link (`fanotes-ink:<id>`) of the remote version wins; the text is merged as always.
 2. The ink is merged on the common page against that page without strokes. `title`, `paperStyle` and `createdAt`: the
@@ -75,3 +77,29 @@ such limit. Both notes are kept then, so nothing is lost.
      (`![](...)`) and worksheets flow with the text and are no reason, nor is a page that only became higher or wider;
    - different sections on both sides.
 4. The merged ink also goes into the drawing record of the remote link, when that is on this device.
+
+## The page had ink, it grew, and both drew
+
+B has ink, both sides changed the drawing, and the three do not stand on the same page. "Same fields, pressure, times,
+tilt" always means the form above, made of B, L and R alike.
+
+1. **Whose stroke.** The hand of a stroke is its `id`; without one, its `textureSeed` with the list of its points' times.
+2. **Old strokes.** A stroke of B is found on a side when a stroke there has the same hand, the same fields, pressure,
+   times, tilt and pointer type, and every point lies on the same place of the paper: within 0.75 px plus (size on B +
+   size there) / 65535 on each axis (what the files round, also after many saves).
+   - It fits more than one, or two strokes of B fit the same one: refused.
+   - It fits none, but a stroke of that hand is left there that no stroke of B took: it was moved, recoloured or
+     reshaped, or has a field that differs. Refused.
+   - It fits none and no such stroke is left: that side erased it.
+3. **Erased on both sides**, both sides have new strokes, and each side has a new stroke sharing a moment with it (pieces
+   the eraser left), or it has no times of its own (they start below 1): refused.
+4. **New strokes** are what no stroke of B took. New strokes of L are looked up among those of R as in 2 (a note written
+   live together brings the same stroke on two ways): found, it counts once; the same hand elsewhere: refused.
+5. **Result** on the common page: L's strokes in L's order without those R erased, then R's new ones. A stroke that R has
+   is spelled as R has it, any other as L has it.
+6. Refused when L and R stand on different pages and one of the three has text boxes, note links, annotations, sections or
+   a PDF layout; also when the origins of L and R differ and one of the three has anything in `worksheets` (as for the
+   first ink).
+7. The undo steps of a side that was converted are not kept. The merged ink also goes into the drawing record.
+
+A note that only one side drew on is not touched by this: that side's page is taken whole.

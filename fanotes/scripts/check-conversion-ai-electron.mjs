@@ -179,7 +179,8 @@ try {
 
   const drawStroke = async () => {
     const sheet = await page.locator('.unified-paper canvas.lw-tablet-canvas-live').boundingBox()
-    const [x, y] = [Math.max(sheet.x, 300) + 60, 700]
+    // In the middle of the paper: a stroke near its edge makes the sheet wider, and that stays after an undo.
+    const [x, y] = [sheet.x + sheet.width / 2 - 48, 700]
     await page.mouse.move(x, y); await page.mouse.down()
     for (let step = 1; step <= 12; step += 1) await page.mouse.move(x + step * 8, y + Math.sin(step) * 6)
     await page.mouse.up()

@@ -502,6 +502,7 @@ const COUNT_RULES: ReadonlyArray<readonly [german: string, fr: string, it: strin
   ['Ein Update ist verfügbar.', 'Une mise à jour est disponible.', 'È disponibile un aggiornamento.'],
   ['{n1} Updates sind verfügbar.', '{n1} mises à jour sont disponibles.', 'Sono disponibili {n1} aggiornamenti.'],
   ['{p1}, angeheftet', '{p1}, épinglé', '{p1}, fissata'],
+  ['{p1}, Vorschau', '{p1}, aperçu', '{p1}, anteprima'],
   ['{p1}, in der zweiten Spalte', '{p1}, dans la deuxième colonne', '{p1}, nella seconda colonna'],
   ['{p1}, nicht gespeicherte Änderungen', '{p1}, modifications non enregistrées', '{p1}, modifiche non salvate'],
   ['{p1}, angeheftet, in der zweiten Spalte', '{p1}, épinglé, dans la deuxième colonne', '{p1}, fissata, nella seconda colonna'],

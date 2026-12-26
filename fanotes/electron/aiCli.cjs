@@ -15,6 +15,13 @@
 //   codex:  `exec -i <file>` ("Optional image(s) to attach to the initial prompt").
 //   gemini: none. `-p` has no option for a picture, and 0.74.1 finds an `@file` picture but then skips it ("not explicitly
 //           requested"): the model would answer without it. A picture for this provider is refused with `notVision`.
+// Other tools, checked 2026-12-25 against a local test server with a probe MCP server in each CLI's user settings: all
+// three CLIs started it and offered its tools to the model. Every run now leaves the user's MCP servers out:
+//   claude: `--strict-mcp-config` without `--mcp-config` (2.1.358).
+//   codex:  0.180 has no flag for it, `-c mcp_servers={}` is merged and changes nothing, and `--ignore-user-config` would
+//           also drop the model and the provider the user set. Each server is switched off by name (`codex mcp list`), and
+//           so are plugins and apps (connectors), which bring servers of their own.
+//   gemini: `--allowed-mcp-server-names` with a name no server has (0.74.1).
 // The picture file lives in the private temp folder of the run, which is removed afterwards.
 //
 // Trust, checked 2026-12-18 with Gemini CLI 0.74.1: headless runs end with exit code 55 unless the working folder is
@@ -206,11 +213,11 @@ const claudeImageInput = (prompt, images) => `${JSON.stringify({ type: 'user', m
 ] } })}\n`
 
 /** Per-CLI command line and output parser. No tools, no session on disk, read-only. `imageFiles` are names inside the run's own folder. */
-function commandFor(provider, model, outputFile, imageFiles = []) {
+function commandFor(provider, model, outputFile, imageFiles = [], switches = []) {
   const chosen = safeModel(model)
   if (provider === 'claudecli') {
     return {
-      args: ['-p', ...(imageFiles.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--tools', '', '--no-session-persistence', '--disable-slash-commands', ...(chosen ? ['--model', chosen] : [])],
+      args: ['-p', ...(imageFiles.length ? ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['--output-format', 'json']), '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--disable-slash-commands', ...(chosen ? ['--model', chosen] : [])],
       parse: ({ stdout }) => {
         const data = imageFiles.length ? claudeStreamResult(stdout) : JSON.parse(stdout)
         if (data?.is_error) return { error: String(data.result ?? '') }
@@ -220,19 +227,35 @@ function commandFor(provider, model, outputFile, imageFiles = []) {
   }
   if (provider === 'codexcli') {
     return {
-      args: ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '--color', 'never', '-c', 'features.shell_tool=false', ...(chosen ? ['-m', chosen] : []), ...imageFiles.flatMap((file) => ['-i', file]), '-o', outputFile, '-'],
+      args: ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', '--color', 'never', '-c', 'features.shell_tool=false', ...switches.flatMap((entry) => ['-c', entry]), ...(chosen ? ['-m', chosen] : []), ...imageFiles.flatMap((file) => ['-i', file]), '-o', outputFile, '-'],
       parse: () => ({ text: fs.readFileSync(outputFile, 'utf8') }),
     }
   }
   return {
     // The instruction is a constant: the real prompt is appended from stdin by the CLI.
-    args: ['-p', 'Follow the instructions given on stdin.', '--output-format', 'json', ...(chosen ? ['-m', chosen] : [])],
+    args: ['-p', 'Follow the instructions given on stdin.', '--output-format', 'json', '--allowed-mcp-server-names', 'fanotes-none', ...(chosen ? ['-m', chosen] : [])],
     parse: ({ stdout }) => {
       const data = JSON.parse(stdout.slice(stdout.indexOf('{')))
       if (data?.error) return { error: String(data.error?.message ?? data.error) }
       return { text: typeof data?.response === 'string' ? data.response : '' }
     },
   }
+}
+
+/**
+ * The `-c` values that keep the user's own MCP servers, plugins and apps out of a Codex run. Codex refuses to start on
+ * a feature name it does not know, so both lists come from the installed version itself; one that gives no list has none.
+ */
+async function codexSwitches(file, options, deps) {
+  const ask = (args) => runProcess(file, args, { ...options, timeoutMs: 12_000, provider: 'codexcli' }, deps).then((result) => (result.code === 0 ? result.stdout : ''), (error) => { if (error?.code === 'cancelled') throw error; return '' })
+  const [servers, features] = await Promise.all([ask(['mcp', 'list', '--json']), ask(['features', 'list'])])
+  let names = []
+  try { names = JSON.parse(servers).map((server) => server?.name) } catch { /* no list */ }
+  return [
+    // Codex starts no server with another kind of name.
+    ...names.filter((name) => /^[\w-]+$/u.test(name)).map((name) => `mcp_servers.${name}.enabled=false`),
+    ...['plugins', 'apps'].filter((name) => new RegExp(`^${name}\\s`, 'mu').test(features)).map((name) => `features.${name}=false`),
+  ]
 }
 
 const RUN_PREFIX = 'fanotes-cli-'
@@ -295,7 +318,8 @@ async function chatWithCli(connection, request, hooks = {}, rawDeps) {
     const images = request.messages.flatMap((message) => (Array.isArray(message.images) ? message.images : [])).map(parseImage)
     const imageFiles = images.map((image, index) => `picture-${index + 1}.${image.mediaType === 'image/jpeg' ? 'jpg' : image.mediaType.slice(6)}`)
     if (provider !== 'claudecli') images.forEach((image, index) => fs.writeFileSync(path.join(workDir, imageFiles[index]), Buffer.from(image.data, 'base64'), { mode: 0o600 }))
-    const command = commandFor(provider, connection.model, path.join(workDir, 'answer.txt'), imageFiles)
+    const switches = provider === 'codexcli' ? await codexSwitches(file, { cwd: workDir, env, signal: hooks.signal }, deps) : []
+    const command = commandFor(provider, connection.model, path.join(workDir, 'answer.txt'), imageFiles, switches)
     const prompt = promptFromMessages(request.messages)
     hooks.onStatus?.('generating')
     const result = await runProcess(file, command.args, { stdin: images.length && provider === 'claudecli' ? claudeImageInput(prompt, images) : prompt, cwd: workDir, env, signal: hooks.signal, timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS, provider }, deps)

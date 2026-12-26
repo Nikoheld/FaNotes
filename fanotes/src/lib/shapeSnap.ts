@@ -274,6 +274,12 @@ const samplePolyline = (
   return toStrokePoints(points, template, sourceWidth, sourceHeight)
 }
 
+/**
+ * Points of a clean circle: at 500 % zoom its chords stay about a third of a screen pixel off the curve, so a large one does
+ * not look like a polygon. More than 160 would turn less per point than the painter takes for a straight edge.
+ */
+const ellipseSamples = (radius: number) => Math.round(Math.max(56, Math.min(160, 9.3 * Math.sqrt(radius))))
+
 const sampleEllipse = (
   cx: number,
   cy: number,
@@ -283,7 +289,7 @@ const sampleEllipse = (
   template: Phys,
   sourceWidth: number,
   sourceHeight: number,
-  samples = 56,
+  samples = ellipseSamples(Math.max(rx, ry)),
 ): StrokePoint[] => {
   const cos = Math.cos(rotation)
   const sin = Math.sin(rotation)

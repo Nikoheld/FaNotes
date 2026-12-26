@@ -35,9 +35,11 @@ export type ThemeSwatch = { id: ThemeMode; accent: string; secondary: string }
 
 export const SNOW_FLAKE_COUNT = 140
 export const SNOW_COLUMN = 4
-/** Deepest snow on a ledge and on the floor, in px. */
-export const SNOW_LEDGE_DEPTH = 14
+/** Deepest snow on a ledge and on the floor, in px. More on a ledge would cover the words of the bar above it. */
+export const SNOW_LEDGE_DEPTH = 8
 export const SNOW_FLOOR_DEPTH = 46
+/** Snow thinner than this is painted without an outline: the outline alone would look like a loose line. */
+export const SNOW_OUTLINE_DEPTH = 2
 /** Steepest allowed height difference between neighbouring columns. */
 const SNOW_REPOSE = 2.2
 /** Pointer reach for pushing flakes and plowing piles. */
@@ -145,6 +147,21 @@ const relaxPile = (pile: SnowPile, maxDepth: number, openEdges: boolean, passes 
 const isFloor = (pile: SnowPile, world: SnowWorld) => pile.top === world.height && pile.left === 0
 
 const depthOf = (pile: SnowPile, world: SnowWorld) => (isFloor(pile, world) ? SNOW_FLOOR_DEPTH : SNOW_LEDGE_DEPTH)
+
+/**
+ * The stretches of a pile where more than `depth` px of snow lie, as [first, last] column. Only these are painted: an outline around the whole
+ * ledge drew a line along the edge of every button that had one flake on it.
+ */
+export const snowRuns = (pile: SnowPile, depth = 0.25): Array<[number, number]> => {
+  const runs: Array<[number, number]> = []
+  let first = -1
+  for (let index = 0; index <= pile.heights.length; index += 1) {
+    const lies = index < pile.heights.length && pile.heights[index] > depth
+    if (lies && first < 0) first = index
+    if (!lies && first >= 0) { runs.push([first, index - 1]); first = -1 }
+  }
+  return runs
+}
 
 /** Snow depth of a pile at viewport x. */
 export const pileHeightAt = (pile: SnowPile, x: number) => {

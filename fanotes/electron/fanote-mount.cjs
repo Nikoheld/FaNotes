@@ -144,6 +144,7 @@ class FanoteVault {
       renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(rootPath, session, contentHash) : null,
       snapshotPrevious: (archivePath, bytes, manifest, options) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest, options),
       prepareEntries: (session) => this.absorbWorksheets(rootPath, session),
+      isList: (archivePath) => ['Hausaufgaben.fanote', 'Kalender.fanote'].includes(path.relative(rootPath, archivePath)),
     })
     this.byRoot.set(key, sessions)
     return sessions
@@ -320,6 +321,12 @@ class FanoteVault {
   /** `created` of the note whose working copy is open for this archive, or null: after a replacement on disk it is another one for a moment. */
   openIdentity(root, archivePath) {
     return this.byRoot.get(this.rootKey(root))?.get(archivePath)?.manifest?.created ?? null
+  }
+
+  /** The file of an entry in the working copy of an archive that is open right now, or null. Opens nothing. */
+  openEntry(root, archivePath, entry) {
+    const session = this.byRoot.get(this.rootKey(root))?.get(archivePath)
+    return session && !session.recovering ? path.join(session.entriesDir, ...entry.split('/')) : null
   }
 
   /** Like resolve(), but only finds the archive (for rename, move, trash, reveal): no session is opened. */
@@ -517,6 +524,16 @@ class FanoteVault {
     if (!sessions) return write()
     store.forgetPeek(archivePath)
     return sessions.replaceArchive(archivePath, write)
+  }
+
+  /**
+   * The importer puts something into an archive that is there: `write` reads, compares and replaces it. Like replaceArchive, and
+   * in the write queue of the archive, which the sync's own writes already are in: neither gets between the other's look at the
+   * file and its rename.
+   */
+  writeIntoArchive(root, archivePath, write) {
+    const { serializeArchiveWrite } = this.options
+    return this.replaceArchive(root, archivePath, () => (serializeArchiveWrite ? serializeArchiveWrite(path.resolve(root), archivePath, write) : write()))
   }
 
   /** An archive changed on disk (sync, another program): reload or merge its working copy. */

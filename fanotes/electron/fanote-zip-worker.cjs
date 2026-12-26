@@ -14,6 +14,11 @@ parentPort.on('message', async (message) => {
     } else if (message.kind === 'writeFanote') {
       const result = await core.writeFanote(message.args)
       parentPort.postMessage({ id: message.id, ok: true, result }, [result.bytes.buffer])
+    } else if (message.kind === 'writeFanoteParts') {
+      const result = await core.writeFanoteParts(message.args)
+      // Only pieces that are a buffer of their own move; the others (shared, or part of a bigger one) are cloned.
+      const own = new Set(result.parts.filter((part) => part.buffer instanceof ArrayBuffer && part.length === part.buffer.byteLength).map((part) => part.buffer))
+      parentPort.postMessage({ id: message.id, ok: true, result }, [...own])
     } else if (message.kind === 'sameFamdNote') {
       parentPort.postMessage({ id: message.id, ok: true, result: sameFamdNote(message.a, message.b) })
     } else if (message.kind === 'png') {

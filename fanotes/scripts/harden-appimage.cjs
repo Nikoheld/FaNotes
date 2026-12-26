@@ -7,7 +7,7 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { Arch } = require('builder-util')
 const { getAppImageTools } = require('app-builder-lib/out/toolsets/linux')
-const { linuxOzoneAppRunExecLine, linuxAppRunPreamble } = require('../electron/startup-preflight.cjs')
+const { linuxNodeStart, linuxOzoneAppRunExecLine, linuxAppRunPreamble } = require('../electron/startup-preflight.cjs')
 
 const { version } = require('../package.json')
 const appImagePath = path.resolve(process.argv[2] || path.join(__dirname, '..', 'release', `FaNotes-${version}-x86_64.AppImage`))
@@ -60,6 +60,9 @@ export PATH="\${APPDIR}:\${APPDIR}/usr/sbin\${PATH:+:\${PATH}}"
 export XDG_DATA_DIRS="\${APPDIR}/usr/share\${XDG_DATA_DIRS:+:\${XDG_DATA_DIRS}}:/usr/share/gnome:/usr/local/share:/usr/share"
 export LD_LIBRARY_PATH="\${APPDIR}/usr/lib\${LD_LIBRARY_PATH:+:\${LD_LIBRARY_PATH}}"
 export GSETTINGS_SCHEMA_DIR="\${APPDIR}/usr/share/glib-2.0/schemas\${GSETTINGS_SCHEMA_DIR:+:\${GSETTINGS_SCHEMA_DIR}}"
+
+# Starts as plain Node (an AI program, the system search) never see the Chromium switches below.
+${linuxNodeStart('"${APPDIR}/fanotes"')}
 
 # QA-014: the SquashFS mount decompresses lazily on every page fault, which costs a packaged start
 # ~1.5 s more than the same files unpacked (measured 2.0 s vs 0.35 s to the first window). Reading the

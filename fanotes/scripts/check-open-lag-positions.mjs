@@ -31,6 +31,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -508,7 +509,7 @@ try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
     port ??= printedPort(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//u)
     inspectPort ??= printedPort(/Debugger listening on ws:\/\/127\.0\.0\.1:(\d+)\//u)
-    if (port && inspectPort) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) } } else await sleep(250)
+    if (port && inspectPort) { try { browser = await connectApp(chromium, port) } catch { await sleep(250) } } else await sleep(250)
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
   assert.ok(browser, `Electron did not open a debugging port: ${output.slice(-600)}`)
@@ -526,7 +527,7 @@ try {
   const cdp = await page.context().newCDPSession(page)
   const throttle = (rate) => cdp.send('Emulation.setCPUThrottlingRate', { rate })
 
-  const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().click({ timeout: 120_000 })
+  const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().dblclick({ timeout: 120_000 })
   const tabOpen = (name) => page.locator('.note-tab', { hasText: name }).first().click({ timeout: 120_000 })
   const headingOf = { 'Plan.famd': 'Plan', 'Schwer.famd': 'Schwer', 'Lang.famd': 'Lang' }
   const waitOpen = (file) => waitOpenUntil(file).catch(async (error) => {

@@ -14,6 +14,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -112,7 +113,7 @@ const runScenario = async ({ name, format, points: wanted, refused }) => {
     child.stderr.on('data', (chunk) => { output += chunk })
     let browser
     for (let tries = 0; tries < 240 && !browser; tries += 1) {
-      try { browser = await playwright.chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+      try { browser = await connectApp(playwright.chromium, port) } catch { await sleep(250) }
       if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
     }
     assert.ok(browser, 'Electron did not open a debugging port')
@@ -143,10 +144,11 @@ const runScenario = async ({ name, format, points: wanted, refused }) => {
   let session = await launch()
   try {
     const { page } = session
-    await page.keyboard.press('Control+KeyD')
-    await sleep(500)
     await page.locator('.file-tree__entry-button[data-path="Dicht.famd"]').first().click()
     await page.waitForFunction(() => document.querySelector('.paper-view .lw-drawing-board')?.hasAttribute('data-ink-painted-at'), null, { polling: 250, timeout: 120_000 })
+    // A note has a mode of its own (the one of the note before is not carried over): the pen comes out here.
+    if (!await page.locator('.paper-view .lw-drawing-board.is-input-active').count()) await page.keyboard.press('Control+KeyD')
+    await page.locator('.paper-view .lw-drawing-board.is-input-active').first().waitFor({ timeout: 60_000 })
     await sleep(1500)
     const rect = await page.evaluate(() => {
       const box = (document.querySelector('.paper-view .unified-paper') ?? document.querySelector('.paper-view')).getBoundingClientRect()

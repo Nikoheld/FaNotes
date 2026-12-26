@@ -96,7 +96,7 @@ val SETTINGS_NAV: List<SettingsNavItem> = listOf(
     SettingsNavItem("addons", "Add-ons", "Nur im Desktop verfügbar", "FaNotes & System"),
     SettingsNavItem("updates", "Updates", "Stable, Beta und Sicherheit", "FaNotes & System"),
     SettingsNavItem("accessibility", "Bedienung", "Bewegung und Lesbarkeit", "FaNotes & System"),
-    SettingsNavItem("experimental", "Experimentell", "Unfertige Funktionen, standardmässig aus", "FaNotes & System"),
+    SettingsNavItem("experimental", "Experimentell", "Neue Funktionen, die sich noch ändern können", "FaNotes & System"),
 )
 
 /** The settings page the desktop `openSettings` call would show. An unknown id stays on Darstellung. */

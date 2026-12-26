@@ -399,6 +399,21 @@ export const registerPaperViewMemoryFlush = (flush: PaperViewMemoryFlush) => {
   return () => { paperViewMemoryFlushes.delete(flush) }
 }
 
+const paperViewSettles = new Set<PaperViewMemoryFlush>()
+
+/** The open note registers this so a zoom or pan that is not saved yet is saved when the note is left. */
+export const registerPaperViewSettle = (settle: PaperViewMemoryFlush) => {
+  paperViewSettles.add(settle)
+  return () => { paperViewSettles.delete(settle) }
+}
+
+/** The note is about to be left, its sheet still on the screen. Costs nothing when no zoom or pan is pending. */
+export const settlePaperViewMemory = () => {
+  for (const settle of [...paperViewSettles]) {
+    try { settle() } catch { /* A pane that is already gone must not keep the note open. */ }
+  }
+}
+
 /** Fired on a note's scroller when something other than the user's hand moved its camera on purpose (a find match revealed). */
 export const PAPER_CAMERA_MOVED_EVENT = 'fanotes:paper-camera-moved'
 

@@ -61,7 +61,7 @@ internal fun AuditAccessCard(graph: AppGraph, modifier: Modifier = Modifier) {
     val muted = LocalStatusInk.current.muted
 
     SettingCard("Prüfzugriff", Icons.Filled.Shield, modifier) {
-        SettingRow("Ein KI-Programm nachsehen lassen", "Für die Fehlersuche mit einem Computer, den du über USB-Debugging verbunden hast. Das Programm liest den Prüfbericht: Protokoll, Sync-Stand, Speicherbelegung und Einstellungen, ohne Namen und Texte. Notizen liest es nicht. Was es liest, kann es an seinen Anbieter senden.") {
+        SettingRow("Ein AI-Programm nachsehen lassen", "Für die Fehlersuche mit einem Computer, den du über USB-Debugging verbunden hast. Das Programm liest den Prüfbericht: Protokoll, Sync-Stand, Speicherbelegung und Einstellungen, ohne Namen und Texte. Notizen liest es nicht. Was es liest, kann es an seinen Anbieter senden.") {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val on = session
                 if (on != null) {
@@ -96,7 +96,7 @@ internal fun AuditAccessCard(graph: AppGraph, modifier: Modifier = Modifier) {
     if (asking) AlertDialog(
         onDismissRequest = { asking = false },
         title = { Text(t(QUESTIONS.getValue(minutes))) },
-        text = { Text(t("Ein KI-Programm auf dem verbundenen Computer kann dann den Prüfbericht lesen, ohne Namen und Texte. Was es liest, kann es an seinen Anbieter senden.")) },
+        text = { Text(t("Ein AI-Programm auf dem verbundenen Computer kann dann den Prüfbericht lesen, ohne Namen und Texte. Was es liest, kann es an seinen Anbieter senden.")) },
         dismissButton = { TextButton({ asking = false }) { Text(t("Abbrechen")) } },
         confirmButton = {
             TextButton({

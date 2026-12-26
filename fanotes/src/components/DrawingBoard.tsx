@@ -1175,6 +1175,8 @@ export type DrawingBoardHandle = {
   replay: (gestures: KeptGesture[]) => void
   /** Right now a stroke, an erasure or a move is under the pen, or the canvas is being exported. `butPen`: leaves pen strokes out. */
   atWork: (butPen?: boolean) => boolean
+  /** Escape from outside the board: closes the panel or puts away the tool on top. False: there was none. */
+  closeTopPanel: () => boolean
   release: () => void
   handOver: (carry: (ink: CarriedInk<InkStroke>) => void) => void
   /** The strokes on the page now, by their id in the live document. Null: the page is not in one (yet), or something is still being drawn. */
@@ -1226,7 +1228,6 @@ export type DrawingBoardProps = {
     | 'experimentalHandwritingToText'
     | 'viewZoomSpeed'
     | 'viewZoomMax'
-    | 'autoOpenConversion'
     | 'keepDrawingAfterInsert'
     | 'marginTranscript'
   >
@@ -10477,6 +10478,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // Not ready yet: when its page is (`markInkReadyRef`).
       flushPendingInkRef.current()
     },
+    closeTopPanel: () => closeTopPanelRef.current(),
     atWork: (butPen) => Boolean(handAtWork(butPen) || exportingCanvasRef.current || restoringCanvasRef.current),
     flush: async () => {
       if (!await mayWriteInk()) return
@@ -11359,6 +11361,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setMathCorrectorEnabled(false)
     closeConversion()
     setArtPanelOpen(false)
+    setFigureLibraryOpen(false)
     setGraphPanelOpen(false)
     setTapTool(null)
     selectionLoopRef.current = null
@@ -12618,6 +12621,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setTool('pen')
     setTapTool(null)
     setArtSymbolId(null)
+    setFigureLibraryOpen(false)
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
     setNotice(null)
@@ -12656,6 +12660,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionRect(null)
     setTool('eraser')
     setTapTool(null)
+    setFigureLibraryOpen(false)
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
     setNotice(null)
@@ -12990,6 +12995,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (special) setArtColor(special.stops[Math.floor(special.stops.length / 2)][1])
   }
 
+  /** One Escape, one step: the panel that opened last, then the drafting tool that was used last. Pen mode stays. */
+  const closeTopPanel = () => {
+    if (graphPanelOpen) setGraphPanelOpen(false)
+    else if (figureLibraryOpen) setFigureLibraryOpen(false)
+    else if (artPanelOpen && inkMode === 'drawing' && tool === 'pen') setArtPanelOpen(false)
+    else {
+      const last = activeDraftingKindRef.current
+      const kind = last && draftingPoseOf(last) ? last : (['ruler', 'setSquare', 'compass'] as const).find((item) => draftingPoseOf(item))
+      if (!kind) return false
+      setDraftingPose(kind, null)
+    }
+    return true
+  }
+  const closeTopPanelRef = useRef(closeTopPanel)
+  closeTopPanelRef.current = closeTopPanel
+
   const handleKeyboard = (event: React.KeyboardEvent) => {
     // Duplicate, nudge, delete and the rest edit the model an export is about to put back over them.
     if (exportingCanvasRef.current || restoringCanvasRef.current) return
@@ -13044,18 +13065,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         forceEndActivePointer('escape')
         return
       }
-      if (graphPanelOpen) {
+      // Escape in a text field belongs to the field first (it may drop what was typed there).
+      if (!event.defaultPrevented && closeTopPanel()) {
         event.preventDefault()
-        setGraphPanelOpen(false)
-        return
-      }
-      if (figureLibraryOpen) {
-        event.preventDefault()
-        setFigureLibraryOpen(false)
         return
       }
       if (viewZoomRef.current !== 1 || viewRotationRef.current !== 0 || viewPanRef.current.x !== 0 || viewPanRef.current.y !== 0) {
-        event.preventDefault()
+        // In a note this Escape also leaves pen mode, as before.
+        if (!inline) event.preventDefault()
         resetView()
         return
       }
@@ -13334,8 +13351,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const inkLayout = useToolbarSurface('ink')
   type InkTool = { icon: typeof Triangle; label: string; title: string; active: boolean; disabled?: boolean; toggle?: boolean; onClick: () => void }
   const inkTools: Record<string, InkTool | null> = {
-    write: { icon: PenLine, label: 'Schreiben', title: 'Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)', active: tool === 'pen' && inkMode === 'writing' && !tapTool, onClick: activateWriting },
-    draw: { icon: Brush, label: 'Marker', title: 'Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio', active: tool === 'pen' && inkMode === 'drawing' && !tapTool, onClick: () => activateDrawing(MARKER_BRUSH) },
+    write: { icon: PenLine, label: 'Schreiben', title: 'Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)', active: tool === 'pen' && inkMode === 'writing' && !tapTool && !figureLibraryOpen && !graphPanelOpen, onClick: activateWriting },
+    draw: { icon: Brush, label: 'Marker', title: 'Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio', active: tool === 'pen' && inkMode === 'drawing' && !tapTool && !figureLibraryOpen && !graphPanelOpen, onClick: () => activateDrawing(MARKER_BRUSH) },
     fill: { icon: PaintBucket, label: 'Füllen', title: 'Füllen: in eine geschlossene Fläche tippen, um sie mit dem aktuellen Stift oder Marker zu füllen (F)', active: tapTool === 'fill', onClick: activateFill },
     eraser: { icon: Eraser, label: 'Radierer', title: 'Radierer: löscht den Buchstaben, den er wirklich berührt (E)', active: tool === 'eraser', onClick: activateEraser },
     lasso: { icon: Lasso, label: 'Lasso', title: LASSO_TITLE, active: tool === 'select', onClick: toggleLasso },
@@ -14103,6 +14120,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       {(rulerPose || setSquarePose || compassPose)
         && draftingSettings.panelOpen
         && !(inkMode === 'drawing' && tool === 'pen' && artPanelOpen)
+        && !figureLibraryOpen && !graphPanelOpen
         && (!inline || inputActive)
         && (inline ? (node: ReactNode) => createPortal(node, document.body) : (node: ReactNode) => node)(
         <DraftingPanel

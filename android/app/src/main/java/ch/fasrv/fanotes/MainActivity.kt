@@ -844,7 +844,7 @@ fun FaNotesScreen(
     fun toggleOpenTask() {
         val note = open
         if (note == null || note.kind != NoteKind.MARKDOWN) {
-            model.message.value = "Öffne eine Markdown-Notiz, um die Aufgabe umzuschalten."
+            model.message.value = "Öffne eine Notiz, um die Aufgabe umzuschalten."
             return
         }
         if (!showText) {

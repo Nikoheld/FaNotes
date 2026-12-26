@@ -1,5 +1,12 @@
 #!/bin/bash
 set -euo pipefail
+if [[ -n "${ELECTRON_RUN_AS_NODE:-}" ]]; then exec "/opt/fanotes/fanotes" "$@"; fi
+for arg in "$@"; do
+  [[ "$arg" == --mcp ]] || continue
+  fanotes_asar="$(dirname "/opt/fanotes/fanotes")/resources/app.asar"
+  if [[ -f "$fanotes_asar" ]]; then ELECTRON_RUN_AS_NODE=1 exec "/opt/fanotes/fanotes" "$fanotes_asar/electron/fanotes-mcp.cjs" "$@"; fi
+  break
+done
 extra_args=()
 # --- FaNotes display mode: generated from electron/display-mode.cjs, do not edit by hand ---
 fanotes_state_dir="${FANOTES_CONFIG_DIR:-${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/FaNotes}"

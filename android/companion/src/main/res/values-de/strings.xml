@@ -2188,7 +2188,7 @@
     <string name="recovery_text_name">Geretteter Text</string>
     <string name="recovery_restored">Als „%1$s“ gespeichert. Die Kopie bleibt, bis du sie löschst.</string>
     <string name="recovery_partial_title">Etwas fehlt</string>
-    <string name="recovery_missing_attachment">Die neue Notiz „%1$s“ ist da, aber das PDF oder ein Arbeitsblatt der alten Notiz fehlt. Deine Handschrift und dein Text sind darin. Die Kopie bleibt.</string>
+    <string name="recovery_missing_attachment">Die neue Notiz „%1$s“ ist da, aber ein PDF oder Arbeitsblatt der alten Notiz fehlt darin: Es ist weg, oder es ist nicht sicher, welches zu ihr gehört. Deine Handschrift und dein Text sind darin. Die Kopie bleibt.</string>
     <string name="recovery_damaged">Die Kopie war beschädigt. Die neue Notiz „%1$s“ enthält, was lesbar war. Die Kopie bleibt.</string>
     <string name="recovery_problem_title">Diese Kopie lässt sich jetzt nicht öffnen</string>
     <string name="recovery_too_large">Sie ist zu gross für eine Notiz. Die Kopie bleibt auf diesem Handy.</string>

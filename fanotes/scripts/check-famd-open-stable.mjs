@@ -28,6 +28,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -164,7 +165,7 @@ let failure = null
 const openTimes = []
 try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
-    try { browser = await playwright.chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    try { browser = await connectApp(playwright.chromium, port) } catch { await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
   assert.ok(browser, 'Electron did not open a debugging port')
@@ -178,7 +179,7 @@ try {
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   await page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
   await sleep(1500)
-  await page.locator('.file-tree__entry-button[data-path="Anfang.md"]').first().click()
+  await page.locator('.file-tree__entry-button[data-path="Anfang.md"]').first().dblclick()
   await page.locator('.cm-content', { hasText: 'beim Start offen' }).waitFor({ timeout: 30_000 })
   await sleep(800)
   await page.evaluate(installSampler)
@@ -231,7 +232,7 @@ try {
     })
     console.log(`ok ${label}: first frame at ${Math.round(first.t - clickedAt)} ms is the settled layout (${own.length} frames)`)
   }
-  const fromTree = (name) => () => page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().click()
+  const fromTree = (name) => () => page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().dblclick()
   const fromTab = (name) => () => page.locator('.note-tab', { hasText: name }).first().click()
   await check('cold Gewachsen (tree)', 'Gewachsen', fromTree('Gewachsen'))
   await check('cold Kurz (tree)', 'Kurz', fromTree('Kurz'))

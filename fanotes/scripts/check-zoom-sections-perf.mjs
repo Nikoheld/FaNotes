@@ -35,6 +35,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CALIBRATION, REFERENCE_MS, median, speedFactor } from './lib/runner-speed.mjs'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -332,7 +333,7 @@ let crashed = null
 let lastConnectError = ''
 try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
-    try { browser = await (playwright.chromium ?? playwright.default.chromium).connectOverCDP(`http://127.0.0.1:${port}`) } catch (error) { lastConnectError = String(error.message).split('\n')[0]; await sleep(250) }
+    try { browser = await connectApp(playwright.chromium ?? playwright.default.chromium, port) } catch (error) { lastConnectError = String(error.message).split('\n')[0]; await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
   if (!browser) throw new Error(`Electron did not open a debugging port (${lastConnectError}): ${output.slice(-500)}`)

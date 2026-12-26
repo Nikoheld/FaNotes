@@ -82,6 +82,7 @@ const holds = async (name, check, timeout = 45_000) => {
   let last = ''
   const done = await until(async () => { const value = await check(); last = value === true ? '' : String(value || ''); return value === true }, name, timeout).then(() => true, () => false)
   ok(name, done, last)
+  if (!done) for (const [index, { page }] of devices.entries()) console.log(`computer ${index + 1} shows: ${await page.evaluate(() => JSON.stringify({ page: document.querySelector('.homework-board, .calendar-view, .safe-boundary, .fatal-screen')?.className ?? 'a note or nothing', tabs: [...document.querySelectorAll('.note-tab')].map((tab) => tab.textContent), cards: [...document.querySelectorAll('.homework-card strong')].map((card) => card.textContent), alert: document.querySelector('.homework-error, .safe-boundary')?.textContent ?? null })).catch(String)}, its files: ${await files({ page }).catch(String)}`)
   // TWO_APPS_KEEP=<empty folder>: both vaults and app data as they are at the first failure (made-up data).
   if (!done && process.env.TWO_APPS_KEEP && !fs.readdirSync(process.env.TWO_APPS_KEEP).length) {
     for (const [index, profile] of profiles.entries()) fs.cpSync(path.dirname(profile.vault), path.join(process.env.TWO_APPS_KEEP, `computer-${index + 1}`), { recursive: true, filter: (source) => !/Cache|Singleton|\.sock|blob_storage/u.test(source) })

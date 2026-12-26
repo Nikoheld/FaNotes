@@ -18,6 +18,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 // A menu that just closed stays for a short fade as an inert copy (lib/motion.ts): only the open one counts.
 const OPEN_MENU = '.ftb-popover:not(.motion-ghost)'
@@ -80,7 +81,7 @@ let browser
 let failure = null
 try {
   for (let tries = 0; tries < 240 && !browser; tries += 1) {
-    try { browser = await playwright.chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    try { browser = await connectApp(playwright.chromium, port) } catch { await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-600)}`)
   }
   assert.ok(browser, 'Electron did not open a debugging port')

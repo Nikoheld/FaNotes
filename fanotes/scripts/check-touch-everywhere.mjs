@@ -165,8 +165,11 @@ try {
   await T.tapOn('.file-tree__entry-button:has-text("Welcome")')
   await page.locator('.note-tab-main:has-text("Welcome")').first().waitFor({ timeout: 15_000 })
   assert.deepEqual((await settledNames(tabNames)).filter((name) => name === 'Welcome'), ['Welcome'], 'one tap opens the note once')
-  await expand('Mathematics', 'Analysis'); await T.tapOn('.file-tree__entry-button:has-text("Analysis")'); await settle(500)
-  await expand('German', 'Literature'); await T.tapOn('.file-tree__entry-button:has-text("Literature")'); await settle(500)
+  // A second tap at once (double tap) keeps the tab; a single one is a preview that the next note replaces.
+  const keepOpen = async (name) => { await T.tapOn(`.file-tree__entry-button:has-text("${name}")`); await T.tapOn(`.file-tree__entry-button:has-text("${name}")`) }
+  await keepOpen('Welcome'); await settle(500)
+  await expand('Mathematics', 'Analysis'); await keepOpen('Analysis'); await settle(500)
+  await expand('German', 'Literature'); await keepOpen('Literature'); await settle(500)
   assert.deepEqual((await tabNames()).sort(), ['Analysis', 'Literature', 'Welcome'])
 
   // Hit areas: the small controls are at least 32 px in the touch layout.
@@ -233,9 +236,23 @@ try {
   await settle()
   assert.ok(await page.locator('.file-tree__entry-button[title^="Physics/Literature"]').count(), 'a finger can drag a note into a folder')
   // A quick swipe over the list still scrolls instead of dragging.
-  const before = await settledNames(treeNames)
-  await T.drag(source.x, source.y + 60, source.x, source.y, { steps: 8 })
-  assert.deepEqual(await settledNames(treeNames), before, 'a quick swipe does not move anything')
+  // After TOUCH_DRAG_ARM_MS (250) a moving finger drags. On a busy computer the first move of this swipe came that late once,
+  // and a folder was moved, rightly: such a swipe was not quick and is made again.
+  await page.evaluate(() => {
+    const down = () => { window.__swipeGap = undefined; window.__swipeFrom = performance.now() }
+    const moved = () => { window.__swipeGap ??= performance.now() - window.__swipeFrom }
+    window.addEventListener('pointerdown', down, true)
+    window.addEventListener('pointermove', moved, true)
+  })
+  for (let attempt = 1; ; attempt += 1) {
+    const before = await settledNames(treeNames)
+    await T.drag(source.x, source.y + 60, source.x, source.y, { steps: 8 })
+    const swiped = await settledNames(treeNames)
+    const gap = await page.evaluate(() => window.__swipeGap)
+    if (!(gap < 240)) { assert.ok(attempt < 6, `no swipe was quick: first move after ${gap} ms`); continue }
+    assert.deepEqual(swiped, before, 'a quick swipe does not move anything')
+    break
+  }
 
   // Markdown editor: tap places the caret; long press selects a word with handles and a menu.
   await T.tapOn('.file-tree__entry-button:has-text("Welcome")'); await settle(700)

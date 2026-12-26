@@ -48,7 +48,7 @@ const read = (relative) => readFileSync(join(appRoot, relative), 'utf8')
 
 // D-9 / D-10: AppRun preamble never blocks a start; it explains a restricted user namespace and offers opt-ins.
 if (process.platform !== 'win32') {
-  const { linuxAppRunPreamble, linuxOzoneAppRunExecLine } = require('../electron/startup-preflight.cjs')
+  const { linuxAppRunPreamble, linuxNodeStart, linuxOzoneAppRunExecLine, linuxPackageLauncher } = require('../electron/startup-preflight.cjs')
   const root = mkdtempSync(join(tmpdir(), 'fanotes-apprun-'))
   try {
     const bin = join(root, 'fanotes')
@@ -78,10 +78,28 @@ if (process.platform !== 'win32') {
     assert.match(done.stdout, /^--ozone-platform=wayland --ozone-platform-hint=wayland\nwayland\n/)
     done = launch({ FANOTES_OZONE_PLATFORM: 'wayland' })
     assert.match(done.stdout, /^--ozone-platform=x11/, 'no WAYLAND_DISPLAY: stays on X11')
+    // FN-35 / FN-37: a start as plain Node gets no Chromium switch ("bad option"), and `--mcp` is such a start.
+    const node = join(root, 'node-start', 'fanotes')
+    mkdirSync(join(root, 'node-start', 'resources'), { recursive: true })
+    writeFileSync(node, '#!/bin/sh\nprintf "%s|" "node=${ELECTRON_RUN_AS_NODE:-}" "$@"\n', { mode: 0o755 })
+    const asar = join(root, 'node-start', 'resources', 'app.asar')
+    writeFileSync(asar, '')
+    writeFileSync(join(root, 'AppRun2'), `#!/usr/bin/env bash\nset -euo pipefail\n${linuxNodeStart(`"${node}"`)}\n${linuxAppRunPreamble(`"${node}"`)}\n${linuxOzoneAppRunExecLine(`"${node}"`)}\n`)
+    writeFileSync(join(root, 'package-launcher'), linuxPackageLauncher(`"${node}"`))
+    for (const file of ['AppRun2', 'package-launcher']) {
+      const start = (env, ...args) => spawnSync('bash', [join(root, file), ...args], { env: { PATH: process.env.PATH, FANOTES_PROC_ROOT: proc, HOME: root, ...env }, encoding: 'utf8' })
+      done = start({ ELECTRON_RUN_AS_NODE: '1', FANOTES_ALLOW_NO_SANDBOX: '1', WAYLAND_DISPLAY: 'wayland-0' }, '/copy/my entry.cjs', '--user-data', 'x')
+      assert.equal(done.stdout, 'node=1|/copy/my entry.cjs|--user-data|x|', `${file}: the arguments pass unchanged`)
+      assert.equal(done.stderr, '', `${file}: nothing about a sandbox that plain Node does not have`)
+      done = start({}, '--mcp', '--user-data', 'x')
+      assert.equal(done.stdout, `node=1|${asar}/electron/fanotes-mcp.cjs|--mcp|--user-data|x|`, `${file}: --mcp is one plain Node process`)
+      done = start({}, 'a.md')
+      assert.match(done.stdout, /^node=\|--ozone-platform=x11\|--ozone-platform-hint=x11\|a\.md\|/u, `${file}: a normal start is unchanged`)
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-  assert.match(read('scripts/harden-appimage.cjs'), /linuxAppRunPreamble\(/)
+  assert.match(read('scripts/harden-appimage.cjs'), /linuxNodeStart\([\s\S]*linuxAppRunPreamble\(/, 'the AppImage launcher asks for a Node start first')
 }
 
 // D-55: the Qwen helper finds python on PATH without spawning the `command` shell builtin.

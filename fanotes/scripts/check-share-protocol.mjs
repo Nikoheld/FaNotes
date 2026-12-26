@@ -1,7 +1,9 @@
 // fanotes://share/<id> links: the strict parser main.cjs uses for argv and open-url, the Linux AppImage
 // URL handler (.desktop text, escaping, write-once), and the packaging that registers the scheme.
 // Pure node, no Electron. Usage: node scripts/check-share-protocol.mjs
+import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const handler = require(path.join(root, 'electron', 'protocol-handler.cjs'))
-const { parseShareLink, shareIdFromArgv, buildUrlHandlerDesktopEntry, desktopExecArgument, registerLinuxUrlHandler, HANDLER_NAME } = handler
+const { parseShareLink, shareIdFromArgv, buildUrlHandlerDesktopEntry, desktopExecArgument, registerLinuxUrlHandler, chosenDefaults, HANDLER_NAME } = handler
 
 const id = '0123456789abcdef0123456789abcdef'
 let passed = 0
@@ -116,13 +118,21 @@ try {
     // FU2: an unchanged entry still re-asserts the xdg default on every start (something else may have reset it).
     const calls = []
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome, queryDefaultFor: () => '', runCommand: async (command, args) => { calls.push([command, ...args].join(' ')) } }), false, 'unchanged entry: not rewritten')
-    ok(calls.join('|'), `xdg-mime default ${HANDLER_NAME} x-scheme-handler/fanotes|xdg-mime default ${HANDLER_NAME} application/vnd.fasrv.fanote+zip`, 'unchanged entry: xdg-mime default is re-run, no desktop-database refresh')
+    // .fanote files have a program since the first start (the real xdg-mime wrote it above, where it is installed).
+    const fanoteChosen = fs.existsSync(path.join(temporary, 'config', 'mimeapps.list'))
+    ok(calls.join('|'), [`xdg-mime default ${HANDLER_NAME} x-scheme-handler/fanotes`, ...(fanoteChosen ? [] : [`xdg-mime default ${HANDLER_NAME} application/vnd.fasrv.fanote+zip`])].join('|'), 'unchanged entry: the link handler is claimed again, no desktop-database refresh')
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => '' }), true, 'moved AppImage rewrites')
     assert.match(fs.readFileSync(target, 'utf8'), /^Exec="\/opt\/new\/FaNotes\.AppImage" /mu)
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', home: '' }), false, 'no data home: nothing, no throw')
     // Web pages: an "Open with" candidate only next to another program's default, and never made the default itself.
     const htmlCalls = []
     const record = async (command, args) => { htmlCalls.push([command, ...args].join(' ')) }
+    const mimeapps = path.join(temporary, 'config', 'mimeapps.list')
+    fs.mkdirSync(path.dirname(mimeapps), { recursive: true })
+    const kept = fs.existsSync(mimeapps) ? fs.readFileSync(mimeapps, 'utf8') : ''
+    // FN-42: firefox only lists text/html, nobody set it. FaNotes would list it too and be the default at the next start.
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => 'firefox.desktop', runCommand: record }), false, 'a browser nobody set as the default: text/html is not listed')
+    fs.writeFileSync(mimeapps, '[Added Associations]\ntext/html=firefox.desktop;\n\n[Default Applications]\ntext/html=firefox.desktop\n')
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => 'firefox.desktop', runCommand: record }), true, 'a browser default: the entry is rewritten with text/html')
     assert.match(fs.readFileSync(target, 'utf8'), /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/markdown;text\/html;$/mu)
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => 'firefox.desktop', runCommand: record }), false, 'and then left alone')
@@ -130,10 +140,46 @@ try {
     assert.match(fs.readFileSync(target, 'utf8'), /^MimeType=x-scheme-handler\/fanotes;application\/vnd\.fasrv\.fanote\+zip;text\/markdown;$/mu)
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome, queryDefaultFor: () => HANDLER_NAME, runCommand: record }), false, 'FaNotes itself is never counted as the other default')
     ok(htmlCalls.some((call) => call.includes('text/html')), false, 'never xdg-mime default for text/html')
-    ok(fs.existsSync(path.join(temporary, 'config', 'mimeapps.list')) && fs.readFileSync(path.join(temporary, 'config', 'mimeapps.list'), 'utf8').includes('text/html'), false, 'no text/html line in mimeapps.list')
+    fs.writeFileSync(mimeapps, kept)
+    ok(kept.includes('text/html'), false, 'no text/html line in mimeapps.list')
+    // FN-72: the program the user chose for .fanote files stays; only where none is chosen FaNotes becomes it.
+    const FANOTE = 'application/vnd.fasrv.fanote+zip'
+    const fanoteStarts = async (text) => {
+      if (text === null) fs.rmSync(mimeapps, { force: true })
+      else fs.writeFileSync(mimeapps, text)
+      const seen = []
+      await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', home: temporary, dataHome, env: { XDG_CONFIG_HOME: path.join(temporary, 'config'), XDG_CONFIG_DIRS: '/nonexistent', XDG_DATA_DIRS: '/nonexistent', XDG_CURRENT_DESKTOP: 'Hyprland' }, queryDefaultFor: () => '', runCommand: async (command, args) => { seen.push(args.join(' ')) } })
+      return seen.includes(`default ${HANDLER_NAME} ${FANOTE}`)
+    }
+    ok(await fanoteStarts(null), true, 'nothing chosen: FaNotes opens .fanote files')
+    ok(await fanoteStarts(`[Added Associations]\n${FANOTE}=file-roller.desktop\n`), true, 'a program that is only listed is no choice')
+    ok(await fanoteStarts(`[Default Applications]\n${FANOTE}=file-roller.desktop\n`), false, 'the chosen program stays')
+    fs.mkdirSync(`${mimeapps}.d`); fs.rmSync(mimeapps); fs.symlinkSync(`${mimeapps}.d`, mimeapps)
+    ok(await chosenDefaults(FANOTE, { env: { XDG_CONFIG_HOME: path.dirname(mimeapps) } }), null, 'a list that cannot be read is no "nothing chosen"')
+    fs.rmSync(mimeapps); fs.writeFileSync(path.join(path.dirname(mimeapps), 'hyprland-mimeapps.list'), `[Default Applications]\n${FANOTE}=ark.desktop;\n`)
+    ok(await fanoteStarts(''), false, 'a choice made for this desktop only counts too')
+    // Both with the real tools: many starts, a browser that only lists text/html, no default set anywhere.
+    if (spawnSync('xdg-mime', ['--version']).status === 0 && spawnSync('update-desktop-database', ['--help']).status === 0) {
+      const real = path.join(temporary, 'real'), system = path.join(real, 'system')
+      fs.mkdirSync(path.join(system, 'applications'), { recursive: true })
+      fs.writeFileSync(path.join(system, 'applications', 'webview.desktop'), '[Desktop Entry]\nType=Application\nName=Web\nExec=/bin/sh %u\nMimeType=text/html;\n')
+      spawnSync('update-desktop-database', [path.join(system, 'applications')])
+      Object.assign(process.env, { HOME: real, XDG_CONFIG_HOME: path.join(real, 'config'), XDG_DATA_HOME: path.join(real, 'data'), XDG_DATA_DIRS: system, XDG_CONFIG_DIRS: '/nonexistent', XDG_CURRENT_DESKTOP: 'X-Generic' })
+      delete process.env.DESKTOP_SESSION
+      fs.mkdirSync(process.env.XDG_CONFIG_HOME, { recursive: true })
+      const web = []
+      for (let start = 0; start < 4; start += 1) {
+        await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', home: real, dataHome: process.env.XDG_DATA_HOME })
+        web.push(spawnSync('xdg-mime', ['query', 'default', 'text/html'], { encoding: 'utf8' }).stdout.trim())
+      }
+      ok(web.join(' '), Array(4).fill('webview.desktop').join(' '), 'real xdg-mime: the browser stays the default over four starts')
+      spawnSync('xdg-mime', ['default', 'webview.desktop', FANOTE])
+      await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', home: real, dataHome: process.env.XDG_DATA_HOME })
+      ok(spawnSync('xdg-mime', ['query', 'default', FANOTE], { encoding: 'utf8' }).stdout.trim(), 'webview.desktop', 'real xdg-mime: the chosen .fanote program stays')
+    }
     passed += 2
   } finally {
-    for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'HOME']) {
+    for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'HOME', 'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS', 'XDG_CURRENT_DESKTOP', 'DESKTOP_SESSION']) {
       if (env[key] === undefined) delete process.env[key]
       else process.env[key] = env[key]
     }

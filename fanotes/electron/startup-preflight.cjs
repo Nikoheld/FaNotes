@@ -278,10 +278,28 @@ fi`
   return script
 }
 
+/**
+ * Launcher part for starts that need no Electron app (bash), before everything else:
+ *  - ELECTRON_RUN_AS_NODE=1 (an AI program or the system search starts a script): the binary is plain Node then and
+ *    refuses every Chromium switch ("bad option: --ozone-platform=x11"), so the arguments pass unchanged.
+ *  - --mcp: the MCP server is a Node script. As plain Node it is one process and needs no display; the
+ *    whole app would be seven processes for every AI program that connects.
+ */
+function linuxNodeStart(binaryExpression) {
+  return `if [[ -n "\${ELECTRON_RUN_AS_NODE:-}" ]]; then exec ${binaryExpression} "$@"; fi
+for arg in "$@"; do
+  [[ "$arg" == --mcp ]] || continue
+  fanotes_asar="$(dirname ${binaryExpression})/resources/app.asar"
+  if [[ -f "$fanotes_asar" ]]; then ELECTRON_RUN_AS_NODE=1 exec ${binaryExpression} "$fanotes_asar/electron/fanotes-mcp.cjs" "$@"; fi
+  break
+done`
+}
+
 /** The whole /usr/bin/fanotes of the Arch package (packaging/fanotes-launcher.sh is this text). */
 function linuxPackageLauncher(binaryExpression) {
   return `#!/bin/bash
 set -euo pipefail
+${linuxNodeStart(binaryExpression)}
 extra_args=()
 ${linuxOzoneAppRunExecLine(binaryExpression)}
 `
@@ -752,6 +770,7 @@ module.exports = {
   runHyprctlMonitorsAsync,
   linuxOzoneAppRunExecLine,
   linuxAppRunPreamble,
+  linuxNodeStart,
   linuxOzoneDesktopExec,
   linuxOzoneLaunchPlan,
   linuxWindowFrameOptions,

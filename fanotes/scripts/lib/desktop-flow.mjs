@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { endWithCheck } from './end-with-check.mjs'
+import { connectApp } from './connect-app.mjs'
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const electronBinary = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -117,7 +118,7 @@ export const connect = async (app) => {
   const deadline = Date.now() + 90_000
   while (!browser && Date.now() < deadline) {
     const port = app.port
-    if (port) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(300) } } else await sleep(100)
+    if (port) { try { browser = await connectApp(chromium, port) } catch { await sleep(300) } } else await sleep(100)
     if (app.child.exitCode !== null) throw new Error(`Electron exited: ${app.output().slice(-400)}`)
   }
   if (!browser) throw new Error(`Electron did not open a debugging port: ${describeApp(app)}`)
@@ -189,7 +190,8 @@ export const openFile = async (page, name, folder = null) => {
     await page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).first().click()
     shown = await row.waitFor({ state: 'visible', timeout: 4000 }).then(() => true, () => false)
   }
-  await row.click({ timeout: 10_000 })
+  // Twice: one click opens the preview tab, which the next note replaces; the checks work with tabs that stay.
+  await row.dblclick({ timeout: 10_000 })
 }
 
 export const waitPdfRendered = (page, pageNumber = 1) => page.waitForFunction((number) => [...document.querySelectorAll(`[data-pdf-page="${number}"] canvas`)].some((canvas) => canvas.width > 0), pageNumber, { timeout: 60_000 })

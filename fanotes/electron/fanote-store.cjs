@@ -11,6 +11,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const zlib = require('node:zlib')
 const core = require('./fanote-core.bundle.cjs')
 const { renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
@@ -178,6 +179,65 @@ const readFanoteFile = async (absolutePath) => {
   }
 }
 
+/** The entry list of an open archive (central directory, from the end of the file), without the entries themselves. */
+const readDirectoryAt = async (handle, info) => {
+  if (info.size > MAX_ARCHIVE_BYTES || info.size < 22) throw new core.FanoteError('not-zip', 'not an archive')
+  const tailLength = Math.min(info.size, 22 + 65_535)
+  const tail = Buffer.alloc(tailLength)
+  await handle.read(tail, 0, tailLength, info.size - tailLength)
+  let eocd = -1
+  for (let at = tailLength - 22; at >= 0; at -= 1) if (readU32(tail, at) === 0x06054b50) { eocd = at; break }
+  if (eocd < 0) throw new core.FanoteError('not-zip', 'no end record')
+  const count = readU16(tail, eocd + 10)
+  const directorySize = readU32(tail, eocd + 12)
+  const directoryOffset = readU32(tail, eocd + 16)
+  if (count > core.DEFAULT_FANOTE_LIMITS.maxEntries || directoryOffset + directorySize > info.size) throw new core.FanoteError('corrupt', 'bad central directory')
+  const directory = Buffer.alloc(directorySize)
+  await handle.read(directory, 0, directorySize, directoryOffset)
+  const entries = []
+  let at = 0
+  for (let index = 0; index < count; index += 1) {
+    if (readU32(directory, at) !== 0x02014b50) throw new core.FanoteError('corrupt', 'bad central entry')
+    const nameLength = readU16(directory, at + 28)
+    entries.push({
+      flags: readU16(directory, at + 8),
+      method: readU16(directory, at + 10),
+      crc32: readU32(directory, at + 16),
+      compressedSize: readU32(directory, at + 20),
+      size: readU32(directory, at + 24),
+      localOffset: readU32(directory, at + 42),
+      name: directory.subarray(at + 46, at + 46 + nameLength).toString('utf8'),
+      directoryOffset,
+    })
+    at += 46 + nameLength + readU16(directory, at + 30) + readU16(directory, at + 32)
+  }
+  return entries.filter((entry) => !entry.name.endsWith('/'))
+}
+
+/** Where the data of an entry begins; throws for one this version does not read. */
+const dataOffsetAt = async (handle, info, entry) => {
+  if (entry.flags & 0x0001) throw new core.FanoteError('encrypted', 'encrypted entry')
+  if (entry.method !== 0 && entry.method !== 8) throw new core.FanoteError('unsupported-method', 'unsupported method')
+  if (entry.size > core.DEFAULT_FANOTE_LIMITS.maxEntryBytes || entry.compressedSize > info.size) throw new core.FanoteError('too-large', 'entry too large')
+  const header = Buffer.alloc(30)
+  await handle.read(header, 0, 30, entry.localOffset)
+  if (readU32(header, 0) !== 0x04034b50) throw new core.FanoteError('corrupt', 'bad local header')
+  const dataOffset = entry.localOffset + 30 + readU16(header, 26) + readU16(header, 28)
+  if (dataOffset + entry.compressedSize > entry.directoryOffset) throw new core.FanoteError('corrupt', 'entry runs into the directory')
+  return dataOffset
+}
+
+/** One entry of an open archive, CRC-checked. */
+const readEntryAt = async (handle, info, entry) => {
+  const dataOffset = await dataOffsetAt(handle, info, entry)
+  const data = Buffer.alloc(entry.compressedSize)
+  await handle.read(data, 0, entry.compressedSize, dataOffset)
+  const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  const raw = entry.method === 0 ? view : await core.inflateRawAsync(view, entry.size)
+  if (raw.length !== entry.size || await core.crc32Async(raw) !== entry.crc32) throw new core.FanoteError('crc-mismatch', `entry ${entry.name} is damaged`)
+  return raw
+}
+
 /**
  * Reads only some entries of an archive with positioned reads (central directory from the end of the file, then each
  * entry's local header and data), CRC-checked. For readers that need the text of a big note but not its PDF (search,
@@ -187,53 +247,41 @@ const readFanoteFile = async (absolutePath) => {
 const readFanoteEntries = async (absolutePath, wanted, { open = openRegular } = {}) => {
   const { handle, info } = await open(absolutePath)
   try {
-    if (info.size > MAX_ARCHIVE_BYTES || info.size < 22) throw new core.FanoteError('not-zip', 'not an archive')
-    const tailLength = Math.min(info.size, 22 + 65_535)
-    const tail = Buffer.alloc(tailLength)
-    await handle.read(tail, 0, tailLength, info.size - tailLength)
-    let eocd = -1
-    for (let at = tailLength - 22; at >= 0; at -= 1) if (readU32(tail, at) === 0x06054b50) { eocd = at; break }
-    if (eocd < 0) throw new core.FanoteError('not-zip', 'no end record')
-    const count = readU16(tail, eocd + 10)
-    const directorySize = readU32(tail, eocd + 12)
-    const directoryOffset = readU32(tail, eocd + 16)
-    if (count > core.DEFAULT_FANOTE_LIMITS.maxEntries || directoryOffset + directorySize > info.size) throw new core.FanoteError('corrupt', 'bad central directory')
-    const directory = Buffer.alloc(directorySize)
-    await handle.read(directory, 0, directorySize, directoryOffset)
-    const names = []
+    const entries = await readDirectoryAt(handle, info)
     const found = new Map()
-    let at = 0
-    for (let index = 0; index < count; index += 1) {
-      if (readU32(directory, at) !== 0x02014b50) throw new core.FanoteError('corrupt', 'bad central entry')
-      const flags = readU16(directory, at + 8)
-      const method = readU16(directory, at + 10)
-      const crc = readU32(directory, at + 16)
-      const compressedSize = readU32(directory, at + 20)
-      const size = readU32(directory, at + 24)
-      const nameLength = readU16(directory, at + 28)
-      const extraLength = readU16(directory, at + 30)
-      const commentLength = readU16(directory, at + 32)
-      const localOffset = readU32(directory, at + 42)
-      const name = directory.subarray(at + 46, at + 46 + nameLength).toString('utf8')
-      at += 46 + nameLength + extraLength + commentLength
-      if (name.endsWith('/')) continue
-      names.push(name)
-      if (!wanted.includes(name)) continue
-      if (flags & 0x0001) throw new core.FanoteError('encrypted', 'encrypted entry')
-      if (method !== 0 && method !== 8) throw new core.FanoteError('unsupported-method', 'unsupported method')
-      if (size > core.DEFAULT_FANOTE_LIMITS.maxEntryBytes || compressedSize > info.size) throw new core.FanoteError('too-large', 'entry too large')
-      const header = Buffer.alloc(30)
-      await handle.read(header, 0, 30, localOffset)
-      if (readU32(header, 0) !== 0x04034b50) throw new core.FanoteError('corrupt', 'bad local header')
-      const dataOffset = localOffset + 30 + readU16(header, 26) + readU16(header, 28)
-      if (dataOffset + compressedSize > directoryOffset) throw new core.FanoteError('corrupt', 'entry runs into the directory')
-      const data = Buffer.alloc(compressedSize)
-      await handle.read(data, 0, compressedSize, dataOffset)
-      const raw = method === 0 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : await core.inflateRawAsync(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), size)
-      if (raw.length !== size || await core.crc32Async(raw) !== crc) throw new core.FanoteError('crc-mismatch', `entry ${name} is damaged`)
-      found.set(name, raw)
+    for (const entry of entries) if (wanted.includes(entry.name)) found.set(entry.name, await readEntryAt(handle, info, entry))
+    return { entries: found, names: entries.map((entry) => entry.name), info }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+/**
+ * An archive this app has read or written as a whole before (`identity` and `sha256` of then), without reading it again: its
+ * manifest and entry list, and each entry only when it is asked for. The answer looks like that of `readFanoteFile`, but has
+ * no `bytes`. Null when the file is another one by now, or is not laid out as FaNotes writes it.
+ */
+const outlineOfKnown = async (absolutePath, { identity, sha256: known }) => {
+  const { handle, info } = await openRegular(absolutePath)
+  try {
+    if (fileIdentity(info) !== identity) return null
+    const entries = await readDirectoryAt(handle, info)
+    const byName = new Map(entries.map((entry) => [entry.name, entry]))
+    const manifestEntry = byName.get('manifest.json')
+    if (!manifestEntry || byName.size !== entries.length || manifestEntry.size > core.DEFAULT_FANOTE_LIMITS.maxManifestBytes) return null
+    const manifest = core.parseManifest(await readEntryAt(handle, info, manifestEntry))
+    const names = entries.map((entry) => entry.name).filter((name) => name !== 'mimetype' && name !== 'manifest.json')
+    if (names.length !== Object.keys(manifest.entries).length || names.some((name) => manifest.entries[name]?.size !== byName.get(name).size)) return null
+    const read = async (name) => {
+      const opened = await openRegular(absolutePath)
+      try {
+        if (fileIdentity(opened.info) !== identity) throw Object.assign(new Error('the archive was replaced'), { code: 'fanote-archive-changed' })
+        return await readEntryAt(opened.handle, opened.info, byName.get(name))
+      } finally {
+        await opened.handle.close().catch(() => {})
+      }
     }
-    return { entries: found, names, info }
+    return { info, sha256: known, archive: { manifest, names, directory: { entries }, unknownKeys: core.unknownManifestKeys(manifest), has: (name) => names.includes(name), read } }
   } finally {
     await handle.close().catch(() => {})
   }
@@ -281,14 +329,103 @@ const archiveReplacedSince = async (target, read) => {
   return readFanoteFile(target).then((now) => now.sha256 !== read.sha256, () => true)
 }
 
+/** Copied and read back in pieces of this size, with a turn for everybody else in between. */
+const COPY_PIECE_BYTES = 1024 * 1024
+
+/** Reads `length` bytes from `position` in pieces: `each(piece)` may be async. */
+const eachPiece = async (handle, position, length, each) => {
+  const buffer = Buffer.allocUnsafe(Math.min(COPY_PIECE_BYTES, length))
+  for (let done = 0; done < length;) {
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, length - done), position + done)
+    if (!bytesRead) throw new core.FanoteError('corrupt', 'the file ended early')
+    await each(buffer.subarray(0, bytesRead))
+    done += bytesRead
+  }
+}
+
+const writeAll = async (handle, bytes) => {
+  for (let done = 0; done < bytes.length;) done += (await handle.write(bytes, done, bytes.length - done)).bytesWritten
+}
+
+/**
+ * Writes the pieces of an archive (`core.writeFanoteParts`) into `handle` and reads the file back. A stored source is copied
+ * out of `source`, the archive that is being replaced, and must have the checksums the manifest says; where it does not, the
+ * code is `fanote-stored-entry` and the caller packs from the working copy. Nothing big is ever held in memory.
+ */
+const writeParts = async (handle, { parts, size, manifest }, source, expectedEntries) => {
+  const sent = crypto.createHash('sha256')
+  const from = await openRegular(source.path)
+  try {
+    if (fileIdentity(from.info) !== source.identity) throw Object.assign(new Error('the archive was replaced during the save'), { code: 'fanote-archive-changed' })
+    const known = new Map((await readDirectoryAt(from.handle, from.info)).map((entry) => [entry.name, entry]))
+    for (const part of parts) {
+      if (!core.isStoredSource(part)) {
+        for (let at = 0; at < part.length; at += COPY_PIECE_BYTES) {
+          const piece = part.subarray(at, at + COPY_PIECE_BYTES)
+          sent.update(piece)
+          await writeAll(handle, piece)
+        }
+        continue
+      }
+      const entry = known.get(part.from)
+      const damaged = () => Object.assign(new Error(`entry ${part.from} cannot be copied`), { code: 'fanote-stored-entry' })
+      if (!entry || entry.method !== 0 || entry.size !== part.length || entry.compressedSize !== part.length) throw damaged()
+      const hash = crypto.createHash('sha256')
+      let crc = 0
+      await eachPiece(from.handle, await dataOffsetAt(from.handle, from.info, entry), part.length, async (piece) => {
+        hash.update(piece)
+        crc = zlib.crc32(piece, crc)
+        sent.update(piece)
+        await writeAll(handle, piece)
+      })
+      if (hash.digest('hex') !== part.sha256 || crc >>> 0 !== part.crc32) throw damaged()
+    }
+  } finally {
+    await from.handle.close().catch(() => {})
+  }
+  await handle.sync()
+  // Read back from the file: what is there must be, byte for byte, what was sent (and checked above).
+  const info = await handle.stat()
+  if (info.size !== size) throw new core.FanoteError('corrupt', 'short write')
+  const back = crypto.createHash('sha256')
+  await eachPiece(handle, 0, size, async (piece) => { back.update(piece) })
+  const sha256 = sent.digest('hex')
+  if (back.digest('hex') !== sha256) throw new core.FanoteError('corrupt', 'the written archive differs from what was sent')
+  // And it must be an archive a reader understands: the list, the manifest and every entry that was not copied.
+  const entries = await readDirectoryAt(handle, info)
+  if (entries.length !== expectedEntries.size + 2 || entries[0].name !== 'mimetype' || entries[1].name !== 'manifest.json') throw new core.FanoteError('corrupt', 'entry count changed while writing')
+  let end = 0
+  for (const entry of entries) {
+    const dataOffset = await dataOffsetAt(handle, info, entry)
+    if (entry.localOffset !== end) throw new core.FanoteError('corrupt', `entry ${entry.name} is in the wrong place`)
+    end = dataOffset + entry.compressedSize
+    const expected = expectedEntries.get(entry.name)
+    if (entry.name === 'manifest.json') {
+      if (core.canonicalJson(core.parseManifest(await readEntryAt(handle, info, entry))) !== core.canonicalJson(manifest)) throw new core.FanoteError('corrupt', 'manifest differs after write')
+    } else if (entry.name === 'mimetype') {
+      if (Buffer.from(await readEntryAt(handle, info, entry)).toString('utf8') !== core.FANOTE_MIME_TYPE) throw new core.FanoteError('bad-mimetype', 'mimetype differs after write')
+    } else if (!expected || manifest.entries[entry.name]?.size !== entry.size || expected.length !== entry.size) {
+      throw new core.FanoteError('corrupt', `entry ${entry.name} differs after write`)
+    } else if (core.isStoredSource(expected)) {
+      if (entry.method !== 0 || entry.crc32 !== expected.crc32 || manifest.entries[entry.name].sha256 !== expected.sha256) throw new core.FanoteError('corrupt', `entry ${entry.name} differs after write`)
+    } else {
+      const got = await readEntryAt(handle, info, entry)
+      if (Buffer.compare(got, expected) !== 0 || await core.sha256Hex(got) !== manifest.entries[entry.name].sha256) throw new core.FanoteError('corrupt', `entry ${entry.name} differs after write`)
+    }
+  }
+  if (end !== entries[0].directoryOffset) throw new core.FanoteError('corrupt', 'bytes between the entries and their list')
+  return { sha256, info }
+}
+
 /**
  * Atomic, verified archive write (7.4). `exclusive` refuses to replace an existing file (conversion, new notes).
- * `expectedEntries` (name -> bytes) is compared with what was read back from disk. `beforeReplace()` runs
+ * `expectedEntries` (name -> bytes) is compared with what was read back from disk. `beforeReplace(sha256)` runs
  * before the rename while the previous archive is still in place (history snapshot).
  * `replaces` (what `readFanoteFile` returned) is the version the new one was made from. It is looked at right before every
  * attempt to rename: when another program put a different one there or removed it, that stays and `fanote-archive-changed` is thrown.
+ * `content`: the archive's bytes, or `{ parts, size, manifest }` whose stored sources are copied out of the replaced archive.
  */
-const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedEntries = null, mode = 0o600, beforeReplace = null, replaces = null } = {}) => {
+const writeFanoteFile = async (targetPath, content, { exclusive = false, expectedEntries = null, mode = 0o600, beforeReplace = null, replaces = null } = {}) => {
   const directory = path.dirname(targetPath)
   const temporaryPath = path.join(directory, `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`)
   let handle
@@ -298,18 +435,26 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
       fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW || 0),
       mode,
     )
-    await handle.writeFile(bytes)
-    await handle.sync()
-    // Read back from the file, not from memory: a short write or a bad disk must not replace a good note.
-    const info = await handle.stat()
-    if (info.size !== bytes.length) throw new core.FanoteError('corrupt', 'short write')
-    const back = Buffer.alloc(info.size)
-    await handle.read(back, 0, info.size, 0)
-    await handle.close()
-    handle = null
-    await verifyArchiveBytes(new Uint8Array(back.buffer, back.byteOffset, back.byteLength), expectedEntries)
-    const writtenSha256 = await core.sha256Hex(back)
-    if (beforeReplace) await beforeReplace()
+    let info
+    let writtenSha256
+    if (content.parts) {
+      ({ sha256: writtenSha256, info } = await writeParts(handle, content, { path: targetPath, identity: fileIdentity(replaces.info) }, expectedEntries))
+      await handle.close()
+      handle = null
+    } else {
+      await handle.writeFile(content)
+      await handle.sync()
+      // Read back from the file, not from memory: a short write or a bad disk must not replace a good note.
+      info = await handle.stat()
+      if (info.size !== content.length) throw new core.FanoteError('corrupt', 'short write')
+      const back = Buffer.alloc(info.size)
+      await handle.read(back, 0, info.size, 0)
+      await handle.close()
+      handle = null
+      await verifyArchiveBytes(new Uint8Array(back.buffer, back.byteOffset, back.byteLength), expectedEntries)
+      writtenSha256 = await core.sha256Hex(back)
+    }
+    if (beforeReplace) await beforeReplace(writtenSha256)
     if (exclusive) await publishNewFile(temporaryPath, targetPath)
     else if (replaces) {
       await retryWhileBusy(async () => {
@@ -407,6 +552,7 @@ module.exports = {
   peekFanote,
   placeholderPreviewPdf,
   readFanoteEntries,
+  outlineOfKnown,
   readFanoteFile,
   sha256,
   stableDocumentMtime,

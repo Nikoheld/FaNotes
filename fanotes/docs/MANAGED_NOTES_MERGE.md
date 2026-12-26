@@ -62,6 +62,35 @@ that are there at every save, also after the list was published to an API channe
 - **Before writing** the result is read back and must hold exactly the merged entries, else refuse. If it equals R, R's file
   is taken as it is.
 
+## A new list in place of a long one
+
+The user trashes or renames the list, and the app writes a new one under the same name with the next entry. The size guard
+(here and on the server) refuses a very short file over a long one, so the account's list comes back. The new list (L) then
+joins it (R), and the result is uploaded in the same cycle (`joinNewList`, cases in `scripts/fixtures/new-list-cases.json`):
+
+- **No common version:** an entry L lacks is not deleted. A mark in `deletedTasks` counts as always.
+- **The same task, different content:** the later `updatedAt` wins. The same or no time: refuse. Events: as above, both stay.
+- **The three standard calendars** every new list starts with are no edit while they are unchanged: one R has under that id,
+  perhaps renamed, stays as in R; one R does not have comes back only for an event in it. Also for "The two names", rule 3.
+- **Written anew, or the old list put back?** (`isWrittenAnew`) Looked at once, at the first sync that finds the list changed under
+  the user's open trash or rename mark. It is new when it holds none of the tasks or events of the common version, by id. Calendars do not
+  count, nor do events the app makes itself with a fixed id (`hw:…` for due homework, `schulnetz-…` for an exam): they come back in a
+  really new calendar. In the task list every id counts. An empty list is new. Otherwise it is the old list, renamed back or
+  restored: the ordinary merge with the common version, and the size guard as for any list. Without the mark it is always the
+  ordinary merge. The common version is only let go after this look; while the list cannot be read, the mark stays.
+  A mark set again while a sync runs stays for the next sync, also when the name was marked before.
+  Limits: put back and then every old entry deleted, or only such made events left, counts as new, so the old entries come back.
+  An imported `.ics` keeps the ids of its file: imported again into a new calendar, it counts as the old one.
+- **Only after the user's own trash or rename** in the app (the open mark, `isNewList`). Any other list the guard refuses keeps
+  its conflict copy, also when it holds nothing new: it may be the user's own large deletion, and the copy is its only trace.
+- **L without entries, or an empty file:** R as it is, no copy.
+- **Refused** (also a damaged L, another note, or a result that is still very short, measured as the server does:
+  encrypted, 28 bytes more; or one the server refuses all the same): L stays as a conflict copy beside R.
+
+A short list is replaced as the user did it: the old entries are in the trash, or in the renamed file. Another device changed
+it at the same time: its version comes back, and the new list joins it without a common version, as above. The version synced
+before the list was trashed or renamed is none for the new file. A deletion the user makes **in** a list still counts.
+
 ## The open page
 
 The Tasks page and the calendar never write the list from memory over the file (`src/lib/managedNoteStore.ts`). A save

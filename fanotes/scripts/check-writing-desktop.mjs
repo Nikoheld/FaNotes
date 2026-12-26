@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 // Playwright is not an app dependency: set PLAYWRIGHT_CORE to its entry file, or install it next to the app.
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')
@@ -46,7 +47,7 @@ let browser
 try {
   const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`); break } catch { await new Promise((resolve) => setTimeout(resolve, 250)) }
+    try { browser = await connectApp(chromium, port); break } catch { await new Promise((resolve) => setTimeout(resolve, 250)) }
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-500)}`)
   }
   assert.ok(browser, 'Electron did not open a debugging port')

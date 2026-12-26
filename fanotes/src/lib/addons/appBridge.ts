@@ -70,7 +70,7 @@ export const flattenNoteTree = (entries: VaultEntry[]): AddonNoteSummary[] => {
 
 const SAFE_SETTING_KEYS = [
   'uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'uiFont', 'editorFont', 'editorFontSize', 'previewFontSize',
-  'lineHeight', 'readableLineLength', 'contentWidth', 'showLineNumbers', 'spellcheck', 'autocorrect', 'vimMode', 'autosaveDelay',
+  'lineHeight', 'readableLineLength', 'contentWidth', 'showLineNumbers', 'spellcheck', 'autocorrect', 'autosaveDelay',
   'compactMode', 'glassEffects', 'reduceMotion', 'showWordCount', 'toolbarPosition', 'showOutline', 'defaultFolder', 'paperStyle',
   'viewZoomMax', 'viewZoomSpeed', 'penOnly', 'inkSmoothing',
 ] as const
