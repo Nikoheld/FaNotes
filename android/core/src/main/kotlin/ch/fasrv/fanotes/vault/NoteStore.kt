@@ -775,8 +775,8 @@ class NoteStore(
             val famdChanged = famdOnDiskSha != stamp.famd && !own(famdPath, famdOnDiskSha)
             val mdSha = sha256OrNull(mdOnDisk)
             val mdChanged = markdownNote && mdSha != stamp.markdown && !own(note.path, mdSha)
-            // The PDF alone can be another note's, too: before the first stroke there is no handwriting that could differ.
-            val pdfReplaced = note.pdf?.isAnother(io, note.path) == true
+            // The PDF alone can be another note's or gone, too: before the first stroke there is no handwriting that could differ.
+            val pdfReplaced = note.pdf?.isAnother(io, note.path, stamp.famd) == true
             if (mdChanged || pdfReplaced || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
                 throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ink, now))
             }
@@ -947,17 +947,21 @@ class NoteStore(
      */
     private fun writeConflictCopy(note: OpenNote, withMarker: String, payload: JsonValue.Obj, ink: InkDocument, now: String): String {
         val at = runCatching { java.time.Instant.parse(now) }.getOrElse { java.time.Instant.now() }
-        val copyPath = freeConflictCopyPath(note.path, at)
+        // An editor whose note is gone saves again and again: its work goes on in the copy it has, unless somebody changed that one.
+        val had = note.pdf?.copy?.takeIf { io.exists(it.path) && sha256OrNull(io.read(companionPath(it.path, FAMD_EXTENSION))) == it.famd }
+        val copyPath = had?.path ?: freeConflictCopyPath(note.path, at)
         val copyFamd = if (copyPath.endsWith(FAMD_EXTENSION)) copyPath else companionPath(copyPath, FAMD_EXTENSION)
-        val body = withFreshInkId(withMarker, UUID.randomUUID().toString())
+        val inkId = had?.inkId ?: UUID.randomUUID().toString()
+        val body = withFreshInkId(withMarker, inkId)
         val famdBytes = writeFamdFile(body, payload, ink, "v2").bytes
         requireIntact(copyFamd, famdBytes)
-        if (note.kind == NoteKind.PDF) {
+        if (note.kind == NoteKind.PDF && had == null) {
             // Only the PDF this was drawn on. Without it nothing is written: the caller keeps the work in a recovery copy.
             val pdf = (if (note.pdf != null) note.pdf.find(io, note) else io.read(note.path)) ?: throw IllegalStateException("The PDF of this note is missing.")
             io.write(copyPath, pdf)
         }
         io.write(copyFamd, famdBytes)
+        note.pdf?.copy = OpenedPdf.Copy(copyPath, inkId, sha256OrNull(famdBytes)!!)
         if (note.kind == NoteKind.MARKDOWN && !copyPath.endsWith(FAMD_EXTENSION)) {
             io.write(copyPath, markdownFileText(null, markdownFileBody(body)).encodeToByteArray())
         }

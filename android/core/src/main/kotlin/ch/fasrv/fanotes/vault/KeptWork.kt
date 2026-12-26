@@ -98,7 +98,7 @@ internal fun keepWorkOf(dir: File, io: VaultIo, recovery: NoteRecovery, readLimi
     val pdf = if (note.kind == NoteKind.PDF) hashOf(treeIo.fileOf(main)) else null
     val mark = if (start.created == null && pdf == null) null else NoteMark(start.created, pdf)
     // The same name at a second try, should the app end before the folder is marked.
-    val copy = recovery.write(path, note.markdown, note.document, isoMillis(edited.maxOf { it.lastModified() }), note.payload, recovery.keptFile(path, dir.name), mark)
+    val copy = recovery.write(path, note.markdown, note.document, isoMillis(edited.maxOf { it.lastModified() }), note.payload, recovery.keptFile(path, dir.name, parts.map(::hashOf)), mark)
     FileOutputStream(File(dir, LOOKED_AT)).use { it.fd.sync() }
     return copy
 }

@@ -92,6 +92,28 @@ class KeptWorkTest {
         }
     }
 
+    /** The note is opened again, worked on, and the file is cut off once more: the work of both times is there. */
+    @Test
+    fun everyWorkingCopyOfANoteKeepsItsOwnWork() {
+        for (part in listOf(0.0, 0.2, 0.5, 0.95)) {
+            val app = App()
+            edit(app, ink, "text")
+            cut(app.session(), part)
+            val next = app.restart()
+            val first = next.copies().single().file
+            val bytes = first.readBytes()
+            edit(next, ink, "ink")
+            cut(next.work.walkTopDown().single { it.name == "session.json" && "-kept-" !in it.path }, part)
+            val last = next.restart()
+            assertEquals(2, last.copies().size, "cut at $part: ${last.problems}")
+            assertTrue(bytes.contentEquals(first.readBytes()), "cut at $part: the first copy stays as it was")
+            val works = last.copies().map { last.recovery.read(it) }
+            assertEquals(1, works.count { "Nachtrag" in it.markdown!! }, "cut at $part")
+            assertEquals(1, works.count { work -> work.document.strokes.any { it.color == "#123456" } }, "cut at $part")
+            assertEquals(2, last.restart().copies().size, "cut at $part: a further start")
+        }
+    }
+
     @Test
     fun aWorkingCopyWithoutEditsMakesNone() {
         for (path in listOf(text, ink, pdf)) for (part in cuts) {

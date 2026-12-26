@@ -30,15 +30,23 @@ class OpenedPdf(val size: Long, private val openedAt: Long) {
         return hash
     }
 
-    /** Whether [path] holds a PDF that is not surely the opened one. A missing file is no other PDF. Never waits for [remember]. */
-    fun isAnother(io: VaultIo, path: String): Boolean {
-        val now = io.size(path)
-        if (now < 0) return false
-        if (now != size) return true
+    /** The copy that already holds the work of this opening (see [Copy]). */
+    @Volatile internal var copy: Copy? = null
+
+    /** A conflict copy of the opened note: its PDF's [path], the ink id in it and the SHA-256 of its handwriting as it was written. */
+    internal class Copy(val path: String, val inkId: String, val famd: String)
+
+    /**
+     * Whether [path] does not surely hold the opened PDF: another one is there, or none (it was renamed or deleted; handwriting
+     * without its PDF is a note no list shows). [ink] is the hash of the `.famd` the note was read with. Never waits for [remember].
+     */
+    fun isAnother(io: VaultIo, path: String, ink: String?): Boolean {
+        if (io.size(path) != size) return true
         val time = io.mtime(path)
         if (time == mtimeMs && time > 0) return false
         // Some storage providers have no time: then only the content tells, and until it is known nothing speaks for another one.
-        val known = hash ?: return time != mtimeMs
+        // At another time the handwriting tells: a sync that renames the note takes it along. Without any, it stays in doubt.
+        val known = hash ?: return time != mtimeMs && (ink == null || hashOf(io, companionPath(path, FAMD_EXTENSION)) != ink)
         if (hashOf(io, path) != known) return true
         mtimeMs = time
         return false
@@ -49,7 +57,7 @@ class OpenedPdf(val size: Long, private val openedAt: Long) {
      * handwriting [note] was read with, which moved along. Null when it is not certain.
      */
     fun find(io: VaultIo, note: OpenNote): ByteArray? {
-        if (io.exists(note.path) && !isAnother(io, note.path)) read(io, note.path)?.let { return it }
+        if (io.exists(note.path) && !isAnother(io, note.path, note.diskStamp?.famd)) read(io, note.path)?.let { return it }
         val files = io.walkFiles().filter { !it.directory && isVisibleNotePath(it.path) }
         val loose = files.filter { it.path != note.path && it.size == size && it.path.endsWith(".pdf", ignoreCase = true) }.map { it.path }.sorted()
         if (hash != null) {

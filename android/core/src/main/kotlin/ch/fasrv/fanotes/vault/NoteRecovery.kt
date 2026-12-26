@@ -28,8 +28,12 @@ class NoteRecovery(private val dir: File) {
     /** A name no other copy has, for the edits of [path] from now on. Nothing is written yet. */
     fun newFile(path: String): File = File(dir, "${sha1Hex(normalize(path))}-${java.util.UUID.randomUUID()}.json")
 
-    /** The name for the work found in the working copy [folder] of [path], always the same one. */
-    fun keptFile(path: String, folder: String): File = File(dir, "${sha1Hex(normalize(path))}-${sha1Hex(folder)}.json")
+    /**
+     * The name for the work with the hashes [content] found in the working copy [folder] of [path]. The same work always has the
+     * same one; other work, also of a later working copy in a folder of that name, has its own and never replaces it.
+     */
+    fun keptFile(path: String, folder: String, content: List<String>): File =
+        File(dir, "${sha1Hex(normalize(path))}-${sha1Hex((listOf(folder) + content).joinToString("\n"))}.json")
 
     /**
      * Writes the edit of [path] to [target]; returns the file. Throws when the device cannot store it. [payload] is the

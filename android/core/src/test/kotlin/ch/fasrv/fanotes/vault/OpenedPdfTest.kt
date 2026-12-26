@@ -140,6 +140,66 @@ class OpenedPdfTest {
         assertEquals(listOf("Scan.famd", "Scan.pdf"), files())
     }
 
+    /** Only its time is new (a sync, a backup), and the PDF was not read yet: the handwriting beside it is still the note's own. */
+    @Test
+    fun aPdfTouchedBeforeItWasReadIsNoOther() {
+        var note = scan(ink = true)
+        put("Scan.pdf", own, 3_000_000)
+        repeat(3) { note = save(note, 0.3 + it * 0.1) }
+        assertEquals(listOf("Scan.famd", "Scan.pdf"), files())
+        assertEquals(4, store.readNote("Scan.pdf").document.strokes.size)
+        // Without handwriting nothing tells whose PDF it is.
+        files().forEach { Files.delete(root.resolve(it)) }
+        val first = scan(ink = false)
+        put("Scan.pdf", own, 5_000_000)
+        assertFailsWith<IllegalStateException> { save(first) }
+    }
+
+    /** The note was renamed and nothing took its place. Its editor stays open and saves again and again: one copy holds it all. */
+    @Test
+    fun aNoteThatIsGoneGetsOneCopyHoweverOftenItIsSaved() {
+        for (ink in listOf(true, false)) for (known in listOf(true, false)) {
+            files().forEach { Files.delete(root.resolve(it)) }
+            val note = scan(ink)
+            if (known) note.pdf!!.remember(io, note.path)
+            for (ending in listOf("pdf", "famd")) root.resolve("Scan.$ending").let { if (Files.exists(it)) Files.move(it, root.resolve("Weg.$ending")) }
+            val name = "ink=$ink known=$known"
+            var page = note.document
+            val copies = (1..3).mapNotNull { round ->
+                page = drawn(page, 0.2 + round * 0.1)
+                val error = assertFailsWith<IllegalStateException>(name) { store.save(note, page, note.markdown, now, guardDisk = true) }
+                (error as? NoteChangedOnDiskException)?.conflictPath
+            }
+            // Neither its content nor its handwriting is known: nothing is written, the caller keeps the work in a recovery copy.
+            if (!ink && !known) { assertEquals(0, copies.size, name); assertEquals(listOf("Weg.pdf"), files(), name); continue }
+            assertEquals(1, copies.toSet().size, "$name: $copies")
+            assertEquals(3, copies.size, name)
+            assertTrue("Scan.famd" !in files(), "$name: ${files()}")
+            assertContentEquals(own, Files.readAllBytes(root.resolve(copies.first())), name)
+            assertEquals(if (ink) 4 else 3, store.readNote(copies.first()).document.strokes.size, name)
+            // Somebody worked on in the copy: that stays, and the next save makes another one.
+            save(store.readNote(copies.first()), 0.9)
+            val held = Files.readAllBytes(root.resolve(copies.first().removeSuffix("pdf") + "famd"))
+            val next = assertFailsWith<NoteChangedOnDiskException>(name) { store.save(note, page, note.markdown, now, guardDisk = true) }.conflictPath
+            assertTrue(next != copies.first(), name)
+            assertContentEquals(held, Files.readAllBytes(root.resolve(copies.first().removeSuffix("pdf") + "famd")), name)
+        }
+    }
+
+    /** The PDF is deleted: no handwriting without a PDF, which no list would show. */
+    @Test
+    fun aDeletedPdfLeavesNoHandwritingAlone() {
+        for (ink in listOf(true, false)) {
+            files().forEach { Files.delete(root.resolve(it)) }
+            val note = scan(ink)
+            note.pdf!!.remember(io, note.path)
+            Files.delete(root.resolve("Scan.pdf"))
+            val before = files().associateWith { Files.readAllBytes(root.resolve(it)).toList() }
+            repeat(2) { assertTrue(assertFailsWith<IllegalStateException> { save(note) } !is NoteChangedOnDiskException, "ink=$ink") }
+            assertEquals(before, files().associateWith { Files.readAllBytes(root.resolve(it)).toList() }, "ink=$ink")
+        }
+    }
+
     /** Opening reads nothing of the PDF, and an undisturbed note is saved without reading it either. */
     @Test
     fun openingAndSavingReadNothingOfThePdf() {
@@ -198,9 +258,9 @@ class OpenedPdfTest {
         val saving = java.util.concurrent.CompletableFuture.supplyAsync { runCatching { save(note) } }
         try {
             assertEquals(2, saving.get(20, java.util.concurrent.TimeUnit.SECONDS).getOrThrow().document.strokes.size)
-            // The same bytes at another time: not known yet, so it is refused, but at once.
+            // Other handwriting and the same bytes at another time: not known yet, so it is refused, but at once.
             put("Scan.pdf", own, 3_000_000)
-            val refused = java.util.concurrent.CompletableFuture.supplyAsync { runCatching { save(store.readNote("Scan.pdf").copy(pdf = note.pdf)) } }
+            val refused = java.util.concurrent.CompletableFuture.supplyAsync { runCatching { save(note) } }
             assertTrue(refused.get(20, java.util.concurrent.TimeUnit.SECONDS).isFailure)
         } finally { done.countDown(); hashing.join() }
     }
