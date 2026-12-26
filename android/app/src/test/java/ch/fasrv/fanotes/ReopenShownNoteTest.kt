@@ -136,6 +136,13 @@ class ReopenShownNoteTest {
         val second = elsewhere("noch einmal")
         assertTrue("waited $second ms", second < 9_000L)
         assertEquals(1, model.session.document.strokes.size)
+        // Work goes on meanwhile, so the page stays and no reload ends the eraser.
+        model.session.beginErase()
+        model.openPath("A.md")
+        type("Eins")
+        settle("opened again") { opened() }
+        assertTrue("the work stays", "Eins" in model.markdown.value)
+        assertEquals("the eraser is not waited for again", false, model.session.erasing)
     }
 
     /** Every point as the file holds it: places on its grid of 1/65535 of the page, the rest exact. */
