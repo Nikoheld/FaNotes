@@ -25,19 +25,21 @@ const number = (state, value) => {
 const coordinate = (state, value) => word(state, typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.min(1, Math.max(0, value)) * 65535) : 0)
 const text = (state, value) => { for (let index = 0; index < value.length; index += 1) word(state, value.charCodeAt(index)) }
 
+/** A stroke no page shows: the board leaves it out (readSavedInkStrokes), and every place after it is another one. */
+const UNREADABLE = '-'
+const readable = (stroke) => Boolean(stroke) && typeof stroke === 'object' && Array.isArray(stroke.points) && stroke.points.some((point) => point && typeof point === 'object')
+
 /** The mark of one stroke: its samples and every other field. A packed one (famdPack.mjs) has to be expanded first. */
 export const inkStrokeMark = (stroke) => {
-  if (!stroke || typeof stroke !== 'object') return '-'
+  if (!readable(stroke)) return UNREADABLE
   const state = { a: 0x811c9dc5, b: 0x01000193 }
-  if (Array.isArray(stroke.points)) {
-    for (const point of stroke.points) {
-      coordinate(state, point?.x)
-      coordinate(state, point?.y)
-      number(state, point?.pressure)
-      number(state, point?.t)
-      number(state, point?.tiltX)
-      number(state, point?.tiltY)
-    }
+  for (const point of stroke.points) {
+    coordinate(state, point?.x)
+    coordinate(state, point?.y)
+    number(state, point?.pressure)
+    number(state, point?.t)
+    number(state, point?.tiltX)
+    number(state, point?.tiltY)
   }
   const rest = {}
   for (const key of Object.keys(stroke)) if (key !== 'points') rest[key] = stroke[key]
@@ -45,12 +47,19 @@ export const inkStrokeMark = (stroke) => {
   return `${(state.a >>> 0).toString(36)}.${(state.b >>> 0).toString(36)}`
 }
 
-/** The mark of a page: how many strokes, which, in which order, and the page their places (and those of erased ones) count on. */
+/**
+ * The mark of a page: how many strokes, which, in which order, and the page their places (and those of erased ones) count on.
+ * Empty, and so never a match, with a stroke that cannot be read.
+ */
 export const inkPageMark = (ink, strokeMark = inkStrokeMark) => {
   const strokes = Array.isArray(ink?.strokes) ? ink.strokes : []
   const state = { a: 0x811c9dc5, b: 0x01000193 }
   for (const key of ['sourceWidth', 'sourceHeight', 'sourceOriginX', 'sourceOriginY']) number(state, ink?.[key] ?? 0)
-  for (let index = 0; index < strokes.length; index += 1) text(state, `${strokeMark(strokes[index], index)};`)
+  for (let index = 0; index < strokes.length; index += 1) {
+    const mark = strokeMark(strokes[index], index)
+    if (mark === UNREADABLE) return ''
+    text(state, `${mark};`)
+  }
   return `${VERSION}:${strokes.length}:${(state.a >>> 0).toString(36)}.${(state.b >>> 0).toString(36)}`
 }
 

@@ -17,6 +17,7 @@ const server = await createServer({
 })
 
 const { INK_HISTORY_LIMIT, INK_HISTORY_MIN_STEPS, INK_HISTORY_REF_BUDGET, decodeInkHistory, encodeInkHistory, trimUnreplayableHistory } = await server.ssrLoadModule('/src/lib/inkHistory.ts')
+const { readSavedInkStrokes } = await server.ssrLoadModule('/src/lib/inkDocument.ts')
 const { drawingDocumentJson, savedStrokeMark } = await server.ssrLoadModule('/src/lib/drawingJson.ts')
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -112,6 +113,13 @@ try {
       const { page: _mark, ...older } = back.inkHistory
       assert.equal(inkHistoryFits({ ...back, inkHistory: older }), false, 'stored by an older version, without a mark')
     }
+    // A stroke the board cannot use is left out when the page is read: the places after it would name others.
+    for (const lost of [null, 7, {}, { points: 'x' }, { points: [] }, { points: [null, 3] }]) {
+      const holed = JSON.parse(JSON.stringify(withInkHistoryMark({ ...page, strokes: [strokes[0], lost, ...strokes.slice(1)] })))
+      assert.equal(readSavedInkStrokes(holed.strokes, '#111827').length, strokes.length, 'the board leaves it out')
+      assert.equal(fittingInkHistory(holed), null, `no steps on a page with ${JSON.stringify(lost)}`)
+    }
+    assert.equal(readSavedInkStrokes([...saved.strokes, { points: [{}] }], '#111827').length, strokes.length + 1, 'and nothing else')
     const { page: _page, ...unmarked } = saved.inkHistory
     assert.equal(fittingInkHistory({ ...saved, inkHistory: unmarked }), null, 'steps without a mark are not used')
     assert.deepEqual(fittingInkHistory({ ...saved, strokes: [], inkHistory: unmarked }), { extras: [], undo: [[]], redo: [] }, 'an emptied page still says that it was emptied on purpose')
