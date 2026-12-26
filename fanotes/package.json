@@ -568,6 +568,7 @@
     "check:latest-bug": "node scripts/check-latest-bug.mjs",
     "check:ink-notice-dismiss": "node scripts/check-ink-notice-dismiss.mjs",
     "check:note-switch-electron": "node scripts/check-note-switch-electron.mjs",
+    "check:tree-grab-electron": "node scripts/check-tree-grab-electron.mjs",
     "check:sidebar-calm-electron": "node scripts/check-sidebar-calm-electron.mjs",
     "check:calm-hints-electron": "node scripts/check-calm-hints-electron.mjs",
     "check:pen-width-scale": "node scripts/check-pen-width-scale.mjs",

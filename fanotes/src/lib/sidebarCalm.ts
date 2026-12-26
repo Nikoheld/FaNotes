@@ -117,7 +117,9 @@ export function keepRowsInPlace(scroller: HTMLElement): () => void {
   const markOwnAction = () => { lastOwnAction = performance.now() }
   const sidebar = scroller.closest('.sidebar') ?? scroller
   // The click, not the press: a folder opens on the click, and a row that slides away under a finger already down would
-  // put another note in the hand.
+  // put another note in the hand. From the press on the rows are held, whatever was done just before.
+  const markPress = () => { lastOwnAction = -Infinity }
+  sidebar.addEventListener('pointerdown', markPress, true)
   sidebar.addEventListener('click', markOwnAction, true)
   sidebar.addEventListener('keydown', markOwnAction, true)
   sidebar.addEventListener('dragstart', markOwnAction, true)
@@ -136,6 +138,7 @@ export function keepRowsInPlace(scroller: HTMLElement): () => void {
   capture()
 
   return () => {
+    sidebar.removeEventListener('pointerdown', markPress, true)
     sidebar.removeEventListener('click', markOwnAction, true)
     sidebar.removeEventListener('keydown', markOwnAction, true)
     sidebar.removeEventListener('dragstart', markOwnAction, true)

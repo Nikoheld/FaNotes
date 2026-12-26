@@ -553,6 +553,8 @@ export const FileTree = memo(function FileTree({
   const [moveBusy, setMoveBusy] = useState(false)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const treeRef = useRef<HTMLElement>(null)
+  /** The row the pointer went down on last. */
+  const pressedPathRef = useRef<string | null>(null)
   const rowsInView = useRowsInView(() => treeRef.current?.closest('.file-tree-wrap') ?? null)
   const treeScrollTop = useRef<number | null>(null)
   const dragSourceRef = useRef<{ path: string; kind: VaultEntry['kind']; items?: Array<{ path: string; kind: VaultEntry['kind'] }> } | null>(null)
@@ -1250,7 +1252,16 @@ export const FileTree = memo(function FileTree({
     },
     doubleClick: (path) => onKeepOpen?.(path),
     mouseDown: (event) => rememberTreeScroll(event),
-    dragStart: (event, path) => { const entry = entryOf(path); if (entry) beginDrag(entry, event) },
+    dragStart: (event, path) => {
+      // The browser drags the row that is under the pointer now. If the rows moved since the press (a list shorter than
+      // the window cannot hold them), the pressed note is still the one that goes along; if it is gone, nothing does.
+      const pressed = pressedPathRef.current ?? path
+      const entry = entryOf(pressed)
+      if (!entry) { event.preventDefault(); return }
+      beginDrag(entry, event)
+      const row = pressed === path ? null : treeRef.current?.querySelector(`[data-path="${CSS.escape(pressed)}"]`)
+      if (row) event.dataTransfer.setDragImage(row, 20, 14)
+    },
     dragEnd: () => endDrag(),
     keyDown: (event, path) => { const entry = entryOf(path); if (entry) handleRowKey(event, entry) },
     createIn: (path, kind, event) => { const entry = entryOf(path); if (entry) createInFolder(entry, kind, event) },
@@ -1474,6 +1485,7 @@ export const FileTree = memo(function FileTree({
   return (
     <section
       ref={treeRef}
+      onPointerDownCapture={(event) => { pressedPathRef.current = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-path]')?.dataset.path ?? null : null }}
       className={`file-tree ${className} ${dropFolder === '' ? 'is-drop-root' : ''}`.trim()}
       aria-label={rootLabel}
       onDragOver={(event) => handleDragOver(event, 'root')}

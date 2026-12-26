@@ -98,6 +98,7 @@ on:
       - 'fanotes/scripts/check-folder-moves-desktop.mjs'
       - 'fanotes/scripts/check-qol-tree*.mjs'
       - 'fanotes/scripts/check-note-switch-electron.mjs'
+      - 'fanotes/scripts/check-tree-grab-electron.mjs'
       - 'fanotes/scripts/check-calm-hints-electron.mjs'
       - 'fanotes/src/lib/sidebarCalm.ts'
       - 'fanotes/src/lib/sidebarDrag.ts'
