@@ -17,7 +17,12 @@ const runOnce = () => {
   assert.match(app, /aria-label="Tastatur"/)
   assert.match(app, /aria-label="Stift"/)
   assert.match(app, /const editorToolbarVisible =/)
-  assert.match(app, /\{!editorToolbarVisible && <button[\s\S]*ribbon-label">Stift<\/span><\/button>\}/)
+  // FN-83: the top bar holds the same buttons on every screen; the pen is in the bar of the note.
+  const ribbon = app.slice(app.indexOf('<nav className="ribbon"'), app.indexOf('</nav>', app.indexOf('<nav className="ribbon"')))
+  assert.doesNotMatch(ribbon, /ribbon-label">Stift</)
+  assert.doesNotMatch(ribbon, /editorToolbarVisible/)
+  assert.match(ribbon, /`save-status[^\n]*aria-label=\{saveText\}/)
+  assert.equal(app.match(/title=(?:"Seitenleiste einklappen"|\{sidebarVisible \? 'Seitenleiste einklappen')/gu)?.length, 1)
   assert.match(css, /\.mode-switch button span \{ display: none; \}/)
   assert.match(app, /className=\{!drawingOpen \? 'is-active' : ''\}/)
   assert.match(app, /penModeToolbarSlot\(drawingOpen, isPdfActive\)/)
