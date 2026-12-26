@@ -13847,7 +13847,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         <div className="live-pen-layer" aria-hidden="true">
           {livePeople.filter((person) => person.pen).map((person) => (
             <div key={person.id} className="live-pen" style={{ left: `${person.pen!.x * 100}%`, top: `${person.pen!.y * 100}%`, ['--live-color' as string]: person.color }}>
-              <span>{person.name}</span>
+              <span data-i18n-ignore="">{person.name}</span>
             </div>
           ))}
         </div>,
@@ -14929,7 +14929,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           </div>
           <div className="lw-canvas-meta">
             <span><i className="lw-pressure-dot" />{settings.pressureEnabled ? 'Druckdynamik aktiv' : 'Konstante Strichbreite'}</span>
-            <span>{handwritingCount ? `${handwritingCount} Handschrift` : ''}{handwritingCount && artCount ? ' · ' : ''}{artCount ? `${artCount} Zeichnung` : ''}{!inkCount ? 'Noch leer' : ''} · {sourceHeight === SOURCE_HEIGHT && sourceWidth === SOURCE_WIDTH ? 'A4-Seite' : 'Zeichenfläche'}</span>
+            <span>{handwritingCount ? <>{handwritingCount} <span>Handschrift</span></> : ''}{handwritingCount && artCount ? ' · ' : ''}{artCount ? <>{artCount} <span>Zeichnung</span></> : ''}{!inkCount ? 'Noch leer' : ''} · {sourceHeight === SOURCE_HEIGHT && sourceWidth === SOURCE_WIDTH ? 'A4-Seite' : 'Zeichenfläche'}</span>
           </div>
         </div>
 

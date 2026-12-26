@@ -76,7 +76,7 @@ export function SubjectBookPane({
   return (
     <section className={`subject-book-pane ${popout ? 'is-popout' : ''} ${inking ? 'is-inking' : ''}`} data-hand-gesture-root="" aria-label={`Buch ${title}`}>
       <header className="subject-book-pane-bar">
-        <strong><BookOpen size={14} /> {title}</strong>
+        <strong data-i18n-ignore=""><BookOpen size={14} /> {title}</strong>
         <div id={SUBJECT_BOOK_TOOLBAR_SLOT_ID} className="subject-book-pdf-toolbar" />
         <button
           type="button"

@@ -1606,7 +1606,7 @@ export function PdfNoteView({
         disabled={!item.page}
         onClick={() => item.page && scrollToPage(item.page)}
       >
-        <span>{item.title}</span>
+        <span data-i18n-ignore="">{item.title}</span>
         {item.page ? <small>{item.page}</small> : null}
       </button>
       {item.items.length > 0 && <ul>{renderOutline(item.items, depth + 1)}</ul>}
@@ -1978,7 +1978,7 @@ export function PdfNoteView({
       <header className="pdf-note-toolbar">
         <span className="pdf-note-identity">
           <FileText size={16} />
-          <strong>{title}</strong>
+          <strong data-i18n-ignore="">{title}</strong>
           <small>{pageCount ? `${pageCount} ${pageCount === 1 ? 'Seite' : 'Seiten'}` : '…'}</small>
           {ocrRunning ? <small>Text wird erkannt …</small> : null}
         </span>

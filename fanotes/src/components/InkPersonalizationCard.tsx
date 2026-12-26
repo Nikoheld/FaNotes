@@ -70,7 +70,7 @@ export function InkPersonalizationCard() {
         <div className="setting-copy">
           <span>Persönliche Handschrift</span>
           <small>
-            {summary.lines} bestätigte Zeilen · {summary.vocabulary} eigene Wörter
+            {`${summary.lines} ${summary.lines === 1 ? 'bestätigte Zeile' : 'bestätigte Zeilen'} · ${summary.vocabulary} ${summary.vocabulary === 1 ? 'eigenes Wort' : 'eigene Wörter'}`}
             {summary.style ? ' · Schreibstil angepasst' : ''}
             {summary.errorBefore !== null && summary.errorAfter !== null && summary.errorAfter < summary.errorBefore
               ? ` · ${percent(summary.errorBefore)} → ${percent(summary.errorAfter)} auf zurückgehaltenen Zeilen`

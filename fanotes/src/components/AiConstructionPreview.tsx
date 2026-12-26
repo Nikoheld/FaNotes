@@ -36,7 +36,7 @@ export function AiConstructionPreview({ drawing }: { drawing: ConstructionDrawin
         <ol className="ai-actions-steps">
           {steps.map((entry, index) => (
             <li key={entry.element}>
-              <button type="button" aria-pressed={step === index} className={step === index ? 'is-on' : ''} onClick={() => setStep(step === index ? null : index)}>
+              <button type="button" data-i18n-ignore="" aria-pressed={step === index} className={step === index ? 'is-on' : ''} onClick={() => setStep(step === index ? null : index)}>
                 {entry.text.replace(/^\s*\d+[.)]\s*/u, '')}
               </button>
             </li>
