@@ -69,15 +69,18 @@ class ShareIntakeActivity : Activity() {
             Intent.ACTION_SEND_MULTIPLE -> streamListExtra(source)
             else -> emptyList()
         }.filter { ch.fasrv.fanotes.vault.isAcceptableIncomingUri(it.scheme, it.authority, setOf("$packageName.files")) }
-            .take(INCOMING_MAX_FILES)
-        val text = if (source.action == Intent.ACTION_SEND && uris.isEmpty()) source.getStringExtra(Intent.EXTRA_TEXT) else null
+        val text = if (source.action == Intent.ACTION_SEND || source.action == Intent.ACTION_SEND_MULTIPLE) source.getStringExtra(Intent.EXTRA_TEXT) else null
         if (uris.isEmpty() && text.isNullOrBlank()) return null
         val folder = File(cacheDir, INCOMING_DIR).apply { mkdirs() }
+        // A long text does not fit between two screens of the app; it goes as a file, whole.
+        val longText = text?.takeIf { it.length > SHARED_TEXT_MAX }?.let { long -> File(folder, UUID.randomUUID().toString()).apply { writeText(long) } }
         val paths = ArrayList<String>()
         val names = ArrayList<String>()
         val mimes = ArrayList<String>()
         var copied = 0L
-        for (uri in uris) {
+        for ((index, uri) in uris.withIndex()) {
+            // Over the limit: not taken, and counted as such.
+            if (index >= INCOMING_MAX_FILES) { paths += ""; names += ""; mimes += ""; continue }
             val name = displayName(uri)
             val mime = contentResolver.getType(uri) ?: source.type.orEmpty()
             val copy = File(folder, UUID.randomUUID().toString())
@@ -100,7 +103,7 @@ class ShareIntakeActivity : Activity() {
             putStringArrayListExtra(EXTRA_NAMES, names)
             putStringArrayListExtra(EXTRA_MIMES, mimes)
             if (!text.isNullOrBlank()) {
-                putExtra(EXTRA_TEXT, text.take(200_000))
+                if (longText == null) putExtra(EXTRA_TEXT, text) else putExtra(EXTRA_TEXT_PATH, longText.path)
                 putExtra(EXTRA_SUBJECT, source.getStringExtra(Intent.EXTRA_SUBJECT))
             }
         }
@@ -142,6 +145,8 @@ class ShareIntakeActivity : Activity() {
 
     companion object {
         const val ACTION_IMPORT = "ch.fasrv.fanotes.action.IMPORT_SHARED"
+        private const val SHARED_TEXT_MAX = 200_000
+        const val EXTRA_TEXT_PATH = "ch.fasrv.fanotes.extra.SHARED_TEXT_PATH"
         const val EXTRA_PATHS = "ch.fasrv.fanotes.extra.SHARED_PATHS"
         const val EXTRA_NAMES = "ch.fasrv.fanotes.extra.SHARED_NAMES"
         const val EXTRA_MIMES = "ch.fasrv.fanotes.extra.SHARED_MIMES"

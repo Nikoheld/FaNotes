@@ -1172,4 +1172,221 @@ class TabletPanelsTest {
         assertEquals("the folder that is open now", before, content(graph.defaultRoot))
         assertEquals("no copy was needed", emptyList<Any>(), graph.noteRecovery.list())
     }
+
+    // ---- tasks and calendar ----
+
+    /** Pulls the list up until [text] is on the screen. */
+    private fun reach(text: String): Seen {
+        for (i in 1..12) {
+            if (seen().any { text in it.says() && it.box.height > 6 }) {
+                // A list that still rolls takes the next tap as "stop".
+                rest(300)
+                return find(text)
+            }
+            drag(Offset(900f, 650f), Offset(900f, 400f), MotionEvent.TOOL_TYPE_FINGER)
+        }
+        return find(text)
+    }
+
+    private fun press(text: String) = reach(text).let { tap(it.box.center.x, it.box.center.y, it.window) }
+
+    private fun oneTask() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        model.addHomework("Aufsatz", "Deutsch", "2099-12-26", "homework")
+        settle("the task saved") { graph.defaultRoot.walk().any { it.name.startsWith("Hausaufgaben.") } }
+        // The page reads its file at the same time; what was added shows again once both are done.
+        rest()
+        settle("the task on the screen") { model.homework.value.tasks.size == 1 }
+    }
+
+    @Test
+    fun aDeletedTaskComesBackWithTheButtonOfTheNotice() {
+        oneTask()
+        val task = model.homework.value.tasks.single()
+        press("Eintrag löschen")
+        settle("the task gone") { model.homework.value.tasks.isEmpty() }
+        tap("Rückgängig")
+        settle("the task back") { model.homework.value.tasks.size == 1 }
+        assertEquals(task.copy(updatedAt = ""), model.homework.value.tasks.single().copy(updatedAt = ""))
+        assertTrue("no mark of the delete stays", model.homework.value.deletedTasks.isEmpty())
+        // Read again from the file.
+        model.showDestination("notes")
+        rest()
+        model.showDestination("tasks")
+        rest()
+        assertEquals(listOf(task.id), model.homework.value.tasks.map { it.id })
+    }
+
+    @Test
+    fun aTapOnATaskOpensItAndSavesTheChange() {
+        oneTask()
+        press("Aufsatz")
+        settle("the task open") { seen().any { typed(it) == "Aufsatz" } }
+        reach("Speichern")
+        val field = seen().first { typed(it) == "Aufsatz" }
+        assertTrue("the title is on the screen: ${field.box}", field.box.height > 6)
+        tap(field.box.center.x, field.box.center.y, field.window)
+        key(KeyEvent.KEYCODE_MOVE_END)
+        type(" zwei")
+        press("Speichern")
+        settle("the change") { model.homework.value.tasks.single().title == "Aufsatz zwei" }
+        assertEquals("Deutsch" to "2099-12-26", model.homework.value.tasks.single().let { it.subject to it.dueDate })
+        assertNull("the form is closed", model.editedTask(model.homework.value.tasks.single().id))
+    }
+
+    @Test
+    fun aHalfTypedTaskIsStillThereAfterALookAtTheCalendar() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        tap(ch.fasrv.fanotes.desk.HOMEWORK_TASK_PLACEHOLDER)
+        settle("the title field ready") { typingField() != null }
+        type("Vergessen")
+        model.showDestination("calendar")
+        idle(400)
+        model.showDestination("tasks")
+        settle("the typed title") { seen().any { typed(it) == "Vergessen" } }
+    }
+
+    @Test
+    fun aDeletedSeriesComesBackWhole() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        val today = java.time.LocalDate.now().toString()
+        model.addCalendarEvent("Training", today, model.calendar.value.calendars.first().id, "weekly", "18:00")
+        settle("the series") { model.calendar.value.events.size == 1 }
+        val series = model.calendar.value.events.single()
+        press("Serie löschen")
+        settle("the series gone") { model.calendar.value.events.isEmpty() }
+        tap("Rückgängig")
+        settle("the series back") { model.calendar.value.events == listOf(series) }
+        press("Serie +1 Tag")
+        settle("the series moved") { model.calendar.value.events.single().start != series.start }
+        tap("Rückgängig")
+        settle("the series where it was") { model.calendar.value.events == listOf(series) }
+    }
+
+    @Test
+    fun aTapBesideATypedEventKeepsIt() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        tap("Neuer Termin")
+        settle("the title field") { typingField() != null }
+        // The dialog is a window of its own.
+        val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents("mathe".toCharArray())
+        events.forEach { windows().last().dispatchKeyEvent(it); idle(20) }
+        assertEquals("only what was typed", "mathe", typed(typingField()))
+        tap(10f, 10f, windows().last())
+        assertTrue("still open with the text", seen().any { typed(it) == "mathe" })
+    }
+
+    // ---- sharing in ----
+
+    @Test
+    fun theTextBesideASharedPictureAndTheNumberOfFilesTaken() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        val files = (1..ch.fasrv.fanotes.vault.INCOMING_MAX_FILES + 3).map { FaNotesViewModel.IncomingFile("Blatt $it.md", "text/markdown", "Text $it".toByteArray()) }
+        model.importIncoming(files, "Dazu" to "Der Text daneben")
+        val taken = ch.fasrv.fanotes.vault.INCOMING_MAX_FILES
+        settle("the notice") { model.message.value == "$taken von ${files.size} Dateien übernommen." }
+        assertTrue("the text", graph.defaultRoot.walk().filter { it.isFile }.any { "Der Text daneben" in it.readText() })
+    }
+
+    @Test
+    fun aLongTextSharedWithAPictureArrivesWhole() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        val long = "Wort ".repeat(60_000) + "Ende"
+        val picture = android.net.Uri.parse("content://bilder/foto.png")
+        val bitmap = android.graphics.Bitmap.createBitmap(20, 20, android.graphics.Bitmap.Config.ARGB_8888)
+        val png = java.io.ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        shadowOf(activity.contentResolver).registerInputStreamSupplier(picture) { png.inputStream() }
+        val share = android.content.Intent(android.content.Intent.ACTION_SEND).setClass(activity, ShareIntakeActivity::class.java).setType("image/png")
+            .putExtra(android.content.Intent.EXTRA_STREAM, picture).putExtra(android.content.Intent.EXTRA_TEXT, long)
+        Robolectric.buildActivity(ShareIntakeActivity::class.java, share).setup()
+        val app = shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        lateinit var handed: android.content.Intent
+        settle("the hand-off") { app.nextStartedActivity?.also { handed = it } != null }
+        window.newIntent(handed)
+        settle("the whole text in the open note") { model.markdown.value.length > long.length && "Wort Ende" in model.markdown.value }
+        settle("the picture in a note") { model.tree.value.any { "foto" in it.name } }
+    }
+
+    // ---- the trash in the file list ----
+
+    @Test
+    fun theFileListEndsWithTheTrash() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        showTree()
+        tap("Papierkorb")
+        settle("the trash") { model.trashOpen.value }
+    }
+
+    // ---- dialogs ----
+
+    @Test
+    fun manyFoldersLeaveCancelOnTheScreen() {
+        note("Notiz", "alt")
+        for (i in 1..40) put("Ordner $i/x.md", "# x\n")
+        start("Notiz.md")
+        showTree()
+        longPress(treeRow("Ordner 1"))
+        tap("Verschieben")
+        val cancel = find("Abbrechen").box
+        assertTrue("within the window: $cancel", cancel.bottom <= 800f && cancel.height > 8f)
+        tap("Abbrechen")
+        assertFalse("Abbrechen" in texts())
+    }
+
+    @Test
+    fun aTakenNameKeepsTheDialogOpen() {
+        note("Mathe", "alt")
+        start("Mathe.md")
+        showTree()
+        fun button() = seen().firstOrNull { it.node.config.getOrNull(SemanticsActions.OnClick)?.label == "Neue Notiz" && !it.box.isEmpty }
+        settle("the button for a new note") { button() != null }
+        button()!!.let { tap(it.box.center.x, it.box.center.y, it.window) }
+        settle("the name field") { typingField() != null }
+        val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents("Mathe".toCharArray())
+        events.forEach { windows().last().dispatchKeyEvent(it); idle(20) }
+        tap("Erstellen")
+        settle("the notice") { model.message.value == "Eine Notiz mit diesem Namen gibt es schon." }
+        assertTrue("the name stays", seen().any { typed(it) == "Mathe" })
+    }
+
+    @Test
+    fun theDialogsHaveRoomForTheirFields() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        tap("Neuer Termin")
+        val day = java.time.LocalDate.now().toString()
+        settle("the days") { seen().count { typed(it) == day } == 2 }
+        for (field in seen().filter { typed(it) == day }) assertTrue("the day is readable: ${field.box}", field.box.width > 90f)
+        tap("Abbrechen")
+        model.showDestination("notes")
+        model.openTextHand()
+        settle("the text to write") { seen().any { it.node.config.getOrNull(SemanticsActions.SetText) != null && it.box.width > 300f && it.box.height > 60f } }
+    }
+
+    @Test
+    fun aQuickEventTakesOneHourDigitAndNoWrongTime() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        settle("the calendar") { model.calendar.value.calendars.isNotEmpty() }
+        val list = model.calendar.value.calendars.first().id
+        model.addCalendarEvent("Falsch", "2099-01-05", list, "none", "25:99")
+        idle(300)
+        assertEquals(emptyList<String>(), model.calendar.value.events.map { it.title })
+        model.addCalendarEvent("Arzt", "2099-01-05", list, "none", "9:00")
+        settle("the event") { model.calendar.value.events.size == 1 }
+        assertEquals("2099-01-05T09:00", model.calendar.value.events.single().start)
+    }
 }
