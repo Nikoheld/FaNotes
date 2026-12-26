@@ -28,6 +28,8 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SchoolFormsBoundTest {
+    private val apps = OpenedApps()
+    @org.junit.After fun release() = apps.release()
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val app get() = ApplicationProvider.getApplicationContext<Application>()
     private val b = "bbbbbb02"
@@ -71,7 +73,7 @@ class SchoolFormsBoundTest {
         graph = CompanionGraph(app)
         graph.commuteRequestsAllowed = false
         waitFor("the snapshot") { graph.snapshotReady.value }
-        val model = CompanionModel(graph)
+        val model = apps.add(CompanionModel(graph))
         waitFor("the model") { model.schoolReady && !model.loading }
         model.focusCourseId = "D"
         rule.setContent { CompanionTheme(themeId = "system", systemDark = false) { content(model) } }

@@ -22,6 +22,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class SchoolSignInWaitsTest {
+    private val apps = OpenedApps()
+    @org.junit.After fun release() = apps.release()
     private val app: Application get() = ApplicationProvider.getApplicationContext()
     private val offline = Interceptor { throw java.io.IOException("offline") }
 
@@ -47,7 +49,7 @@ class SchoolSignInWaitsTest {
     private fun model(): CompanionModel {
         val graph = CompanionGraph(app, SchulnetzClient(OkHttpClient.Builder().addInterceptor(offline).build()).apply { onMainThread = { false } })
         graph.commuteRequestsAllowed = false
-        val model = CompanionModel(graph)
+        val model = apps.add(CompanionModel(graph))
         waitFor("the model") { graph.snapshotReady.value && !model.loading }
         return model
     }

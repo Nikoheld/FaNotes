@@ -37,6 +37,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class SchoolAccountBoundTest {
+    private val apps = OpenedApps()
     private class Driver(root: File) : AutoCloseable {
         private val process = ProcessBuilder("node", "scripts/cross-client-sync-driver.mjs")
             .directory(File(root, "fanotes"))
@@ -86,7 +87,6 @@ class SchoolAccountBoundTest {
     private val book = CompanionGraph.GRADE_BOOK_PATH
     @Volatile private var secrets: String? = null
     private lateinit var desktop: Driver
-    private var opened: CompanionGraph? = null
 
     /** No school server: every answer is empty. */
     private val fake = Interceptor { chain ->
@@ -116,7 +116,7 @@ class SchoolAccountBoundTest {
     }
 
     @After fun stop() {
-        opened?.engine?.close()
+        apps.release()
         if (::desktop.isInitialized) desktop.close()
     }
 
@@ -165,12 +165,11 @@ class SchoolAccountBoundTest {
             override suspend fun readSecrets(): String? = secrets
             override suspend fun writeSecrets(json: String?) { secrets = json }
         })
-        opened = graph
         await { graph.boot() }
         // No school in this test: a read would wait in a browser that never loads under Robolectric.
         graph.disconnectSchool()
         await { graph.engine.login(first, password) }
-        val model = CompanionModel(graph)
+        val model = apps.add(CompanionModel(graph))
         waitFor("the model") { model.schoolReady && !model.loading && model.notesAccount }
         return model
     }

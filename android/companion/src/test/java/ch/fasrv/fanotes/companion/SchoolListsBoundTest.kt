@@ -22,6 +22,8 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = Application::class)
 class SchoolListsBoundTest {
+    private val apps = OpenedApps()
+    @org.junit.After fun release() = apps.release()
     private val app get() = ApplicationProvider.getApplicationContext<Application>()
     private val a = "aaaaaa01"
     private val b = "bbbbbb02"
@@ -75,7 +77,7 @@ class SchoolListsBoundTest {
         session(a).savePlannedAbsences(listOf(planned("pa", "k-9")))
         session(b).savePlannedAbsences(listOf(planned("pb", "tam-tbz-9")))
         if (shown != a) graph.activateConnection(shown)
-        val model = CompanionModel(graph)
+        val model = apps.add(CompanionModel(graph))
         waitFor("the model") { model.schoolReady && !model.loading && model.hypothetical.isNotEmpty() }
         return model
     }
