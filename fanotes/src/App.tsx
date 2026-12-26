@@ -8003,6 +8003,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [flushDocumentLayers, flushPendingWrites, flushSettings, toast])
 
+  const searchReadyRef = useRef(false)
+  useEffect(() => { searchReadyRef.current = false }, [bootstrap?.vaultPath])
   useEffect(() => {
     const query = searchQuery.trim()
     const session = vaultSessionGenerationRef.current
@@ -8013,8 +8015,15 @@ export default function App({ startupBootstrap }: AppProps) {
     noteOcrDemand()
     const timer = window.setTimeout(() => {
       // The main-process index answers in milliseconds; a newer keystroke replaces this request there.
+      // The first search after a start: what the saved index knows shows at once, the checked answer replaces it.
+      if (!searchReadyRef.current) {
+        void window.fanotes.search(query, { quick: true })
+          .then((hits) => { if (hits.length && !searchReadyRef.current && session === vaultSessionGenerationRef.current && requestId === searchRequestRef.current) setSearchHits(hits) })
+          .catch(() => undefined)
+      }
       void window.fanotes.search(query, { supersede: 'sidebar' })
         .then((hits) => {
+          searchReadyRef.current = true
           if (session === vaultSessionGenerationRef.current && requestId === searchRequestRef.current) {
             setSearchHits(hits)
             setSearchFailed(false)

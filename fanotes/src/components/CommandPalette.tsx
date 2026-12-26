@@ -1,5 +1,7 @@
 import { ArrowDown, ArrowUp, Columns2, CornerDownLeft, File, FileText, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { loadUiTextVariants, uiTextVariants } from '../i18n'
+import { searchPalette } from '../lib/paletteSearch'
 import { useModalFocus } from '../lib/useModalFocus'
 import type { SwitcherNote } from '../lib/workspaceNav'
 
@@ -41,10 +43,15 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
   const listRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLElement>(null)
   useModalFocus(dialogRef)
+  const [textsLoaded, setTextsLoaded] = useState(0)
+  useEffect(() => {
+    let closed = false
+    void loadUiTextVariants().then((fresh) => { if (fresh && !closed) setTextsLoaded(1) })
+    return () => { closed = true }
+  }, [])
 
   const rows = useMemo<PaletteRow[]>(() => {
     const trimmed = query.trim()
-    const terms = trimmed.toLocaleLowerCase('de').split(/\s+/).filter(Boolean)
     const noteRows = (limit: number): PaletteRow[] => (rankNotes?.(trimmed, limit) ?? []).map((note) => ({
       kind: 'note',
       id: `note:${note.path}`,
@@ -53,15 +60,15 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
       active: note.path === activePath,
     }))
     if (mode === 'notes') return noteRows(NOTES_IN_NOTE_MODE)
-    const actionRows: PaletteRow[] = (terms.length
-      ? actions.filter((action) => {
-        const haystack = `${action.label} ${action.detail ?? ''} ${action.group} ${action.keywords ?? ''} ${action.shortcut ?? ''}`.toLocaleLowerCase('de')
-        return terms.every((term) => haystack.includes(term))
-      })
-      : actions
-    ).map((action) => ({ kind: 'action', id: action.id, group: action.group, action }))
-    return terms.length && mode === 'commands' ? [...actionRows, ...noteRows(NOTES_IN_COMMAND_MODE)] : actionRows
-  }, [actions, activePath, mode, query, rankNotes])
+    // The names on the screen are translated after React drew them, so the search asks for the same translations.
+    const actionRows: PaletteRow[] = searchPalette(actions, trimmed, (action) => ({
+      group: action.group,
+      names: uiTextVariants(action.label),
+      more: [...uiTextVariants(action.detail ?? ''), ...uiTextVariants(action.group), action.keywords ?? '', action.shortcut ?? ''].join(' '),
+    })).map((action) => ({ kind: 'action', id: action.id, group: action.group, action }))
+    return trimmed && mode === 'commands' ? [...actionRows, ...noteRows(NOTES_IN_COMMAND_MODE)] : actionRows
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actions, activePath, mode, query, rankNotes, textsLoaded])
 
   useEffect(() => { inputRef.current?.focus() }, [])
   useEffect(() => { setSelected(0) }, [query, mode])
