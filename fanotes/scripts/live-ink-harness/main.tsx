@@ -79,6 +79,7 @@ if (gesture) {
   slot.style.cssText = 'position:fixed;left:1700px;top:10px;width:1250px;z-index:50'
   document.body.append(slot)
 }
+w.__ids = (index: number) => (notes[index]?.ink?.current() ?? []).map((stroke) => { const { id, points } = stroke as { id?: string; points: unknown[] }; return id ?? `${points.length} points` })
 w.__strokes = (index: number) => notes[index]?.ink?.current().length ?? -1
 
 function Board({ index, note }: { index: number; note: LiveNote | null }) {

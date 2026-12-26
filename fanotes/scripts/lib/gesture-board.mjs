@@ -89,6 +89,14 @@ export const run = async (gesture, during = 'nothing', heavy = false, after = nu
       await page.mouse.up()
       await page.waitForTimeout(600)
       await page.keyboard.press('Control+z')
+    } else if (gesture === 'redo') {
+      const ids = () => page.evaluate(() => window.__ids(1))
+      // Strokes drawn here have no id: the second is known by its smaller number of points.
+      const stroke = async (y, middle) => { await page.mouse.move(...at(600, y)); await page.mouse.down(); await line([600, y], [700, y + 30], middle ? 12 : 4); if (middle) await event(); await line([700, y + 30], [800, y], middle ? 12 : 4); await page.mouse.up(); await page.waitForTimeout(600) }
+      result.lists = [await ids()]
+      await stroke(300, true); result.lists.push(await ids())
+      await stroke(420, false); result.lists.push(await ids())
+      for (const key of ['Control+z', 'Control+z', 'Control+y', 'Control+y']) { await page.keyboard.press(key); await page.waitForTimeout(500); result.lists.push(await ids()) }
     } else if (gesture === 'eraser') {
       await press('Radierer')
       await page.mouse.move(...at(800, 700))

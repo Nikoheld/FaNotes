@@ -55,5 +55,12 @@ cases.pen = async () => {
   const both = await run('pen', 'draws')
   ok("a friend's stroke that arrives during a stroke here stays after an undo here", both.saved?.friend === 1 && both.saved.strokes === 5, JSON.stringify([both.saved, both.now, both.sent, both.errors]))
 }
+cases.redo = async () => {
+  const { lists, saved } = await run('redo', 'draws')
+  const [start, one, two, back1, back2, again1, again2] = lists.map((list) => [...list])
+  const mine = two.filter((id) => !start.includes(id) && id !== 'friend')
+  const own = (list) => list.filter((id) => mine.includes(id)).join()
+  ok("two strokes here, a friend's in the first: undo takes back only the own ones, newest first, redo brings them back in order", mine.length === 2 && one.includes('friend') && own(back1) === mine[0] && own(back2) === '' && own(again1) === mine[0] && own(again2) === mine.join() && [back1, back2, again1, again2].every((list) => list.includes('friend') && start.every((id) => list.includes(id))) && saved?.strokes === start.length + 3, JSON.stringify(lists.map((list) => list.map((id) => (mine.includes(id) ? `own ${mine.indexOf(id) + 1}` : id)))))
+}
 
 await finish('live held ink', cases)
