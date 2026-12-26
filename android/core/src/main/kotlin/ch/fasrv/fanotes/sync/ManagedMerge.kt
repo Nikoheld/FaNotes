@@ -368,22 +368,40 @@ fun uniteManagedLists(kind: ManagedKind, old: ByteArray, current: ByteArray): By
 /** [local], a list with entries, lacks some that [server] has, and no mark says that they were deleted (only tasks have marks). */
 fun lacksRowsOf(local: ByteArray, server: ByteArray, path: String): Boolean {
     val kind = managedKindOfPath(path) ?: return false
-    /** The ids of the entries, and those marked as deleted. */
-    fun ids(bytes: ByteArray): Pair<Set<String>, Set<String>>? = try {
-        val text = if (ch.fasrv.fanotes.vault.isFanotePath(path)) openFanote(bytes).read(ENTRY_NOTE_MD) else bytes
-        when (val document = strictText(text)?.let { readSide(kind, it) }?.document) {
-            is HomeworkDocument -> document.tasks.mapTo(HashSet()) { it.id } to document.deletedTasks.mapTo(HashSet()) { it.id }
-            is CalendarDocument -> document.events.mapTo(HashSet()) { it.id } to emptySet()
-            else -> null
-        }
-    } catch (error: kotlinx.coroutines.CancellationException) {
-        throw error
-    } catch (_: Exception) {
-        null
-    }
-    val (mine, deleted) = ids(local) ?: return true
-    return mine.isNotEmpty() && ids(server)?.let { (theirs, _) -> theirs.any { it !in mine && it !in deleted } } == true
+    val (mine, deleted) = entryIds(kind, path, local) ?: return true
+    return mine.isNotEmpty() && entryIds(kind, path, server)?.let { (theirs, _) -> theirs.any { it !in mine && it !in deleted } } == true
 }
+
+/** The ids of the entries of the list at [path], and those marked as deleted (only tasks have marks); null when it cannot be read. */
+private fun entryIds(kind: ManagedKind, path: String, bytes: ByteArray): Pair<Set<String>, Set<String>>? = try {
+    entryIds(kind, if (ch.fasrv.fanotes.vault.isFanotePath(path)) openFanote(bytes).read(ENTRY_NOTE_MD) else bytes)
+} catch (error: kotlinx.coroutines.CancellationException) {
+    throw error
+} catch (_: Exception) {
+    null
+}
+
+private fun entryIds(kind: ManagedKind, text: ByteArray): Pair<Set<String>, Set<String>>? =
+    when (val document = strictText(text)?.let { readSide(kind, it) }?.document) {
+        is HomeworkDocument -> document.tasks.mapTo(HashSet()) { it.id } to document.deletedTasks.mapTo(HashSet()) { it.id }
+        is CalendarDocument -> document.events.mapTo(HashSet()) { it.id } to emptySet()
+        else -> null
+    }
+
+/**
+ * Whether [local], the list at [path], was written anew: it holds none of the entries of [common], the text of the version
+ * both devices had. One that holds any of them is that list, also when the user had renamed or trashed it and put it back,
+ * and what it lacks was deleted from it. True as well for a list without entries, and without a common version that can be
+ * read: then nothing may count as deleted. Null when [local] cannot be read. The calendars themselves are no entries, and an event the app puts into every calendar
+ * again under the same id (of a task, or of an exam) says nothing either.
+ */
+fun isListWrittenAnew(kind: ManagedKind, path: String, common: ByteArray?, local: ByteArray): Boolean? {
+    val now = if (local.isEmpty()) emptySet() else entryIds(kind, path, local)?.first ?: return null
+    val before = common?.let { text -> try { entryIds(kind, text) } catch (_: Exception) { null } }?.first ?: return true
+    return now.none { it in before && !(kind == ManagedKind.CALENDAR && comesBackByItself(it)) }
+}
+
+private fun comesBackByItself(eventId: String) = ch.fasrv.fanotes.desk.isHomeworkEventId(eventId) || eventId.startsWith("schulnetz-")
 
 /** A task both lists have with different content and no time that says which one is later: the merge would drop one of them. */
 private fun undecidedTask(kind: ManagedKind, local: ByteArray, server: ByteArray): Boolean {

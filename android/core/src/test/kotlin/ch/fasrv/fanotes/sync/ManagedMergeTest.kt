@@ -232,20 +232,48 @@ class ManagedMergeTest {
 
     /** The cases the desktop's tests read too, as the text file and as the archive. The entries come in the same order. */
     @Test
-    fun theSharedCasesOfANewListGiveTheSameResultAsOnTheDesktop() {
-        val cases = (parseJson(File("../../fanotes/scripts/fixtures/new-list-cases.json").readText()) as JsonValue.Obj).array("cases")!!.items.map { it as JsonValue.Obj }
-        assertTrue(cases.size >= 28, "${cases.size} cases")
+    fun theSharedCasesOfANewListGiveTheSameResultAsOnTheDesktop() = sharedCases("cases", 28) { kind, path, _, file ->
+        null to takeListInto(kind, path, file("local"), file("server"), 1_790_000_000_000L)
+    }
+
+    /** With the mark of a trash or rename still open: a list written anew, or the old one put back. Without it always the old one. */
+    @Test
+    fun theSharedCasesOfAListPutBackGiveTheSameResultAsOnTheDesktop() = sharedCases("common", 12) { kind, path, case, file ->
+        val marked = (case["marked"] as JsonValue.Bool).value
+        val anew = isListWrittenAnew(kind, path, case.string("base")!!.toByteArray(), file("local"))
+        val expected = (case["anew"] as? JsonValue.Bool)?.value
+        val archived = path.endsWith(".fanote")
+        val base = file("base")
+        val got = if (marked && anew == true) takeListInto(kind, path, file("local"), file("server"), 1_790_000_000_000L)
+        else if (archived) mergeManagedFanote(kind, parseFanoteBase(buildFanoteBase(base, sha256Hex(base))!!, sha256Hex(base)), file("local"), file("server"), 1_790_000_000_000L)
+        else mergeManagedNote(kind, base, file("local"), file("server"))
+        "anew is $anew".takeIf { marked && anew != expected } to got
+    }
+
+    /** What nobody can read: an archive says nothing, a common version cannot say that an entry was deleted. */
+    @Test
+    fun aListThatCannotBeReadIsNeither() {
+        val (old, server) = note(event("x"), event("y")).toByteArray() to note(event("x"), event("y"), event("z")).toByteArray()
+        assertNull(isListWrittenAnew(ManagedKind.CALENDAR, "Kalender.fanote", old, "PK broken".toByteArray()))
+        assertNull(isListWrittenAnew(ManagedKind.CALENDAR, "Kalender.md", old, server.copyOf(server.size - 20)))
+        for (unknown in listOf(null, old.copyOf(old.size - 20))) assertEquals(true, isListWrittenAnew(ManagedKind.CALENDAR, "Kalender.md", unknown, server))
+    }
+
+    private fun sharedCases(block: String, atLeast: Int, run: (ManagedKind, String, JsonValue.Obj, (String) -> ByteArray) -> Pair<String?, ByteArray?>) {
+        val cases = (parseJson(File("../../fanotes/scripts/fixtures/new-list-cases.json").readText()) as JsonValue.Obj).array(block)!!.items.map { it as JsonValue.Obj }
+        assertTrue(cases.size >= atLeast, "${cases.size} cases")
         val generator = FanoteGenerator("FaNotes", "1.0.0", "test")
         val wrong = ArrayList<String>()
         for (case in cases) for (archived in listOf(false, true)) {
             val kind = if (case.string("kind") == "calendar") ManagedKind.CALENDAR else ManagedKind.HOMEWORK
-            fun file(side: String) = case.string(side)!!.toByteArray().let { if (archived) newMarkdownFanote("Liste", it, generator, "2026-10-01T08:00:00.000Z") else it }
+            val files = HashMap<String, ByteArray>()
+            fun file(side: String) = files.getOrPut(side) { case.string(side)!!.toByteArray().let { if (archived) newMarkdownFanote("Liste", it, generator, "2026-10-01T08:00:00.000Z") else it } }
             fun read(text: String): Any =
                 if (kind == ManagedKind.CALENDAR) parseCalendarMarkdown(text).copy(around = null) else parseHomeworkMarkdown(text).copy(around = null)
             val server = file("server")
-            val got = takeListInto(kind, if (archived) ch.fasrv.fanotes.vault.fanoteTwinOf(kind.path) else kind.path, file("local"), server, 1_790_000_000_000L)
+            val (problem, got) = run(kind, if (archived) ch.fasrv.fanotes.vault.fanoteTwinOf(kind.path) else kind.path, case, ::file)
             val same = when (val expected = case["expected"]) {
-                is JsonValue.Obj -> got != null && !got.contentEquals(server) &&
+                is JsonValue.Obj -> got != null &&
                     read("${kind.marker}\n${expected.stringify()}\n-->\n") == read((if (archived) openFanote(got).read(ENTRY_NOTE_MD) else got).decodeToString())
                 else -> when (case.string("expected")) {
                     "server" -> got.contentEquals(server)
@@ -253,7 +281,7 @@ class ManagedMergeTest {
                     else -> error("an unknown expectation: $expected")
                 }
             }
-            if (!same) wrong += "${case.string("id")} ${case.string("title")}${if (archived) " (.fanote)" else ""}: ${if (got == null) "refused" else (if (archived) openFanote(got).read(ENTRY_NOTE_MD) else got).decodeToString()}"
+            if (!same || problem != null) wrong += "${case.string("id")} ${case.string("title")}${if (archived) " (.fanote)" else ""}: ${problem.orEmpty()} ${if (got == null) "refused" else (if (archived) openFanote(got).read(ENTRY_NOTE_MD) else got).decodeToString()}"
         }
         assertEquals(emptyList(), wrong)
     }
