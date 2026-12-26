@@ -64,7 +64,7 @@ const writeNotes = (vault, names) => {
 }
 
 // What a file says, without its reading statistics. Left out too: this device's own version history (.fanotes/history)
-// and the picture of a .fanote for other apps (preview.pdf), which is rendered in the background, opened or not.
+// and the picture of a .fanote for other apps (preview.pdf), rendered from the unchanged note in the background when it is missing or old.
 const famdContent = (raw) => { const { markdown, payload } = parseFamd(raw.toString('utf8')); const { pageStats: _stats, ...rest } = payload ?? {}; return JSON.stringify([markdown, rest]) }
 const vaultContent = async (vault) => {
   const out = {}

@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Copy, FilePlus2, LoaderCircle, RotateCcw, RotateCw, Trash2, Undo2, X } from 'lucide-react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
@@ -142,7 +143,7 @@ export function PdfPageOrganizer({
       const result = await create({ bytes, name: `${base} (bearbeitet).pdf`, parentPath: slash > 0 ? path.slice(0, slash) : '' })
       onCreated(result.relativePath)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Die Seiten konnten nicht gespeichert werden.')
+      setError(readableError(caught, 'Die Seiten konnten nicht gespeichert werden.'))
       setBusy(false)
     }
   }

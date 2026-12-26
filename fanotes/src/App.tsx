@@ -125,7 +125,7 @@ import { watchDevicePixelRatio } from './lib/devicePixelRatio'
 import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
 import { clipboardImageFile, clipboardPdfFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
-import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
+import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, readableError, sanitizeToastMessage } from './lib/fileErrors'
 import { isForeignFilePath, isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
@@ -337,6 +337,7 @@ import {
   type NoteOverlaySession,
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
+import { CLOSE_WRITING_EVENT } from './lib/closeWriting'
 import { noteAfterMove, noteMoveShown, noteMoveTurn, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
@@ -581,6 +582,10 @@ type InsertPdfRequest = {
 }
 
 const UNDO_TOAST_MS = 9000
+/** Here the sidebar covers most of the page. */
+const NARROW_WINDOW = '(max-width: 720px)'
+/** A bit longer than a double click may take (500 ms on most systems). */
+const DOUBLE_CLICK_OVER_MS = 600
 const LIGHT_THEMES: string[] = ['light', 'sepia', 'snow']
 /** Shortcuts that are handled outside the command list (tabs, zoom, dialogs), so the overview is complete. */
 const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; keywords?: string }> = [
@@ -1118,7 +1123,25 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [settings.viewZoomMax, splitPaperViewStore])
   const [saveState, setSaveState] = useState<SaveState>('saved')
-  const [sidebarVisible, setSidebarVisible] = useState(true)
+  const [sidebarVisible, setSidebarVisible] = useState(() => !window.matchMedia(NARROW_WINDOW).matches)
+  // A window made narrow folds the sidebar away, a wide one shows it again unless it was folded by hand before.
+  const foldedByWidthRef = useRef(!sidebarVisible)
+  const sidebarVisibleRef = useRef(sidebarVisible)
+  sidebarVisibleRef.current = sidebarVisible
+  useEffect(() => {
+    let narrow = window.matchMedia(NARROW_WINDOW).matches
+    const follow = () => {
+      const now = window.matchMedia(NARROW_WINDOW).matches
+      if (now === narrow) return
+      narrow = now
+      if (now) foldedByWidthRef.current = sidebarVisibleRef.current
+      // Drawn before the open page looks at the new width (capture, flushSync): otherwise it takes the width of the
+      // whole window without a sidebar and keeps it.
+      if (now || foldedByWidthRef.current) flushSync(() => setSidebarVisible(!now))
+    }
+    window.addEventListener('resize', follow, true)
+    return () => window.removeEventListener('resize', follow, true)
+  }, [])
   const [inspectorVisible, setInspectorVisible] = useState(false)
   // Window fullscreen where only the toolbar and the document stay. Pure CSS hides the rest, so leaving restores the layout as it was.
   const [toolbarFullscreen, setToolbarFullscreen] = useState(false)
@@ -3140,12 +3163,24 @@ export default function App({ startupBootstrap }: AppProps) {
     if (tabsRef.current.some((tab) => tab.path === path)) setTabs((current) => keepTab(current, path))
     else keepOnOpenRef.current.add(path)
   }, [])
+  const lastSidebarClickRef = useRef(0)
+  const makeRoomTimerRef = useRef(0)
   const openNoteFromSidebar = useCallback((path: string) => {
+    lastSidebarClickRef.current = performance.now()
+    window.clearTimeout(makeRoomTimerRef.current)
     // The second click of a double click, while the note is still being read, belongs to the first one.
     const running = sidebarOpenRef.current
     if (running?.path === path) return running.open
     previewClickRef.current = path
-    const open = openNoteRef.current(path).finally(() => {
+    const open = openNoteRef.current(path).then((opened) => {
+      // In a narrow window the sidebar lies over the page: it makes room once the note is there, but not before a double
+      // click is over. Its second click would land on the page and could draw there.
+      window.clearTimeout(makeRoomTimerRef.current)
+      if (opened) makeRoomTimerRef.current = window.setTimeout(() => {
+        if (window.matchMedia(NARROW_WINDOW).matches) setSidebarVisible(false)
+      }, Math.max(0, lastSidebarClickRef.current + DOUBLE_CLICK_OVER_MS - performance.now()))
+      return opened
+    }).finally(() => {
       if (previewClickRef.current === path) previewClickRef.current = null
       if (sidebarOpenRef.current?.open === open) sidebarOpenRef.current = null
     })
@@ -3153,6 +3188,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return open
   }, [])
   const openNote = useCallback((path: string) => {
+    if (!/\.story$/iu.test(path)) window.dispatchEvent(new Event(CLOSE_WRITING_EVENT))
     if (!insertStepRef.current()) return trackActivity('open', openNoteUntracked(path))
     return insertStepDone().then((done) => {
       if (done) return trackActivity('open', openNoteUntracked(path))
@@ -6264,7 +6300,7 @@ export default function App({ startupBootstrap }: AppProps) {
     void window.fanotes.getFolderLocations(path).then((result) => {
       setFolderPathInitial(result.paths)
     }).catch((error: unknown) => {
-      setFolderPathError(error instanceof Error ? error.message : 'Ordnerpfad konnte nicht gelesen werden.')
+      setFolderPathError(readableError(error, 'Ordnerpfad konnte nicht gelesen werden.'))
     })
   }, [])
 
@@ -6288,7 +6324,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
-        setFolderPathError(error instanceof Error ? error.message : 'Ordnerpfad konnte nicht gespeichert werden.')
+        setFolderPathError(readableError(error, 'Ordnerpfad konnte nicht gespeichert werden.'))
       }
     } finally {
       if (session === vaultSessionGenerationRef.current) setFolderPathBusy(false)
@@ -9905,7 +9941,7 @@ export default function App({ startupBootstrap }: AppProps) {
         })
       }
     } catch (error) {
-      setInsertPdfError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Das PDF konnte nicht eingefügt werden.')
+      setInsertPdfError(readableError(error, 'Das PDF konnte nicht eingefügt werden.'))
       setInsertPdfProgress(null)
     } finally {
       setInsertPdfBusy(false)
@@ -10933,6 +10969,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const treeHandlers = useStableHandlers({
     onToolbarForFolder: toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined,
     onOpen: openNoteFromSidebar,
+    onError: (message: string) => toast(message, 'error'),
     onKeepOpen: keepTabOpen,
     onOpenInSplit: openInSplit,
     onPopOut: popouts.available ? popouts.popOut : undefined,

@@ -1,3 +1,4 @@
+import { readableError } from '../lib/fileErrors'
 import { Check, Copy, Share2, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { publicShareLive } from '../lib/collab/publicShareLive'
@@ -89,7 +90,7 @@ export function ShareSettingsPage({
     setConfirmStopId('')
     setProblem('')
     void shareStopControl({ id, port, directory, origin }).then((next) => onDirectory(next, directory), (error) => {
-      setProblem(error instanceof Error ? error.message : 'Die Freigabe konnte nicht beendet werden.')
+      setProblem(readableError(error, 'Die Freigabe konnte nicht beendet werden.'))
     })
   }
   const [offer, setOffer] = useState<ShareRenewal | null>(null)

@@ -917,6 +917,15 @@
     <string name="disconnect_superseded_body">Die Schule wurde auf einem anderen Gerät wieder verbunden, nachdem du sie hier getrennt hast. Dort bleibt sie verbunden.</string>
     <string name="share_diagnostics">Diagnose teilen</string>
     <string name="sign_in_failed">Anmeldung fehlgeschlagen.</string>
+    <string name="sign_in_still_saving">Deine letzte Änderung wird noch gespeichert. Melde dich gleich noch einmal an.</string>
+    <string name="sign_in_unsaved_title">Noch nicht angemeldet</string>
+    <string name="sign_in_unsaved">«%1$s» konnte nicht gespeichert werden. Öffne sie, behebe das Problem und melde dich dann noch einmal an.</string>
+    <string name="sign_in_open_unsaved">Öffnen</string>
+    <string name="sign_in_note_kept">«%1$s» konnte nicht gespeichert werden. Deine letzten Änderungen sind in einer Kopie unter «Sicherungskopien».</string>
+    <string name="commute_school_changed">Die Schule oder das Konto hat gewechselt. Diese Strecke wurde nicht gespeichert.</string>
+    <string name="commute_moving_title">Deine Strecken werden noch übernommen</string>
+    <string name="commute_moving_body">Die Strecken von vor der Anmeldung sind noch nicht in deinem Konto. Kanti+ versucht es weiter.</string>
+    <string name="commute_routes_moving">Deine früheren Strecken werden noch in dein Konto übernommen, darum wurde das nicht gespeichert. Versuch es gleich noch einmal.</string>
     <string name="signin_cancelled">Schulanmeldung abgebrochen.</string>
     <string name="starts">Beginnt</string>
     <string name="starts_at">Beginn</string>
