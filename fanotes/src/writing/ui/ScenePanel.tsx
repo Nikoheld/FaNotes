@@ -9,6 +9,7 @@ import type { Snapshot } from '../model/snapshots'
 import type { BinderNode } from '../model/types'
 import { LABEL_COLORS, PovSelect, StatusSelect } from './BoardViews'
 import { L, formatNumber } from './i18n'
+import { getUiDateLocale } from '../../i18n'
 
 type NoteOption = { path: string; name: string }
 
@@ -24,7 +25,7 @@ export const stampLabel = (stamp: string) => {
   const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z/u.exec(stamp)
   if (!match) return stamp
   const date = new Date(Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5], +match[6]))
-  return new Intl.DateTimeFormat(document.documentElement.lang || 'de-CH', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
+  return new Intl.DateTimeFormat(getUiDateLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
 
 export function ScenePanel({ node, words, characters, places, stamps, onPatch, onOpenNote, onTakeSnapshot, onCompare }: {

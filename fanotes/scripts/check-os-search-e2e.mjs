@@ -151,7 +151,7 @@ assert.match(hint, /bind = SUPER CTRL, F, exec, rofi -show fanotes -modi "fanote
 // main process and refused): once it is no longer excluded it gets its sidecars without a restart or a toggle. Physik,
 // newly excluded, loses its sidecars, and gets them back when the exclusion goes.
 await page.getByRole('button', { name: /MCP-Server/u }).first().click({ timeout: 30_000 })
-const excluded = page.getByLabel('Für die KI ausgeschlossene Ordner')
+const excluded = page.getByLabel('Für die AI ausgeschlossene Ordner')
 await excluded.waitFor({ timeout: 30_000 })
 await excluded.fill('Physik')
 await until('Physik sidecar removed, Privat sidecar written', () => sidecars().length === 1 && sidecars()[0].startsWith('Tagebuch'), 60_000)

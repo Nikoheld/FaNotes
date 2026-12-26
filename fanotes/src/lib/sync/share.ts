@@ -195,7 +195,7 @@ export const currentShareVaultId = async (): Promise<string | null> => {
   const sync = typeof window !== 'undefined' ? window.fanotes?.sync : undefined
   if (!sync?.vaultId) return null
   const id = await sync.vaultId()
-  if (!VAULT_ID.test(id)) throw new Error('Der Tresor ist nicht bekannt.')
+  if (!VAULT_ID.test(id)) throw new Error('Der Vault ist nicht bekannt.')
   return id
 }
 

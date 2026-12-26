@@ -5187,7 +5187,7 @@ export class SyncEngine {
           throw new Error('Die Sync-Anmeldung ist abgelaufen. Melde dich erneut an; der Konflikt bleibt bis dahin bestehen.')
         }
         // A request cancelled here (vault switch, sign-out) is not a lost connection.
-        if (error instanceof SyncApiError && error.aborted) throw new Error('Das Lösen des Konflikts wurde abgebrochen (Konto oder Tresor gewechselt). Der Konflikt bleibt bestehen; versuche es erneut.')
+        if (error instanceof SyncApiError && error.aborted) throw new Error('Das Lösen des Konflikts wurde abgebrochen (Konto oder Vault gewechselt). Der Konflikt bleibt bestehen; versuche es erneut.')
         offline = error instanceof SyncApiError && error.offline
         if (offline) throw new Error('Keine Verbindung zum Sync-Server. Der Konflikt bleibt bestehen; versuche es noch einmal, sobald die Verbindung wieder steht.')
         throw error

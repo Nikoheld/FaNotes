@@ -13,7 +13,7 @@ const GERMAN_LEFTOVER = /[ÄÖÜäöüß]|\b(?:der|die|das|und|oder|für|ohne|bi
 const CHROME = [
   'Experimentell',
   'Experimentelle Funktionen',
-  'Unfertige Funktionen, standardmässig aus',
+  'Neue Funktionen, die sich noch ändern können',
   'Handschrift zu Text',
   'Hausaufgaben API',
   'Notiz-Backup',
@@ -92,7 +92,7 @@ const CHROME = [
   '0 Muster',
   '4 Beispiele direkt in FaNotes aktiv',
   'Die Einstellungen sind abgestürzt',
-  'Add-ons können nur Markdown-Notizen (.md) schreiben.',
+  'Add-ons können nur Textnotizen schreiben.',
   'Nur https:// Links können geöffnet werden.',
   'Befehls-IDs dürfen nur Buchstaben, Ziffern, Punkte, Doppelpunkte und Bindestriche enthalten.',
   'Die Stiftebene ist abgestürzt',
@@ -315,8 +315,8 @@ const runOnce = async () => {
     localizeText('Die Updateprüfung von fanotes.fasrv.ch endete mit HTTP 500.', 'en'),
     'The update check from fanotes.fasrv.ch ended with HTTP 500.',
   )
-  assert.equal(i18n.translateUiText('Vorlagen: Cornell öffnen'), 'Templates: open Cornell')
-  assert.equal(localizeText('Vorlagen: Cornell öffnen', 'en'), 'Templates: open Cornell')
+  assert.equal(i18n.translateUiText('Vorlagen: Cornell öffnen'), 'Vorlagen: open Cornell')
+  assert.equal(localizeText('Vorlagen: Cornell öffnen', 'en'), 'Vorlagen: open Cornell')
   assert.equal(i18n.translateUiText('Allgemein: Willkommen öffnen'), 'General: open Willkommen')
   assert.equal(localizeText('Allgemein: Willkommen öffnen', 'en'), 'General: open Willkommen')
 
