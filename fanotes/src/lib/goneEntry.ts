@@ -16,3 +16,6 @@ export async function trashLeftover(
   const trashed = await api.trashEntry(path).then(() => true, () => false)
   return trashed ? sameVault() : certainlyGone(path, api.entryMissing, sameVault)
 }
+
+/** The files main took along with the entry it just renamed, moved or trashed. Null: not known (the web app). */
+export const filesGoneWith = async (path: string): Promise<string[] | null> => await window.fanotes.filesGoneWith?.(path).catch(() => null) ?? null
