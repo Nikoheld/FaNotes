@@ -190,12 +190,22 @@ const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {})
   let clock = 1_700_000_000_000
   const store = { state: new Map(), secrets: new Map() }
   const device = { name, files, store, busy: new Set(), conflicts: [], told: [] }
+  /** The compare-and-swap of the desktop host (electron/sync.cjs); `justBefore` is a save that is through right before it. */
+  device.compare = async (op, path, expect) => {
+    if (device.justBefore?.(op, path)) device.justBefore = null
+    if (!expect) return
+    const there = files.has(path) ? Buffer.from(await crypto.subtle.digest('SHA-256', files.get(path).bytes)).toString('hex') : null
+    if (there !== expect.sha256) throw new Error(`SYNC_STALE: ${path} changed since it was read.`)
+  }
   const host = {
     async vaultId() { return device.vaultName ?? `vault-conflicts-${id}` },
     async scan() { return [...files.entries()].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
     async read(path) { const file = files.get(path); if (!file) throw new Error('ENOENT'); return file.bytes },
-    async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
-    async remove(path) { files.delete(path) },
+    async write(path, bytes, mtimeMs, _vault, expect) {
+      await device.compare('write', path, expect)
+      clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs }
+    },
+    async remove(path, _vault, expect) { await device.compare('remove', path, expect); files.delete(path) },
     async readState(vault) { if (device.slowState?.(vault)) await new Promise((resolve) => setTimeout(resolve, 400)); return store.state.get(vault) ?? null },
     async writeState(vault, json) {
       // A slow disk under the merge-base writer: the write lands after the caller moved on.
@@ -773,6 +783,30 @@ await check('beta8-11: "keep the copy" does not replace an original that was edi
   assert.equal(a.text('Mitten.md'), '# K\n\nLinux\nnoch ein Satz\n', 'the newer edit is still there')
   assert.equal(a.copies().length, 1, 'the conflict copy stays')
 })
+
+for (const op of ['remove', 'write']) {
+  await check(`"keep the copy" does not replace an original that is saved right before the ${op}`, async () => {
+    const [a, b] = await world(['Linux', 'Tablet'])
+    a.put('Knapp.md', '# K\n\neins\n')
+    await a.sync()
+    await b.sync()
+    a.put('Knapp.md', '# K\n\nLinux\n')
+    b.put('Knapp.md', '# K\n\nTablet\n')
+    await b.sync()
+    await a.sync()
+    const [group] = await a.engine.listConflicts()
+    const shown = await fingerprints(a, group)
+    // The pack of an open .fanote is through after the last look at the file.
+    a.justBefore = (what, path) => what === op && path === 'Knapp.md' && (a.put('Knapp.md', '# K\n\nLinux\nim letzten Moment\n'), true)
+    const result = await a.engine.resolveConflict(group, 'copy', shown)
+    assert.equal(result.status, 'changed', result.message)
+    assert.equal(a.text('Knapp.md'), '# K\n\nLinux\nim letzten Moment\n', 'the save is still there')
+    assert.equal(a.copies().length, 1, 'the conflict copy stays')
+    await a.sync()
+    await b.sync()
+    assert.equal(b.text('Knapp.md'), '# K\n\nLinux\nim letzten Moment\n', 'and reaches the other device')
+  })
+}
 
 await check('guard: a 409 that is stale (not the shrink guard) never puts the server copy over a newer local note', async () => {
   const [a] = await world(['Linux'])

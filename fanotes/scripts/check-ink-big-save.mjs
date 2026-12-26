@@ -143,10 +143,11 @@ const runScenario = async ({ name, format, points: wanted, refused }) => {
   let session = await launch()
   try {
     const { page } = session
-    await page.keyboard.press('Control+KeyD')
-    await sleep(500)
     await page.locator('.file-tree__entry-button[data-path="Dicht.famd"]').first().click()
     await page.waitForFunction(() => document.querySelector('.paper-view .lw-drawing-board')?.hasAttribute('data-ink-painted-at'), null, { polling: 250, timeout: 120_000 })
+    // A note has a mode of its own (the one of the note before is not carried over): the pen comes out here.
+    if (!await page.locator('.paper-view .lw-drawing-board.is-input-active').count()) await page.keyboard.press('Control+KeyD')
+    await page.locator('.paper-view .lw-drawing-board.is-input-active').first().waitFor({ timeout: 60_000 })
     await sleep(1500)
     const rect = await page.evaluate(() => {
       const box = (document.querySelector('.paper-view .unified-paper') ?? document.querySelector('.paper-view')).getBoundingClientRect()

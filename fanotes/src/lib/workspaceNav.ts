@@ -271,7 +271,22 @@ export const saveSplitLayout = (layout: SplitLayout, storage: Pick<Storage, 'set
 
 // ─── Tabs ───────────────────────────────────────────────────────────────────
 
-export type TabLike = { path: string; pinned?: boolean }
+export type TabLike = { path: string; pinned?: boolean; preview?: boolean }
+
+/**
+ * The preview tab: a click in the sidebar shows a note there, and the next such click takes its place. It becomes a normal
+ * tab when it is edited, double-clicked or pinned. There is at most one, and nothing else ever closes a tab of the user.
+ */
+export const keepTab = <T extends TabLike>(tabs: T[], path: string): T[] => (
+  tabs.some((tab) => tab.path === path && tab.preview) ? tabs.map((tab) => tab.path === path ? { ...tab, preview: undefined } : tab) : tabs
+)
+
+/** Adds a tab, a preview at the place of the preview tab before it (that one is closed by the caller, after saving). */
+export const addTab = <T extends TabLike>(tabs: T[], tab: T, replaces: string | null = null): T[] => {
+  if (tabs.some((item) => item.path === tab.path)) return tabs
+  const at = replaces === null ? -1 : tabs.findIndex((item) => item.path === replaces)
+  return at === -1 ? [...tabs, tab] : [...tabs.slice(0, at + 1), tab, ...tabs.slice(at + 1)]
+}
 
 /** Pinned tabs sit first in their existing order; the rest keep theirs. */
 export const sortPinnedFirst = <T extends TabLike>(tabs: T[]): T[] => {
@@ -301,7 +316,7 @@ export const reorderTabs = <T extends TabLike>(tabs: T[], fromPath: string, toPa
 }
 
 export const togglePinnedTab = <T extends TabLike>(tabs: T[], path: string): T[] => (
-  sortPinnedFirst(tabs.map((tab) => tab.path === path ? { ...tab, pinned: !tab.pinned } : tab))
+  sortPinnedFirst(tabs.map((tab) => tab.path === path ? { ...tab, pinned: !tab.pinned, preview: undefined } : tab))
 )
 
 /** Ctrl+1..8 pick that tab, Ctrl+9 always the last one (browser convention). */
@@ -362,6 +377,8 @@ export type WorkspaceMemory = {
   split: string | null
   /** Notes with a window of their own; they are in `tabs` only when the tab bar shows them too. */
   popouts?: string[]
+  /** The tab that was only a preview (one of `tabs`); earlier versions open it as a normal tab. */
+  preview?: string | null
 }
 
 export const WORKSPACE_STORAGE_PREFIX = 'fanotes.workspace.v1:'
@@ -379,6 +396,7 @@ export const normalizeWorkspaceMemory = (value: unknown): WorkspaceMemory | null
     active: typeof raw.active === 'string' && tabs.includes(raw.active) ? raw.active : null,
     split: typeof raw.split === 'string' && tabs.includes(raw.split) ? raw.split : null,
     ...(Array.isArray(raw.popouts) && raw.popouts.length ? { popouts: [...new Set(strings(raw.popouts))] } : {}),
+    ...(typeof raw.preview === 'string' && tabs.includes(raw.preview) ? { preview: raw.preview } : {}),
   }
 }
 
@@ -388,7 +406,7 @@ export const pruneWorkspaceMemory = (memory: WorkspaceMemory, exists: (path: str
   const active = memory.active && tabs.includes(memory.active) ? memory.active : null
   const split = memory.split && tabs.includes(memory.split) && memory.split !== active ? memory.split : null
   const popouts = memory.popouts?.filter(exists) ?? []
-  return { tabs, pinned: memory.pinned.filter((path) => tabs.includes(path)), active, split, ...(popouts.length ? { popouts } : {}) }
+  return { tabs, pinned: memory.pinned.filter((path) => tabs.includes(path)), active, split, ...(popouts.length ? { popouts } : {}), ...(memory.preview && tabs.includes(memory.preview) ? { preview: memory.preview } : {}) }
 }
 
 export const loadWorkspaceMemory = (vaultPath: string, storage: Pick<Storage, 'getItem'> | null = safeStorage()): WorkspaceMemory | null => {

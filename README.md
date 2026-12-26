@@ -14,9 +14,9 @@
 
 ![FaNotes on the desktop](fanotes-site/public/assets/hero-desk.webp)
 
-FaNotes is a note app for school, university and everyday notes. Write with a pen, type Markdown and mark up PDFs on the same page. Your notes are plain files in a folder you choose, so they work offline and stay readable without FaNotes. Sync between devices is optional and end-to-end encrypted.
+FaNotes is a note app for school, university and everyday notes. Write with a pen, type Markdown and mark up PDFs on the same page. Your notes are files in a folder you choose, in an open, documented format, so they work offline and stay yours. Sync between devices is optional and end-to-end encrypted.
 
-It runs on **Windows and Linux** (desktop) and on **Android tablets**. The UI is in German or English.
+It runs on **Windows and Linux** (desktop) and on **Android tablets**. The interface is in English, German, French or Italian.
 
 ## Features
 
@@ -97,9 +97,9 @@ fanotes-site/   Website, update API, sync and sharing server
 
 ## File format
 
-Typed notes are plain **Markdown** (`.md`). Handwritten and PDF notes use a **`.famd`** file, a documented container that holds the Markdown text plus ink, pages and attachments (schema `fanotes-famd-v1`). The desktop codec is [`fanotes/src/lib/famd.ts`](fanotes/src/lib/famd.ts), and the format contract is in [`android/ARCHITECTURE.md`](android/ARCHITECTURE.md). New versions always keep reading older files.
+Each note is one **`.fanote`** file, a ZIP archive with the text (Markdown), ink, pictures and a finished `preview.pdf` ([design](fanotes/docs/FANOTE_FORMAT.md)). To read FaNotes notes in your own app, see the developer reference at [fanotes.fasrv.ch/developers/fanote-format/](https://fanotes.fasrv.ch/developers/fanote-format/), with an example note and small readers in JavaScript and Python.
 
-Current versions store each note as one **`.fanote`** file, a ZIP archive with the text, ink, pictures and a finished `preview.pdf` ([design](fanotes/docs/FANOTE_FORMAT.md)). To read FaNotes notes in your own app, see the developer reference at [fanotes.fasrv.ch/developers/fanote-format/](https://fanotes.fasrv.ch/developers/fanote-format/), with an example note and small readers in JavaScript and Python.
+Notes from before 2026.12 are plain Markdown (`.md`), with a **`.famd`** file beside them or alone for handwriting and PDFs (schema `fanotes-famd-v1`, [`android/ARCHITECTURE.md`](android/ARCHITECTURE.md)). FaNotes converts them once, keeps a backup of the old files, and can convert them back. New versions always keep reading older files.
 
 ## Contributing
 

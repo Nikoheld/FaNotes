@@ -148,7 +148,6 @@ export type AppSettings = {
   spellcheck: boolean
   /** Fix a clear typo when the word is finished (space, punctuation, Enter); Backspace reverts. */
   autocorrect: boolean
-  vimMode: boolean
   autosaveDelay: number
   sidebarWidth: number
   rightPanelWidth: number
@@ -244,7 +243,6 @@ export type AppSettings = {
   recognitionMode: 'auto' | 'math' | 'text'
   lastRecognitionMode: 'math' | 'text'
   recognitionLanguage: 'de' | 'en' | 'fr'
-  autoOpenConversion: boolean
   keepDrawingAfterInsert: boolean
   autoCheckUpdates: boolean
   autoDownloadUpdates: boolean
@@ -304,8 +302,6 @@ export type AppSettings = {
   diagnosticsNoticeSeen: boolean
   /** Last opened note path. Restored on launch when the file still exists. */
   lastOpenNotePath: string
-  /** Persisted start-dashboard cards. Empty means the default clock, date, note, and subject. */
-  dashboardLayout: string
   /** Public channel id (32 hex) used in the homework query URL. */
   homeworkApiChannelId: string
   /** Local-only homework API secret. Never sent to backups. */
@@ -500,6 +496,8 @@ export type NoteTab = {
   savedContent: string
   kind?: NoteKind
   pinned?: boolean
+  /** The preview tab: the next note clicked in the sidebar takes its place (lib/workspaceNav.ts, `keepTab`). */
+  preview?: boolean
   /** Id of the note's own window, while it has one (lib/notePopout.ts). */
   popout?: string
   /** Open only in that window: not in the tab bar. */
@@ -999,6 +997,9 @@ export type FaNotesApi = {
   /** True only when the file is certainly gone: its folder (and every linked location above it) answers and does not list it. An unreachable drive or share is never "missing". */
   entryMissing: (relativePath: string) => Promise<boolean>
   readFile: (relativePath: string) => Promise<string>
+  /** Desktop: for each Markdown note its remembered tags, or its text to find them in; null when it cannot be read (electron/note-tags.cjs). */
+  readNoteTagSources?: (paths: readonly string[]) => Promise<Array<{ tags?: string[]; text?: string; key?: string | null } | null>>
+  rememberNoteTags?: (records: ReadonlyArray<{ path: string; key: string; tags: string[] }>) => Promise<void>
   /** Which file stands for a shared path, or what became of the archive a share remembers (electron/share-source.cjs). */
   shareSource?: (relativePath: string, archivePath?: string, held?: string, files?: readonly string[]) => Promise<ShareSourceAnswer>
   readAssetDataUrl: (relativePath: string) => Promise<string>
@@ -1308,6 +1309,8 @@ export type FaNotesApi = {
   }
   /** `protectedShares`: the share list in it is only a part, the rest cannot be read yet (a locked keyring). */
   loadSecureSettings?: () => Promise<Partial<AppSettings> & { protectedShares?: boolean }>
+  /** Desktop: false when there is no system keyring, so that API keys are stored readable (only for this user). */
+  secretsEncrypted?: () => Promise<boolean>
   saveSettings: (settings: AppSettings, options?: { clearProtectedSecrets?: boolean }) => Promise<AppSettings>
   getServerBackupState?: () => Promise<ServerBackupState>
   enableServerBackup?: (enrollmentCode: string) => Promise<ServerBackupState>
@@ -1341,6 +1344,8 @@ export type FaNotesApi = {
   confirmClose: (options?: { kept?: boolean }) => void
   cancelClose: () => void
   requestClose: () => void
+  /** Desktop only: something remembered in localStorage may have changed; the main process writes it to disk soon. */
+  rememberedWritten?: () => void
   /** Desktop only: work that could not be saved when the window closed (electron/unsaved-work.cjs). */
   unsaved?: {
     /** After the window saved everything it has: packs open .fanote notes; null when that is on disk too. */

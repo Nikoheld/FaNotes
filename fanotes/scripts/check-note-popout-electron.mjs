@@ -81,12 +81,10 @@ const openTab = async (name) => {
   await openFile(page, name)
   await until(async () => (await tabs()).includes(name), `the tab ${name}`)
 }
-/** An entry of the sidebar's context menu. A note that is just opening scrolls to its place, which closes the menu. */
+/** An entry of the sidebar's context menu. It stays open while a note that is just opening scrolls to its place. */
 const fromSidebar = async (name, entry) => {
-  for (let attempt = 1; ; attempt += 1) {
-    await page.locator('.file-tree__row', { hasText: name }).first().click({ button: 'right' })
-    try { await page.locator('.file-tree__context-menu button', { hasText: entry }).first().click({ timeout: 4000 }); return } catch (error) { if (attempt === 3) throw error }
-  }
+  await page.locator('.file-tree__row', { hasText: name }).first().click({ button: 'right' })
+  await page.locator('.file-tree__context-menu button', { hasText: entry }).first().click({ timeout: 4000 })
 }
 /** The top of the note, on screen to stay: the main window opens a long note at the end of its text. */
 const toTop = (where, text) => until(async () => {

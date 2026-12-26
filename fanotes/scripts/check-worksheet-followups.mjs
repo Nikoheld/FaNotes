@@ -3,7 +3,8 @@
 //      their placement (size and offset as a share of the text width, in the flow where the sheet shows them),
 //   2. replacing a picture keeps the old text boxes and marks (also in the worksheet JSON),
 //   3. quitting inside the undo window of a removed picture leaves no orphaned asset, and a picture a note still
-//      references is never deleted.
+//      references is never deleted,
+//   4. the clean-up at the start leaves a picture removed in this run alone: "Rückgängig" brings it back with its file.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -359,10 +360,70 @@ const killSession = async () => {
   }
 }
 
+// ---- 4: the clean-up of the start meets a picture removed in this run --------------------------------------------
+// The app sweeps 1.5 s after its start. Here the sweep is called by hand once the removal is on disk, so the order is fixed.
+const sweepSession = async () => {
+  const profile = createProfile('worksheet-sweep-')
+  writeWorksheet(profile, 'undo-1', 'image', { placement: { x: 0.1, y: 0.2, width: 0.4 }, aspect: 0.75 })
+  writeWorksheet(profile, 'earlier-1', 'image', { placement: { x: 0.1, y: 0.2, width: 0.4 }, aspect: 0.75 })
+  const note = path.join(profile.vault, 'Eins.md')
+  fs.writeFileSync(note, '# Eins\n\nText.\n\n<!-- fanotes-worksheet:undo-1 -->\n')
+  const journal = path.join(profile.userData, 'pending-worksheet-deletes.json')
+  // Removed and saved in an earlier run: this one the sweep has to take.
+  fs.writeFileSync(journal, JSON.stringify({ version: 1, entries: [{ vault: profile.vault, id: 'earlier-1', notePath: 'Eins.md', at: Date.now() }] }))
+  const journaled = () => fs.readFileSync(journal, 'utf8').includes('"undo-1"')
+  const complete = () => ['undo-1.png', 'undo-1.json'].every((name) => worksheetFiles(profile).includes(name))
+  try {
+    const app = launch(profile)
+    let browser = null
+    try {
+      const connected = await connect(app)
+      browser = connected.browser
+      const { page } = connected
+      const sweep = () => page.evaluate(() => window.fanotes.worksheetJournal({ op: 'sweep' }))
+      const shown = () => until(() => page.locator('.sheet-image img').first().evaluate((img) => img.complete && img.naturalWidth > 0).catch(() => false), 'image loaded')
+      const removeAndSave = async () => {
+        await page.locator('.sheet-image').click()
+        await page.locator('.sheet-image.is-selected').waitFor({ timeout: 5000 })
+        await page.locator('.sheet-image-bar button[aria-label="Bild entfernen"]').click()
+        await until(journaled, 'journal written', 8000)
+        await page.keyboard.press('Control+s')
+        await until(() => !fs.readFileSync(note, 'utf8').includes('undo-1'), 'marker removal saved', 8000)
+      }
+      await dismissNotices(page)
+      await openFile(page, 'Eins')
+      await shown()
+      await removeAndSave()
+      await sweep()
+      ok('sweep: a picture removed in this run keeps its files while it can be undone', complete(), worksheetFiles(profile).join(','))
+      ok('sweep: and stays in the journal for the next start', journaled(), fs.readFileSync(journal, 'utf8'))
+      ok('sweep: a picture removed in an earlier run is still cleaned up', !worksheetFiles(profile).some((name) => name.startsWith('earlier-1')), worksheetFiles(profile).join(','))
+      await page.locator('.toast', { hasText: 'Bild entfernt' }).getByRole('button', { name: 'Rückgängig' }).click()
+      const back = await shown().then(() => true, () => false)
+      ok('sweep: "Rückgängig" brings the picture back with its file', back && complete(), worksheetFiles(profile).join(','))
+      if (!back) return
+      await until(() => !journaled(), 'journal entry gone', 8000)
+      await page.keyboard.press('Control+s')
+      await until(() => fs.readFileSync(note, 'utf8').includes('undo-1'), 'marker back on disk', 8000)
+
+      // A reloaded window sweeps again: still the same run.
+      await removeAndSave()
+      await page.reload()
+      await page.waitForFunction(() => Boolean(window.fanotes?.worksheetJournal), null, { timeout: 60_000 })
+      await sweep()
+      ok('sweep: a reloaded window does not take it either', complete() && journaled(), worksheetFiles(profile).join(','))
+    } finally {
+      await stop(app, browser)
+    }
+  } finally {
+    profile.dispose()
+  }
+}
+
+// Without an argument all of them run; a name runs only that one, to repeat it.
+const sessions = { export: exportSession, quit: quitSession, kill: killSession, sweep: sweepSession }
 try {
-  await exportSession()
-  await quitSession()
-  await killSession()
+  for (const name of process.argv[2] ? [process.argv[2]] : Object.keys(sessions)) await sessions[name]()
 } catch (error) {
   ok('worksheet follow-up flow ran to the end', false, error instanceof Error ? error.stack ?? error.message : String(error))
 }
