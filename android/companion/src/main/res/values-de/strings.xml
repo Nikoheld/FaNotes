@@ -921,6 +921,7 @@
     <string name="starts_at">Beginn</string>
     <string name="sync_failed_local">Sync fehlgeschlagen. Deine lokalen Daten sind verfügbar.</string>
     <string name="task_file_unreadable">Deine Aufgabendatei konnte nicht gelesen werden. Sie blieb unverändert.</string>
+    <string name="list_name_taken">Eine andere Notiz heisst „%1$s“. Benenne sie um, dann lässt sich der Eintrag speichern.</string>
     <string name="task_saved">Aufgabe gespeichert</string>
     <string name="test_notification_sent">Testbenachrichtigung gesendet.</string>
     <string name="time_label">Zeit</string>

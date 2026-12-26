@@ -64,4 +64,109 @@ class FanoteMergeTest {
 
     @Test
     fun baseRecordsBuiltHereGiveTheSameArchives() = check(recordFromDesktop = false)
+
+    // The page of the desktop that says there is no preview yet (placeholderPreviewPdf in fanote-store.cjs).
+    private val desktopPlaceholder = (
+        "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n" +
+            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n5 0 obj\n<< /Length 249 >>\nstream\n" +
+            "BT /F1 18 Tf 56 760 Td (FaNotes) Tj ET\nBT /F1 11 Tf 56 730 Td (Die Vorschau dieser Notiz wird beim n\u00e4chsten \u00d6ffnen in FaNotes erstellt.) Tj ET\n" +
+            "BT /F1 11 Tf 56 712 Td (The preview of this note is created the next time it is opened in FaNotes.) Tj ET\nendstream\nendobj\nxref\n0 6\n" +
+            "0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000338 00000 n \n" +
+            "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n637\n%%EOF\n"
+        ).toByteArray(Charsets.ISO_8859_1)
+    private val ownPlaceholder = ch.fasrv.fanotes.vault.placeholderPreviewPdf()
+    private val unrendered = ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE
+    private val noteText = "# Zelle\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+    private val picture = "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(1).nextBytes(20_000)
+
+    private fun note(text: String, preview: ByteArray?, source: String = "a".repeat(64)): ByteArray {
+        val entries = linkedMapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to text.encodeToByteArray())
+        if (preview != null) entries[ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF] = preview
+        return ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z",
+                generator = FanoteGenerator("FaNotes", "2026.12.3", "android"), entries = entries,
+                preview = preview?.let { ch.fasrv.fanotes.fanote.FanotePreviewInput.Source(source) },
+            ),
+        ).bytes
+    }
+
+    private fun previewOf(archive: ByteArray) = ch.fasrv.fanotes.fanote.openFanote(archive).read(ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF)
+
+    private fun merge(local: ByteArray, remote: ByteArray, maxBytes: Long = Long.MAX_VALUE): ByteArray? {
+        val base = note(noteText, null)
+        val sha = ch.fasrv.fanotes.sync.sha256Hex(base)
+        val outcome = mergeFanote(parseFanoteBase(buildFanoteBase(base, sha)!!, sha)!!, local, remote, FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-02T00:00:00.000Z", maxBytes)
+        return (outcome as FanoteMergeOutcome.Merged?)?.bytes
+    }
+
+    @Test
+    fun thePagesWithoutAPreviewAreKnownByTheirBytes() {
+        assertEquals(PLACEHOLDER_PREVIEWS, listOf(ownPlaceholder, desktopPlaceholder).associate { ch.fasrv.fanotes.sync.sha256Hex(it) to it.size.toLong() })
+    }
+
+    @Test
+    fun aRenderedPreviewGoesBeforeAPlaceholderWhateverItsSourceSays() {
+        val mine = noteText.replace("two", "TWO")
+        val theirs = noteText.replace("six", "SIX")
+        val generator = FanoteGenerator("FaNotes", "2026.12.3", "android")
+        // A placeholder keeps the old, real source of a note over the limit; a rendered preview can have the placeholder's.
+        for (placeholder in listOf(ownPlaceholder, desktopPlaceholder, null)) for (mark in listOf("b".repeat(64), "0".repeat(64), unrendered)) for (source in listOf("a".repeat(64), unrendered)) {
+            val name = "${placeholder?.size} ${mark.take(2)} ${source.take(2)}"
+            assertTrue(picture.contentEquals(previewOf(merge(note(mine, placeholder, mark), note(theirs, picture, source))!!)), "theirs is rendered: $name")
+            assertTrue(picture.contentEquals(previewOf(merge(note(mine, picture, source), note(theirs, placeholder, mark))!!)), "mine is rendered: $name")
+            assertTrue(picture.contentEquals(previewOf(withPreviewOf(note(mine, placeholder, mark), note(noteText, picture, source), generator)!!)), "taken over: $name")
+            assertEquals(null, withPreviewOf(note(mine, picture, source), note(noteText, placeholder, mark), generator), "nothing to take: $name")
+        }
+    }
+
+    @Test
+    fun aMergeOverTheSizeLimitGetsThePlaceholderAndIsNoWipedNote() {
+        val mine = note(noteText.replace("two", "TWO"), ownPlaceholder, unrendered)
+        val theirs = note(noteText.replace("six", "SIX"), picture)
+        val merged = merge(mine, theirs, 10_000)!!
+        assertTrue(merged.size <= 10_000)
+        assertTrue(ownPlaceholder.contentEquals(previewOf(merged)))
+        val opened = ch.fasrv.fanotes.fanote.openFanote(merged)
+        assertEquals("a".repeat(64), opened.manifest.preview!!.source)
+        assertEquals(noteText.replace("two", "TWO").replace("six", "SIX"), opened.readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD))
+        assertEquals(null, withPreviewOf(mine, theirs, FanoteGenerator("FaNotes", "2026.12.3", "android"), 10_000))
+        assertEquals(null, merge(mine, theirs, 500), "too large even so: both are kept")
+    }
+
+    /** With the server's preview a wiped note would be large enough to pass the size guard. */
+    @Test
+    fun aNoteThatLostItsTextDoesNotTakeTheServersPreview() {
+        val generator = FanoteGenerator("FaNotes", "2026.12.3", "android")
+        assertEquals(null, withPreviewOf(note("# Zelle\n", ownPlaceholder, unrendered), note(noteText.repeat(3), picture), generator))
+        val merged = merge(note("# Zelle\n", ownPlaceholder, unrendered), note("$noteText\n", picture))
+        assertTrue(merged == null || !picture.contentEquals(previewOf(merged)))
+    }
+
+    @Test
+    fun onlyAMissingPreviewIsNoWipedNote() {
+        val text = ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+        val ink = ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
+        val photo = "${ch.fasrv.fanotes.fanote.DIR_PICTURES}a.png"
+        fun archive(entries: Map<String, ByteArray>, preview: ByteArray) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z",
+                generator = FanoteGenerator("FaNotes", "2026.12.3", "android"), entries = entries + (ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source("a".repeat(64)),
+            ),
+        ).bytes
+        val full = mapOf(text to noteText.encodeToByteArray(), ink to ByteArray(4_000) { 'x'.code.toByte() }, photo to ByteArray(50_000))
+        val server = archive(full, picture)
+        val sha = ch.fasrv.fanotes.sync.sha256Hex(server)
+        val base = parseFanoteBase(buildFanoteBase(server, sha)!!, sha)!!
+        fun ok(entries: Map<String, ByteArray>) = shorterOnlyByPreview(base, archive(entries, ownPlaceholder))
+        assertTrue(ok(full))
+        assertTrue(ok(full + (text to noteText.replace("two", "TWO").encodeToByteArray())), "edited")
+        assertTrue(!ok(full + (text to "x\n".encodeToByteArray())), "the text is gone, however short it was")
+        assertTrue(!ok(full + (ink to ByteArray(900) { 'x'.code.toByte() })), "lost ink beside a large picture")
+        assertTrue(!ok(full - ink), "an entry is missing")
+        assertTrue(!ok(full - photo), "the picture is missing")
+        assertTrue(!shorterOnlyByPreview(base, ByteArray(10)), "damaged")
+    }
 }

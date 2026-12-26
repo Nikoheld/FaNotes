@@ -110,6 +110,9 @@ interface VaultIo {
     fun walkFiles(): List<VaultEntry>
     fun mkdir(path: String)
 
+    /** The histories of renamed folders that are still to be moved in this vault; null: they are moved with the folder. */
+    val historyMoves: HistoryMoves? get() = null
+
     /** Bytes free for the vault, or -1 when unknown. Large history snapshots are only kept with room to spare. */
     fun freeBytes(): Long = -1L
 
@@ -427,6 +430,8 @@ class NoteStore(
     private val pendingInserts: PendingInserts? = null,
     /** Told around what this device does with the user's own files (see [NoteChanges]). */
     private val changes: NoteChanges = object : NoteChanges {},
+    /** Runs the work a renamed or moved folder leaves behind ([HistoryMoves.finish]); at once, or later in the background. */
+    private val afterMove: (work: () -> Unit) -> Unit = { it() },
     /** The vault around the working copy this store edits: its drawing records belong to the note as well ([InkCopies]). */
     vaultAround: VaultIo? = null,
 ) {
@@ -1008,11 +1013,15 @@ class NoteStore(
         payload.put("textFieldTombstones", written.fields["textFieldTombstones"])
     }
 
+    /** Set when a new note in [folder] is an archive; shares stay legacy (FANOTE-REVIEW-1). */
+    private fun newNoteArchiveGenerator(folder: String): ch.fasrv.fanotes.fanote.FanoteGenerator? {
+        val sharedInbox = folder == SHARED_INBOX_FOLDER || folder.startsWith("$SHARED_INBOX_FOLDER/")
+        return if (sharedInbox) null else newArchiveGenerator()
+    }
+
     /** A new note of this text as `<stem>.fanote` when the vault uses the new format (and the folder is no share); else null. */
     private fun createMarkdownArchive(folder: String, path: String, name: String, body: String, now: String): String? {
-        val sharedInbox = folder == SHARED_INBOX_FOLDER || folder.startsWith("$SHARED_INBOX_FOLDER/")
-        if (sharedInbox) return null
-        val generator = newArchiveGenerator() ?: return null
+        val generator = newNoteArchiveGenerator(folder) ?: return null
         io.write(fanoteTwinOf(path), newMarkdownFanote(name, body.toByteArray(Charsets.UTF_8), generator, now))
         return path
     }
@@ -1071,6 +1080,10 @@ class NoteStore(
             sibling != path && io.exists(sibling)
         }
 
+    /** Any file of the note family [archive] would belong to. */
+    private fun archiveNameTaken(archive: String): Boolean =
+        listOf(ch.fasrv.fanotes.fanote.FANOTE_EXTENSION, ".md", ".markdown", ".pdf", FAMD_EXTENSION).any { io.exists(fanoteStem(archive) + it) }
+
     private fun nextFreeLeaf(directory: String, stem: String, extension: String): String {
         fun taken(name: String): Boolean {
             val leaf = name + extension
@@ -1097,8 +1110,11 @@ class NoteStore(
         val folder = directory.trim('/')
         val taken = io.list(folder).map { it.path.substringAfterLast('/').lowercase() }.toHashSet()
         fun path(leaf: String) = if (folder.isEmpty()) leaf else "$folder/$leaf"
+        val listName = extension.equals(ch.fasrv.fanotes.fanote.FANOTE_EXTENSION, ignoreCase = true) && takesManagedPlace(path(stem + extension))
         fun clash(leaf: String) = leaf.lowercase() in taken ||
-            (extension.lowercase() in NOTE_FAMILY_EXTENSIONS && noteFamilyTaken(path(leaf)))
+            (extension.lowercase() in NOTE_FAMILY_EXTENSIONS && noteFamilyTaken(path(leaf))) ||
+            // What it is shows once it is here: it may have the name of a list only when it is one.
+            (listName && takesManagedPlace(path(leaf)))
         var leaf = stem + extension
         var index = 2
         while (clash(leaf)) {
@@ -1107,6 +1123,18 @@ class NoteStore(
             if (index > 10_000) throw IllegalArgumentException("Es konnte kein eindeutiger Name erzeugt werden.")
         }
         io.writeStream(path(leaf), input, maxBytes)
+        if (listName) {
+            val wanted = path(stem + extension)
+            val target = openVaultFanote(io, path(leaf))?.use { archive ->
+                if (archive.readOnly || archive.kind == null) null
+                else if (wrongAtManagedPlace(wanted, archive)) labelledArchive(wanted, archive.kind, ::archiveNameTaken)
+                else wanted.takeIf { (stem + extension).lowercase() !in taken && !archiveNameTaken(wanted) }
+            }
+            if (target != null) {
+                io.move(path(leaf), target)
+                return target
+            }
+        }
         return path(leaf)
     }
 
@@ -1133,7 +1161,9 @@ class NoteStore(
         if ((asArchive && !sharedInbox) || archive.readOnly) {
             // A note of a newer format stays an archive: this app shows it read-only and never rewrites it.
             val stem = nextFreeLeaf(folder, preferred, ch.fasrv.fanotes.fanote.FANOTE_EXTENSION)
-            val path = if (folder.isEmpty()) "$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}" else "$folder/$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}"
+            val wanted = joinLeaf(folder, preferred + ch.fasrv.fanotes.fanote.FANOTE_EXTENSION)
+            val path = if (wrongAtManagedPlace(wanted, archive)) labelledArchive(wanted, archive.kind, ::archiveNameTaken)
+            else joinLeaf(folder, stem + ch.fasrv.fanotes.fanote.FANOTE_EXTENSION)
             if (!writeNewCopy(archive, path, isoNow())) io.write(path, bytes)
             return path
         }
@@ -1152,19 +1182,31 @@ class NoteStore(
 
     fun importUniquePdf(directory: String, fileName: String, bytes: ByteArray): String {
         val preferred = safeNoteName(fileName.substringBeforeLast('.').ifBlank { "Buch" })
-        val stem = nextFreeLeaf(directory, preferred, ".pdf")
+        // The archive of a PDF called like a list gets the label of its kind, in [importPdf].
+        val labelled = takesManagedPlace(joinLeaf(directory, "$preferred.pdf")) && newNoteArchiveGenerator(directory.trim('/')) != null
+        val stem = if (labelled) preferred else nextFreeLeaf(directory, preferred, ".pdf")
         return importPdf(directory, "$stem.pdf", bytes)
     }
 
+    /** A PDF as a new note: a `.fanote` where new notes are archives, else the PDF with its handwriting file. Returns the file written. */
     fun importPdf(directory: String, fileName: String, bytes: ByteArray): String {
         // A text, empty or cut-off file named .pdf would become a broken note that syncs to every device (A-42).
         if (!looksLikePdf(bytes)) throw IllegalArgumentException(NOT_A_PDF_MESSAGE)
         val stem = safeNoteName(fileName.substringBeforeLast('.').ifBlank { "Document" })
         val folder = directory.trim('/')
         val path = if (folder.isEmpty()) "$stem.pdf" else "$folder/$stem.pdf"
-        if (io.exists(path) || noteFamilyTaken(path)) throw IllegalStateException("A note named $stem already exists")
-        io.write(path, bytes)
+        val generator = newNoteArchiveGenerator(folder)
+        val labelled = generator != null && takesManagedPlace(path)
+        if (io.exists(path) || noteFamilyTaken(path)) {
+            if (!labelled) throw IllegalStateException("A note named $stem already exists")
+        }
         val now = isoNow()
+        generator?.let { generator ->
+            val archive = if (labelled) labelledArchive(path, ch.fasrv.fanotes.fanote.FanoteKind.PDF, ::archiveNameTaken) else fanoteTwinOf(path)
+            io.write(archive, newPdfFanote(titleOf(archive), bytes, generator, now))
+            return archive
+        }
+        io.write(path, bytes)
         val document = newInkDocument(stem, "blank", now)
         val note = OpenNote(path, NoteKind.PDF, stem, "", document, emptyFamdPayload(now), emptyList(), UUID.randomUUID().toString())
         save(note, document, "", now)
@@ -1282,14 +1324,25 @@ class NoteStore(
         fanote?.closeUnder(normalize(path))
         val parent = path.substringBeforeLast('/', "")
         val folder = io.list(parent).any { it.directory && it.path.trim('/') == path.trim('/') }
-        val next = renamedVaultPath(path, title, folder)
+        val next = besideTheLists(path, renamedVaultPath(path, title, folder), folder)
         if (next == path) return path
         if (io.exists(next) || (!folder && companionDestinationTaken(path, next))) {
             throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
         }
         changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else moveNoteFiles(path, next) }
         relocatePdfSide(path, next, folder)
+        relocateHistory(path, next, folder)
         return next
+    }
+
+    /** [next], or with the label of its kind when the archive at [path] is no list and would get the name of one. One nobody can read stays where it is. */
+    private fun besideTheLists(path: String, next: String, folder: Boolean): String {
+        if (folder || !isFanotePath(next) || !takesManagedPlace(next)) return next
+        val archive = openVaultFanote(io, path) ?: throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
+        return archive.use {
+            if (it.kind != null && !wrongAtManagedPlace(next, it)) next
+            else labelledArchive(next, it.kind) { name -> name != path.trim('/') && archiveNameTaken(name) }
+        }
     }
 
     /** A taken `.famd` or `.md` beside the new name would split one note across two files. */
@@ -1307,10 +1360,12 @@ class NoteStore(
             throw IllegalArgumentException("Der Zielordner wurde nicht gefunden.")
         }
         val folder = isDirectory(path)
-        val next = movedVaultPath(path, dest) { io.exists(it) }
+        val wanted = joinLeaf(dest, path.trim('/').substringAfterLast('/'))
+        val next = besideTheLists(path, wanted, folder).takeIf { it != wanted } ?: movedVaultPath(path, dest) { io.exists(it) }
         if (next == path) return path
         changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else moveNoteFiles(path, next) }
         relocatePdfSide(path, next, folder)
+        relocateHistory(path, next, folder)
         return next
     }
 
@@ -1326,6 +1381,58 @@ class NoteStore(
         if (segments.any { it == "." || it == ".." || it.startsWith(".") || it.contains('\\') }) return null
         if (!folder && extensionOf(normalized) != ".pdf") return null
         return if (folder) "$PDF_SIDE_ROOT/$normalized" else "$PDF_SIDE_ROOT/$normalized$FAMD_EXTENSION"
+    }
+
+    /** The older versions of a note follow it; those of an archive under its own path, and under the names its files have when it is open. */
+    private fun relocateHistory(from: String, to: String, folder: Boolean) {
+        val moves = io.historyMoves
+        if (folder) {
+            val work = moves ?: HistoryMoves(io)
+            work.moved(from, to)
+            if (moves == null) work.finish() else afterMove(work::finish)
+            return
+        }
+        for (name in historyNames(from)) {
+            val next = companionPath(fanoteStem(to), extensionOf(name))
+            moves?.settle(name)
+            moves?.settle(next)
+            relocateNoteHistory(io, name, next)
+        }
+    }
+
+    private fun historyNames(path: String): List<String> =
+        if (extensionOf(path) == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) listOf(path) + listOf(".md", ".markdown", FAMD_EXTENSION).map { fanoteStem(path) + it }
+        else listOf(path) + companionFiles(path)
+
+    /** Before a note or folder is trashed or deleted: its histories have to be under its path, where they are found when it comes back. */
+    private fun settleHistory(path: String, folder: Boolean) {
+        val moves = io.historyMoves ?: return
+        if (!moves.touches(path)) return
+        if (folder) moves.finish() else historyNames(path).forEach(moves::settle)
+    }
+
+    /**
+     * The path the history of [note] is kept under: the file with its text, or its `.famd` (a PDF, a handwriting note).
+     * For an archive that is the name the file has in its working copy, not the archive's own.
+     */
+    fun historyPath(note: OpenNote): String {
+        val main = if (isFanotePath(note.path)) fanote?.editing(normalize(note.path)) { it.mainTreePath } ?: (fanoteStem(note.path) + ".md") else note.path
+        return if (note.kind == NoteKind.PDF) companionPath(main, FAMD_EXTENSION) else main
+    }
+
+    /**
+     * The saved state of [note] goes into its history now, however recent the last snapshot is: something is about to take
+     * its place. Throws when it cannot be kept.
+     */
+    fun keepInHistory(note: OpenNote) {
+        if (isFanotePath(note.path)) {
+            val workspace = fanote ?: throw java.io.IOException("${note.path} cannot be opened")
+            return workspace.editing(normalize(note.path)) { session -> session.store.keepInHistory(note.copy(path = session.mainTreePath)) }
+        }
+        val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
+        val famd = io.read(famdPath)
+        if (note.kind == NoteKind.PDF || note.path == famdPath) recordNoteHistoryBytes(io, famdPath, famd ?: return, must = true)
+        else recordNoteHistoryBytes(io, note.path, io.read(note.path) ?: ByteArray(0), companion = famd, must = true)
     }
 
     private fun relocatePdfSide(from: String, to: String, folder: Boolean) {
@@ -1377,6 +1484,7 @@ class NoteStore(
     fun delete(path: String) {
         fanote?.closeUnder(normalize(path))
         val folder = isDirectory(path)
+        settleHistory(path, folder)
         changes.moving(normalize(path), null) {
             io.delete(path)
             for (companion in companionFiles(path)) if (io.exists(companion)) io.delete(companion)
@@ -1401,6 +1509,7 @@ class NoteStore(
             throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
         }
         val folder = isDirectory(normalized)
+        settleHistory(normalized, folder)
         val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
         val all = if (folder) io.walkFiles().map { it.path } else emptyList()
         val files = if (folder) all.filter { it == normalized || it.startsWith("$normalized/") } else noteFiles(normalized)
@@ -1811,7 +1920,7 @@ fun extensionOf(path: String): String {
 fun titleOf(path: String): String = withoutNoteEnding(path.substringAfterLast('/'))
 
 private val untitledNoteTitle = Regex("""^Untitled(?: note)?(?: (\d+))?$""")
-private val conflictNoteTitle = Regex("""^(.*?) \(Konflikt (.+) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})\)$""")
+private val conflictNoteTitle = Regex("""^(.*?) \((?:${ch.fasrv.fanotes.sync.CONFLICT_WORDS}) (.+) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})\)$""")
 
 /**
  * Display title only. The stored file name stays unchanged.
@@ -1860,6 +1969,8 @@ fun VaultIo.holdsSameDataFile(path: String, bytes: ByteArray): Boolean {
 
 /** Real directory vault. Writes are temp-file plus move, and `*.tmp` is skipped by sync. */
 class DirectoryVault(val root: Path) : VaultIo {
+    override val historyMoves = HistoryMoves(this)
+
     override fun read(path: String): ByteArray? {
         val target = resolve(path)
         if (!Files.isRegularFile(target)) return null

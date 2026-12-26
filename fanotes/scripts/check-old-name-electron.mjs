@@ -21,6 +21,9 @@ const profile = createProfile('old-name-', { syncAutomatic: false, syncVaultEnab
 const inVault = (name) => path.join(profile.vault, name)
 const site = await startSite(profile.temporary)
 const OLD = `# Alt\n\n${Array.from({ length: 900 }, (_, line) => `Alte Zeile ${line} ${(line * 7919).toString(36)}`).join('\n')}\n`
+const SENTENCE = 'Ganz neu geschrieben.'
+/** The new note, whole. Its heading may still carry the first name: the app corrects it in its own time. */
+const isNew = (text) => /^# [^\n]+$/u.test(text.trim().replace(SENTENCE, '').trim()) && text.split(SENTENCE).length === 2
 const oldPdf = Buffer.from(makePdf(undefined, 'Alt'))
 const newPdf = Buffer.from(makePdf(['[0 0 595 842]'], 'Neu'))
 const ink = JSON.stringify({ schema: 'fanotes-famd-v1', updatedAt: '2026-11-01T10:00:00.000Z', ink: { strokes: [{ tool: 'pen', color: '#1b1b1b', width: 2, points: [{ x: 0.2, y: 0.25, t: 0, p: 0.5 }, { x: 0.3, y: 0.3, t: 8, p: 0.5 }] }], sourceWidth: 1000, sourceHeight: 1400, updatedAt: '2026-11-01T10:00:00.000Z' }, worksheets: [] })
@@ -110,6 +113,8 @@ try {
   }
   await rename('Heft.md', 'Altes Heft.md')
   await rename('Blatt.pdf', 'Altes Blatt.pdf')
+  // The companion follows a moment after the PDF.
+  await until(() => fs.existsSync(inVault('Altes Blatt.famd')), 'the ink of the PDF', 10_000).catch(() => undefined)
   ok('the ink went along with the PDF', fs.existsSync(inVault('Altes Blatt.famd')) && !fs.existsSync(inVault('Blatt.famd')))
   // A new note in the app, then its name.
   const before = new Set(fs.readdirSync(profile.vault))
@@ -118,8 +123,17 @@ try {
   const made = await until(() => fs.readdirSync(profile.vault).find((name) => !before.has(name) && /\.md$/u.test(name)), 'the new note', 10_000)
   await page.locator('.file-tree__rename-input').press('Escape', { timeout: 1000 }).catch(() => undefined)
   await page.locator(`.file-tree__entry-button[data-path=${JSON.stringify(made)}]`).first().waitFor({ timeout: 10_000 })
+  const stem = made.replace(/\.md$/u, '')
+  await page.locator('.note-tab.active').filter({ hasText: stem }).first().waitFor({ timeout: 10_000 })
+  await until(async () => (await page.locator('.cm-content').first().textContent().catch(() => ''))?.includes(`# ${stem}`), 'the new note is open', 10_000)
   await rename(made, 'Heft.md')
-  const fresh = fs.readFileSync(inVault('Heft.md'), 'utf8')
+  // The rename ends with the focus on the new row; then a sentence is typed, as after a click into the note.
+  await until(() => page.evaluate(() => document.activeElement?.dataset?.path === 'Heft.md'), 'the focus on the renamed row', 10_000)
+  await page.locator('.cm-content').first().click()
+  await until(() => page.evaluate(() => Boolean(document.activeElement?.closest('.cm-content'))), 'the focus in the note', 10_000)
+  await page.keyboard.press('Control+End')
+  await page.keyboard.type(SENTENCE, { delay: 20 })
+  await until(() => fs.readFileSync(inVault('Heft.md'), 'utf8').includes(SENTENCE), 'the typed sentence', 10_000)
   fs.writeFileSync(inVault('Blatt.pdf'), newPdf)
   await settings()
   await syncNow()
@@ -130,11 +144,11 @@ try {
 
   const here = notes(fs.readdirSync(profile.vault).filter((name) => !fs.statSync(inVault(name)).isDirectory()))
   const list = here.join(', ')
-  ok('this computer: the new note is still the new one', fs.readFileSync(inVault('Heft.md'), 'utf8') === fresh, `${fs.statSync(inVault('Heft.md')).size} bytes`)
+  ok('this computer: the new note is still the new one', isNew(fs.readFileSync(inVault('Heft.md'), 'utf8')), JSON.stringify(fs.readFileSync(inVault('Heft.md'), 'utf8').slice(0, 120)))
   ok('this computer: the new PDF is still the new one', fs.readFileSync(inVault('Blatt.pdf')).equals(newPdf))
   ok('this computer: no old ink on the new PDF', !fs.existsSync(inVault('Blatt.famd')), list)
   ok('this computer: the renamed ones are whole', fs.readFileSync(inVault('Altes Heft.md'), 'utf8') === OLD && fs.readFileSync(inVault('Altes Blatt.pdf')).equals(oldPdf) && fs.existsSync(inVault('Altes Blatt.famd')), list)
-  ok('the other device: the new note, the new PDF, no old ink', there('Heft.md')?.toString() === fresh && there('Blatt.pdf')?.equals(newPdf) && !there('Blatt.famd'), notes(files.keys()).join(', '))
+  ok('the other device: the new note, the new PDF, no old ink', there('Heft.md')?.toString() === fs.readFileSync(inVault('Heft.md'), 'utf8') && there('Blatt.pdf')?.equals(newPdf) && !there('Blatt.famd'), notes(files.keys()).join(', '))
   ok('the other device: the renamed ones are whole', there('Altes Heft.md')?.toString() === OLD && there('Altes Blatt.pdf')?.equals(oldPdf) && there('Altes Blatt.famd') !== null, notes(files.keys()).join(', '))
   ok('no conflict copy', ![...here, ...files.keys()].some((name) => name.includes('(Konflikt')), list)
 } catch (error) {

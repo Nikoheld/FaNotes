@@ -311,13 +311,27 @@ try {
       const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] })
       const startX = tab.x + tab.width / 2
       const startY = tab.y + tab.height / 2
-      await touch('touchStart', startX, startY)
-      await settle(350)
-      for (let i = 1; i <= 12; i += 1) {
-        await touch('touchMove', startX + (editorBox.x + editorBox.width - 8 - startX) * (i / 12), startY + (editorBox.y + editorBox.height / 2 - startY) * (i / 12))
-        await page.waitForTimeout(30)
+      // Held for 250 ms a finger picks the tab up, held for 500 ms it opens the menu. On a slow machine the first move can come
+      // after the menu: that is right in the app and no drag, so the finger is lifted and tries again. Without a menu the
+      // preview has to be there, the first time.
+      await page.evaluate(() => { window.touchMenus = 0; document.addEventListener('contextmenu', () => { window.touchMenus += 1 }, true) })
+      const dragToEdge = async (hold = 300) => {
+        await page.evaluate(() => { window.touchMenus = 0 })
+        await touch('touchStart', startX, startY)
+        await settle(hold)
+        for (let i = 1; i <= 12; i += 1) {
+          await touch('touchMove', startX + (editorBox.x + editorBox.width - 8 - startX) * (i / 12), startY + (editorBox.y + editorBox.height / 2 - startY) * (i / 12))
+          await page.waitForTimeout(30)
+        }
+        return page.evaluate(() => (window.touchMenus ? 'menu' : document.querySelector('.split-drop-overlay')?.className ?? ''))
       }
-      const touchOverlay = await page.evaluate(() => document.querySelector('.split-drop-overlay')?.className ?? '')
+      let touchOverlay = await dragToEdge()
+      for (let tries = 1; touchOverlay === 'menu' && tries < 5; tries += 1) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+        await page.keyboard.press('Escape')
+        await settle(500)
+        touchOverlay = await dragToEdge()
+      }
       await touch('touchEnd')
       assert.match(touchOverlay, /is-right/, 'a finger drag of a tab to the edge shows the drop preview')
       await page.waitForSelector('.editor-split.is-split .split-pane .cm-content', { timeout: 10_000 })

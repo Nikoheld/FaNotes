@@ -42,7 +42,7 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1') {
 }
 
 // With FANOTES_TEST_READ_DELAY=<file> a note's text is read at once and handed to the window as many milliseconds later as the
-// file says (a busy computer): by then the window has saved again. A read that
+// file says (a busy computer): by then the window has saved again. `hold` keeps it until the file says something else. A read that
 // fails says so as late.
 if (process.env.FANOTES_TEST_READ_DELAY) {
   const { ipcMain } = require('electron')
@@ -50,8 +50,9 @@ if (process.env.FANOTES_TEST_READ_DELAY) {
   ipcMain.handle = (channel, listener) => handle(channel, channel !== 'fanotes:read-file' ? listener : async (...args) => {
     let failure = null
     const text = await Promise.resolve(listener(...args)).catch((error) => { failure = { error } })
-    let wait = 0
-    try { wait = Number(fs.readFileSync(process.env.FANOTES_TEST_READ_DELAY, 'utf8')) || 0 } catch { /* no delay */ }
+    const says = () => { try { return fs.readFileSync(process.env.FANOTES_TEST_READ_DELAY, 'utf8') } catch { return '' } }
+    let wait = Number(says()) || 0
+    while (says() === 'hold') { wait = 0; await new Promise((resolve) => { setTimeout(resolve, 50) }) }
     if (wait) await new Promise((resolve) => { setTimeout(resolve, wait) })
     if (failure) throw failure.error
     return text
