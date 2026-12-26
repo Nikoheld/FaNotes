@@ -4748,7 +4748,7 @@ export default function App({ startupBootstrap }: AppProps) {
         publicShareDepsRef.current.noteOwnWrite(path, stripFamdPayload(text))
         await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, text, { expect: [noteTextFingerprint(over)] })
       },
-      onBusy: (error) => publicShareDepsRef.current.toast(errorMessage(error), 'info'),
+      onBusy: (error) => publicShareDepsRef.current.toast(error.message, 'info'),
       readPage: (path) => readSharedNotePage(path),
       writePage: (path, page) => writeSharedNotePage(path, page),
       isOpen: (path) => tabsRef.current.some((tab) => tab.path === path) && (activePathRef.current === path || splitPathRef.current === path),
