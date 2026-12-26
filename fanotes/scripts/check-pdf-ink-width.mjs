@@ -507,6 +507,35 @@ try {
     await reopen(1000, 820)
     await check([mark, after], 'reopened 1000/820')
   }
+  // 4. The sheet gets narrower again right after the board took its wider size and before the page shows it: the
+  //    sidebar is folded, and comes back the moment the board has measured (its 90 ms rest after a size change).
+  if (!only || only.has('between')) {
+    index += 1
+    await importPdf(`Blatt-${index}.pdf`, 1000, 820)
+    const mark = await tick(0.3, 0.2, 'between, written 1000/820')
+    await resize(1900)
+    await check([mark], 'window at 1900')
+    const back = 'button[aria-label="Seitenleiste einblenden"], button[aria-label="Show sidebar"]'
+    await evaluate(`(() => {
+      const plain = window.setTimeout
+      const narrow = document.querySelector('.unified-paper').offsetWidth
+      window.__cameBack = 0
+      window.setTimeout = (run, delay, ...rest) => plain(typeof run !== 'function' || delay !== 90 ? run : () => {
+        run()
+        if (window.__cameBack || document.querySelector('.unified-paper').offsetWidth <= narrow) return
+        window.__cameBack = 1
+        document.querySelector(${JSON.stringify(back)}).click()
+      }, delay, ...rest)
+      return true
+    })()`)
+    await click('button[aria-label="Seitenleiste einklappen"], button[aria-label="Collapse sidebar"]')
+    await sleep(2500)
+    assert.equal(await evaluate('window.__cameBack'), 1, 'the sidebar came back right after the board had measured')
+    await check([mark], 'sidebar folded and back at once')
+    const after = await tick(0.6, 0.55, 'between, written after it', 2)
+    await reopen(1000, 820)
+    await check([mark, after], 'reopened 1000/820')
+  }
   if (dialogs.length) failures.push(`${dialogs.length} reload(s) found unsaved work: ${dialogs.join('; ')}`)
   if (pageErrors.length) console.log('page errors:', pageErrors.slice(0, 3).join('\n'))
 } finally {
