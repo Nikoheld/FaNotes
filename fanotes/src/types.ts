@@ -1344,6 +1344,8 @@ export type FaNotesApi = {
   confirmClose: (options?: { kept?: boolean }) => void
   cancelClose: () => void
   requestClose: () => void
+  /** Desktop only: something remembered in localStorage may have changed; the main process writes it to disk soon. */
+  rememberedWritten?: () => void
   /** Desktop only: work that could not be saved when the window closed (electron/unsaved-work.cjs). */
   unsaved?: {
     /** After the window saved everything it has: packs open .fanote notes; null when that is on disk too. */

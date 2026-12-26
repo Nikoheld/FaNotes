@@ -20,6 +20,9 @@ on:
       - 'fanotes/electron/famd*.cjs'
       - 'fanotes/electron/famd*.mjs'
       - 'fanotes/scripts/check-pdf-side-pages.mjs'
+      - 'fanotes/electron/remembered-state*.cjs'
+      - 'fanotes/src/lib/keepRemembered.ts'
+      - 'fanotes/src/lib/docInputMode.ts'
       - 'fanotes/electron/fanote-*.cjs'
       - 'fanotes/scripts/lib/fanote-fixture.mjs'
       - 'fanotes/scripts/check-famd*.cjs'
@@ -77,12 +80,25 @@ jobs:
           command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - run: npm run check:remembered-state
       - run: npm run check:pdf-side-pages
+        env:
+          FANOTES_CHECK_SHOTS: ${{ runner.temp }}/pdf-side-pages
       # Blatt.pdf as a .fanote archive: companion and side pages are entries of it.
       - name: PDF side pages (archive vault)
         run: npm run check:pdf-side-pages
         env:
           FANOTES_E2E_ARCHIVES: '1'
+          FANOTES_CHECK_SHOTS: ${{ runner.temp }}/pdf-side-pages-archive
+      # What was on the screen when a step failed. The notes in it are made up by the check.
+      - name: Pictures of a failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-side-pages-failure
+          path: ${{ runner.temp }}/pdf-side-pages*/*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   android:
     runs-on: ubuntu-24.04
