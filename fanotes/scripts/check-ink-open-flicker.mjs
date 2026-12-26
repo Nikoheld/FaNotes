@@ -356,18 +356,18 @@ try {
     summarize(`${label}, at the ink`, await measure(back), budget)
     noteWrites(`${label}, at the ink`)
   }
-  /** Scrolls the first pane step by step from the top of the note's sheet until its ink is in view. */
+  /** Turns the mouse wheel over the first pane (above the notices at its bottom), up to the top of the sheet, until the note's ink is in view. */
   const scrollToInk = async (name) => {
-    for (let step = 0; step < 12; step += 1) {
-      await page.evaluate((index) => {
-        const view = document.querySelector('.paper-view')
-        const paper = view.querySelector('.unified-paper')
-        view.scrollTop += paper.getBoundingClientRect().top - view.getBoundingClientRect().top + index * view.clientHeight * 0.6
-        view.dispatchEvent(new Event('scroll'))
-      }, step)
+    const spot = await page.evaluate(() => { const box = document.querySelector('.paper-view').getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height * 0.15 } })
+    await page.mouse.move(spot.x, spot.y)
+    for (let step = 0; step < 24; step += 1) {
+      await page.mouse.wheel(0, -120)
+      await sleep(300)
+      const { settledCount } = await page.evaluate((own) => window.__inkOpen.report(performance.now() - 100, 0, own, null), name)
+      if (settledCount < 50) continue
+      // The place is remembered a moment after the last turn.
       await sleep(700)
-      const { settledCount } = await page.evaluate((own) => window.__inkOpen.report(performance.now() - 60, 0, own, null), name)
-      if (settledCount >= 50) return true
+      return true
     }
     return false
   }
