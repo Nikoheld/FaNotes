@@ -62,7 +62,7 @@ open class FaNotesApplication : Application() {
                 cacheDir.listFiles()?.filter { ch.fasrv.fanotes.desk.isStaleImportTemp(it.name, now - it.lastModified()) }?.forEach { it.deleteRecursively() }
             }
             runCatching { File(cacheDir, AUDIT_REPORT_FOLDER).deleteRecursively() }
-            runCatching { File(cacheDir, AuditProvider.READ_FOLDER).deleteRecursively() }
+            runCatching { AuditProvider.clearEarlier(cacheDir) }
             graph.deviceJournal.ends()
         }
         graph.scope.launch {
