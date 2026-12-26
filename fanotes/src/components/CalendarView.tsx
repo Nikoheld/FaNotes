@@ -642,9 +642,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
         </div>
         <div className="cal-mini" aria-label={monthLabel(cursor)}>
           <div className="cal-mini-nav">
-            <button type="button" aria-label={copy.previous} onClick={() => setCursor((current) => shiftCursor('month', current, -1))}><ChevronLeft size={14} /></button>
+            <button type="button" className="cal-icon" aria-label={copy.previous} onClick={() => setCursor((current) => shiftCursor('month', current, -1))}><ChevronLeft size={14} /></button>
             <span>{monthLabel(cursor)}</span>
-            <button type="button" aria-label={copy.next} onClick={() => setCursor((current) => shiftCursor('month', current, 1))}><ChevronRight size={14} /></button>
+            <button type="button" className="cal-icon" aria-label={copy.next} onClick={() => setCursor((current) => shiftCursor('month', current, 1))}><ChevronRight size={14} /></button>
           </div>
           <div className="cal-mini-week">{mondayFirstWeekdays().map((day) => <span key={day}>{day.replace(/\.$/u, '')}</span>)}</div>
           <div className="cal-mini-grid">

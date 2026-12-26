@@ -1,6 +1,6 @@
-import { BarChart3, LoaderCircle, X } from 'lucide-react'
+import { LoaderCircle, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { uiWeekdays } from '../i18n'
+import { uiSentence, uiWeekdays } from '../i18n'
 import { readPageStatsFromNote } from '../lib/famd'
 import { cardsFromMarkdown, dueCards, hasStudyCards } from '../lib/flashcards'
 import { aggregateStudy, formatStudyDuration, readStudyNotes, type StudyOverview as StudyOverviewModel } from '../lib/studyOverview'
@@ -63,35 +63,32 @@ export function StudyOverview({
   return (
     <section className="study-overview" aria-label="Lernzeit">
       <style>{`
-        .study-overview{display:flex;min-height:0;flex:1;flex-direction:column;background:var(--bg)}
-        .study-overview header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 22px 8px}
-        .study-overview header div{display:flex;align-items:center;gap:10px}
-        .study-overview h2{margin:0;font-size:18px}
-        .study-overview header p{margin:2px 0 0;color:var(--text-muted);font-size:12px}
+        .study-overview{display:flex;height:100%;min-height:0;flex-direction:column;background:var(--bg)}
+        .study-overview__body{flex:1;min-height:0;overflow:auto;padding:8px 0 22px}
+        .study-overview__note{margin:0;padding:6px 22px;color:var(--text-muted);font-size:12px}
         .study-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:8px 22px}
-        .study-grid article,.study-panel{border:1px solid var(--border);border-radius:var(--radius-panel);background:var(--panel);padding:12px 14px}
+        .study-grid article,.study-card{border:1px solid var(--border);border-radius:var(--radius-panel);background:var(--panel);padding:12px 14px}
         .study-grid strong{display:block;font-size:18px}
-        .study-grid span,.study-panel h3{color:var(--text-muted);font-size:12px}
+        .study-grid span,.study-card h3{color:var(--text-muted);font-size:12px}
+        .study-card h3{margin:0 0 10px;font-weight:600}
+        .study-card p{margin:0;color:var(--text-muted);font-size:12px}
         .study-progress{display:flex;align-items:center;gap:7px;margin:0;padding:4px 22px;color:var(--text-muted);font-size:12px}
-        .study-body{display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;min-height:0;padding:8px 22px 22px}
+        .study-columns{display:grid;grid-template-columns:220px minmax(0,1fr);align-items:start;gap:12px;padding:8px 22px 0}
         .study-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;align-items:end;height:120px}
         .study-week i{display:block;border-radius:var(--radius-md) var(--radius-md) var(--radius-xs) var(--radius-xs);background:var(--accent)}
-        .study-week b{display:block;margin-top:4px;color:var(--text-muted);font-size:10px;text-align:center}
+        .study-week b{display:block;margin-top:4px;color:var(--text-muted);font-size:11px;text-align:center}
         .study-subjects{display:grid;gap:8px}
         .study-subjects div{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(4,minmax(0,.7fr));gap:8px;font-size:13px}
-        @media(max-width:800px){.study-grid,.study-body{grid-template-columns:1fr}.study-subjects div{grid-template-columns:1fr 1fr}}
+        @media(max-width:800px){.study-columns{grid-template-columns:1fr}.study-subjects div{grid-template-columns:1fr 1fr}}
       `}</style>
-      <header>
-        <div>
-          <BarChart3 size={18} />
-          <div>
-            <h2>Lernzeit</h2>
-            <p>Aus den stillen Seitenstatistiken auf diesem Gerät. Nichts wird gesendet.</p>
-          </div>
-        </div>
-        <button type="button" className="icon-button" aria-label="Lernzeit schließen" onClick={onClose}><X size={16} /></button>
+      <header className="page-head">
+        <h1>Lernzeit</h1>
+        <span className="page-head__spacer" />
+        <button type="button" className="icon-button" title="Schließen" aria-label="Lernzeit schließen" onClick={onClose}><X size={16} /></button>
       </header>
-      {error && <p>{error}</p>}
+      <div className="study-overview__body">
+      <p className="study-overview__note">Aus den stillen Seitenstatistiken auf diesem Gerät. Nichts wird gesendet.</p>
+      {error && <p className="study-overview__note" role="alert">{error}</p>}
       {!error && (!progress || progress.done < progress.total) && <p className="study-progress" role="status"><LoaderCircle className="spin" size={14} aria-hidden="true" /> <span>Notizen werden gelesen …</span>{progress && <span>{progress.done} / {progress.total}</span>}</p>}
       {progress && progress.done === progress.total && progress.unread > 0 && <p className="study-progress"><span>Nicht lesbare Notizen (fehlen in den Zahlen):</span> <b>{progress.unread}</b></p>}
       {overview && <>
@@ -102,25 +99,25 @@ export function StudyOverview({
           <article><span>Tinte</span><strong>{Math.round(overview.inkMm)} mm</strong></article>
           {overview.cardsTotal > 0 && <article><span>Karten fällig</span><strong>{overview.cardsDue} / {overview.cardsTotal}</strong></article>}
         </div>
-        <div className="study-body">
-          <section className="study-panel">
+        <div className="study-columns">
+          <section className="study-card">
             <h3>Wochentage</h3>
             <div className="study-week">
-              {overview.dwellByWeekday.map((value, index) => (
+              {[1, 2, 3, 4, 5, 6, 0].map((index) => (
                 <div key={index}>
-                  <i style={{ height: `${Math.max(4, Math.round((value / peak) * 96))}px` }} />
+                  <i style={{ height: `${Math.max(4, Math.round((overview.dwellByWeekday[index] / peak) * 96))}px` }} />
                   <b style={index === new Date().getDay() ? { color: 'var(--text)', fontWeight: 700 } : undefined}>{weekdays[index]}</b>
                 </div>
               ))}
             </div>
           </section>
-          <section className="study-panel">
+          <section className="study-card">
             <h3>Fächer</h3>
             <div className="study-subjects">
               {overview.subjects.length === 0 && <p>Noch keine Seitenstatistik. Öffne eine Notiz in einem Fach, dann erscheint hier die Lernzeit.</p>}
               {overview.subjects.map((row) => (
                 <div key={row.subject}>
-                  <b>{row.subject}</b>
+                  <b data-i18n-ignore="">{row.subject === 'Eingang' ? uiSentence('Eingang', 'Inbox') : row.subject}</b>
                   <span>{formatStudyDuration(row.dwellMs)}</span>
                   <span>{formatStudyDuration(row.typingMs)} Tippen</span>
                   <span>{formatStudyDuration(row.inkMs)} Stift</span>
@@ -131,6 +128,7 @@ export function StudyOverview({
           </section>
         </div>
       </>}
+      </div>
     </section>
   )
 }

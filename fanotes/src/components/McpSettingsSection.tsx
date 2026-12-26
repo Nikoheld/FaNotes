@@ -145,13 +145,13 @@ export function McpSettingsSection({ settings, update }: Props) {
           <div className="setting-copy"><span>Ausgeschlossene Ordner</span><small>Ein Ordner je Zeile, zum Beispiel Privat. Auch verknüpfte Ordner gehen. Diese Ordner sind für die AI unsichtbar. Das interne Verzeichnis .fanotes ist es immer.</small></div>
           <div className="setting-control"><textarea value={settings.mcpExcludedFolders} rows={3} aria-label="Für die AI ausgeschlossene Ordner" onChange={(event) => update('mcpExcludedFolders', event.target.value)} /></div>
         </div>
-        <div className="setting-callout"><ShieldCheck size={15} /> Der Server antwortet nur dir selbst: über stdio nur dem Programm, das ihn startet, über HTTP nur auf 127.0.0.1 mit Token.</div>
+        <div className="setting-callout"><ShieldCheck size={15} /><p>Der Server antwortet nur dir selbst: über stdio nur dem Programm, das ihn startet, über HTTP nur auf 127.0.0.1 mit Token.</p></div>
       </div>
 
       <div className="setting-card">
         <div className="setting-card-title"><TerminalSquare size={16} /><span>Verbinden über stdio</span></div>
         {error && <div className="setting-callout" role="alert">{error}</div>}
-        {info && !settings.mcpEnabled && <div className="setting-callout">Der Zugriff ist noch aus. Die Konfiguration kann schon kopiert werden. Das AI-Programm sieht die Werkzeuge, sobald du den Zugriff erlaubst.</div>}
+        {info && !settings.mcpEnabled && <div className="setting-callout"><p>Der Zugriff ist noch aus. Die Konfiguration kann schon kopiert werden. Das AI-Programm sieht die Werkzeuge, sobald du den Zugriff erlaubst.</p></div>}
         {snippets && masked && (
           <>
             <Snippet label="Claude Desktop (claude_desktop_config.json)" text={masked.stdioJson} display={masked.stdioJson} />

@@ -28,7 +28,6 @@ type FolderRow = {
   latest?: VaultEntry
   subfolders: number
   color?: string
-  hue: number
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -79,20 +78,15 @@ function formatModified(entry?: VaultEntry) {
 
 function pathParent(path: string) {
   const parts = path.split('/').filter(Boolean)
-  return parts.length > 1 ? parts.slice(0, -1).join(' / ') : uiText('Vault', 'Vault')
+  return parts.length > 1 ? parts.slice(0, -1).join(' / ') : uiText('Oberste Ebene', 'Top level')
 }
 
-function subjectHue(index: number) {
-  const palette = [257, 174, 211, 33, 296, 145, 12, 228, 92, 326]
-  return palette[index % palette.length]
-}
-
-function collectFolderRows(entries: VaultEntry[], depth = 0, hueOffset = 0): FolderRow[] {
+function collectFolderRows(entries: VaultEntry[], depth = 0): FolderRow[] {
   const folders = entries
     .filter((entry) => entry.kind === 'folder')
     .sort((left, right) => collator.compare(left.name, right.name))
 
-  return folders.flatMap((folder, index) => {
+  return folders.flatMap((folder) => {
     const children = folder.children ?? []
     const notes = collectNotes(children).sort(byNewest)
     const row: FolderRow = {
@@ -103,10 +97,9 @@ function collectFolderRows(entries: VaultEntry[], depth = 0, hueOffset = 0): Fol
       latest: notes[0],
       subfolders: children.filter((child) => child.kind === 'folder').length,
       color: folder.color,
-      hue: subjectHue(hueOffset + index),
     }
     if (depth >= MAX_FOLDER_DEPTH) return [row]
-    return [row, ...collectFolderRows(children, depth + 1, hueOffset + index * 5 + 1)]
+    return [row, ...collectFolderRows(children, depth + 1)]
   })
 }
 
@@ -116,12 +109,11 @@ function summarizeFolders(entries: VaultEntry[]): FolderRow[] {
   if (looseNotes.length) {
     rows.push({
       id: '__root-notes__',
-      name: uiText('Allgemein', 'General'),
+      name: uiText('Oberste Ebene', 'Top level'),
       depth: 0,
       notes: looseNotes,
       latest: looseNotes[0],
       subfolders: 0,
-      hue: subjectHue(rows.length),
     })
   }
   return rows
@@ -142,64 +134,9 @@ const styles = `
 .vault-overview__shell {
   width: min(980px, calc(100% - 40px));
   margin: 0 auto;
-  padding: 26px 0 44px;
+  padding: 16px 0 44px;
   animation: vault-overview-enter .28s cubic-bezier(.22, 1, .36, 1) both;
 }
-.vault-overview__header {
-  display: flex;
-  align-items: flex-start;
-  gap: 18px;
-  margin-bottom: 18px;
-}
-.vault-overview__heading { min-width: 0; flex: 1; }
-.vault-overview__heading h1 {
-  margin: 0;
-  color: var(--text);
-  font-size: 22px;
-  font-weight: 680;
-  letter-spacing: -.03em;
-  line-height: 1.15;
-}
-.vault-overview__heading p {
-  margin: 6px 0 0;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.vault-overview__header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding-top: 1px;
-}
-.vault-overview__new-note,
-.vault-overview__close {
-  height: 32px;
-  border-radius: var(--radius-md);
-  cursor: pointer;
-}
-.vault-overview__new-note {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 11px;
-  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border-strong));
-  color: var(--on-accent);
-  background: var(--accent);
-  font-size: 12px;
-  font-weight: 650;
-}
-.vault-overview__new-note:hover { filter: brightness(1.07); }
-.vault-overview__close {
-  width: 32px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 1px solid var(--border);
-  color: var(--text-muted);
-  background: var(--panel);
-}
-.vault-overview__close:hover { color: var(--text); border-color: var(--border-strong); background: var(--panel-hover); }
 .vault-overview__stats {
   display: flex;
   align-items: center;
@@ -291,8 +228,8 @@ const styles = `
   display: grid;
   place-items: center;
   border-radius: var(--radius-sm);
-  color: hsl(var(--vault-overview-hue), 62%, 62%);
-  background: hsla(var(--vault-overview-hue), 62%, 56%, .12);
+  color: color-mix(in srgb, var(--accent) 72%, var(--text));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .vault-overview__folder-icon.has-color {
   color: var(--vault-overview-color);
@@ -445,29 +382,24 @@ export function VaultOverview({
   return (
     <section className="vault-overview" aria-labelledby="vault-overview-title">
       <style>{styles}</style>
+      <header className="page-head">
+        <h1 id="vault-overview-title">Übersicht</h1>
+        <span className="page-head__spacer" />
+        <button className="secondary-button" type="button" onClick={createAndClose}>
+          <FilePlus2 aria-hidden="true" size={14} />
+          <span>Neue Notiz</span>
+        </button>
+        <button
+          aria-label="Übersicht schließen"
+          className="icon-button vault-overview__close"
+          title="Schließen"
+          type="button"
+          onClick={onClose}
+        >
+          <X aria-hidden="true" size={16} />
+        </button>
+      </header>
       <div className="vault-overview__shell">
-        <header className="vault-overview__header">
-          <div className="vault-overview__heading">
-            <h1 id="vault-overview-title">Übersicht</h1>
-            <p>Alle Ordner auf einen Blick. Tippe eine Zeile an, um die letzte Notiz zu öffnen.</p>
-          </div>
-          <div className="vault-overview__header-actions">
-            <button className="vault-overview__new-note" type="button" onClick={createAndClose}>
-              <FilePlus2 aria-hidden="true" size={14} />
-              <span>Neue Notiz</span>
-            </button>
-            <button
-              aria-label="Übersicht schließen"
-              className="vault-overview__close"
-              title="Schließen"
-              type="button"
-              onClick={onClose}
-            >
-              <X aria-hidden="true" size={16} />
-            </button>
-          </div>
-        </header>
-
         <div className="vault-overview__stats" aria-label="Vault-Statistik">
           <span><strong>{topFolders}</strong> {topFolders === 1 ? 'Ordner' : 'Ordner'}</span>
           <i className="vault-overview__stat-dot" aria-hidden="true" />
@@ -495,7 +427,6 @@ export function VaultOverview({
                 <div className="vault-overview__folders">
                   {folders.map((folder) => {
                     const style = {
-                      '--vault-overview-hue': String(folder.hue),
                       '--vault-overview-depth': String(folder.depth),
                       ...(folder.color ? { '--vault-overview-color': folder.color } : {}),
                     } as CSSProperties
