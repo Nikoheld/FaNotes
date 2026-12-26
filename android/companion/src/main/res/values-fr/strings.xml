@@ -928,7 +928,6 @@
     <string name="commute_moving_title">Tes trajets sont en cours de transfert</string>
     <string name="commute_moving_body">Les trajets d’avant la connexion ne sont pas encore dans ton compte. Kanti+ réessaie.</string>
     <string name="commute_routes_moving">Tes anciens trajets sont encore en cours de transfert vers ton compte : rien n’a été enregistré. Réessaie dans un instant.</string>
-    <string name="commute_routes_left">Tes trajets d’avant la connexion n’ont pas encore pu être transférés vers ton compte.</string>
     <string name="signin_cancelled">Connexion à l’école annulée.</string>
     <string name="starts">Commence</string>
     <string name="starts_at">Début</string>

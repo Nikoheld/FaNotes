@@ -9,7 +9,8 @@ budget 1000 route + 10080 board queries, shared and cached), transport.opendata.
 
 Routes move in one direction only: `adopt` copies a guest's routes into the account that signs in.
 An account with routes keeps them; an account with an empty list takes the guest's and keeps its own
-settings; an account file that cannot be read fails the adopt, so the guest keeps its routes.
+settings. A damaged account file (not JSON, or no route list) is renamed, not deleted, and the guest's
+list moves in; only a read error fails the adopt, before anything of the school has moved.
 `detach` (sign-out) copies none back, so an account's routes never reach the next account through the
 guest in between. A client keeps its cached routes for the identity it read them as, never uploads
 them as another one's, and saves no account list while routes of this device still wait to move.

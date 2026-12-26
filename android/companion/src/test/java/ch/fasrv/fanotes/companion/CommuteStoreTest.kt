@@ -28,6 +28,9 @@ class CommuteStoreTest {
     private var routesBody = commuteBody(listOf(CommuteSamples.route()), CommuteSettings(5, listOf("informatik 1.2")))
     private var boardBody = ""
     private var failBoard = false
+    private var failRoutes = false
+    /** As the app says while routes of the phone's own identity still wait to move. */
+    private var waits = false
     private var tripBody = """{"trip":{"id":"t1","legs":[{"kind":"ride","line":"S29","stopCount":1,"stops":[{"name":"Mitte","realtime":true}]}]},"position":{"state":"atStop","legIndex":0,"point":1},"updatedAt":"2026-11-13T07:00:00+01:00","stale":false,"gone":false,"sources":{"realtime":"search.ch","platforms":null,"formation":null}}"""
     /** Treats every thread outside the IO pool as the main thread, like StrictMode does for the real one. */
     private var strictThreads = false
@@ -60,7 +63,7 @@ class CommuteStoreTest {
                 row.path.endsWith("/commute/trip") -> 200 to tripBody
                 row.path.endsWith("/commute/trips") -> 200 to """{"trips":[{"id":"t1","departure":"2026-11-13T07:35:00+01:00"}]}"""
                 row.path.endsWith("/commute") && row.method == "PUT" -> { routesBody = row.body; 200 to row.body }
-                row.path.endsWith("/commute") -> 200 to routesBody.also { holdRoutes?.invoke() }
+                row.path.endsWith("/commute") -> if (failRoutes) 502 to "{}" else 200 to routesBody.also { holdRoutes?.invoke() }
                 else -> 404 to "{}"
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("x")
@@ -70,10 +73,42 @@ class CommuteStoreTest {
     }
 
     private fun store(accountId: String = auth.accountId) = CommuteStore(
-        dir, client(), { auth.copy(accountId = accountId) }, { account }, { account = it.orEmpty() }, { boardsShown++ }, { now },
+        dir, client(), { auth.copy(accountId = accountId) }, { account }, { account = it.orEmpty() }, { boardsShown++ }, { now }, { waits },
     )
 
     private val api = "$SCHULNETZ_API_PATH/commute"
+
+    private fun listReads() = sent.count { it.method == "GET" && it.path == api }
+
+    @Test fun aListThatCouldNotBeReadAfterRoutesMovedIsStillToBeRead() = runBlocking {
+        val store = store()
+        assertTrue(store.refresh())
+        store.routesMoved()
+        failRoutes = true
+        assertFalse(store.refresh(force = true))
+        failRoutes = false
+        sent.clear()
+        assertTrue(store.refresh(force = true))
+        assertEquals("read after all", 1, listReads())
+        sent.clear()
+        assertTrue(store.refresh(force = true))
+        assertEquals("and then it is current", 0, listReads())
+    }
+
+    @Test fun theRoutesCountAsMovingUntilAListIsStored() = runBlocking {
+        val store = store()
+        waits = true
+        assertFalse(store.refresh(force = true))
+        assertTrue(store.state.value.moving)
+        assertEquals(0, listReads())
+        waits = false
+        failRoutes = true
+        assertFalse(store.refresh(force = true))
+        assertTrue("nothing to show yet", store.state.value.moving)
+        failRoutes = false
+        assertTrue(store.refresh(force = true))
+        assertFalse(store.state.value.moving)
+    }
 
     @Test fun firstRefreshReadsRoutesThenTheBoardAndKeepsBothOnDisk() = runBlocking {
         val store = store()

@@ -63,8 +63,10 @@ class CommuteStore(
     /** Raised by [clearLocal]: an answer asked for before belongs to the school or account that was left. */
     private val cleared = java.util.concurrent.atomic.AtomicInteger()
     private val files = Any()
-    /** Set by [routesMoved]: the server's list gained routes since it was last read. */
-    private val outdated = java.util.concurrent.atomic.AtomicBoolean()
+    /** Counts [routesMoved]; [read] is the count the stored list was asked for at. */
+    private val moves = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile private var read = 0
+    private val outdated get() = read != moves.get()
     private val stateFile get() = File(dir, STATE_FILE)
     private val boardFile get() = File(dir, BOARD_FILE)
 
@@ -84,19 +86,15 @@ class CommuteStore(
     suspend fun refresh(force: Boolean = false, withRoutes: Boolean = false, maxAgeSeconds: Int = 30): Boolean = lock.withLock {
         val now = clock()
         val current = state.value
-        if (!force && !withRoutes && current.loaded && current.boardAt > 0 && now - current.boardAt < maxAgeSeconds * 1000L) return true
+        if (!force && !withRoutes && !current.moving && current.loaded && current.boardAt > 0 && now - current.boardAt < maxAgeSeconds * 1000L) return true
         state.update { it.copy(refreshing = true) }
         val since = cleared.get()
         try {
             val session = auth()
-            if (waiting(session)) {
-                unlessCleared(since) { state.update { it.copy(moving = true) } }
-                return false
-            }
+            if (held(session, since)) return false
             withContext(Dispatchers.IO) {
-                unlessCleared(since) { state.update { it.copy(moving = false) } }
                 // Also when the list in hand was read as someone else and the phone is not cleared yet.
-                if (!state.value.loaded || withRoutes || outdated.get() || readAccount() != session.accountId) fetchRoutes(session, since)
+                if (!state.value.loaded || withRoutes || state.value.moving || outdated || readAccount() != session.accountId) fetchRoutes(session, since)
                 val routes = state.value.routes
                 if (routes.isEmpty()) {
                     unlessCleared(since) {
@@ -131,14 +129,12 @@ class CommuteStore(
         try {
             val asked = cleared.get()
             val session = auth()
-            val still = waiting(session)
-            if (still) unlessCleared(asked) { state.update { it.copy(moving = true) } }
             // The server keeps the list of an account that has one: saving now would drop the routes still to come.
-            check(!still) { t(R.string.commute_routes_moving) }
+            check(!held(session, asked)) { t(R.string.commute_routes_moving) }
             withContext(Dispatchers.IO) {
                 check(deletions.get() == since && stillOwner()) { t(R.string.commute_school_changed) }
                 // Right after a switch the list is not read yet: saving over it would drop the routes the server has.
-                if (!state.value.loaded || outdated.get() || readAccount() != session.accountId) fetchRoutes(session, asked)
+                if (!state.value.loaded || state.value.moving || outdated || readAccount() != session.accountId) fetchRoutes(session, asked)
                 val routes = change(state.value.routes)
                 val settings = state.value.settings.let { if (delayThreshold == null) it else it.copy(delayThreshold = delayThreshold) }
                 // Cleared meanwhile: the list in hand may be empty or another one's, and saving it would replace this one's.
@@ -163,7 +159,16 @@ class CommuteStore(
     fun discardWaiting() { deletions.incrementAndGet() }
 
     /** This phone's own routes moved into the account: the list is read again before it is shown or saved. */
-    fun routesMoved() { outdated.set(true) }
+    fun routesMoved() { moves.incrementAndGet() }
+
+    /** [waiting], saying so in [state]. Not when the routes moved while it was being asked: then the list is read. */
+    private suspend fun held(session: SchoolAuth, since: Int): Boolean {
+        val before = moves.get()
+        if (!waiting(session)) return false
+        // Said first and looked second, as [routesMoved] and its caller do the other way round: one of both sees it.
+        unlessCleared(since) { state.update { it.copy(moving = true) } }
+        return moves.get() == before
+    }
 
     /** Keeps `settings.hiddenLabels` current. Does nothing without routes or when nothing changed. */
     suspend fun syncHiddenLabels(labels: List<String>): Boolean {
@@ -234,9 +239,12 @@ class CommuteStore(
      * the account that signs in on the server, and an account's routes stay with it.
      */
     private fun fetchRoutes(session: SchoolAuth, since: Int) {
-        outdated.set(false)
+        val asked = moves.get()
         val body = client.commuteRaw(session)
-        unlessCleared(since) { store(session, body) }
+        unlessCleared(since) {
+            store(session, body)
+            read = asked
+        }
     }
 
     private fun store(session: SchoolAuth, body: String) {

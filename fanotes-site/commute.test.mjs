@@ -1054,7 +1054,7 @@ test('routes move from a guest into an account, never from an account to the nex
   }
 })
 
-test("a guest's routes move into an account whose route list is empty, and no unreadable file is written over", async () => {
+test("a guest's routes move into an account whose route list is empty", async () => {
   const { createSchulnetzRuntime } = await import('./schulnetz-api.mjs')
   const { randomBytes } = await import('node:crypto')
   const root = await mkdtemp(join(tmpdir(), 'commute-empty-'))
@@ -1087,14 +1087,58 @@ test("a guest's routes move into an account whose route list is empty, and no un
     await runtime.adoptGuest(full, asBody(await guestWithRoute('203.0.113.62')))
     assert.deepEqual(await ids(full), [own], 'an account with routes keeps them')
 
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a damaged route file is set aside at adopt, and only a read error fails it, before the school moves', async () => {
+  const { createSchulnetzRuntime } = await import('./schulnetz-api.mjs')
+  const { randomBytes } = await import('node:crypto')
+  const { mkdir, readdir, stat } = await import('node:fs/promises')
+  const root = await mkdtemp(join(tmpdir(), 'commute-damaged-'))
+  let clock = Date.parse('2026-11-13T06:00:00Z')
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), fetch: async () => { throw new Error('no school reads') }, autostart: false, now: () => new Date(clock), log: () => {} })
+  const made = (id) => ({ id, name: id, from: { name: 'Testdorf' }, to: { name: 'Schulstadt' } })
+  const evening = '222222222222'
+  try {
+    const commute = await runtime.webAccess.commuteFor()
+    const ids = async (accountId) => (await commute.view(accountId)).routes.map((route) => route.id)
+    const dirOf = (accountId) => join(root, 'accounts', accountId)
+    const there = (path) => stat(path).then(() => true, () => false)
+    const connectedGuest = async (address) => {
+      clock += 60_000
+      const guest = await runtime.createGuest(address)
+      await runtime.linkAccount(guest.accountId, { baseUrl: 'https://www.schulnetz-ag.ch/aksa', deviceId: '0123456789abcdef01234567', refreshToken: 'synthetic-refresh-token-long-enough' })
+      await commute.save(guest.accountId, { routes: [made(evening)] })
+      return guest
+    }
+    const asBody = (guest) => ({ guestAccountId: guest.accountId, guestToken: guest.token })
+
     for (const [accountId, content, address] of [['c'.repeat(32), '{"routes":', '203.0.113.63'], ['d'.repeat(32), '{"version":9}', '203.0.113.64']]) {
       await commute.save(accountId, { routes: [] })
-      await writeFile(fileOf(accountId), content)
-      const guest = await guestWithRoute(address)
-      await assert.rejects(() => runtime.adoptGuest(accountId, asBody(guest)))
-      assert.equal(await readFile(fileOf(accountId), 'utf8'), content)
-      assert.deepEqual(await ids(guest.accountId), [evening], 'the guest keeps its routes')
+      await writeFile(join(dirOf(accountId), 'commute.json'), content)
+      const guest = await connectedGuest(address)
+      await runtime.adoptGuest(accountId, asBody(guest))
+      assert.deepEqual(await ids(accountId), [evening])
+      const kept = (await readdir(dirOf(accountId))).filter((name) => name.startsWith('commute.damaged-'))
+      assert.equal(kept.length, 1)
+      assert.equal(await readFile(join(dirOf(accountId), kept[0]), 'utf8'), content, 'kept as it was')
+      assert.equal(await there(dirOf(guest.accountId)), false)
     }
+
+    // A path that cannot be read as a file stands for a disk that does not answer.
+    const broken = 'e'.repeat(32)
+    await mkdir(join(dirOf(broken), 'commute.json'), { recursive: true })
+    const guest = await connectedGuest('203.0.113.65')
+    await assert.rejects(() => runtime.adoptGuest(broken, asBody(guest)))
+    assert.equal(await there(join(dirOf(broken), 'link.json')), false, 'nothing of the school has moved')
+    assert.equal(await there(join(dirOf(guest.accountId), 'link.json')), true)
+    await rm(join(dirOf(broken), 'commute.json'), { recursive: true })
+    await runtime.adoptGuest(broken, asBody(guest))
+    assert.equal(await there(join(dirOf(broken), 'link.json')), true, 'one school')
+    assert.equal(await there(dirOf(guest.accountId)), false, 'and the guest is gone')
+    assert.deepEqual(await ids(broken), [evening])
   } finally {
     await rm(root, { recursive: true, force: true })
   }

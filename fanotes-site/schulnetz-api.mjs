@@ -93,9 +93,6 @@ const MAX_BODY = 64 * 1024
 /** One Schulnetz page. Larger than a semester list, small enough that a runaway reply cannot fill memory. */
 export const SCHOOL_BODY_MAX = 8 * 1024 * 1024
 const SCHOOL_FILES = ['link.json', 'snapshot.json', 'grade-history.json', 'notified-grades.json', 'changes.jsonl', 'notification-baseline.json', 'reveals.json', 'monitor.json', 'pushed-notices.json']
-// Pendelstrecken move one way only, from a guest into the account that signs in. Unlike the school files
-// they are not copied back at sign-out: the guest is adopted by whoever signs in next.
-const COMMUTE_FILES = ['commute.json', 'commute-state.json']
 const GUEST_LIMIT = 30
 const USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'
 const REFERER = 'https://schulnetz.web.app/'
@@ -1141,7 +1138,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     const at = async (name, field) => {
       try {
         return Date.parse(JSON.parse(await fs.readFile(resolve(accountDir(guestId), name), 'utf8'))[field])
-      } catch {
+      } catch (error) {
+        // A read error says nothing about the age: it ends the adopt.
+        if (error?.code && error.code !== 'ENOENT') throw error
         return NaN
       }
     }
@@ -1149,7 +1148,7 @@ export const createSchulnetzRuntime = (options = {}) => {
     return !(await at('commute.json', 'updatedAt') < await at('guest.json', 'createdAt'))
   }
 
-  /** The route list of [id], or null without a file. Anything that is not a route list throws. */
+  /** The route list of [id]: null without a file, false when the file is no route list. A read error throws. */
   const commuteRoutes = async (id) => {
     let text
     try {
@@ -1158,50 +1157,52 @@ export const createSchulnetzRuntime = (options = {}) => {
       if (error?.code === 'ENOENT') return null
       throw error
     }
-    const stored = JSON.parse(text)
-    if (!Array.isArray(stored?.routes)) throw Object.assign(new Error('commute routes'), { code: 'EBADMSG' })
-    return stored
+    try {
+      const stored = JSON.parse(text)
+      return Array.isArray(stored?.routes) ? stored : false
+    } catch {
+      return false
+    }
   }
 
   /**
+   * Pendelstrecken move one way only, from a guest into the account that signs in. Unlike the school files they are
+   * not copied back at sign-out: the guest is adopted by whoever signs in next.
+   *
    * A guest's routes move in where the account has none: no route file, or an empty list, and then the account's own
-   * settings stay. An account with routes keeps them. An account file that cannot be read is not written over: the
-   * adopt fails, so the guest keeps its routes.
+   * settings stay. An account with routes keeps them. A damaged account file is renamed, not deleted, and counts as
+   * none. Everything is read before anything is written, so a read error changes nothing.
    */
   const copyCommuteFiles = async (fromId, toId) => {
     const to = accountDir(toId)
-    const own = await commuteRoutes(toId)
-    if (own) {
-      if (own.routes.length) return
-      // A guest file nobody can read holds nothing that could move.
-      const guest = await commuteRoutes(fromId).catch((error) => {
-        if (error instanceof SyntaxError || error?.code === 'EBADMSG') return null
-        throw error
-      })
-      if (!guest?.routes.length) return
-      const from = own.settings ? own : guest
-      // Version 1 hidden labels mixed in removed choices (see commute.mjs): they must not pass as current ones.
-      const settings = from.settings && Number(from.version || 1) < 2 ? { ...from.settings, hiddenLabels: [] } : from.settings
-      await writeJson(resolve(to, 'commute.json'), { version: 2, routes: guest.routes, settings, updatedAt: now().toISOString() })
-      try {
-        const dest = resolve(to, 'commute-state.json')
-        await fs.copyFile(resolve(accountDir(fromId), 'commute-state.json'), dest)
-        await fs.chmod(dest, 0o600)
-      } catch (error) {
-        if (error?.code !== 'ENOENT') throw error
-      }
-      return
+    let own = await commuteRoutes(toId)
+    const guest = await commuteRoutes(fromId)
+    // The two names differ: both files may be damaged at once.
+    const aside = (whose) => resolve(to, `commute.damaged-${whose}${now().getTime()}.json`)
+    if (own === false) {
+      await fs.rename(resolve(to, 'commute.json'), aside(''))
+      own = null
     }
-    await fs.mkdir(to, { recursive: true, mode: 0o700 })
-    for (const name of COMMUTE_FILES) {
+    if (own?.routes.length || (own && !guest?.routes.length)) return
+    const bring = async (name, dest) => {
       try {
-        const dest = resolve(to, name)
         await fs.copyFile(resolve(accountDir(fromId), name), dest)
         await fs.chmod(dest, 0o600)
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error
       }
     }
+    await fs.mkdir(to, { recursive: true, mode: 0o700 })
+    if (own) {
+      const from = own.settings ? own : guest
+      // Version 1 hidden labels mixed in removed choices (see commute.mjs): they must not pass as current ones.
+      const settings = from.settings && Number(from.version || 1) < 2 ? { ...from.settings, hiddenLabels: [] } : from.settings
+      await writeJson(resolve(to, 'commute.json'), { version: 2, routes: guest.routes, settings, updatedAt: now().toISOString() })
+    } else {
+      // A damaged file of the guest is kept too, but does not become the account's list.
+      await bring('commute.json', guest === false ? aside('guest-') : resolve(to, 'commute.json'))
+    }
+    await bring('commute-state.json', resolve(to, 'commute-state.json'))
   }
 
   const unionLedger = async (targetId, sourceId) => {
@@ -1286,6 +1287,12 @@ export const createSchulnetzRuntime = (options = {}) => {
     const guestToken = String(body?.guestToken || '')
     await assertGuest(guestId, guestToken)
     if (guestId === faAccountId) return { adopted: false, revision: 0 }
+    // The routes first: should their files not be readable, nothing of the school has moved and the phone tries again.
+    if (await commuteMadeByGuest(guestId)) {
+      const move = () => copyCommuteFiles(guestId, faAccountId)
+      // In turn with the account's saves; nothing in that queue takes the locks held here.
+      await (commute ? commute.change(faAccountId, move) : move())
+    }
     await withFiles(faAccountId, async () => {
       const hides = body?.guessGrades === true
       const targetLink = await readLink(faAccountId)
@@ -1320,7 +1327,6 @@ export const createSchulnetzRuntime = (options = {}) => {
         } catch (error) { log('warn', `Notenverlauf nicht übernommen (${error?.name || 'error'})`) }
       }
     })
-    if (await commuteMadeByGuest(guestId)) await copyCommuteFiles(guestId, faAccountId)
     // Under the file lock: a browser read of this guest sees the whole folder or none of it.
     await withFiles(guestId, () => fs.rm(accountDir(guestId), { recursive: true, force: true }))
     const revision = (await readLink(faAccountId))?.revision || 0

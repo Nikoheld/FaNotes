@@ -621,7 +621,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     internal var settleMs = 10_000L
     /** A note or text file that cannot be saved and has no complete recovery copy: a sign-in waits for it. */
     var unsavedPath by mutableStateOf<String?>(null)
-    private var unsavedText: TextFileController? = null
+    /** Text pages that are gone with their text neither saved nor kept, by path: opening the file shows them again. */
+    private val unsavedTexts = mutableMapOf<String, TextFileController>()
 
     /**
      * Writes everything edited so far. A sign-in may bring another account onto this phone, and an edit still waiting
@@ -629,7 +630,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
      * saving goes on, and nothing is lost.
      */
     private suspend fun settleEdits(): Boolean {
-        unsavedPath = null; unsavedText = null
+        unsavedPath = null
         var note: NoteEditorController? = null
         var files = emptyList<TextFileController>()
         val saving = viewModelScope.async {
@@ -638,6 +639,9 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 if (open.close(replaced = true)) leaveEditor() else note = open
             }
             files = graph.openTextFiles.toList().filterNot { it.save() }
+            // One that is on disk after all lets its file go; one that is not is held until it is.
+            unsavedTexts.values.filter { it !in files }.forEach { it.close(); unsavedTexts.remove(it.path) }
+            files.forEach { unsavedTexts[it.path] = it }
             writes.withLock {}
         }
         if (withTimeoutOrNull(settleMs) { saving.await() } == null) return stillSaving()
@@ -654,11 +658,13 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 }
             }
         }
+        var stuckAt: String? = null
         for (file in files) {
-            if (!file.leaveInRecovery()) { unsavedText = file; return cannotSave(file.path) }
-            letGo += LetGo(file.path) { file.takeBack(); unsavedText = file }
+            if (!file.leaveInRecovery()) { stuckAt = stuckAt ?: file.path; continue }
+            unsavedTexts.remove(file.path)
+            letGo += LetGo(file.path) { file.takeBack(); unsavedTexts[file.path] = file }
         }
-        return true
+        return stuckAt?.let(::cannotSave) ?: true
     }
 
     /** What a sign-in let go unsaved: told once it has happened, put back when it does not. */
@@ -696,7 +702,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (editor?.path == path) navigate(Page.Editor) else openFile(path)
     }
 
-    internal fun takeUnsaved(path: String): TextFileController? = unsavedText?.takeIf { it.path == path }?.also { unsavedText = null }
+    internal fun takeUnsaved(path: String): TextFileController? = unsavedTexts.remove(path)?.takeIf { it in graph.openTextFiles }
 
     fun login(register: Boolean) {
         if (email.isBlank() || password.isBlank()) {
@@ -730,7 +736,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 message = error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.sign_in_failed)
             } finally {
                 // Never into another account: what was let go goes back only while the identity is the one it was.
-                if (graph.engine.state.value.account?.accountId == before) putBack() else letGo.clear()
+                if (graph.engine.state.value.account?.accountId == before) putBack()
+                else {
+                    // The account was taken and something after it failed: what was let go stays so, and is said.
+                    letGo.forEach { it.kept() }
+                    letGo.clear()
+                }
                 busy = false
             }
         }
@@ -904,7 +915,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
      */
     fun refreshCommute(force: Boolean = false, withRoutes: Boolean = false) {
         if (demo) return
-        if (!commute.loaded && !commute.moving && !link.linked && !force) return
+        if (!commute.loaded && !commute.moving && !commute.failed && !link.linked && !force) return
         graph.scope.launch { graph.commute.refresh(force = force, withRoutes = withRoutes) }
     }
 

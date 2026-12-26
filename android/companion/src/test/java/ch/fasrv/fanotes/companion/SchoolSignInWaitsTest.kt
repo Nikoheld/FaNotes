@@ -139,6 +139,26 @@ class SchoolSignInWaitsTest {
         }
     }
 
+    @Test fun eachOfTwoTextsThatCannotBeKeptOpensAsItWasTyped() {
+        val model = model()
+        val one = unsavable(model)
+        java.io.File(app.filesDir, "vault").setWritable(true)
+        model.graph.vault.write("Invented second.txt", "old\n".encodeToByteArray())
+        val two = TextFileController(model.graph, model.viewModelScope, "Invented second.txt")
+        waitFor("the second file") { !two.readOnly }
+        check(java.io.File(app.filesDir, "vault").setWritable(false))
+        two.editText("typed into the second\n")
+        java.io.File(app.filesDir, "text-recovery").apply { deleteRecursively(); writeText("not a folder") }
+        try {
+            signIn(model)
+            waitFor("the sign-in to give up") { !model.busy }
+            assertTrue(model.takeUnsaved("Invented list.txt") === one)
+            assertTrue(model.takeUnsaved("Invented second.txt") === two)
+        } finally {
+            java.io.File(app.filesDir, "vault").setWritable(true)
+        }
+    }
+
     @Test fun aSignInWaitsForATextThatCanNeitherBeSavedNorKept() {
         val model = model()
         val editor = unsavable(model)

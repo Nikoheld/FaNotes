@@ -928,7 +928,6 @@
     <string name="commute_moving_title">I tuoi tragitti si stanno ancora trasferendo</string>
     <string name="commute_moving_body">I tragitti di prima dell’accesso non sono ancora nel tuo account. Kanti+ continua a provare.</string>
     <string name="commute_routes_moving">I tuoi tragitti precedenti si stanno ancora trasferendo nel tuo account, perciò non è stato salvato. Riprova tra poco.</string>
-    <string name="commute_routes_left">Non è ancora stato possibile trasferire nel tuo account i tragitti di prima dell’accesso.</string>
     <string name="signin_cancelled">Accesso alla scuola annullato.</string>
     <string name="starts">Inizia</string>
     <string name="starts_at">Inizio</string>

@@ -439,13 +439,22 @@ class SchoolAccountBoundTest {
         waitFor("both routes on the phone") { model.commute.routes.map { it.id } == listOf(before, added) && !model.commute.moving }
     }
 
-    @Test fun aServerThatNeverAdoptsDoesNotHoldTheRoutesForGood() {
+    @Test fun routesStillWaitingStayProtectedHoweverLongItTakes() {
         val model = signedInWithRoutesStillWaiting("aaaaaaaaaaaa")
-        assertTrue("held for now", !refreshed(model))
+        assertTrue("held", !refreshed(model))
+        signOut(model)
+        waitFor("the card to go with the account") { !model.commute.moving }
+        // Two days on. A start time an app kept for this would be used up by now.
         app.getSharedPreferences("fanotes-companion", 0).edit()
-            .putLong(CompanionGraph.ROUTES_WAITING_PREF, System.currentTimeMillis() - 2 * CompanionGraph.ROUTES_WAITING_MS).commit()
-        assertTrue("a day later the account's list is let through", refreshed(model))
-        assertTrue(!model.graph.commute.state.value.moving)
+            .putLong("commute-routes-waiting", System.currentTimeMillis() - 2 * 24 * 60 * 60 * 1000L).commit()
+        signInToTheFirst(model)
+        assertTrue("still held", !refreshed(model))
+        model.editCommuteRoute(null)
+        model.commuteDraft = ch.fasrv.fanotes.commute.parseCommuteState(list(model.commuteDraft!!.id))!!.routes.single()
+        model.saveCommuteDraft()
+        waitFor("the try") { !model.commuteSaving }
+        assertTrue(routePuts.isEmpty())
+        assertEquals(listOf("aaaaaaaaaaaa"), idsAt(guest))
     }
 
     @Test fun anIdentityWithoutRoutesHoldsNothingUp() {
