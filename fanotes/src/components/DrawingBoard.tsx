@@ -1292,7 +1292,8 @@ export type DrawingBoardProps = {
   sectionsEnabled?: boolean
   /** Sheet-relative note links. Remapped with the ink when the write page grows. */
   noteLinks?: readonly NoteLinkRecord[]
-  onNoteLinksExtent?: (links: readonly NoteLinkRecord[], held?: HeldPlaces) => void
+  /** `page`: the page of ink they stand on now, when it grew. */
+  onNoteLinksExtent?: (links: readonly NoteLinkRecord[], held?: HeldPlaces, page?: { width: number; height: number }) => void
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
   onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces) => void
@@ -2950,7 +2951,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (dirty && viewGrownRef.current) {
       // The first real change saves the grown page, so the boxes and links are saved as they stand on it too.
       viewGrownRef.current = false
-      onNoteLinksExtentRef.current?.(noteLinksRef.current)
+      onNoteLinksExtentRef.current?.(noteLinksRef.current, undefined, { width: sourceWidthRef.current, height: sourceHeightRef.current })
       onTextFieldsExtentRef.current?.(textFieldsRef.current)
     }
     if (!dirty) dirtySinceRef.current = null
@@ -5884,7 +5885,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const remappedLinks = placedFollowInk ? noteLinksAfterOriginGrow(noteLinksRef.current, placedFrom, placedTo) : noteLinksRef.current
     if (remappedLinks !== noteLinksRef.current || held) {
       noteLinksRef.current = remappedLinks
-      onNoteLinksExtentRef.current?.(remappedLinks, held)
+      onNoteLinksExtentRef.current?.(remappedLinks, held, { width: sourceWidthRef.current, height: sourceHeightRef.current })
     }
     const remappedFields = placedFollowInk ? noteTextFieldsAfterOriginGrow(textFieldsRef.current, placedFrom, placedTo) : textFieldsRef.current
     if (remappedFields !== textFieldsRef.current || held) {

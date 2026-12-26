@@ -466,6 +466,10 @@ const savePageOfHeldPlaces = (ref: { current: HeldPlaces | null }) => {
   held?.savePage()
 }
 
+const sameLinkPlaces = (left: readonly NoteLinkRecord[], right: readonly NoteLinkRecord[]) => (
+  sameMarkIds(left, right) && left.every((link, index) => Math.abs(link.x - right[index].x) < 1e-6 && Math.abs(link.y - right[index].y) < 1e-6)
+)
+
 /** Same marks (text boxes or note links), by id and order: a remap of these, not of another note's. */
 const sameMarkIds = (left: readonly { id: string }[], right: readonly { id: string }[]) => (
   left.length === right.length && left.every((mark, index) => mark.id === right[index].id)
@@ -1490,6 +1494,13 @@ export default function App({ startupBootstrap }: AppProps) {
   const heldLinkPlacesRef = useRef<HeldPlaces | null>(null)
   /** The links as the file has them while `heldLinkPlacesRef` is set (the boxes: `textFieldBasesRef`). */
   const linksOfFileRef = useRef<readonly NoteLinkRecord[]>([])
+  /**
+   * The links as they were before the ink board grew the page here, and that page. A version of another device that still has
+   * the page as it was can replace the file between the write of their new places and that of the ink: the ink is put together,
+   * the links stood at the old places on the grown page. `check`: the next save of the ink looks once.
+   */
+  const grownLinksRef = useRef<{ path: string; before: (readonly NoteLinkRecord[])[]; page: { width: number; height: number }; check: boolean } | null>(null)
+  const keepGrownLinksRef = useRef<(path: string, stored: readonly NoteLinkRecord[]) => boolean>(() => false)
   /** Writes of links under way: a list read meanwhile may be older. */
   const linkWritesRef = useRef(0)
   const applyPendingTextFieldPlacesRef = useRef<(path: string) => void>(() => undefined)
@@ -2198,6 +2209,7 @@ export default function App({ startupBootstrap }: AppProps) {
     pendingTextFieldPlacesRef.current = null
     heldFieldPlacesRef.current = null
     heldLinkPlacesRef.current = null
+    grownLinksRef.current = null
     noteTextFieldsRef.current = []
     setNoteTextFields([])
     textFieldDirtyRef.current = false
@@ -4575,6 +4587,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(fresh.content) }))
       // The file is there again with its own text: whatever paused this tab is over.
       if (tabHoldsRef.current[path]?.kind !== 'resolving') setTabHold(path, null)
+      if (famdTouched && grownLinksRef.current?.path === path) grownLinksRef.current.check = true
       if (!famdTouched || (!written && activePathRef.current === path && drawingDirtyRef.current)) return true
       // The open session was loaded from the previous companion. Keeping it
       // would write those statistics and that ink back over the other device.
@@ -4601,7 +4614,12 @@ export default function App({ startupBootstrap }: AppProps) {
         return true
       }
       // The other device's links too: the next write of the list would drop what it does not know.
-      if (Array.isArray(storedLinks) && noteLinksPathRef.current === path && noteLinksRef.current === shownLinks && !linkWritesRef.current) {
+      const grownPage = grownLinksRef.current?.path === path ? grownLinksRef.current.page : null
+      const keepOwn = () => {
+        const { sourceWidth, sourceHeight } = JSON.parse(document?.drawingJson ?? '{}') as { sourceWidth?: number; sourceHeight?: number }
+        return sourceWidth === grownPage?.width && sourceHeight === grownPage?.height && keepGrownLinksRef.current(path, storedLinks ?? [])
+      }
+      if (Array.isArray(storedLinks) && noteLinksPathRef.current === path && noteLinksRef.current === shownLinks && !linkWritesRef.current && !(grownPage && keepOwn())) {
         if (heldLinkPlacesRef.current) linksOfFileRef.current = storedLinks
         else {
           noteLinksRef.current = storedLinks
@@ -4641,6 +4659,7 @@ export default function App({ startupBootstrap }: AppProps) {
         if (latest !== undefined && !tabHoldsRef.current[path]) void saveContentRef.current?.(path, latest)
       }, settingsRef.current.autosaveDelay))
     }
+    if (famdTouched && grownLinksRef.current?.path === path) grownLinksRef.current.check = true
     if (!famdTouched || activePathRef.current !== path || drawingDirtyRef.current) return
     // The other device's strokes: the board shows them before anything is drawn on top.
     const requestId = ++drawingLoadRequestRef.current
@@ -5641,10 +5660,21 @@ export default function App({ startupBootstrap }: AppProps) {
     try { await window.fanotes.writeNoteLinks(path, next) } finally { linkWritesRef.current -= 1 }
   }, [])
 
+  /** The stored links stand where they were before the page grew here: their places on the grown page are written again. */
+  const keepGrownLinks = useCallback((path: string, stored: readonly NoteLinkRecord[]) => {
+    const grown = grownLinksRef.current
+    if (grown?.path !== path || activePathRef.current !== path || noteLinksPathRef.current !== path) return false
+    const old = (links: readonly NoteLinkRecord[]) => grown.before.some((before) => sameLinkPlaces(before, links))
+    if (!old(stored) || old(noteLinksRef.current) || !sameMarkIds(stored, noteLinksRef.current)) return false
+    void persistNoteLinks(path, noteLinksRef.current).catch(() => undefined)
+    return true
+  }, [persistNoteLinks])
+  keepGrownLinksRef.current = keepGrownLinks
+
   // A remap (the ink board grew the page, a box got its sheet basis) is written only for the note on screen,
   // and only as a remap of the very marks this note read from disk. A board or layer that still held the
   // last note's marks during a switch wrote them, remapped against this note's sheet, into this note.
-  const remapPlacedNoteLinks = useCallback((links: readonly NoteLinkRecord[], held?: HeldPlaces) => {
+  const remapPlacedNoteLinks = useCallback((links: readonly NoteLinkRecord[], held?: HeldPlaces, page?: { width: number; height: number }) => {
     if (isPdfActive) return
     const path = activeTab?.path
     if (held) {
@@ -5660,6 +5690,11 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!path || (links === noteLinksRef.current && !heldLinkPlacesRef.current)) return
     if (noteLinksPathRef.current !== path || !sameMarkIds(links, noteLinksRef.current)) return
     if (!links.length) return
+    if (page) {
+      const before = heldLinkPlacesRef.current ? linksOfFileRef.current : noteLinksRef.current
+      const earlier = grownLinksRef.current?.path === path ? grownLinksRef.current.before : []
+      if (!sameLinkPlaces(before, links)) grownLinksRef.current = { path, before: [...earlier, before], page, check: true }
+    }
     void persistNoteLinks(path, links).catch(() => undefined)
   }, [activeTab?.path, isPdfActive, persistNoteLinks])
 
@@ -9310,6 +9345,10 @@ export default function App({ startupBootstrap }: AppProps) {
       noteRelativePath: notePath ?? undefined,
     })
     if (notePath) heldInkRef.current.delete(notePath)
+    if (notePath && grownLinksRef.current?.path === notePath && grownLinksRef.current.check) {
+      grownLinksRef.current.check = false
+      void window.fanotes.readNoteLinks?.(notePath).then((stored) => { keepGrownLinksRef.current(notePath, stored) }, () => undefined)
+    }
     // Both reads below parse the whole drawing on this thread (about 0.3 s each
     // on a 320k-sample note, after every autosave). Each now runs only when its
     // result is used: shared ink for a live share of this note, and the
