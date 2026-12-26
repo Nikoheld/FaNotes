@@ -18,6 +18,7 @@ on:
       - 'fanotes/electron/note-history.cjs'
       - 'fanotes/src/lib/goneEntry.ts'
       - 'fanotes/scripts/fixtures/same-page-cases.json'
+      - 'fanotes/scripts/fixtures/grown-page-cases.json'
       - 'fanotes/src/lib/inkDocument.ts'
       - 'fanotes/src/lib/inkGrowRemap.ts'
       - 'fanotes/scripts/fixtures/calendar-merge-cases.json'
