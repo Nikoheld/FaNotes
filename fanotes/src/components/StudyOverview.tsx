@@ -1,11 +1,10 @@
 import { BarChart3, LoaderCircle, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { uiWeekdays } from '../i18n'
 import { readPageStatsFromNote } from '../lib/famd'
 import { cardsFromMarkdown, dueCards, hasStudyCards } from '../lib/flashcards'
 import { aggregateStudy, formatStudyDuration, readStudyNotes, type StudyOverview as StudyOverviewModel } from '../lib/studyOverview'
 import type { VaultEntry } from '../types'
-
-const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa']
 
 /** What a note gave, kept while the app runs: only notes that changed since are read again. */
 const read = new Map<string, { modifiedAt: string; stats: ReturnType<typeof readPageStatsFromNote>; cards: ReturnType<typeof cardsFromMarkdown> }>()
@@ -58,6 +57,7 @@ export function StudyOverview({
     return () => { cancelled = true }
   }, [entries])
 
+  const weekdays = uiWeekdays()
   const peak = overview ? Math.max(1, ...overview.dwellByWeekday) : 1
 
   return (
@@ -107,9 +107,9 @@ export function StudyOverview({
             <h3>Wochentage</h3>
             <div className="study-week">
               {overview.dwellByWeekday.map((value, index) => (
-                <div key={WEEKDAYS[index]}>
+                <div key={index}>
                   <i style={{ height: `${Math.max(4, Math.round((value / peak) * 96))}px` }} />
-                  <b style={index === new Date().getDay() ? { color: 'var(--text)', fontWeight: 700 } : undefined}>{WEEKDAYS[index]}</b>
+                  <b style={index === new Date().getDay() ? { color: 'var(--text)', fontWeight: 700 } : undefined}>{weekdays[index]}</b>
                 </div>
               ))}
             </div>
@@ -124,7 +124,7 @@ export function StudyOverview({
                   <span>{formatStudyDuration(row.dwellMs)}</span>
                   <span>{formatStudyDuration(row.typingMs)} Tippen</span>
                   <span>{formatStudyDuration(row.inkMs)} Stift</span>
-                  {row.cardsTotal > 0 && <span>{row.cardsDue} / {row.cardsTotal} Karten fällig</span>}
+                  {row.cardsTotal > 0 && <span>{`${row.cardsDue} / ${row.cardsTotal} Karten fällig`}</span>}
                 </div>
               ))}
             </div>

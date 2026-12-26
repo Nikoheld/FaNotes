@@ -177,6 +177,7 @@ const {
   numberedName,
   stemGroupTaken,
 } = require('./note-companions.cjs')
+const goneFiles = require('./gone-files.cjs')
 const officePdfNames = require('./office-pdf-names.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -438,7 +439,7 @@ const auditAccess = createAccessHost({
       title: say('Prüfzugriff'),
       message: say({ 15: 'Prüfzugriff für 15 Minuten einschalten?', 60: 'Prüfzugriff für 1 Stunde einschalten?', 240: 'Prüfzugriff für 4 Stunden einschalten?', 480: 'Prüfzugriff für 8 Stunden einschalten?' }[minutes]),
       detail: [
-        say('Ein KI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text, und das Fenster von FaNotes ansehen. An Notizen und Einstellungen ändert es nichts.'),
+        say('Ein AI-Programm auf diesem Computer kann dann das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen lesen, mit Namen und Text, und das Fenster von FaNotes ansehen. An Notizen und Einstellungen ändert es nichts.'),
         say('Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.'),
         say('Was es liest, kann es an seinen Anbieter senden.'),
         say('Berichte ohne Notiztext bleiben auch nach dem Zugriff auf diesem Gerät, etwa 90 Tage.'),
@@ -607,6 +608,7 @@ const IPC = Object.freeze({
   duplicateFolder: 'fanotes:duplicate-folder',
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
+  filesGoneWith: 'fanotes:files-gone-with',
   entryMissing: 'fanotes:entry-missing',
   restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
@@ -1026,7 +1028,7 @@ Viel Freude beim Lernen!
 `
 const WELCOME_NOTE = `# Willkommen bei FaNotes
 
-Hier treffen **Markdown**, freie Handschrift und schön gesetzte Mathematik auf derselben ruhigen Notizseite zusammen. Deine Notizen bleiben normale Markdown-Dateien und lassen sich jederzeit auch mit anderen Editoren öffnen.
+Hier treffen **Markdown**, freie Handschrift und schön gesetzte Mathematik auf derselben ruhigen Notizseite zusammen. Jede Notiz ist eine eigene Datei in deinem Vault und lässt sich jederzeit als PDF, Word oder Markdown ausgeben.
 
 ## Schnellstart
 
@@ -1075,7 +1077,7 @@ Viel Freude beim Festhalten deiner Gedanken!
 `
 const WELCOME_NOTE_EN = `# Welcome to FaNotes
 
-This calm note page brings **Markdown**, free handwriting, and beautifully typeset mathematics together. Your notes remain standard Markdown files and can always be opened in other editors.
+This calm note page brings **Markdown**, free handwriting, and beautifully typeset mathematics together. Every note is a file of its own in your vault and can be exported as PDF, Word or Markdown at any time.
 
 ## Quick start
 
@@ -3120,10 +3122,15 @@ async function resolveFanoteMount(logical, { allowMissing = false, expected = nu
 
 const FANOTE_LOGICAL_EXTENSIONS = ['.md', '.markdown', '.famd', '.pdf', '.story']
 
-/** A free `<stem>.fanote` in a folder: neither the archive name nor any logical name of its stem is taken. */
-function freeFanoteName(desiredStem, occupied) {
+/**
+ * A free `<stem>.fanote` in a folder: neither the archive name nor any logical name of its stem is taken. `note`: what it is
+ * for, `{ folder, kind, legacyExtension }`. The names of the task list and the calendar stay free of other notes: a PDF
+ * called `Kalender` becomes `Kalender (PDF).fanote`.
+ */
+function freeFanoteName(desiredStem, occupied, { folder, kind, legacyExtension }) {
+  const labelled = fanoteLayout.isListNameOfOther(folder, desiredStem, kind, legacyExtension)
   for (let number = 1; number <= 10000; number += 1) {
-    const stem = number === 1 ? desiredStem : `${desiredStem} ${number}`
+    const stem = labelled ? `${desiredStem}${fanoteLayout.kindSuffix(kind, number)}` : number === 1 ? desiredStem : `${desiredStem} ${number}`
     const lower = stem.normalize('NFC').toLocaleLowerCase('de-DE')
     if (occupied.has(`${lower}${fanoteLayout.FANOTE_EXTENSION}`)) continue
     if (FANOTE_LOGICAL_EXTENSIONS.some((extension) => occupied.has(`${lower}${extension}`))) continue
@@ -3373,12 +3380,15 @@ async function fanoteFlushArchive(archiveAbsolutePath) {
   await fanoteVaultInstance.flush(currentVaultPath, path.resolve(archiveAbsolutePath), 'show-contents')
 }
 
+const nameTakenError = (name) => Object.assign(new Error(`EEXIST: ${name}`), { code: 'EEXIST' })
+
 /** A new text note as `<stem>.fanote` (kind markdown, placeholder preview), returned under its logical path. */
-async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalizedParent, desiredName, initialText = null) {
+async function createFanoteTextNote(root, parentTarget, occupiedRoots, normalizedParent, desiredName, initialText = null, exact = false) {
   const extension = path.extname(desiredName)
   const legacyExtension = extension.toLocaleLowerCase('en-US') === '.md' ? undefined : extension
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const archiveName = freeFanoteName(desiredName.slice(0, -extension.length), await siblingNames(occupiedRoots))
+    const archiveName = freeFanoteName(desiredName.slice(0, -extension.length), await siblingNames(occupiedRoots), { folder: normalizedParent, kind: 'markdown', legacyExtension })
+    if (exact && archiveName !== `${desiredName.slice(0, -extension.length)}${fanoteLayout.FANOTE_EXTENSION}`) throw nameTakenError(desiredName)
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
@@ -3418,8 +3428,9 @@ async function createFanotePdfNote(root, parentTarget, occupiedRoots, normalized
   const stems = Array.isArray(desiredStem) ? desiredStem : [desiredStem]
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const occupied = await siblingNames(occupiedRoots)
-    const exact = stems.find((stem) => freeFanoteName(stem, occupied) === `${stem}${fanoteLayout.FANOTE_EXTENSION}`)
-    const archiveName = exact ? `${exact}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied)
+    const note = { folder: normalizedParent, kind: 'pdf' }
+    const exact = stems.find((stem) => freeFanoteName(stem, occupied, note) === `${stem}${fanoteLayout.FANOTE_EXTENSION}`)
+    const archiveName = exact ? `${exact}${fanoteLayout.FANOTE_EXTENSION}` : freeFanoteName(stems[stems.length - 1], occupied, note)
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const title = archiveName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length)
@@ -3481,7 +3492,7 @@ async function createNoteFromVersion({ kind, legacyExtension, entries, stem }, w
   const now = new Date().toISOString()
   const all = new Map([...entries, [fanoteLayout.ENTRY.preview, fanoteStore.placeholderPreviewPdf()]])
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    const archiveName = freeFanoteName(desired, await siblingNames(occupiedRoots))
+    const archiveName = freeFanoteName(desired, await siblingNames(occupiedRoots), { folder: parent, kind, legacyExtension })
     const absolutePath = path.join(parentTarget, archiveName)
     if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
     const { bytes } = await fanoteZipPool.writeFanote(fanoteStore.core, {
@@ -3524,14 +3535,14 @@ async function releaseFanoteSessions(root, absolutePath) {
 function assertMarkdownPath(relativePath) {
   if (typeof relativePath !== 'string') throw new Error('Ungültiger Markdown-Pfad.')
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
-  if (!MARKDOWN_EXTENSIONS.has(extension)) throw new Error('Es dürfen nur Markdown-Dateien und FaNotes-Handschriftdateien (.famd) bearbeitet werden.')
+  if (!MARKDOWN_EXTENSIONS.has(extension)) throw new Error('Es können nur Notizen bearbeitet werden.')
 }
 
 function assertNotePath(relativePath) {
   if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
   if (!isNoteExtension(extension)) {
-    throw new Error('Es dürfen nur Markdown-Dateien, PDF-Notizen und FaNotes-Handschriftdateien (.famd) bearbeitet werden.')
+    throw new Error('Es können nur Notizen und PDF-Notizen bearbeitet werden.')
   }
 }
 
@@ -3615,7 +3626,7 @@ async function noteInkFile(notePath) {
 /** The same, for whoever has something to write into it. */
 async function writableNoteInkFile(notePath) {
   const file = await noteInkFile(notePath)
-  if (!file.target) throw new Error('Neben dieser Notiz liegt eine Handschrift mit demselben Namen, die wahrscheinlich zu einem PDF gehört. Bitte die Datei „.famd“ umbenennen, dann kann hier geschrieben werden.')
+  if (!file.target) throw new Error('Neben dieser Notiz liegt eine Handschrift mit demselben Namen, die wahrscheinlich zu einem PDF gehört. Benenne die Notiz um, dann kann hier geschrieben werden.')
   return file
 }
 
@@ -4303,13 +4314,14 @@ async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, d
     if (!physicalAllowed(root, companionDest)) continue
     try {
       await relocatePath(companion.target, companionDest)
-      moved.push({ from: companion.target, to: companionDest })
+      moved.push({ from: companion.target, to: companionDest, path: oldCompanion })
     } catch (error) {
       if (error?.code === 'ENOENT') continue
       for (const item of moved.reverse()) await relocatePath(item.to, item.from).catch(() => undefined)
       throw error
     }
   }
+  for (const item of moved) goneFiles.note(item.path)
 }
 
 /** Runs `relocateNoteCompanions`; when a sibling stays behind, the note goes back to where it was and the user is told. */
@@ -4458,6 +4470,7 @@ async function trashNoteCompanions(relativePath) {
       // Only a file on disk: an archive of this name is another note.
       const companion = await resolveVaultPathPhysical(oldCompanion, { expected: 'file' })
       await shell.trashItem(companion.target)
+      goneFiles.note(oldCompanion)
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         console.warn('FaNotes: Notizbegleiter konnte nicht mit gelöscht werden:', error?.message ?? error)
@@ -4931,6 +4944,7 @@ async function rewritePdfOcrSidecars(root, fromPath, toPath) {
       if (!exact && !nested) continue
       if (toPath === null) {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const nextPath = exact ? toPath : `${toPath}${doc.path.slice(fromPath.length)}`
@@ -4949,11 +4963,15 @@ async function rewritePdfOcrSidecars(root, fromPath, toPath) {
         }
       } catch {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const destination = path.join(directory, pdfOcrStore.sidecarName(nextPath))
       await atomicWrite(destination, `${JSON.stringify(next)}\n`, { encoding: 'utf8', mode: 0o600 })
-      if (destination !== filePath) await fsp.rm(filePath, { force: true })
+      if (destination !== filePath) {
+        await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
+      }
     } catch (error) {
       console.warn('FaNotes: PDF-Texterkennung konnte nicht mitgezogen werden:', error?.message ?? error)
     }
@@ -5041,6 +5059,7 @@ async function relocatePdfSidePages(root, fromPath, toPath, isDirectory) {
       return
     }
     await relocatePath(source, destination)
+    goneFiles.note(toRelativePosix(root, source))
   } catch (error) {
     console.warn('FaNotes: Leere PDF-Seiten konnten nicht mitgezogen werden:', error?.message ?? error)
   }
@@ -5053,6 +5072,7 @@ async function trashPdfSidePages(root, relativePath, isDirectory) {
     const info = await fsp.lstat(target).catch(() => null)
     if (!info || info.isSymbolicLink()) return
     await shell.trashItem(target)
+    goneFiles.note(toRelativePosix(root, target))
   } catch (error) {
     console.warn('FaNotes: Leere PDF-Seiten konnten nicht mit gelöscht werden:', error?.message ?? error)
   }
@@ -5100,12 +5120,16 @@ async function rewritePageTextSidecars(root, fromPath, toPath) {
       if (!exact && !nested) continue
       if (toPath === null) {
         await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
         continue
       }
       const next = { ...record, path: exact ? toPath : `${toPath}${record.path.slice(fromPath.length)}` }
       const destination = path.join(directory, pageTextStore.sidecarName(next.path))
       await atomicWrite(destination, `${JSON.stringify(next)}\n`, { encoding: 'utf8', mode: 0o600 })
-      if (destination !== filePath) await fsp.rm(filePath, { force: true })
+      if (destination !== filePath) {
+        await fsp.rm(filePath, { force: true })
+        goneFiles.note(toRelativePosix(root, filePath))
+      }
     } catch (error) {
       console.warn('FaNotes: Seitentext konnte nicht mitgezogen werden:', error?.message ?? error)
     }
@@ -5148,6 +5172,13 @@ const worksheetJournal = createWorksheetJournal({ filePath: worksheetJournalPath
 const readWorksheetJournal = () => worksheetJournal.read()
 /** Serialised read-modify-write of the journal (ids only, in the profile, never in the vault). */
 const mutateWorksheetJournal = (change) => worksheetJournal.mutate(change)
+/**
+ * Pictures removed since this app started: their undo may still be offered, so no sweep of this run touches them or
+ * their entries, not even after a reload. Ids stay in here after an undo: without an entry that means nothing.
+ */
+const worksheetsRemovedInThisRun = new Set()
+const worksheetRunKey = (vault, id) => JSON.stringify([vault, id])
+const removedInThisRun = (entry) => worksheetsRemovedInThisRun.has(worksheetRunKey(entry.vault, entry.id))
 
 /** Whether a note (or its .famd companion) still carries the marker of this worksheet. Unreadable counts as referenced. */
 async function noteStillReferencesWorksheet(notePath, id) {
@@ -5173,13 +5204,13 @@ async function noteStillReferencesWorksheet(notePath, id) {
 
 async function sweepWorksheetJournal() {
   const entries = await readWorksheetJournal()
-  const mine = entries.filter((entry) => entry.vault === currentVaultPath)
+  const mine = entries.filter((entry) => entry.vault === currentVaultPath && !removedInThisRun(entry))
   const deleted = []
   const kept = []
   for (const entry of mine) {
     // A note that is gone or was moved cannot vouch for the files: keep them, forget the entry.
     const referenced = await noteStillReferencesWorksheet(entry.notePath, entry.id)
-    if (referenced === false) {
+    if (referenced === false && !removedInThisRun(entry)) {
       try {
         await deleteWorksheetFiles(entry.id)
         deleted.push(entry.id)
@@ -5191,7 +5222,7 @@ async function sweepWorksheetJournal() {
   if (mine.length) {
     // Only what this sweep looked at: a picture removed while it ran has its entry added meanwhile.
     const handled = new Set(mine.map((entry) => entry.id).filter((id) => !kept.includes(id)))
-    await mutateWorksheetJournal((current) => current.filter((entry) => entry.vault !== currentVaultPath || !handled.has(entry.id)))
+    await mutateWorksheetJournal((current) => current.filter((entry) => entry.vault !== currentVaultPath || !handled.has(entry.id) || removedInThisRun(entry)))
   }
   return { deleted, count: mine.length }
 }
@@ -6451,7 +6482,7 @@ function registerIpcHandlers() {
       links: folderLocations.isUnreadableStore(folderLocationStoreNow()) ? null : folderLocationMap(root),
       samePlace: async (place) => (linkedPlaceIdentities.has(place) ? isStillFolder(linkedPlaceIdentities.get(place), place) : undefined),
     })
-    if (root !== currentVaultPath) throw new Error('Der Tresor wurde gewechselt.')
+    if (root !== currentVaultPath) throw new Error('Der Vault wurde gewechselt.')
     return answer
   })
 
@@ -6646,7 +6677,7 @@ function registerIpcHandlers() {
     return convertFamdDirectory(root)
   })
 
-  handle(IPC.createNote, async (_event, rawParentPath, rawPreferredName) => {
+  handle(IPC.createNote, async (_event, rawParentPath, rawPreferredName, rawOptions) => {
     await ensureBootstrap()
     const parentPath = typeof rawParentPath === 'string' ? rawParentPath : ''
     const preferredName = typeof rawPreferredName === 'string' && rawPreferredName.trim()
@@ -6661,16 +6692,18 @@ function registerIpcHandlers() {
     let desiredName = safeEntryName(preferredName, localizeText('Unbenannte Notiz', currentUiLanguage()))
     const requestedExtension = path.extname(desiredName).toLocaleLowerCase('en-US')
     if (!requestedExtension) desiredName += '.md'
-    else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Neue Notizen müssen Markdown-Dateien sein.')
+    else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Der Name einer neuen Notiz darf nicht auf diese Endung enden.')
 
+    const exact = rawOptions?.exact === true
     const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
     if (fanoteFormatEnabled() && await newNoteAsArchiveFor(root, normalizedParent)) {
       // New notes are .fanote archives once the format is on and the vault may hold them (docs/FANOTE_FORMAT.md 11.1;
       // review 2: a local vault or a converted account, never in a share), else legacy files that convert later.
-      return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName)
+      return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName, null, exact)
     }
     let candidate = await availableName(noteRoots.mapped ? noteRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
+      if (exact && candidate !== desiredName) throw nameTakenError(desiredName)
       const absolutePath = path.join(parentTarget, candidate)
       if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       let fileHandle
@@ -6906,7 +6939,8 @@ function registerIpcHandlers() {
     if (typeof vaultId === 'string' && vaultId && vaultIdOf(root) !== vaultId) throw new Error('Der Vault wurde gewechselt. Es wurde nichts geändert.')
   }
 
-  handle(IPC.renameEntry, async (_event, relativePath, nextName, vaultId) => {
+  handle(IPC.filesGoneWith, (_event, relativePath) => (typeof relativePath === 'string' ? goneFiles.take(relativePath) : null))
+  handle(IPC.renameEntry, (_event, relativePath, nextName, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -6950,7 +6984,7 @@ function registerIpcHandlers() {
         // A text note keeps a text extension and a file (PDF, Office, picture, audio) does not become one: `X.md` renamed
         // to `X.docx` is no longer readable as a note, and `X.docx` renamed to `X.md` would be opened and saved as text.
         const textNote = MARKDOWN_EXTENSIONS.has(oldExtension)
-        if (textNote && !MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Notiz behält beim Umbenennen ihre Endung (.md, .markdown oder .famd).')
+        if (textNote && !MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Notiz behält beim Umbenennen ihre Endung.')
         if (!textNote && MARKDOWN_EXTENSIONS.has(resultingExtension)) throw new Error('Eine Datei wird durch Umbenennen nicht zur Notiz. Importiere sie stattdessen.')
       }
 
@@ -6958,7 +6992,7 @@ function registerIpcHandlers() {
       const currentExtension = path.extname(currentName).toLocaleLowerCase('en-US')
       const guardCompanions = info.isFile() && isNoteExtension(currentExtension)
       const uniqueName = archived
-        ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), await siblingNames(parentTarget, currentName))
+        ? freeFanoteName(desiredName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), await siblingNames(parentTarget, currentName), { folder: archived.logical.split('/').slice(0, -1).join('/'), kind: archived.kind, legacyExtension: archived.legacyExtension })
         : await availableName(parentTarget, desiredName, currentName, guardCompanions ? {
           currentName,
           ownCompanionNames: new Set(companionPaths(currentName).map((item) => lowerName(path.basename(item)))),
@@ -7019,7 +7053,7 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
 
   handle(IPC.duplicateFolder, async (_event, relativePath) => {
     await ensureBootstrap()
@@ -7090,7 +7124,7 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.moveEntry, async (_event, relativePath, destFolder, vaultId) => {
+  handle(IPC.moveEntry, (_event, relativePath, destFolder, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7134,7 +7168,7 @@ function registerIpcHandlers() {
       const noteExtension = info.isFile() ? path.extname(currentName).toLocaleLowerCase('en-US') : ''
       const guardCompanions = info.isFile() && isNoteExtension(noteExtension)
       let uniqueName = ''
-      if (archived) uniqueName = freeFanoteName(currentName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied)
+      if (archived) uniqueName = freeFanoteName(currentName.slice(0, -fanoteLayout.FANOTE_EXTENSION.length), occupied, { folder: destRelative, kind: archived.kind, legacyExtension: archived.legacyExtension })
       for (let number = 1; !archived && number <= 10000; number += 1) {
         const candidate = numberedName(currentName, number)
         if (occupied.has(lowerName(candidate))) continue
@@ -7200,9 +7234,9 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
 
-  handle(IPC.trashEntry, async (_event, relativePath, vaultId) => {
+  handle(IPC.trashEntry, (_event, relativePath, vaultId) => goneFiles.during(relativePath, async () => {
     await ensureBootstrap()
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultEntry(relativePath)
@@ -7307,7 +7341,7 @@ function registerIpcHandlers() {
     } finally {
       mutationBarrier.release()
     }
-  })
+  }))
   handle(IPC.restoreTrashed, async (_event, token) => {
     await ensureBootstrap()
     const generation = currentVaultGeneration
@@ -9024,8 +9058,8 @@ function registerIpcHandlers() {
 
   /**
    * Pictures removed with an undo toast: their ids are journaled until the files are deleted, so a kill or crash inside
-   * the undo window cannot leave them behind. `sweep` (once per start) deletes the journaled files of the open vault
-   * unless the note they were removed from still references them.
+   * the undo window cannot leave them behind. `sweep` (once per start) deletes the files journaled by earlier runs in
+   * the open vault unless the note they were removed from still references them.
    */
   handle(IPC.worksheetJournal, async (_event, request) => {
     await ensureBootstrap()
@@ -9033,6 +9067,8 @@ function registerIpcHandlers() {
     if (op === 'add' || op === 'remove') {
       const id = assertWorksheetId(request.id)
       const notePath = typeof request.notePath === 'string' ? request.notePath : ''
+      // Before the entry is written, so a sweep that reads the entry already knows it.
+      if (op === 'add') worksheetsRemovedInThisRun.add(worksheetRunKey(currentVaultPath, id))
       return mutateWorksheetJournal((entries) => {
         const rest = entries.filter((entry) => !(entry.vault === currentVaultPath && entry.id === id))
         return op === 'add' ? [...rest, { vault: currentVaultPath, id, notePath, at: Date.now() }] : rest
@@ -9631,7 +9667,7 @@ function registerIpcHandlers() {
     // A sync write waits for a save of the same note in progress (and the other way round), and the version a pull
     // replaces or removes is kept in the note's history first.
     serialize: (root, relativePath, operation) => queueLogicalFileWrite(root, currentVaultGeneration, relativePath, operation),
-    beforeReplace: async (root, relativePath) => {
+    beforeReplace: async (root, relativePath, next = null) => {
       if (root !== currentVaultPath) return
       if (/\.fanote$/iu.test(relativePath)) {
         // The archive a pull replaces or removes: kept as a thin snapshot unless it is already the newest one.
@@ -9639,7 +9675,9 @@ function registerIpcHandlers() {
         return
       }
       if (!['.md', '.markdown', '.famd'].includes(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
-      await snapshotNoteHistory(relativePath)
+      const here = next ? await readOptionalNoteFile(relativePath).catch(() => null) : null
+      const force = typeof here === 'string' && require('./note-history.cjs').losesMuch(here, Buffer.from(next).toString('utf8'))
+      await snapshotNoteHistory(relativePath, { force })
     },
   }))
   // .fanote conversion (docs/FANOTE_FORMAT.md 11). The working-copy layer gives the preview renderer and the busy check
@@ -10487,11 +10525,11 @@ async function handleFanoteLaunch(file, { showContents }) {
     }
   }
   const language = currentUiLanguage()
-  const buttons = vault ? ['In Tresor übernehmen', 'Inhalt anzeigen', 'Abbrechen'] : ['Inhalt anzeigen', 'Abbrechen']
+  const buttons = vault ? ['In Vault übernehmen', 'Inhalt anzeigen', 'Abbrechen'] : ['Inhalt anzeigen', 'Abbrechen']
   const answer = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
     type: 'question',
-    message: localizeText('Diese Notiz liegt nicht in deinem Tresor.', language),
-    detail: `${name}\n\n${localizeText(vault ? 'Du kannst sie in deinen Tresor übernehmen oder nur ihren Inhalt anzeigen.' : 'Es ist kein Tresor geöffnet. Du kannst nur ihren Inhalt anzeigen.', language)}`,
+    message: localizeText('Diese Notiz liegt nicht in deinem Vault.', language),
+    detail: `${name}\n\n${localizeText(vault ? 'Du kannst sie in deinen Vault übernehmen oder nur ihren Inhalt anzeigen.' : 'Es ist kein Vault geöffnet. Du kannst nur ihren Inhalt anzeigen.', language)}`,
     buttons: buttons.map((label) => localizeText(label, language)),
     defaultId: 0,
     cancelId: buttons.length - 1,
@@ -10506,10 +10544,13 @@ async function handleFanoteLaunch(file, { showContents }) {
       await tell('error', ['Der Inhalt ließ sich nicht anzeigen.', String(error?.message ?? '')])
       return { ok: false, reason: 'Der Inhalt ließ sich nicht anzeigen.' }
     }
-  } else if (choice === 'In Tresor übernehmen') {
+  } else if (choice === 'In Vault übernehmen') {
     try {
       // The validated bytes are copied, not the file again: what was checked is what lands in the vault.
-      const target = await fanoteOpen().importIntoDirectory(vault, name, loaded.bytes)
+      const { kind, manifest } = loaded.archive
+      const stem = fanoteLayout.stemOf(name)
+      const freeName = fanoteLayout.isListNameOfOther('', stem, kind, manifest.legacyExtension) ? `${stem}${fanoteLayout.kindSuffix(kind)}${fanoteLayout.FANOTE_EXTENSION}` : name
+      const target = await fanoteOpen().importIntoDirectory(vault, freeName, loaded.bytes)
       treeScanCache.bump()
       vaultSearchIndex?.markDirty()
       vaultWatcher?.nudge()
@@ -10521,8 +10562,8 @@ async function handleFanoteLaunch(file, { showContents }) {
       }
       return { ok: true }
     } catch (error) {
-      await tell('error', ['Die Notiz ließ sich nicht in den Tresor übernehmen.', String(error?.message ?? '')])
-      return { ok: false, reason: 'Die Notiz ließ sich nicht in den Tresor übernehmen.' }
+      await tell('error', ['Die Notiz ließ sich nicht in den Vault übernehmen.', String(error?.message ?? '')])
+      return { ok: false, reason: 'Die Notiz ließ sich nicht in den Vault übernehmen.' }
     }
   }
   return { ok: false, reason: 'Abgebrochen.' }
@@ -10552,7 +10593,7 @@ async function handleHtmlLaunch(file) {
   const tell = (type, text) => showFanoteMessage(type, Object.assign([...text], { name }))
   const vault = currentVaultPath
   if (!vault) {
-    await tell('info', ['Es ist kein Tresor geöffnet.', 'Öffne zuerst einen Tresor, dann kann FaNotes die Seite anzeigen.'])
+    await tell('info', ['Es ist kein Vault geöffnet.', 'Öffne zuerst einen Vault, dann kann FaNotes die Seite anzeigen.'])
     return
   }
   const inside = await fanoteOpen().relativeInside(vault, file)
@@ -10566,17 +10607,17 @@ async function handleHtmlLaunch(file) {
   const checked = await htmlFile.inspectLaunchFile(file, MAX_HTML_FILE_BYTES)
   if (!checked.ok) {
     await tell('error', [
-      'Die Seite ließ sich nicht in den Tresor übernehmen.',
+      'Die Seite ließ sich nicht in den Vault übernehmen.',
       checked.reason === 'too-large' ? 'Die HTML-Datei ist größer als 16 MB.' : checked.reason === 'missing' ? 'Die Datei wurde nicht gefunden.' : 'Die Datei ist keine reguläre Datei.',
     ])
     return
   }
   const language = currentUiLanguage()
-  const buttons = ['In Tresor übernehmen', 'Abbrechen']
+  const buttons = ['In Vault übernehmen', 'Abbrechen']
   const answer = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
     type: 'question',
-    message: localizeText('Diese Seite liegt nicht in deinem Tresor.', language),
-    detail: `${name}\n\n${localizeText('FaNotes legt eine Kopie im Tresor an und zeigt sie an. Das Original bleibt unverändert.', language)}`,
+    message: localizeText('Diese Seite liegt nicht in deinem Vault.', language),
+    detail: `${name}\n\n${localizeText('FaNotes legt eine Kopie im Vault an und zeigt sie an. Das Original bleibt unverändert.', language)}`,
     buttons: buttons.map((label) => localizeText(label, language)),
     defaultId: 0,
     cancelId: 1,
@@ -10595,7 +10636,7 @@ async function handleHtmlLaunch(file) {
       deliverNoteOpen()
     }
   } catch (error) {
-    await tell('error', ['Die Seite ließ sich nicht in den Tresor übernehmen.', String(error?.message ?? '')])
+    await tell('error', ['Die Seite ließ sich nicht in den Vault übernehmen.', String(error?.message ?? '')])
   }
 }
 

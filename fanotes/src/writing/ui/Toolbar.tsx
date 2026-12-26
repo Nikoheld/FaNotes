@@ -97,7 +97,7 @@ export const Toolbar = memo(function Toolbar({ act, title, binderOpen, setBinder
       {([
         ['manuscript', FileText, L('Manuskript', 'Manuscript')],
         ['board', LayoutGrid, L('Pinnwand', 'Corkboard')],
-        ['outline', ListTree, L('Übersicht', 'Outline')],
+        ['outline', ListTree, L('Szenenübersicht', 'Outline')],
         ['characters', Users, L('Figuren', 'Characters')],
         ['places', MapPin, L('Orte', 'Places')],
         ['timeline', CalendarRange, L('Zeitleiste', 'Timeline')],

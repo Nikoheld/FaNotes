@@ -526,7 +526,7 @@ try {
   const cdp = await page.context().newCDPSession(page)
   const throttle = (rate) => cdp.send('Emulation.setCPUThrottlingRate', { rate })
 
-  const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().click({ timeout: 120_000 })
+  const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().dblclick({ timeout: 120_000 })
   const tabOpen = (name) => page.locator('.note-tab', { hasText: name }).first().click({ timeout: 120_000 })
   const headingOf = { 'Plan.famd': 'Plan', 'Schwer.famd': 'Schwer', 'Lang.famd': 'Lang' }
   const waitOpen = (file) => waitOpenUntil(file).catch(async (error) => {

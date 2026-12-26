@@ -176,7 +176,7 @@ const sha = async (file) => {
 const shot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
 
 const openFromTree = async (page, stem, marker) => {
-  await page.locator('.file-tree__row', { hasText: stem }).first().locator('.file-tree__entry-button').click()
+  await page.locator('.file-tree__row', { hasText: stem }).first().locator('.file-tree__entry-button').dblclick()
   await page.locator('.cm-content', { hasText: marker }).waitFor({ timeout: 20_000 })
   await sleep(600)
 }
@@ -345,7 +345,7 @@ try {
   const skizze = await sceneState(page)
   ok('idle setup: Skizze (ink) is in pen mode and scrolled', skizze.pen && skizze.scroll > 300, JSON.stringify(skizze))
   // Buch: PDF note, scrolled to a later page.
-  await page.locator('.file-tree__row', { hasText: 'Buch' }).first().locator('.file-tree__entry-button').click()
+  await page.locator('.file-tree__row', { hasText: 'Buch' }).first().locator('.file-tree__entry-button').dblclick()
   await page.locator('.note-tab.active .note-tab-main', { hasText: 'Buch' }).waitFor({ timeout: 20_000 })
   await sleep(3500)
   await page.mouse.move(700, 450)
@@ -427,7 +427,7 @@ try {
   await shot(page, '7-three-tabs-dialog')
   await app.quit()
   const mainSource = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
-  ok('dialog: the real open dialog allows multiple selection of .fanote files', /properties: \['openFile', 'multiSelections'\],\s*filters: \[\{ name: 'FaNotes-Notizen', extensions: \['fanote'\] \}\]/u.test(mainSource))
+  ok('dialog: the real open dialog allows multiple selection of .fanote files', /properties: \['openFile', 'multiSelections'\],\s*filters: \[\{ name: 'FaNotes-Notizen', extensions: \['fanote'\] \}[\],]/u.test(mainSource))
 
   // ---------- 2c. First launch with several files ----------
   const p4 = await makeProfile('launch', names)

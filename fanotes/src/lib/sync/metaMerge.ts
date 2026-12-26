@@ -35,7 +35,7 @@ export type MetaJson = null | boolean | number | string | MetaJson[] | { [key: s
  */
 export type MetaSyncPolicy = 'merge' | 'three-way' | 'whole'
 
-const CONFLICT_COPY_NAME = / \(Konflikt .+ \d{4}-\d{2}-\d{2} \d{2}-\d{2}(?: \d{1,13})?\)\.[^./]+$/u
+const CONFLICT_COPY_NAME = / \((?:Konflikt|Conflict|Conflit|Conflitto) .+ \d{4}-\d{2}-\d{2} \d{2}-\d{2}(?: \d{1,13})?\)\.[^./]+$/u
 const SCHOOL_LATEST = /^\.fanotes\/schulnetz\/(?:connections\/[^/]+\/)?(?:snapshot|lease|link)\.json$/u
 
 export const metaSyncPolicy = (path: string): MetaSyncPolicy | null => {
