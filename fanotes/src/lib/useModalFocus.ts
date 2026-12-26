@@ -14,7 +14,8 @@ type ModalFocusOptions = {
 
 /**
  * Keyboard contract of a modal dialog: focus moves into it on open (unless the dialog already focused
- * something), Tab and Shift+Tab wrap inside it, Escape can close it, and focus returns to the element
+ * something: a field with React's `autoFocus` needs `data-autofocus` too, because the palette or menu that opened the
+ * dialog takes the focus back when it closes), Tab and Shift+Tab wrap inside it, Escape can close it, and focus returns to the element
  * that opened it when it closes. Nested dialogs are left alone: the trap only acts while focus is inside
  * this dialog or nowhere in particular.
  */

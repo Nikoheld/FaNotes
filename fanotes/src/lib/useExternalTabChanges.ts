@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { NoteTab, VaultEntry } from '../types'
-import { isPdfNotePath } from './famd'
+import { companionNotePath, isPdfNotePath } from './famd'
 import { isExternalNotePath } from './externalNote'
 import { noteAfterMove } from './noteMoves'
 import { conflictCopyPath } from './sync/engine'
@@ -132,9 +132,13 @@ const fileNameOf = (path: string) => path.split('/').pop() ?? path
 const folderOf = (path: string) => path.split('/').slice(0, -1).join('/')
 
 const readDisk = async (path: string): Promise<TabDiskState> => {
+  const pdf = isPdfNotePath(path)
   try {
-    return { exists: true, content: await window.fanotes.readFile(path) }
+    // A PDF note keeps its text (the marks) in its `.famd`.
+    return { exists: true, content: await window.fanotes.readFile(pdf ? companionNotePath(path, '.famd') : path) }
   } catch (error) {
+    // A PDF nothing was written on yet has no `.famd`.
+    if (pdf && isMissingFileError(error)) return await window.fanotes.entryMissing(path).then((missing) => (missing ? { exists: false as const } : { exists: true as const, content: '' }), () => null)
     // Anything but "not there" (locked, too large, unreadable): no opinion, leave the tab alone.
     return isMissingFileError(error) ? { exists: false } : null
   }
@@ -333,7 +337,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     })
     const change = job.change
     const companion = tabVaultPaths(path)[1]
-    const famdTouched = noteFamily(path) === 'famd' || Boolean(companion && change && [...change.added, ...change.changed, ...change.removed].includes(companion))
+    const famdTouched = noteFamily(path) === 'famd' || isPdfNotePath(path) || Boolean(companion && change && [...change.added, ...change.changed, ...change.removed].includes(companion))
     switch (decision.action) {
       case 'none':
         return
@@ -405,8 +409,10 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const stamps = new Map(targets.map((path) => [path, tabStamp(path)]))
     for (const path of targets) {
       if (isPdfNotePath(path)) {
-        // A PDF note has no text to read. Only the tree can tell that it is gone, and only a change list can say it may be.
+        // Only the tree can tell that a PDF is gone, and only a change list can say it may be. Its text is read when somebody asks
+        // for this very note (a refused save, a version from the sync beside unsaved marks), not at every save of its ink.
         const change = job.change
+        if (change?.changed.includes(path)) { reads.set(path, await readDisk(path)); continue }
         if (!change || !(change.unreliable || change.removed.includes(path))) continue
         const snapshot = await snapshotOnce()
         if (snapshot && !snapshot.present.has(path)) reads.set(path, { exists: false })
