@@ -483,9 +483,11 @@ const keepPart = async () => {
   writeNotes(profile.vault, ['Anfang'])
   const many = Array.from({ length: 300 }, (_, k) => line(60 + (k % 5) * 160, 300 + Math.floor(k / 5) * 12, { length: 120 }))
   const outside = line(860, 700, { color: RIGHT, length: 240 })
-  const cases = { Blatt: [...inside, outside, line(120, 1420, { color: BELOW })], Viel: [...many, outside, line(120, 1420, { color: BELOW })], Neuform: [...many, outside, line(120, 1420, { color: BELOW })] }
+  // More than 300,000 points: this page is read over several frames, after the page was fitted to its ink.
+  const heavy = Array.from({ length: 1000 }, (_, k) => { const stroke = line(60 + (k % 5) * 160, 300 + Math.floor(k / 5) * 3, { length: 120 }); const last = stroke.points.length - 1; return { ...stroke, points: Array.from({ length: 310 }, (_, n) => ({ ...stroke.points[0], x: stroke.points[0].x + (stroke.points[last].x - stroke.points[0].x) * n / 309, t: n * 8 })) } })
+  const cases = { Blatt: [...inside, outside, line(120, 1420, { color: BELOW })], Viel: [...many, outside, line(120, 1420, { color: BELOW })], Neuform: [...many, outside, line(120, 1420, { color: BELOW })], Riesig: [...heavy, outside, line(120, 1420, { color: BELOW })] }
   fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf(['[0 0 595 842]'], 'Blatt'))
-  for (const [name, strokes] of Object.entries(cases)) fs.writeFileSync(at(name), serializeFamd(name === 'Blatt' ? '' : text(name), { ...emptyFamdPayload(AT), ink: page(strokes), paperStyle: 'lines' }, name === 'Neuform' ? 'v2' : 'v1'))
+  for (const [name, strokes] of Object.entries(cases)) fs.writeFileSync(at(name), serializeFamd(name === 'Blatt' ? '' : text(name), { ...emptyFamdPayload(AT), ink: page(strokes), paperStyle: 'lines' }, ['Neuform', 'Riesig'].includes(name) ? 'v2' : 'v1'))
   const { app, browser, page: view, cdp } = await start(profile, [1040, 820])
   try {
     for (const name of Object.keys(cases)) {
@@ -513,7 +515,7 @@ const keepPart = async () => {
       const spots = (ink) => ink.strokes.slice(0, old.strokes.length).flatMap((stroke) => stroke.points.map((point) => [point.x * ink.sourceWidth, point.y * ink.sourceHeight]))
       const [was, is] = [spots(old), spots(now)]
       const scale = name === 'Blatt' ? (is[29][0] - is[0][0]) / (was[29][0] - was[0][0]) : 1
-      const off = Math.max(...was.map(([x, y], k) => (is[k] ? Math.max(Math.abs((is[k][0] - is[0][0]) / scale - (x - was[0][0])), Math.abs((is[k][1] - is[0][1]) / scale - (y - was[0][1]))) : Infinity)))
+      const off = was.reduce((worst, [x, y], k) => Math.max(worst, is[k] ? Math.max(Math.abs((is[k][0] - is[0][0]) / scale - (x - was[0][0])), Math.abs((is[k][1] - is[0][1]) / scale - (y - was[0][1]))) : Infinity), 0)
       ok(`keep, ${name}: after the first stroke here all ink is saved where it was`, now.strokes.length === old.strokes.length + 1 && off < 0.6, `${old.strokes.length} -> ${now.strokes.length} strokes, ${off.toFixed(2)} px apart, page ${now.sourceWidth} x ${now.sourceHeight}`)
       await view.keyboard.press('Control+d')
       await openNote(view, 'Anfang')
