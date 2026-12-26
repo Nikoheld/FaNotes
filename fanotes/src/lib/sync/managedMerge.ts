@@ -7,6 +7,7 @@ import {
   CALENDAR_FIELDS,
   CALENDAR_MARKER_START,
   CALENDAR_NOTE_TITLE,
+  defaultCalendars,
   EVENT_FIELDS,
   loadCalendarMarkdown,
   serializeCalendarMarkdown,
@@ -20,9 +21,11 @@ import {
   HOMEWORK_NOTE_TITLE,
   loadHomeworkMarkdown,
   mergeHomeworkDocuments,
+  taskInstant,
   TASK_FIELDS,
   serializeHomeworkMarkdown,
   type HomeworkDocument,
+  type HomeworkTask,
 } from '../homeworkStore'
 
 export type ManagedKind = 'homework' | 'calendar'
@@ -265,4 +268,47 @@ export const mergeManagedText = (kind: ManagedKind, base: string | null, local: 
     for (const side of [l, r]) for (const task of (side.document as HomeworkDocument).tasks) if (!kept.has(task.id) && !gone.has(task.id)) return null
   }
   return same(check.document, r.document) && same(check.around, r.around) ? remote : text
+}
+
+/**
+ * `fresh`, a list written anew, without the calendars every new list starts with. They are no edit: one `current` has under
+ * the same id, perhaps renamed by the user, stays as it is there, and one the user deleted comes back only for an event in it.
+ */
+export const withoutStandardCalendars = (kind: ManagedKind, fresh: string, current: string): string => {
+  if (kind !== 'calendar') return fresh
+  const [mine, theirs] = [readSide(kind, fresh), readSide(kind, current)]
+  if (!mine || !theirs || mine.empty || theirs.empty) return fresh
+  const [standard, held] = [byId(defaultCalendars()), byId(theirs.document.calendars)]
+  const used = new Set(mine.document.events.map((event) => event.calendarId))
+  const left = mine.document.calendars.flatMap((calendar) => {
+    if (!same(calendar, standard.get(calendar.id))) return [calendar]
+    return held.get(calendar.id) ?? (used.has(calendar.id) ? [calendar] : [])
+  })
+  // A list without calendars would read as the standard ones.
+  const calendars = left.length ? left : theirs.document.calendars
+  if (same(calendars, mine.document.calendars)) return fresh
+  const text = serializeCalendarMarkdown({ ...mine.document, calendars })
+  const block = locateEmbeddedJsonComment(text, MARKERS[kind])
+  return block ? mine.around.before + text.slice(block.start, block.end) + mine.around.after : fresh
+}
+
+/** Whether the task has a time of its own in the file: the reader puts the present one where it is missing. */
+const timed = (source: string, id: string): boolean => {
+  const text = plainText(source)
+  const block = locateEmbeddedJsonComment(text, MARKERS.homework)
+  const raw = block && JSON.parse(text.slice(block.jsonStart, block.jsonEnd)) as HomeworkDocument
+  return Boolean(Date.parse(raw?.tasks.find((task) => task.id.trim() === id)?.updatedAt ?? ''))
+}
+
+/** A task both lists have with different content, and no time says which one is later: a merge would drop one of them. */
+export const hasUndecidedTask = (kind: ManagedKind, local: string, remote: string): boolean => {
+  if (kind !== 'homework') return false
+  const [mine, theirs] = [readSide(kind, local), readSide(kind, remote)]
+  const others = byId(theirs?.document.tasks ?? [])
+  const content = (task: HomeworkTask) => ({ ...Object.fromEntries(Object.entries(task).filter(([key]) => TASK_FIELDS.has(key))), createdAt: '', updatedAt: '' })
+  return (mine?.document.tasks ?? []).some((task) => {
+    const other = others.get(task.id)
+    if (!other || same(content(task), content(other))) return false
+    return !timed(local, task.id) || !timed(remote, task.id) || taskInstant(task) === taskInstant(other)
+  })
 }

@@ -21,6 +21,7 @@ on:
       - 'fanotes/src/lib/inkDocument.ts'
       - 'fanotes/src/lib/inkGrowRemap.ts'
       - 'fanotes/scripts/fixtures/calendar-merge-cases.json'
+      - 'fanotes/scripts/fixtures/new-list-cases.json'
       - 'fanotes/src/lib/managedNoteStore.ts'
       - 'fanotes/src/lib/homework*.ts'
       - 'fanotes/src/lib/calendarModel.ts'

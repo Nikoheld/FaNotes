@@ -62,6 +62,25 @@ that are there at every save, also after the list was published to an API channe
 - **Before writing** the result is read back and must hold exactly the merged entries, else refuse. If it equals R, R's file
   is taken as it is.
 
+## A new list in place of a long one
+
+The user trashes or renames the list, and the app writes a new one under the same name with the next entry. The size guard
+(here and on the server) refuses a very short file over a long one, so the account's list comes back. The new list (L) then
+joins it (R), and the result is uploaded in the same cycle (`joinNewList`, cases in `scripts/fixtures/new-list-cases.json`):
+
+- **No common version:** an entry L lacks is not deleted. A mark in `deletedTasks` counts as always.
+- **The same task, different content:** the later `updatedAt` wins. The same or no time: refuse. Events: as above, both stay.
+- **The three standard calendars** every new list starts with are no edit while they are unchanged: one R has under that id,
+  perhaps renamed, stays as in R; one R does not have comes back only for an event in it. Also for "The two names", rule 3.
+- **Only after the user's own trash or rename** in the app (the open mark, `isNewList`). Any other list the guard refuses keeps
+  its conflict copy, also when it holds nothing new: it may be the user's own large deletion, and the copy is its only trace.
+- **L without entries, or an empty file:** R as it is, no copy.
+- **Refused** (also a damaged L, another note, or a result that is still very short): L stays as a conflict copy beside R.
+
+A short list is replaced as the user did it: the old entries are in the trash, or in the renamed file. Another device changed
+it at the same time: its version comes back, and the new list joins it without a common version, as above. The version synced
+before the list was trashed or renamed is none for the new file. A deletion the user makes **in** a list still counts.
+
 ## The open page
 
 The Tasks page and the calendar never write the list from memory over the file (`src/lib/managedNoteStore.ts`). A save
