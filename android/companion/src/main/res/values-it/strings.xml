@@ -2246,6 +2246,10 @@
     <string name="recovery_help">Non è stato possibile salvare questo lavoro normalmente. Puoi aprire una copia come nuova nota o nuovo file. Resta qui finché non la elimini.</string>
     <string name="recovery_empty_title">Nessuna copia di sicurezza</string>
     <string name="recovery_empty_body">Qui non c’è niente in attesa.</string>
+    <string name="leave_unsaved_title">Nota non salvata</string>
+    <string name="leave_unsaved_body">Non è stato possibile salvare questa nota. Le tue modifiche sono conservate come copia non salvata in «%1$s».</string>
+    <string name="leave_unsaved_stay">Resta</string>
+    <string name="leave_unsaved_leave">Esci</string>
     <string name="recovery_notice_title">Il lavoro non salvato è stato conservato</string>
     <string name="recovery_unknown_note">Nota sconosciuta</string>
     <string name="recovery_unknown_file">File sconosciuto</string>

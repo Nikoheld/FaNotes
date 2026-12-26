@@ -314,7 +314,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun openNote(path: String, target: DocTarget? = null) {
         // Only a note has an editor. Media, other files and story folders have their own viewer and are never read as text.
         if (!isNotePath(path)) { openFile(path); return }
-        val request = ++editorRequest
+        val request = newEditorRequest()
         if (editor == null) { showNote(path, target); return }
         // Another note is still open (a new note that was slow to arrive): it is saved and let go first, so that the new
         // one, maybe the same file, is read only after that.
@@ -323,9 +323,11 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             editorSwitch.withLock {
                 // Overtaken while it waited: whatever came later decides about the open note.
                 if (request != editorRequest) return@withLock
+                val current = editor
+                val show = { pendingEditorMode = mode; showNote(path, target) }
                 // A failed save keeps the open note on screen, with its message.
-                if (editor?.close(replaced = true) == false) return@withLock
-                if (request == editorRequest) { pendingEditorMode = mode; showNote(path, target) }
+                if (current?.close(replaced = true) == false) { askToLeave(current, request, replaced = true, show); return@withLock }
+                if (request == editorRequest) show()
             }
         }
     }
@@ -342,13 +344,56 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     /** Saves and closes the open note; the page leaves only once it is saved. The job ends when that is decided. */
     fun closeEditor(): kotlinx.coroutines.Job? {
         if (editor == null) return null
-        editorRequest++
+        val request = newEditorRequest()
         return viewModelScope.launch {
             editorSwitch.withLock {
                 val current = editor ?: return@withLock
-                if (current.close()) { editor = null; editorPath = null; unsavedPath = null; back(); reload() }
+                val gone = { unsavedPath = null; back(); reload() }
+                if (current.close()) { editor = null; editorPath = null; gone() }
                 // Signed out, the page is only there to fix a note that holds up the sign-in: back leads there again.
                 else if (!notesAccount) back()
+                else askToLeave(current, request, replaced = false, gone)
+            }
+        }
+    }
+
+    /** A note that cannot be saved is being left: the person is asked, and [proceed] goes where they wanted to. */
+    class LeaveQuestion(val editor: NoteEditorController, val request: Int, val replaced: Boolean, val proceed: () -> Unit)
+    var leaveQuestion by mutableStateOf<LeaveQuestion?>(null); private set
+
+    /** A newer wish to go somewhere replaces the question about an older one. */
+    private fun newEditorRequest(): Int { leaveQuestion = null; return ++editorRequest }
+
+    /**
+     * After a close that failed, under [editorSwitch]; the question itself waits outside it. Only asked when every edit
+     * is in a complete recovery copy. Signed out, the page belongs to the sign-in, which has its own way (settleEdits).
+     */
+    private suspend fun askToLeave(current: NoteEditorController, request: Int, replaced: Boolean, proceed: () -> Unit) {
+        if (!notesAccount || !current.canLeaveInRecovery()) return
+        if (request == editorRequest && current === editor) leaveQuestion = LeaveQuestion(current, request, replaced, proceed)
+    }
+
+    fun stayInNote() {
+        val question = leaveQuestion ?: return
+        leaveQuestion = null
+        question.editor.saveLater()
+    }
+
+    fun leaveNote(): kotlinx.coroutines.Job? {
+        val question = leaveQuestion ?: return null
+        leaveQuestion = null
+        return viewModelScope.launch {
+            editorSwitch.withLock {
+                val current = question.editor
+                if (editor !== current || question.request != editorRequest) return@withLock
+                // The save may work by now: then the note closes as ever and no copy stays. Else the copy is judged anew.
+                if (!current.close(question.replaced) && !current.leaveInRecovery()) return@withLock
+                // At once: an editor that was let go must not be closed again.
+                editor = null; editorPath = null
+                recovery.refresh()
+                if (question.request == editorRequest) question.proceed()
+                // A newer wish waits for the mutex and goes its own way; only the empty page must not stay.
+                else if (route.page == Page.Editor) back()
             }
         }
     }
@@ -1877,10 +1922,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     fun applyNotify(link: ch.fasrv.fanotes.schulnetz.NotifyLink) {
         if (editor == null) { applyNotificationRoute(link); return }
-        editorRequest++
+        val request = newEditorRequest()
         viewModelScope.launch {
             editorSwitch.withLock {
-                if (editor?.close() != false) { editor = null; editorPath = null; applyNotificationRoute(link) }
+                val current = editor
+                if (current?.close() != false) { editor = null; editorPath = null; applyNotificationRoute(link) }
+                else askToLeave(current, request, replaced = false) { applyNotificationRoute(link) }
             }
         }
     }

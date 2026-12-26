@@ -95,3 +95,14 @@ fun RecoveryProblemDialog(model: CompanionModel) {
         text = { Text(body, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
         confirmButton = { TextButton(onClick = model.recovery::dismissProblem) { Text(t(R.string.close), style = MaterialTheme.typography.labelLarge) } })
 }
+
+/** A note that cannot be saved is being left: its changes are in a recovery copy, and the person decides. */
+@Composable
+fun LeaveUnsavedDialog(model: CompanionModel) {
+    if (model.leaveQuestion?.editor?.let { it === model.editor } != true) return
+    AlertDialog(onDismissRequest = model::stayInNote, shape = MaterialTheme.shapes.extraLarge,
+        title = { Text(t(R.string.leave_unsaved_title), style = MaterialTheme.typography.headlineSmall) },
+        text = { Text(t(R.string.leave_unsaved_body, t(R.string.recovery_copies)), Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        confirmButton = { TextButton(onClick = { model.leaveNote() }) { Text(t(R.string.leave_unsaved_leave), style = MaterialTheme.typography.labelLarge) } },
+        dismissButton = { TextButton(onClick = model::stayInNote) { Text(t(R.string.leave_unsaved_stay), style = MaterialTheme.typography.labelLarge) } })
+}

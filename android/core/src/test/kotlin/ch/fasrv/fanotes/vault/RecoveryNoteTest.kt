@@ -5,6 +5,7 @@ import ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.StrokePoint
+import ch.fasrv.fanotes.sync.sha256Hex
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
 import java.io.File
@@ -213,14 +214,15 @@ class RecoveryNoteTest {
     fun aLoosePdfIsFoundByItsHash() {
         disk.write("Bio/Skript.pdf", own)
         val empty = store.readNote("Bio/Skript.pdf")
-        assertNull(notePdfHash(io, empty), "nothing tells it from another PDF without handwriting")
+        // The hash is of the PDF the note was opened with ([OpenedPdf]), whatever lies at the path later.
+        assertEquals(sha256Hex(own), notePdfHash(io, empty), "the PDF of the opening, also without handwriting")
         store.save(empty, drawn(empty.document, 1), empty.markdown, made)
         val note = store.readNote("Bio/Skript.pdf")
         val copy = copyOf(note)
         disk.move("Bio/Skript.pdf", "Bio/Neu.pdf")
         disk.move("Bio/Skript.famd", "Bio/Neu.famd")
         disk.write("Bio/Skript.pdf", foreign)
-        assertNull(notePdfHash(io, note), "another PDF has its name")
+        assertEquals(sha256Hex(own), notePdfHash(io, note), "never the other PDF that has its name now")
         val restored = restore(copy)
         assertRestored(restored, own)
         // Converted meanwhile: the archive holds the same PDF.
