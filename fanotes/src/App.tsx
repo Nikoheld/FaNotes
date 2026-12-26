@@ -4433,7 +4433,9 @@ export default function App({ startupBootstrap }: AppProps) {
       // than tabsRef until React's passive effect runs. Never overwrite it
       // with the stale tab snapshot during a rapid type-and-close gesture.
       pendingWrites.current.set(closing.path, latestContent)
-      const saved = await saveContent(closing.path, latestContent)
+      // A PDF nobody typed in: only its reading time is written. If its .famd holds a newer text by now, that one stays, and
+      // the tab still closes. As an edit it would be refused, and the board of the tab that stays would write its old page.
+      const saved = await saveContent(closing.path, latestContent, isPdfNotePath(path) && latestContent === closing.savedContent ? { untyped: true } : undefined)
       // Keep the tab open after an I/O failure or if the user produced a newer
       // edit while this save was in flight.
       if (!saved || pendingWrites.current.has(closing.path)) return
@@ -10487,6 +10489,8 @@ export default function App({ startupBootstrap }: AppProps) {
     refreshTab: (path, text) => reloadCleanTab(path, true, text, true),
     reopenPdf: async (path, page) => {
       await handOverBoard(path)
+      // The step wrote the text beside the PDF: what the tab writes while it closes is made from that one.
+      await reloadCleanTab(path, false)
       // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
       // It is kept and drawn on the reopened note, where the pen was on the screen.
       const { gestures: kept, stop } = keepStrokes(drawingOpenRef.current ? unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null : null)

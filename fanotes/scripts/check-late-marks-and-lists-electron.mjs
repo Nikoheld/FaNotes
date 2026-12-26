@@ -40,7 +40,7 @@ for (const name of LISTS) {
 }
 const FRESH = 'Skript neu'
 fs.writeFileSync(at(`${FRESH}.pdf`), await plainPdf())
-const PDFS = ['Skript Vorlage', 'Skript offen', 'Skript gleich', 'Skript Programm']
+const PDFS = ['Skript Vorlage', 'Skript zu', 'Skript offen', 'Skript gleich', 'Skript Programm']
 for (const name of PDFS) {
   fs.writeFileSync(at(`${name}.pdf`), await plainPdf())
   fs.writeFileSync(at(`${name}.famd`), serializeFamd('', { ...emptyFamdPayload(AT), pdfFrame: 2, ink: inkOf(stroke(0.6, OURS)) }, 'v1'))
@@ -167,6 +167,20 @@ try {
     ok(`${title}: the mark of the others is there`, now.includes('Elektrische'), now.join(' | '))
     ok(`${title}: the mark made here is there`, now.includes('Energie'), now.join(' | '))
     ok(`${title}: the handwriting of the others is there`, payloadOf(FRESH).ink?.strokes.some(({ color }) => color === THEIRS))
+  })
+
+  // Closing writes the reading time of a PDF that was open for some seconds: from the text the tab knows.
+  await check('a PDF only looked at, its text changed by another program, then closed', async (title) => {
+    const name = 'Skript zu'
+    await openPdf(name)
+    await arrive(`${name}.famd`, theirNote(name, () => ({}), 'Von nebenan.\n'), false)
+    await sleep(4000)
+    const tab = page.locator('.note-tab', { hasText: name })
+    await tab.locator('button').last().click()
+    await sleep(2500)
+    ok(`${title}: the tab is closed`, await tab.count() === 0)
+    ok(`${title}: the newer text stays`, parseFamd(fs.readFileSync(at(`${name}.famd`), 'utf8')).markdown.includes('Von nebenan.'))
+    inkIsThere(title, name)
   })
 
   for (const [how, name] of [['before', 'Links offen'], ['right before the write', 'Links gleich']]) await check(`a link removed, one added elsewhere ${how}`, async (title) => {
