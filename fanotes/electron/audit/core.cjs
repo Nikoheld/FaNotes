@@ -44,6 +44,10 @@ const ERRORS = {
 class AuditError extends Error {
   constructor(code, message, next) { super(message ?? ERRORS[code][0]); this.code = code; this.next = next ?? ERRORS[code][1] }
 }
+/** For a record that is there and could not be read: held by somebody for the moment, or a real fault. */
+const unreadable = (what, word, many = false) => (word === 'in-use' || word === 'changing'
+  ? new AuditError('busy', `${what} ${many ? 'are' : 'is'} being written or held by another program just now.`, 'Nothing is known about it from this call. Try again in a moment.')
+  : new AuditError('failed', `${what} cannot be read (${word}).`))
 /** Whatever says no: an answer names one of the reasons above. */
 const reasonOf = (code) => (typeof code === 'string' && Object.hasOwn(ERRORS, code) ? code : 'audit-off')
 const failure = (code, message, next) => ({ ok: false, error: { code, message: message ?? ERRORS[code][0], ...(next ?? ERRORS[code][1] ? { do: next ?? ERRORS[code][1] } : {}) } })
@@ -157,4 +161,4 @@ const createCleaner = (secrets, pseudonyms) => createRedactor({ secrets: () => s
 /** The last line of a snapshot: a keyed checksum of everything before it. */
 const sealOf = (text, names) => `${JSON.stringify({ end: names.pseudonyms.text(createHash('sha256').update(text).digest('hex')) })}\n`
 
-module.exports = { AuditError, ERRORS, MAX_RESULT_CHARS, NOTE_ID, NOTICE, TEXT_ID, checkArgs, createCleaner, createNames, envelope, failure, failureOf, reasonOf, schemaOf, sealOf }
+module.exports = { AuditError, ERRORS, MAX_RESULT_CHARS, NOTE_ID, NOTICE, TEXT_ID, checkArgs, createCleaner, createNames, envelope, failure, failureOf, reasonOf, schemaOf, sealOf, unreadable }
