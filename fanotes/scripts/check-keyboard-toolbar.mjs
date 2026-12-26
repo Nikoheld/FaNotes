@@ -61,7 +61,7 @@ const runOnce = () => {
   const formatBlock = typeBlock.slice(formatStart, typeBlock.indexOf('}', formatStart) + 1)
   assert.match(formatBlock, /height:\s*28px/)
   assert.match(formatBlock, /mask-image:\s*none/)
-  assert.match(unified, /\.formatting-toolbar button,[\s\S]*?\{[^}]*width:\s*28px;[^}]*height:\s*28px;[^}]*border-radius:\s*7px/)
+  assert.match(unified, /\.formatting-toolbar button,[\s\S]*?\{[^}]*width:\s*28px;[^}]*height:\s*28px;[^}]*border-radius:\s*var\(--radius-md\)/)
 
   assert.match(unified, /\.lw-draw-toolbar\.is-docked-chrome \.lw-segmented button\.is-active,[\s\S]*?background:\s*var\(--toolbar-active-bg\)/)
   assert.match(css, /\.lw-draw-toolbar\.is-docked-chrome \{/)
