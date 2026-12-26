@@ -2297,6 +2297,7 @@
   "der Textmodus erkennt jetzt auch Schreibschrift und Ligaturen, bei denen mehrere Buchstaben ohne Absetzen in einem einzigen durchgehenden Stiftstrich verbunden sind": "le mode texte reconnaît désormais aussi l’écriture cursive et les ligatures, où plusieurs lettres sont reliées en un seul trait continu sans lever le stylet",
   "Der Timer wurde angehalten, weil er länger als 2 Stunden ohne die App lief. Diese Zeit wurde nicht gezählt.": "Le minuteur a été arrêté, car il a tourné plus de 2 heures sans l’app. Ce temps n’a pas été compté.",
   "Der Titel der Freigabe ist unvollständig.": "Le titre du partage est incomplet.",
+  "Der Titel würde verloren gehen. Lösche ihn zuerst, dann lässt sich der Abschnitt auflösen.": "Le titre serait perdu. Supprime-le d’abord, la section pourra ensuite être dissoute.",
   "Der Treiber sendet die Taste als Tastenkürzel oder als Scrollen. Nur was du anlernst, wird abgefangen; Esc bricht ab.": "Le pilote envoie la touche comme raccourci clavier ou comme défilement. Seul ce que tu apprends est intercepté ; Échap annule.",
   "Der Update-Download": "Le téléchargement de la mise à jour",
   "Der Update-Download antwortet mit HTTP": "Le téléchargement de la mise à jour répond avec HTTP",

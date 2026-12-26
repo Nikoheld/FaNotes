@@ -2297,6 +2297,7 @@
   "der Textmodus erkennt jetzt auch Schreibschrift und Ligaturen, bei denen mehrere Buchstaben ohne Absetzen in einem einzigen durchgehenden Stiftstrich verbunden sind": "text mode now also recognizes cursive writing and ligatures where several letters are joined in one continuous pen stroke without lifting the pen",
   "Der Timer wurde angehalten, weil er länger als 2 Stunden ohne die App lief. Diese Zeit wurde nicht gezählt.": "The timer was stopped because it ran for more than 2 hours without the app. That time was not counted.",
   "Der Titel der Freigabe ist unvollständig.": "The share title is incomplete.",
+  "Der Titel würde verloren gehen. Lösche ihn zuerst, dann lässt sich der Abschnitt auflösen.": "The title would be lost. Delete it first, then the section can be dissolved.",
   "Der Treiber sendet die Taste als Tastenkürzel oder als Scrollen. Nur was du anlernst, wird abgefangen; Esc bricht ab.": "The driver sends the key as a shortcut or as scrolling. Only what you teach it is intercepted; Esc cancels.",
   "Der Update-Download": "The update download",
   "Der Update-Download antwortet mit HTTP": "The update download responds with HTTP",
