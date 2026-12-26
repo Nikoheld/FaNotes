@@ -52,7 +52,6 @@ import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
-import kotlin.io.path.relativeTo
 
 /**
  * The note text of a Markdown file. A file with an embedded FaNotes payload is cut at it, as before; a plain
@@ -2181,8 +2180,7 @@ class DirectoryVault(val root: Path) : VaultIo {
     override fun delete(path: String) {
         val target = resolve(path)
         if (Files.isDirectory(target)) {
-            // The walk holds an open directory handle per level until it is closed.
-            Files.walk(target).use { walk -> walk.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
+            deleteTree(target)
         } else {
             Files.deleteIfExists(target)
         }
@@ -2215,32 +2213,13 @@ class DirectoryVault(val root: Path) : VaultIo {
         return if (Files.exists(target)) Files.getLastModifiedTime(target).toMillis() else 0L
     }
 
-    override fun list(directory: String): List<VaultEntry> {
-        val dir = if (directory.isBlank()) root else resolve(directory)
-        if (!Files.isDirectory(dir)) return emptyList()
-        return Files.list(dir).use { stream ->
-            // A file deleted between the listing and its attributes (a conflict resolved, a sync delete) is gone: skip it,
-            // or one vanished file fails the whole listing and the vault looks unreachable.
-            stream.map { child ->
-                val relative = child.relativeTo(root).toString().replace('\\', '/')
-                try {
-                    VaultEntry(relative, Files.isDirectory(child), if (Files.isRegularFile(child)) Files.size(child) else 0L, Files.getLastModifiedTime(child).toMillis())
-                } catch (_: java.nio.file.NoSuchFileException) { null }
-            }.filter { it != null }.map { it!! }.collect(java.util.stream.Collectors.toList()) // Stream.toList() is API 34
-        }
-    }
+    /** Test seam of [DirectoryLook]: runs before an entry is looked at, so that a test can move it away right then. */
+    internal var beforeLook: ((Path) -> Unit)? = null
 
-    override fun walkFiles(): List<VaultEntry> {
-        if (!Files.isDirectory(root)) throw java.nio.file.NoSuchFileException(root.toString())
-        return Files.walk(root).use { stream ->
-            stream.filter { Files.isRegularFile(it) }.map { file ->
-                val relative = file.relativeTo(root).toString().replace('\\', '/')
-                try {
-                    VaultEntry(relative, false, Files.size(file), Files.getLastModifiedTime(file).toMillis())
-                } catch (_: java.nio.file.NoSuchFileException) { null }
-            }.filter { it != null }.map { it!! }.collect(java.util.stream.Collectors.toList())
-        }
-    }
+    override fun list(directory: String): List<VaultEntry> =
+        DirectoryLook(root, beforeLook).entries(if (directory.isBlank()) root else resolve(directory))
+
+    override fun walkFiles(): List<VaultEntry> = DirectoryLook(root, beforeLook).files()
 
     private fun resolve(path: String): Path {
         val normal = normalize(path)
