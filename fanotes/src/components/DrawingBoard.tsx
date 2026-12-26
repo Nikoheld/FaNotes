@@ -471,7 +471,7 @@ import {
   paperRulingTileOrigin,
 } from '../lib/paperRuling'
 import { noteLinksAfterOriginGrow, type NoteLinkRecord } from '../lib/noteLink'
-import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, type NoteTextField } from '../lib/noteTextField'
+import { noteTextFieldsAfterOriginGrow, noteTextFieldsAfterSectionMoves, noteTextFieldTopPx, takeNoteTextFieldPlaces, type HeldPlaces, type NoteTextField } from '../lib/noteTextField'
 import { paperPagesSized } from '../lib/watchPaperPages'
 import { holdInkSheet } from '../lib/inkSheetHeight'
 import {
@@ -1285,10 +1285,10 @@ export type DrawingBoardProps = {
   sectionsEnabled?: boolean
   /** Sheet-relative note links. Remapped with the ink when the write page grows. */
   noteLinks?: readonly NoteLinkRecord[]
-  onNoteLinksExtent?: (links: readonly NoteLinkRecord[]) => void
+  onNoteLinksExtent?: (links: readonly NoteLinkRecord[], held?: HeldPlaces) => void
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
-  onTextFieldsExtent?: (fields: readonly NoteTextField[]) => void
+  onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces) => void
   /** The saved page box (size, origin pad) of the opened drawing is on the sheet now. */
   onPageBoxApplied?: () => void
   /** A shared note open for live co-editing: strokes sync as a CRDT and the others' pens show on the sheet. */
@@ -2910,9 +2910,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (drawingId) drawingIdRef.current = drawingId
   }, [drawingId])
 
+  // The page grew only on screen (ink beyond its stored edge, note just opened): the boxes and links as the note holds them.
+  const viewGrownRef = useRef<{ fields: readonly NoteTextField[]; links: readonly NoteLinkRecord[] } | null>(null)
+  const openingFitRef = useRef(false)
+
   const setDirty = useCallback((dirty: boolean) => {
     if (exportingCanvasRef.current) return
     dirtyRef.current = dirty
+    if (dirty && viewGrownRef.current) {
+      // The first real change saves the grown page, so the boxes and links are saved as they stand on it too.
+      viewGrownRef.current = null
+      onNoteLinksExtentRef.current?.(noteLinksRef.current)
+      onTextFieldsExtentRef.current?.(textFieldsRef.current)
+    }
     if (!dirty) dirtySinceRef.current = null
     else dirtySinceRef.current ??= performance.now()
     setIsDirty(dirty)
@@ -4516,6 +4526,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // follows (fit to ink, sheet larger than the page) remaps from that
       // box, not from whatever this board measured before the document came.
       paintedLayoutRef.current = { w: sourceWidthRef.current, h: sourceHeightRef.current }
+      const viewGrown = viewGrownRef.current
+      if (viewGrown) {
+        // The note was read again without a change here: its page is the stored one, so are its boxes and links.
+        viewGrownRef.current = null
+        noteLinksRef.current = viewGrown.links
+        onNoteLinksExtentRef.current?.(viewGrown.links, 'back')
+        textFieldsRef.current = takeNoteTextFieldPlaces(textFieldsRef.current, viewGrown.fields)
+        onTextFieldsExtentRef.current?.(viewGrown.fields, 'back')
+      }
       inkHeldRef.current = Boolean((Array.isArray(raw.strokes) && raw.strokes.length) || (Array.isArray(raw.sections) && raw.sections.length))
       pendingGrowRemapRef.current = null
       pendingStaleLayoutRef.current = null
@@ -4601,10 +4620,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         const document: unknown = JSON.parse(initialDrawingJson)
         if (!document || typeof document !== 'object') throw new Error('Kein Zeichnungsobjekt')
         const raw = document as Partial<DrawingDocument>
-        const strokes = safeInkStrokes(raw.strokes, initialColorRef.current)
+        // Ink beyond the page edge stays where it is: pinned to the edge, the next save would have flattened it for good.
+        // The page grows around it on screen (fitLoadedPageRef). A PDF's sheet is its pages and cannot grow.
+        const bounds = { clampToSheet: Boolean(raw.pdfLayout) || Boolean(resolvePaperElement()?.classList.contains('is-pdf-note')) }
+        const strokes = safeInkStrokes(raw.strokes, initialColorRef.current, bounds)
         const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => safeInkStrokes(value, initialColorRef.current, { clampToSheet: false }))
         const history = decodeInkHistory(strokes, raw.inkHistory, (entry) => {
-          const parsed = safeInkStrokes([entry], initialColorRef.current)
+          const parsed = safeInkStrokes([entry], initialColorRef.current, bounds)
           return parsed.length === 1 ? parsed[0] : null
         })
         applyLoaded(raw, strokes, loadedSections, history)
@@ -5803,18 +5825,23 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // then measured the boxes against a sheet without the note's page and
     // saved that, so every open moved them again.
     // On a PDF the boxes and links sit on their page (fractions of the page box), never on the sheet.
+    // Opening a note is no change to it: what this grow moves is kept on screen until the first real one.
+    const held = openingFitRef.current && !dirtyRef.current
+      ? () => { setDirty(true); bumpRevision() }
+      : undefined
+    if (held) viewGrownRef.current ??= { fields: textFieldsRef.current, links: noteLinksRef.current }
     const placedFollowInk = !paper?.classList.contains('is-pdf-note') && !inkLoadBlocksSave() && (
       activeStrokeRef.current !== null || strokesRef.current.length > 0 || sectionsRef.current.length > 0
     )
     const remappedLinks = placedFollowInk ? noteLinksAfterOriginGrow(noteLinksRef.current, placedFrom, placedTo) : noteLinksRef.current
-    if (remappedLinks !== noteLinksRef.current) {
+    if (remappedLinks !== noteLinksRef.current || held) {
       noteLinksRef.current = remappedLinks
-      onNoteLinksExtentRef.current?.(remappedLinks)
+      onNoteLinksExtentRef.current?.(remappedLinks, held)
     }
     const remappedFields = placedFollowInk ? noteTextFieldsAfterOriginGrow(textFieldsRef.current, placedFrom, placedTo) : textFieldsRef.current
-    if (remappedFields !== textFieldsRef.current) {
+    if (remappedFields !== textFieldsRef.current || held) {
       textFieldsRef.current = remappedFields
-      onTextFieldsExtentRef.current?.(remappedFields)
+      onTextFieldsExtentRef.current?.(remappedFields, held)
     }
     // Placed pictures (WorksheetLayer) keep their paper pixel the same way.
     if (placedFollowInk && paper) paper.dispatchEvent(new CustomEvent(SHEET_ORIGIN_GROW_EVENT, { detail: { padX: addX, padY: addY } }))
@@ -5869,7 +5896,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     ) || null
     paintedLayoutRef.current = { w: nextPaintW, h: nextPaintH }
     exportCacheRef.current = null
-    setDirty(true)
+    if (!held) setDirty(true)
     // A bottom/right grow keeps every painted row where it is (0–1 ink and
     // the paint height rescale together); only an origin pad moves the ink.
     // The slice is re-planned first so a grow under the pen is covered by
@@ -5898,7 +5925,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     canvasQualityKeyRef.current = ''
     redraw(true)
     return true
-  }, [applyInkExtentStyles, forEachTrackedPoint, inkLoadBlocksSave, inline, planInkWindowNow, resolvePaperElement, setDirty, redraw])
+  }, [applyInkExtentStyles, bumpRevision, forEachTrackedPoint, inkLoadBlocksSave, inline, planInkWindowNow, resolvePaperElement, setDirty, redraw])
 
   /**
    * The 0–1 ink space is the painted sheet (`.unified-paper`), the same box
@@ -5968,6 +5995,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const prevH = sourceHeightRef.current
     const prevW = sourceWidthRef.current
     const box = inkAbsoluteBounds(strokesRef.current, prevW, prevH)
+    if (openingFitRef.current && box.maxX <= prevW + 0.5 && box.maxY <= prevH + 0.5) return false
     const extent = writeExtentFromContent({ minX: 0, minY: 0, maxX: box.maxX, maxY: box.maxY })
     return setPageExtent(Math.max(prevH, extent.height), Math.max(prevW, extent.width))
   }, [setPageExtent])
@@ -6329,12 +6357,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const fitLoadedPageRef = useRef(() => {})
   fitLoadedPageRef.current = () => {
-    // A packed page never took this fit: its strokes used to come frames
-    // after it ran. Now that it opens in one pass it still does not, so
-    // opening a big page does not grow it and rewrite the note; writing near
-    // an edge grows it as before.
-    if (!packedInk?.columns) fitPageToInk()
-    absorbPaintedOneCanvas()
+    // Opening a note writes nothing. A page whose ink only comes near its edge stays as it is stored; writing there
+    // grows it. Ink beyond the edge gets its room now, on screen only (setPageExtent, `held`).
+    openingFitRef.current = true
+    try {
+      if (!packedInk?.columns) fitPageToInk()
+      absorbPaintedOneCanvas()
+    } finally {
+      openingFitRef.current = false
+    }
   }
 
   // Once per loaded document. fitPageToInk changes identity with every page

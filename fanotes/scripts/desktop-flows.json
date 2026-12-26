@@ -99,6 +99,7 @@
   {"name": "Note export (unit)", "run": "npm run check:note-export-unit", "seconds": 2},
   {"name": "Notes and PDFs in their own window (every way to open one, edits seen on both sides, rename, move, trash, outside change, restart, off-screen place, memory of 20 windows)", "run": "npm run check:note-popout-electron || { echo \"::warning::note popout check failed once; retrying\"; npm run check:note-popout-electron; }", "seconds": 150},
   {"name": "Opening a note that is already being opened (start, double click, another note in between)", "run": "npm run check:open-note-twice", "seconds": 40},
+  {"name": "Opening a note writes nothing (.md with ink, .famd, PDF, text boxes, .fanote, two devices); ink beyond the page edge is shown, printed and written beside", "run": "npm run check:open-writes-nothing-electron", "seconds": 110},
   {"name": "Organisation QoL checks", "run": "npm run check:qol-night-organisation-desktop || { echo \"::warning::organisation qol check failed once; retrying\"; npm run check:qol-night-organisation-desktop; }", "seconds": 10},
   {"name": "Password protected PDF note (refused password is reported, right one opens, default export hands out the file)", "run": "npm run check:pdf-encrypted-desktop || { echo \"::warning::pdf encrypted check failed once; retrying\"; npm run check:pdf-encrypted-desktop; }", "seconds": 29},
   {"name": "PDF find unit checks (pattern validation, regex replace, replace all)", "run": "npm run check:pdf-find", "seconds": 1},

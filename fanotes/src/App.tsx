@@ -288,6 +288,7 @@ import {
   patchNoteTextField,
   placeNoteTextField,
   takeNoteTextFieldPlaces,
+  type HeldPlaces,
   type NoteTextField,
 } from './lib/noteTextField'
 import { formFieldTextBox, textBoxOfFormField } from './lib/pdfForm/fit'
@@ -454,6 +455,13 @@ import type { AppSettings, BootstrapData, CloseRequest, DesktopThemeState, Creat
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
+/** The first write of boxes or links placed on a page grown on screen only: the board saves that page with them. */
+const savePageOfHeldPlaces = (held: { current: (() => void) | null }) => {
+  const savePage = held.current
+  held.current = null
+  savePage?.()
+}
+
 /** Same marks (text boxes or note links), by id and order: a remap of these, not of another note's. */
 const sameMarkIds = (left: readonly { id: string }[], right: readonly { id: string }[]) => (
   left.length === right.length && left.every((mark, index) => mark.id === right[index].id)
@@ -1438,7 +1446,10 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Notes whose companion could not be read when they were opened (null from `loadNoteCompanion` alone also means: there is none). */
   const companionUnreadableRef = useRef(new Set<string>())
   /** A remap (page grow, section edit) that came while the note's boxes were still being read; applied once they are. */
-  const pendingTextFieldPlacesRef = useRef<{ path: string; fields: readonly NoteTextField[] } | null>(null)
+  const pendingTextFieldPlacesRef = useRef<{ path: string; fields: readonly NoteTextField[]; held?: HeldPlaces } | null>(null)
+  // The ink board grew the opened page on screen only (HeldPlaces): the places it gave are not written yet.
+  const heldFieldPlacesRef = useRef<(() => void) | null>(null)
+  const heldLinkPlacesRef = useRef<(() => void) | null>(null)
   const applyPendingTextFieldPlacesRef = useRef<(path: string) => void>(() => undefined)
   /** The note whose boxes the app is writing itself: until they are read again, a remap of the boxes from before says nothing. */
   const textFieldsWrittenPathRef = useRef<string | null>(null)
@@ -2143,6 +2154,8 @@ export default function App({ startupBootstrap }: AppProps) {
     textFieldSessionRef.current += 1
     // A remap queued for the last note (or an earlier load of this one) never applies to this load.
     pendingTextFieldPlacesRef.current = null
+    heldFieldPlacesRef.current = null
+    heldLinkPlacesRef.current = null
     noteTextFieldsRef.current = []
     setNoteTextFields([])
     textFieldDirtyRef.current = false
@@ -5333,6 +5346,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // A shared note one may only read: nothing typed here would ever reach the others.
     if (textFieldsReadOnlyRef.current) return
     if (!placesOnly) textFieldsChangedPathRef.current = path
+    savePageOfHeldPlaces(heldFieldPlacesRef)
     const next = parseNoteTextFields(fields)
     noteTextFieldsRef.current = next
     setNoteTextFields(next)
@@ -5347,6 +5361,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushNoteTextFields, queueNoteTextFields])
 
   const persistNoteLinks = useCallback(async (path: string, links: readonly NoteLinkRecord[]) => {
+    if (activePathRef.current === path) savePageOfHeldPlaces(heldLinkPlacesRef)
     // Every write replaces the note's whole list. A list not read from this note (its read has not come back,
     // failed, or found no companion yet) is merged with what is stored, by id, so the write drops none of them.
     let next = [...links]
@@ -5376,36 +5391,50 @@ export default function App({ startupBootstrap }: AppProps) {
   // A remap (the ink board grew the page, a box got its sheet basis) is written only for the note on screen,
   // and only as a remap of the very marks this note read from disk. A board or layer that still held the
   // last note's marks during a switch wrote them, remapped against this note's sheet, into this note.
-  const remapPlacedNoteLinks = useCallback((links: readonly NoteLinkRecord[]) => {
+  const remapPlacedNoteLinks = useCallback((links: readonly NoteLinkRecord[], held?: HeldPlaces) => {
     if (isPdfActive) return
     const path = activeTab?.path
-    if (!path || links === noteLinksRef.current) return
+    if (held) heldLinkPlacesRef.current = held === 'back' ? null : held
+    if (!path || (links === noteLinksRef.current && !heldLinkPlacesRef.current)) return
     if (noteLinksPathRef.current !== path || !sameMarkIds(links, noteLinksRef.current)) return
+    if (held) {
+      noteLinksRef.current = [...links]
+      setNoteLinks(noteLinksRef.current)
+      return
+    }
+    if (!links.length) return
     void persistNoteLinks(path, links).catch(() => undefined)
   }, [activeTab?.path, isPdfActive, persistNoteLinks])
 
-  const remapPlacedTextFields = useCallback((fields: readonly NoteTextField[]) => {
+  const remapPlacedTextFields = useCallback((fields: readonly NoteTextField[], held?: HeldPlaces) => {
     if (isPdfActive) return
     const path = activeTab?.path
-    if (!path || fields === noteTextFieldsRef.current) return
+    if (held) heldFieldPlacesRef.current = held === 'back' ? null : held
+    if (!path || (fields === noteTextFieldsRef.current && !heldFieldPlacesRef.current)) return
     if (textFieldSavePathRef.current !== path || textFieldsWrittenPathRef.current === path) return
     // The note's boxes are still being read: the places wait for them (applyPendingTextFieldPlaces) instead of being dropped.
     if (!textFieldBasesRef.current.has(path)) {
-      pendingTextFieldPlacesRef.current = { path, fields }
+      pendingTextFieldPlacesRef.current = { path, fields, held }
       return
     }
     // A remap moves boxes (page grow, section edit, basis); it never changes what they say. Only the places are
     // taken, by id, onto the newest boxes: a remap built from a list a keystroke older cannot undo that keystroke,
     // and a box added meanwhile neither blocks it nor is touched.
     const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, fields)
-    if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true, true)
+    if (held) {
+      noteTextFieldsRef.current = [...next]
+      setNoteTextFields(noteTextFieldsRef.current)
+    } else if (next !== noteTextFieldsRef.current || heldFieldPlacesRef.current) rememberNoteTextFields(path, next, true, true)
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
   applyPendingTextFieldPlacesRef.current = (path: string) => {
     const pending = pendingTextFieldPlacesRef.current
     if (!pending || pending.path !== path) return
     pendingTextFieldPlacesRef.current = null
     const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, pending.fields)
-    if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true, true)
+    if (pending.held) {
+      noteTextFieldsRef.current = [...next]
+      setNoteTextFields(noteTextFieldsRef.current)
+    } else if (next !== noteTextFieldsRef.current) rememberNoteTextFields(path, next, true, true)
   }
 
   const persistNoteBackups = useCallback(async (path: string, backups: NoteBackupSnapshot[]) => {

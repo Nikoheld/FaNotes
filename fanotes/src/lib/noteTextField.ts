@@ -442,6 +442,13 @@ export const takeNoteTextFieldPlaces = (
 }
 
 /**
+ * How the ink board gives new places of boxes and links that must not be written yet, because the opened page grew on
+ * screen only: a function that saves the grown page (called with the first write of the boxes or links), or 'back' when
+ * the page is the stored one again.
+ */
+export type HeldPlaces = (() => void) | 'back'
+
+/**
  * Give boxes without a basis the one of the sheet they are on now (y is a
  * fraction of it). Called before the sheet can change, so old files get
  * their basis as soon as the owner starts to edit.
