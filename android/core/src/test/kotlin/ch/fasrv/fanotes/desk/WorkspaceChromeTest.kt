@@ -152,7 +152,7 @@ class WorkspaceChromeTest {
         assertEquals("Notiz mit Arbeitsblatt", statusModeLabel("notes", noteOpen = true, penOpen = false, pdf = false, worksheets = 1))
         assertEquals("Kalender", statusModeLabel("calendar", noteOpen = true, penOpen = true, pdf = false, worksheets = 0))
         assertEquals("Hausaufgaben & Termine", statusModeLabel("tasks", noteOpen = true, penOpen = false, pdf = false, worksheets = 0))
-        assertEquals("Vault-Übersicht", statusModeLabel("overview", noteOpen = false, penOpen = false, pdf = false, worksheets = 0))
+        assertEquals("Übersicht", statusModeLabel("overview", noteOpen = false, penOpen = false, pdf = false, worksheets = 0))
         assertEquals("1 Arbeitsblatt", statusWorksheetLabel(1))
         assertEquals("3 Arbeitsblätter", statusWorksheetLabel(3))
         assertEquals(null, statusWorksheetLabel(0))

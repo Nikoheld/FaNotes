@@ -75,7 +75,7 @@ open class FaNotesApplication : Application() {
                 while (true) {
                     graph.runFanoteRollout()
                     // Notes left open in an editor are tried again in a few minutes, not at the next hourly round.
-                    delay(if (graph.fanoteRolloutStatus.value.retrySoon()) 5L * 60_000L else 60L * 60_000L)
+                    graph.listsBesideArchives.pause(soon = graph.fanoteRolloutStatus.value.retrySoon())
                 }
             }
             while (true) {
@@ -333,6 +333,9 @@ class AppGraph(context: Context) {
     @Volatile private var legacyLeftover: ch.fasrv.fanotes.vault.LegacyLeftover? = null
     private val glyphFile = File(context.filesDir, "glyph-samples.json")
 
+    /** Says when the next round of the conversion is due. */
+    internal val listsBesideArchives = ch.fasrv.fanotes.sync.ListsBesideArchives { baseVault }
+
     val engine: SyncEngine
     private val syncApi: SyncApi
 
@@ -365,6 +368,7 @@ class AppGraph(context: Context) {
                 excludedPrefixes = { syncPrefixesFromSetting(readDesk()["sync-excluded"]) },
                 includeHistory = { readDesk()["sync-history"] == "on" },
                 onApplied = { written, removed ->
+                    listsBesideArchives.applied(written)
                     synchronized(remoteListeners) { remoteListeners.toList() }.forEach { it(written, removed) }
                     handwritingLearning.changed(written + removed)
                     remoteApplied(written, removed)

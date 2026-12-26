@@ -178,7 +178,7 @@ try {
   page.on('pageerror', (error) => pageErrors.push(String(error)))
   await page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
   await sleep(1500)
-  await page.locator('.file-tree__entry-button[data-path="Anfang.md"]').first().click()
+  await page.locator('.file-tree__entry-button[data-path="Anfang.md"]').first().dblclick()
   await page.locator('.cm-content', { hasText: 'beim Start offen' }).waitFor({ timeout: 30_000 })
   await sleep(800)
   await page.evaluate(installSampler)
@@ -231,7 +231,7 @@ try {
     })
     console.log(`ok ${label}: first frame at ${Math.round(first.t - clickedAt)} ms is the settled layout (${own.length} frames)`)
   }
-  const fromTree = (name) => () => page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().click()
+  const fromTree = (name) => () => page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().dblclick()
   const fromTab = (name) => () => page.locator('.note-tab', { hasText: name }).first().click()
   await check('cold Gewachsen (tree)', 'Gewachsen', fromTree('Gewachsen'))
   await check('cold Kurz (tree)', 'Kurz', fromTree('Kurz'))
