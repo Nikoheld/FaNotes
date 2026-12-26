@@ -111,7 +111,7 @@ export const noteWork = {
     const record = managed && stored && stored.kind !== fanoteKindOf(local) ? null : stored
     if (!record && !managed) return { result: null, reason: 'base-unusable' }
     const why: MergeWhy = {}
-    const result = await mergeFanote({ base: record, local, remote, generator, now: new Date(now), maxBytes }, why)
+    const result = await mergeFanote({ base: record, managed, local, remote, generator, now: new Date(now), maxBytes }, why)
     return { result, reason: why.reason }
   },
 

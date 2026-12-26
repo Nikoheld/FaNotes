@@ -2907,7 +2907,9 @@ try {
       const [, between] = new RegExp(`const ready = await change\\.before\\(syncPath, inside\\)\\n\\s+if \\(!ready\\)((?:(?!change\\.before)[^])*?)window\\.fanotes\\.${call}\\(${args}, ready\\.vaultId\\)`, 'u').exec(window_) ?? []
       ok(`the app, ${call}: nothing is waited for between the look and the file call`, between !== undefined && !/\bawait\b(?! $)/u.test(between), between)
       const handler = desktop.slice(desktop.indexOf(`handle(IPC.${call},`)).slice(0, 700)
-      ok(`the desktop, ${call}: another vault is refused before anything is changed`, /vaultId\) => \{/u.test(handler) && handler.indexOf('assertSameVault(initial.root, vaultId)') > 0 && handler.indexOf('assertSameVault') < handler.indexOf('beginFileMutationBarrier'))
+      // `goneFiles.during` only collects the files that go along (electron/gone-files.cjs); nothing but it may stand before the handler.
+      const start = /^handle\(IPC\.\w+, \(_event, [\w, ]+, vaultId\) => goneFiles\.during\(relativePath, async \(\) => \{/u
+      ok(`the desktop, ${call}: another vault is refused before anything is changed`, start.test(handler) && handler.indexOf('assertSameVault(initial.root, vaultId)') > 0 && handler.indexOf('assertSameVault') < handler.indexOf('beginFileMutationBarrier'))
     }
   })
 

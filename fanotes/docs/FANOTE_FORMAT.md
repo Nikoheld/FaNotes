@@ -430,7 +430,7 @@ read-only (their preview) and do not convert `.story` folders; the desktop owns 
 | `minReaderVersion` | lowest reader version that may **edit** the file. A reader whose `FANOTE_READER_VERSION` is lower opens it read-only (shows `preview.pdf`, offers "update FaNotes"), and never writes it |
 | `kind` | `markdown`, `famd`, `pdf` or `story` (3.1). An unknown kind also means read-only |
 | `title` | the note's title at the last content save, for viewers outside FaNotes. The file name stays the title in the app; a rename does **not** rewrite the archive (so a rename stays a cheap sync rename) |
-| `created`, `modified` | ISO-8601 UTC. `modified` changes only when `contentHash` changes |
+| `created`, `modified` | ISO-8601 UTC. `created` is the note's identity: every writer carries it over, and only a new note gets a later one (SYNC.md, "A new note under a freed name"). `modified` changes only when `contentHash` changes |
 | `generator` | app, version, platform of the last writer |
 | `main` | the defining entry of the kind (`note.md`, `note.famd`, `document.pdf`, `story.json`) |
 | `entries` | every entry except `mimetype` and `manifest.json`: SHA-256 (hex) and size of the uncompressed bytes |
@@ -791,6 +791,8 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
      8 MiB cap as today).
    - Both sides changed: the entry-wise three-way merge of 7.5. Otherwise a whole-archive conflict copy
      `X (Konflikt …).fanote` (one file, the family can no longer split).
+   - A side made later (`created`) than the merge base is another note that took the name: never merged, always the
+     conflict copy. The task list and the calendar are exempt.
    - Kotlin has no text merge today and keeps producing conflict copies, which is safe.
 5. **Preview-only changes** lose silently (6.3).
 6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes` of `GET /account`, or the public

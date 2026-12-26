@@ -281,7 +281,34 @@ interface SyncHost {
         return write(path, bytes, mtimeMs)
     }
 
+    /**
+     * [writeVerified] only while the file still is [expectedSha256] (null: while there is none), else null and nothing
+     * is written. See [writeIfUnchanged].
+     */
+    suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? =
+        if (stillIs(path, expectedSha256)) writeVerified(path, open, size, sha256, mtimeMs) else null
+
     suspend fun remove(path: String)
+
+    /** [remove] only while the file still is [expectedSha256]; false when it is not. See [writeIfUnchanged]. */
+    suspend fun removeIfUnchanged(path: String, expectedSha256: String): Boolean = stillIs(path, expectedSha256).also { if (it) remove(path) }
+
+    /** [trash] only while the file still is [expectedSha256]; false when it is not. */
+    suspend fun trashIfUnchanged(path: String, expectedSha256: String): Boolean = stillIs(path, expectedSha256).also { if (it) trash(path) }
+
+    private suspend fun stillIs(path: String, expectedSha256: String?): Boolean {
+        val current = try {
+            read(path)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: NoSuchElementException) {
+            return expectedSha256 == null
+        } catch (_: Exception) {
+            return false
+        }
+        return sha256Hex(current) == expectedSha256
+    }
+
     suspend fun readState(vaultId: String): String?
     suspend fun writeState(vaultId: String, json: String?)
 
@@ -393,7 +420,11 @@ private class LocalIoGuardHost(private val inner: SyncHost) : SyncHost by inner 
     override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry = local { inner.write(path, bytes, mtimeMs) }
     override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? = local { inner.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256) }
     override suspend fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long): SyncScanEntry = local { inner.writeVerified(path, open, size, sha256, mtimeMs) }
+    override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? =
+        local { inner.writeVerifiedIfUnchanged(path, open, size, sha256, mtimeMs, expectedSha256) }
     override suspend fun remove(path: String) = local { inner.remove(path) }
+    override suspend fun removeIfUnchanged(path: String, expectedSha256: String): Boolean = local { inner.removeIfUnchanged(path, expectedSha256) }
+    override suspend fun trashIfUnchanged(path: String, expectedSha256: String): Boolean = local { inner.trashIfUnchanged(path, expectedSha256) }
     override suspend fun readState(vaultId: String): String? = local { inner.readState(vaultId) }
     override suspend fun writeState(vaultId: String, json: String?) = local { inner.writeState(vaultId, json) }
 }
@@ -1958,7 +1989,8 @@ class SyncEngine(
             if (!another && local.kind != NoteSyncKind.UNREADABLE && (local.sha256 == base.sha256 || local.rawSha256 == base.sha256 ||
                     (base.contentSha256.isNotEmpty() && local.identity == base.contentSha256))
             ) {
-                currentHost.remove(knownPath)
+                // A save or a pack since the look above is an edit: it is looked at again.
+                if (!currentHost.removeIfUnchanged(knownPath, sha256Hex(local.bytes))) return ApplyResult("deferred", knownPath)
                 table.files.remove(knownPath)
                 idIndex.remove(entry.id)
                 dropNoteBase(entry.id, currentHost)
@@ -2255,7 +2287,7 @@ class SyncEngine(
                 // goes to this device's trash first, so it stays recoverable. A note edited here as well keeps its copy.
                 if (local != null && !storyAdopt && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) {
                     if (pathBusy(path) || changedSince(path, local.bytes, currentHost)) return ApplyResult("deferred", path)
-                    currentHost.trash(path)
+                    if (!currentHost.trashIfUnchanged(path, sha256Hex(local.bytes))) return ApplyResult("deferred", path)
                 }
                 val expectedSha = if (local != null && changedLocal == null && remoteKind == NoteSyncKind.BLANK && local.kind == NoteSyncKind.PRESENT) null else local?.let { sha256Hex(it.bytes) }
                 var conflictToRecord: SyncConflict? = null
@@ -3513,6 +3545,11 @@ class SyncEngine(
         val at = java.time.Instant.ofEpochMilli(options.now())
         val copyPath = freeConflictCopyPath(entry.path, at, currentHost)
         currentHost.write(copyPath, localBytes, at.toEpochMilli())
+        val stat = currentHost.writeIfUnchanged(entry.path, plain, at.toEpochMilli(), sha256Hex(localBytes))
+        if (stat == null) {
+            runCatching { currentHost.remove(copyPath) }
+            return "skipped"
+        }
         val conflict = SyncConflict(entry.path, copyPath, isoNow(at.toEpochMilli()))
         table.conflicts.add(conflict)
         if (table.conflicts.size > 50) table.conflicts.removeAt(0)
@@ -3523,7 +3560,6 @@ class SyncEngine(
         }
         options.onConflict(conflict)
         publish(state.value.copy(conflicts = table.conflicts.toList()))
-        val stat = currentHost.write(entry.path, plain, at.toEpochMilli())
         val identity = identitySyncBytes(entry.path, plain)?.let { sha256Hex(it) }.orEmpty()
         // The file now holds the downloaded revision, so that is the base the next upload names.
         table.files[entry.path] = base.copy(revision = download.revision, sha256 = sha256Hex(plain), size = stat.size, mtimeMs = stat.mtimeMs, contentSha256 = identity, blank = false)
@@ -3625,7 +3661,8 @@ class SyncEngine(
                     if (sha256Hex(download.bytes) != download.sha256) return
                     val plain = decryptBytes(syncKeys, base.id, download.bytes)
                     if (pathBusy(path)) return
-                    val stat = currentHost.write(path, plain, options.now())
+                    // Only where there still is no file.
+                    val stat = currentHost.writeIfUnchanged(path, plain, options.now(), null) ?: return
                     val identity = identitySyncBytes(path, plain)?.let { sha256Hex(it) }.orEmpty()
                     table.files[path] = base.copy(
                         revision = download.revision,
@@ -3939,8 +3976,8 @@ class SyncEngine(
                 // The local file must be as it was looked at: a save since then is never replaced.
                 if (localStreamHash(item.path, currentHost) != local) return@withLock null
                 val stat = withContext(Dispatchers.IO) {
-                    currentHost.writeVerified(item.path, { plain.inputStream() }, plain.length(), meta.sha256, meta.mtimeMs.takeIf { it > 0 } ?: options.now())
-                }
+                    currentHost.writeVerifiedIfUnchanged(item.path, { plain.inputStream() }, plain.length(), meta.sha256, meta.mtimeMs.takeIf { it > 0 } ?: options.now(), local?.first)
+                } ?: return@withLock null
                 dropPart()
                 table.files[item.path] = LocalBase(item.id, blob.revision, meta.sha256, stat.size, stat.mtimeMs, identity, false)
                 forgetLarge(table, item.id, blob.revision)
