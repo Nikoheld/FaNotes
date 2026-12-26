@@ -9,7 +9,8 @@ import { clearManagedName } from '../managedNoteStore'
 import { sha256Hex } from '../sync/crypto'
 import { fanoteKindOf, mergeFanote, withNoteText } from '../sync/fanoteMerge'
 import { APP_VERSION } from '../appVersion'
-import type { FanoteGenerator } from '.'
+import { managedKindOfPath, withoutStandardCalendars } from '../sync/managedMerge'
+import { extractZipEntry, openFanote, type FanoteGenerator } from '.'
 
 type ListFiles = Pick<SyncHostApi, 'read' | 'write' | 'vaultId'>
 const LISTS = [{ title: 'Hausaufgaben' }, { title: 'Kalender' }]
@@ -24,6 +25,8 @@ const bytesOf = async (files: Pick<SyncHostApi, 'read'>, path: string, vault?: s
   }
 }
 
+const noteTextOf = (archive: Uint8Array) => new TextDecoder().decode(extractZipEntry(archive, openFanote(archive).directory.byName.get('note.md')!))
+
 const ATTEMPTS = 5
 
 /**
@@ -32,6 +35,7 @@ const ATTEMPTS = 5
  * The archive is read and replaced as the sync does it: the old file of the same name hides it from the note API.
  */
 const uniteWithArchive = async (files: ListFiles, vault: string, path: string, loose: Uint8Array, generator: FanoteGenerator): Promise<'united' | 'refused' | 'waits'> => {
+  const kind = managedKindOfPath(path)!
   let text: string
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(loose) } catch { return 'refused' }
   for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
@@ -39,7 +43,7 @@ const uniteWithArchive = async (files: ListFiles, vault: string, path: string, l
     await window.fanotes.flushFanoteArchive?.(path)
     const archive = await files.read(path, vault)
     if (fanoteKindOf(archive) !== 'markdown') return 'waits'
-    const mine = await withNoteText(archive, text, generator)
+    const mine = await withNoteText(archive, withoutStandardCalendars(kind, text, noteTextOf(archive)), generator)
     const merged = mine && await mergeFanote({ base: null, local: mine, remote: archive, generator, now: new Date() })
     if (!merged) return 'refused'
     if (merged.kind === 'remote') return 'united'
