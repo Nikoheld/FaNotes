@@ -547,15 +547,20 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         parent?.requestDisallowInterceptTouchEvent(blockParent)
         if (stylus && event.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(event)
         if (!stylus && !allowNav) {
-            cancelInk()
+            stopInk()
             cancelSection()
             return true
         }
         if (twoFingers) {
-            cancelInk()
+            stopInk()
             cancelText()
             cancelSection()
             return handleNav(event)
+        }
+        // The pen lands while fingers move the page: they are the hand that holds it, and move nothing more until they lift.
+        if (stylus && !readOnly && !panning && !textMode && (navigating || sectionPan)) {
+            sectionPan = false
+            endNav()
         }
         // A finger that left section chrome to scroll keeps scrolling until it lifts.
         if (sectionPan) {
@@ -564,15 +569,19 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         }
         // Section chrome (and a placing tap) take the whole pointer sequence before the text tool and the pen see it.
         if (handleSection(event, stylus)) return true
-        if (!readOnly && textMode && textHost != null) return handleText(event, allowNav || stylus)
+        if (!readOnly && textMode && textHost != null) {
+            stopInk()
+            return handleText(event, allowNav || stylus)
+        }
         if (!readOnly) {
             val stylusDraw = stylusIndex != null
             val fingerDraw = !sawStylus && !panning && allowNav
             val toolPan = panning || (sawStylus && !stylus && camera.zoom > 1.05f)
             if ((stylusDraw || fingerDraw) && !toolPan) return handleInk(event, stylusIndex ?: 0, stylusDraw)
-            cancelInk()
+            stopInk()
             return handleNav(event)
         }
+        stopInk()
         if (camera.zoom > 1.05f) return handleNav(event)
         if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
         return true
@@ -616,10 +625,11 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                 var index = 0
                 while (index < event.pointerCount) {
                     val id = event.getPointerId(index)
-                    if (id != lifted) fingers[id] = event.getX(index) to event.getY(index)
+                    if (id in fingers) fingers[id] = event.getX(index) to event.getY(index)
                     index += 1
                 }
                 if (fingers.size >= 2) beginPinch()
+                else if (fingers.isEmpty()) endNav()
                 else {
                     val remaining = fingers.values.firstOrNull()
                     lastX = remaining?.first ?: event.x
@@ -647,11 +657,20 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         return true
     }
 
+    private fun endNav() {
+        fingers.clear()
+        navigating = false
+        recycleVelocity()
+        scheduleSettle()
+    }
+
     private fun handleInk(event: MotionEvent, index: Int, stylus: Boolean): Boolean {
         abortFling()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (event.actionIndex != index) return true
+                // What a palm drew before the pen landed goes; a pen stroke whose end never came stays.
+                stopInk()
                 drawing = true
                 onPenDown?.invoke(true)
                 penPointer = if (stylus) event.getPointerId(index) else -1
@@ -683,11 +702,15 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                 drawSample(event, drawIndex)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (drawing && (penPointer < 0 || event.getPointerId(event.actionIndex) == penPointer || event.actionIndex == index)) {
-                drawSample(event, index)
-                endInk(stylus)
-                performClick()
+                // Taken by the system, the pointer's last place is no place it wrote at.
+                val revoked = android.os.Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0
+                if (!revoked) {
+                    drawSample(event, index)
+                    endInk(stylus)
+                    performClick()
+                } else stopInk()
             }
-            MotionEvent.ACTION_CANCEL -> cancelInk()
+            MotionEvent.ACTION_CANCEL -> stopInk()
         }
         invalidate()
         return true
@@ -956,6 +979,12 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         velocity?.recycle()
         velocity = null
     }
+
+    /**
+     * The gesture ends without the pen lifting (notification shade, a call, another tool): what the pen wrote stays, up to its last
+     * sample. A finger's or a palm's stroke is dropped.
+     */
+    private fun stopInk() { if (drawing && penPointer >= 0) endInk(true) else cancelInk() }
 
     private fun cancelInk() {
         if (!drawing && !erasing) return
