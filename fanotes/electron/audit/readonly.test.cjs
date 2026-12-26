@@ -169,6 +169,32 @@ test('a file that is missing only while it is replaced is looked for again, and 
   Object.assign(held, { looks: 0, lists: 0 })
   assert.deepEqual(readJson(place, 1000), { missing: true })
   assert.deepEqual([held.looks, held.lists], [1, 1], 'one look at the file, one at its folder, no wait')
+  // Asked for in every call: its folder is listed again only after a change, and one that is not there never.
+  const settled = new Date(Date.now() - 5000)
+  fs.utimesSync(area.profile, settled, settled)
+  Object.assign(held, { looks: 0, lists: 0 })
+  for (let call = 0; call < 5; call += 1) assert.deepEqual(readJson(place, 1000), { missing: true })
+  assert.deepEqual([held.looks, held.lists], [5, 1])
+  const beside = path.join(area.profile, '.fanotes-78.abcdef.tmp')
+  fs.writeFileSync(beside, '{')
+  assert.deepEqual(readJson(place, 1000), { error: 'in-use' }, 'a new version is put there now')
+  fs.rmSync(beside)
+  // The time of the call is over: no wait, and no "missing" of one that was there before.
+  context.after(() => { parts.late = () => false })
+  parts.late = () => true
+  fs.writeFileSync(file, '{"a":1}')
+  assert.deepEqual(readJson(place, 1000), value)
+  for (const [code, hidden] of [['ENOENT', true], ['ENOENT', false], ['EBUSY', false]]) {
+    Object.assign(held, { code, hidden })
+    held.hold(Infinity)
+    ;[result, ms] = timed(() => readJson(place, 1000))
+    assert.deepEqual(result, { error: 'in-use' }, `${code}, no time`)
+    assert.ok(ms < 500, `${ms}`)
+    held.free()
+  }
+  parts.late = () => false
+  fs.rmSync(file)
+  assert.deepEqual(readJson(place, 1000), { missing: true })
   // Where a file is replaced in one step nothing is looked for again.
   parts.swaps = false
   Object.assign(held, { looks: 0, lists: 0 })

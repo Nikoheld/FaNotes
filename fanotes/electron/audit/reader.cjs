@@ -4,7 +4,7 @@
 // second call on a big vault is quick.
 
 const { AuditError, NOTE_ID, TEXT_ID, checkArgs, createCleaner, createNames, envelope, sealOf, unreadable } = require('./core.cjs')
-const { rootOf } = require('./readonly.cjs')
+const { parts, rootOf } = require('./readonly.cjs')
 const { version } = require('./own-words.cjs')
 const { secretsOf } = require('./settings-classes.cjs')
 const { toolOf } = require('./tools.cjs')
@@ -65,6 +65,12 @@ function createReader({ userData, now: clock = Date.now }) {
     const now = clock()
     const until = performance.now() + budgetMs
     const late = () => performance.now() > until || stopped()
+    parts.late = late
+    try { return await runIn({ tool, args, now, late, budgetMs, stopped, via, who, onLogged, onFile }) } finally { if (parts.late === late) parts.late = () => false }
+  }
+
+  async function runIn({ tool, args, now, late, budgetMs, stopped, via, who, onLogged, onFile }) {
+    const { name } = tool
     const config = readConfig(userData)
     let current = null
     let ids = null
