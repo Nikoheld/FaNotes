@@ -190,6 +190,7 @@ import {
   recordInkSnapshot,
   recordInkStroke,
   snapshotPageStats,
+  IDLE_AFTER_MS,
   tickPageStats,
   touchPageModified,
   type EditActivity,
@@ -367,7 +368,7 @@ import type { PdfNotePicture } from './lib/noteExport/pdfNote'
 import { PdfPictureMenu } from './components/PdfPictureMenu'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
-import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
+import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth, settlePaperViewMemory } from './lib/paperViewMemory'
 import { diagnosticLog } from './lib/bugReport'
 import { configureDiagnostics, recordFeature, recordShownError, setDiagnosticsVault } from './lib/diagnosticsClient'
 import { startStallMonitor, trackActivity } from './lib/stallMonitor'
@@ -427,6 +428,7 @@ import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
 import { useBackgroundReading } from './lib/useBackgroundReading'
+import { noteOcrDemand } from './lib/docSearch/ocrShared'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
@@ -2862,6 +2864,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const revealOpenedNote = useCallback((path: string, content: string, splitSwap: string | null) => {
     const previousPath = activePathRef.current
+    if (previousPath && previousPath !== path) settlePaperViewMemory()
     if (previousPath && previousPath !== path) flushPageStats(previousPath, Date.now(), false)
     if (pageStatsRef.current.has(path)) activatePageStats(path, content)
     activePathRef.current = path
@@ -3696,12 +3699,16 @@ export default function App({ startupBootstrap }: AppProps) {
 
   useEffect(() => {
     let ticks = 0
+    let lastSign = Date.now()
+    const sign = () => { lastSign = Date.now() }
+    const signs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll', 'focus'] as const
+    for (const name of signs) window.addEventListener(name, sign, { capture: true, passive: true })
     const id = window.setInterval(() => {
       // Hidden window: the visibilitychange handler below already closed the visible span.
       if (typeof document !== 'undefined' && document.hidden) return
       const path = activePathRef.current
       if (!path) return
-      flushPageStats(path, Date.now(), true)
+      flushPageStats(path, Date.now(), Date.now() - lastSign < IDLE_AFTER_MS)
       ticks += 1
       if (ticks % PAGE_STATS_PERSIST_TICKS === 0) persistPageStatsQuietly(path, 0)
     }, 1000)
@@ -3715,6 +3722,7 @@ export default function App({ startupBootstrap }: AppProps) {
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       window.clearInterval(id)
+      for (const name of signs) window.removeEventListener(name, sign, { capture: true })
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [flushPageStats, persistPageStatsQuietly])
@@ -4035,6 +4043,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** `atLast` is awaited right before the note goes off the screen, after everything that takes time. */
   const closeTabNow = useCallback(async (path: string, atLast?: () => Promise<void>) => {
+    if (activePathRef.current === path) settlePaperViewMemory()
     const session = pageStatsRef.current.get(path)
     let statsNeedWrite = false
     if (session) {
@@ -6394,7 +6403,6 @@ export default function App({ startupBootstrap }: AppProps) {
     remapSavedNoteCarets(from, to)
     remapDocInputModes(from, to)
     remapSavedPdfTurns(from, to)
-    setSplitPath((current) => (current ? remapPath(current, from, to) ?? current : current))
     // An open web page (.html) follows its file like a note tab does.
     setHtmlTabs((current) => current.some((tab) => remapPath(tab.path, from, to) !== null) ? current.map((tab) => {
       const next = remapPath(tab.path, from, to)
@@ -6431,6 +6439,25 @@ export default function App({ startupBootstrap }: AppProps) {
     setTagIndex((current) => dropPathKeys(current, path))
   }, [updatePinnedNotes])
 
+  /**
+   * The open tabs, the active note and the second pane follow a renamed or moved file or folder. The refs are behind the state
+   * until React has rendered, and whatever runs before that must already find the note at its new path: `updateContentFor`
+   * would drop the words typed meanwhile, or the corrected heading.
+   */
+  const followOpenPaths = useCallback((from: string, to: string) => {
+    const follow = (tab: NoteTab): NoteTab => {
+      const next = remapPath(tab.path, from, to)
+      return next === null ? tab : { ...tab, path: next, title: stripExtension(fileName(next)) }
+    }
+    const followPath = (path: string | null) => (path ? remapPath(path, from, to) ?? path : path)
+    tabsRef.current = tabsRef.current.map(follow)
+    activePathRef.current = followPath(activePathRef.current)
+    splitPathRef.current = followPath(splitPathRef.current)
+    setTabs((current) => current.map(follow))
+    setActivePath(followPath)
+    setSplitPath(followPath)
+  }, [])
+
   /** Everything open or remembered under a note's path follows it to its new one (the file is there already). */
   const followRenamedPath = useCallback(async (path: string, nextPath: string, refresh = true) => {
     remapNotePaperPaths(path, nextPath)
@@ -6443,11 +6470,7 @@ export default function App({ startupBootstrap }: AppProps) {
         saveTimers.current.delete(timerPath)
       }
     })
-    setTabs((current) => current.map((tab) => {
-      if (tab.path !== path && !tab.path.startsWith(`${path}/`)) return tab
-      const renamedPath = tab.path === path ? nextPath : `${nextPath}${tab.path.slice(path.length)}`
-      return { ...tab, path: renamedPath, title: stripExtension(fileName(renamedPath)) }
-    }))
+    followOpenPaths(path, nextPath)
     const pending = [...pendingWrites.current.entries()]
     const renamedPending: [string, string][] = []
     pending.forEach(([pendingPath, content]) => {
@@ -6457,12 +6480,9 @@ export default function App({ startupBootstrap }: AppProps) {
       pendingWrites.current.set(renamedPath, content)
       renamedPending.push([renamedPath, content])
     })
-    setActivePath((current) => current && (current === path || current.startsWith(`${path}/`))
-      ? `${nextPath}${current.slice(path.length)}`
-      : current)
     if (refresh) await refreshTree()
     await Promise.all(renamedPending.map(([renamedPath, content]) => saveContent(renamedPath, content)))
-  }, [refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
+  }, [followOpenPaths, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent])
 
   const beginChangeRef = useRef<() => EntryChange>(() => { throw new Error('not rendered yet') })
   const renameEntry = useCallback(async (path: string, nextName: string) => {
@@ -6584,11 +6604,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const timer = saveTimers.current.get(from)
     if (timer) window.clearTimeout(timer)
     saveTimers.current.delete(from)
-    const title = stripExtension(fileName(to))
-    const follow = (tab: NoteTab): NoteTab => (tab.path === from ? { ...tab, path: to, title } : tab)
-    // The ref is behind the state until React has rendered; whatever runs next must already see the new path.
-    tabsRef.current = tabsRef.current.map(follow)
-    setTabs((current) => current.map(follow))
+    followOpenPaths(from, to)
     const moved: Array<[string, string]> = []
     const unsaved = pendingWrites.current.get(from)
     if (unsaved !== undefined) {
@@ -6596,10 +6612,8 @@ export default function App({ startupBootstrap }: AppProps) {
       pendingWrites.current.set(to, unsaved)
       moved.push([to, unsaved])
     }
-    if (activePathRef.current === from) activePathRef.current = to
-    setActivePath((current) => (current === from ? to : current))
     return moved
-  }, [moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
+  }, [followOpenPaths, moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
 
   useArchiveReadOnly(window.fanotes?.platform === 'web', tree, useMemo(() => tabs.map((tab) => tab.path), [tabs]), tabHolds, tabHoldsRef, setTabHold)
   const externalTabs = useExternalTabChanges({
@@ -6683,11 +6697,7 @@ export default function App({ startupBootstrap }: AppProps) {
           saveTimers.current.delete(timerPath)
         }
       })
-      setTabs((current) => current.map((tab) => {
-        if (tab.path !== path && !tab.path.startsWith(`${path}/`)) return tab
-        const movedPath = tab.path === path ? nextPath : `${nextPath}${tab.path.slice(path.length)}`
-        return { ...tab, path: movedPath, title: stripExtension(fileName(movedPath)) }
-      }))
+      followOpenPaths(path, nextPath)
       const pending = [...pendingWrites.current.entries()]
       const movedPending: [string, string][] = []
       pending.forEach(([pendingPath, content]) => {
@@ -6697,9 +6707,6 @@ export default function App({ startupBootstrap }: AppProps) {
         pendingWrites.current.set(movedPath, content)
         movedPending.push([movedPath, content])
       })
-      setActivePath((current) => current && (current === path || current.startsWith(`${path}/`))
-        ? `${nextPath}${current.slice(path.length)}`
-        : current)
       if (destFolder) setRevealPath(destFolder)
       await refreshTree()
       await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
@@ -6716,7 +6723,7 @@ export default function App({ startupBootstrap }: AppProps) {
         toast(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.', 'error')
       }
     }
-  }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
+  }, [flushDocumentLayers, followOpenPaths, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
 
   /** Several are moved in one go: none of them after another vault was opened. */
   const moveEntries = useCallback((paths: string[]) => {
@@ -8035,6 +8042,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const requestId = ++searchRequestRef.current
     if (query.length < 2 || tagFilter) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
     setSearchLoading(true)
+    // On battery nothing is read for the search until somebody searches: handwriting nobody has read yet is read now.
+    noteOcrDemand()
     const timer = window.setTimeout(() => {
       // The main-process index answers in milliseconds; a newer keystroke replaces this request there.
       void window.fanotes.search(query, { supersede: 'sidebar' })
@@ -10635,7 +10644,10 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (homeworkOpen) setHomeworkOpen(false)
         else if (overviewOpen) setOverviewOpen(false)
         else if (glyphenWerkOpen) setGlyphenWerkOpen(false)
-        else if (drawingOpenRef.current) closeDrawing()
+        else if (drawingOpenRef.current) {
+          // A panel or tool of pen mode closes first; the board may have done that already.
+          if (!event.defaultPrevented && !drawingBoardRef.current?.closeTopPanel()) closeDrawing()
+        }
         else if (toolbarFullscreen) setToolbarFullscreenMode(false)
       }
     }

@@ -41,6 +41,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“ unterscheidet sich von „{p2}“ nur durch Gross-/Kleinschreibung und wird auf diesem Gerät nicht synchronisiert.', '“{p1}” differs from “{p2}” only in letter case and is not synced on this device.'],
   ['„{p1}“ hat einen Namen, den Windows nicht speichern kann, und wird auf diesem Gerät nicht synchronisiert.', '“{p1}” has a name Windows cannot store and is not synced on this device.'],
   ['„{p1}“ wurde Aufgabe für Aufgabe zusammengeführt.', '“{p1}” was merged task by task.'],
+  ['Die Einträge der neuen Liste „{p1}“ wurden in die Liste vom Server aufgenommen.', 'The entries of the new list “{p1}” were added to the list from the server.'],
+  ['Die Liste „{p1}“ wurde vom Server zurückgeholt; die kurze hier enthielt nichts Neues.', 'The list “{p1}” was fetched back from the server; the short one here held nothing new.'],
   ['„{p1}“ wurde Absatz für Absatz zusammengeführt; {n1} Absatz/Absätze waren auf beiden Geräten geändert und stehen jetzt doppelt da.', '“{p1}” was merged paragraph by paragraph; {n1} paragraph(s) were changed on both devices and now appear twice.'],
   ['„{p1}“ wurde Absatz für Absatz zusammengeführt.', '“{p1}” was merged paragraph by paragraph.'],
   ['Konflikt bei „{p1}“: die neuere Fassung dieses Geräts bleibt, die andere liegt unter „{p2}“.', 'Conflict in “{p1}”: the newer version on this device stays, the other one is saved as “{p2}”.'],

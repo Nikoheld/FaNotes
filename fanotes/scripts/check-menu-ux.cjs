@@ -50,7 +50,7 @@ if (tabs.length !== 3) throw new Error(`Das Zeichenstudio besitzt ${tabs.length}
 const preservedSettings = [
   'Farbschema', 'Arbeitsflächen-Design', 'Akzentfarbe', 'Zweite Akzentfarbe',
   'Kompakte Oberfläche', 'Glas-Effekte', 'Oberflächen-Schrift', 'Editor-Schrift',
-  'Editor-Schriftgröße', 'AI-Vorschau-Schriftgröße', 'Zeilenhöhe', 'Live-Ansicht',
+  'Editor-Schriftgröße', 'AI-Vorschau-Schriftgröße', 'Zeilenhöhe',
   'Lesbare Zeilenlänge', 'Maximale Inhaltsbreite', 'Zeilennummern',
   'Rechtschreibprüfung', 'Wortzahl in Statusleiste', 'Gliederung anzeigen', 'Papier',
   'Stiftfarbe', 'Stiftbreite', 'Druckempfindlichkeit', 'Strichglättung',
@@ -63,6 +63,22 @@ const preservedSettings = [
 ]
 for (const title of preservedSettings) {
   if (!settings.includes(`title="${title}"`)) throw new Error(`Die vorhandene Einstellung „${title}“ fehlt.`)
+}
+
+// FN-90: no row that cannot be changed, the accent colour once, the running logs beside the other diagnostics switches.
+if (/<SettingRow title="Live-Ansicht"/u.test(settings)) throw new Error('Die feste Zeile „Live-Ansicht“ steht wieder in den Einstellungen.')
+if (!/aria-label="Eigene Akzentfarbe"[^\n]*className=\{ACCENTS\.includes\(settings\.accent\) \? '' : 'is-custom'\}/u.test(settings) || !styles.includes('.color-swatches input:not(.is-custom)')) {
+  throw new Error('Die freie Akzentfarbe zeigt die gewählte Farbe ein zweites Mal.')
+}
+if (!/\.color-swatches input\.is-custom \{[^}]*outline: 2px solid/u.test(styles) || !/\.color-swatches input\[type="color"\]::-webkit-color-swatch-wrapper \{ padding: 0; \}/u.test(styles)) {
+  throw new Error('Die gewählte freie Akzentfarbe hat keinen Ring oder füllt ihren Kreis nicht.')
+}
+const sendDataPage = settings.slice(settings.indexOf("{active === 'senddata' && !isWeb"), settings.indexOf('<AuditSettingsSection'))
+if (!sendDataPage.includes('<DiagnosticsCard') || !sendDataPage.includes('{sendDataRow}') || !settings.includes('{isWeb && sendDataRow}')) {
+  throw new Error('„Laufende Logs senden“ steht nicht bei den anderen Diagnose-Schaltern.')
+}
+if (!/item\.target === 'settings-send-data' \? \{ \.\.\.item, detail: 'Daten senden', section: 'senddata'/u.test(settings)) {
+  throw new Error('Die Einstellungssuche öffnet für „Laufende Logs senden“ die falsche Seite.')
 }
 
 const settingTargets = settings.match(/id="settings-[a-z-]+"/gu) ?? []

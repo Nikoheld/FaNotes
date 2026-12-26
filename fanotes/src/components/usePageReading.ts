@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react'
+import { ocrPowerAllowed, waitForOcrPower } from '../lib/docSearch/ocrShared'
 import { waitForQuietInput } from '../lib/inputQuiet'
 import { mergeReadLines } from '../lib/pageReading'
 import { inkReadingKey } from '../lib/pageReadingKey'
@@ -55,6 +56,9 @@ export const usePageReading = (revision: string, editedRef: RefObject<boolean>, 
     const run = async () => {
       for (;;) {
         await waitForQuietInput(stopped, READ_QUIET_MS)
+        if (ended) return
+        // On battery the page is read later (mains power, or a search that waits for it); it stays unread until then.
+        if (!await ocrPowerAllowed()) { await waitForOcrPower(stopped); continue }
         if (ended) return
         const page = hostRef.current
         if (page.busy()) {

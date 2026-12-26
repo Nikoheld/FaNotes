@@ -148,7 +148,6 @@ export type AppSettings = {
   spellcheck: boolean
   /** Fix a clear typo when the word is finished (space, punctuation, Enter); Backspace reverts. */
   autocorrect: boolean
-  vimMode: boolean
   autosaveDelay: number
   sidebarWidth: number
   rightPanelWidth: number
@@ -244,7 +243,6 @@ export type AppSettings = {
   recognitionMode: 'auto' | 'math' | 'text'
   lastRecognitionMode: 'math' | 'text'
   recognitionLanguage: 'de' | 'en' | 'fr'
-  autoOpenConversion: boolean
   keepDrawingAfterInsert: boolean
   autoCheckUpdates: boolean
   autoDownloadUpdates: boolean
@@ -304,8 +302,6 @@ export type AppSettings = {
   diagnosticsNoticeSeen: boolean
   /** Last opened note path. Restored on launch when the file still exists. */
   lastOpenNotePath: string
-  /** Persisted start-dashboard cards. Empty means the default clock, date, note, and subject. */
-  dashboardLayout: string
   /** Public channel id (32 hex) used in the homework query URL. */
   homeworkApiChannelId: string
   /** Local-only homework API secret. Never sent to backups. */
