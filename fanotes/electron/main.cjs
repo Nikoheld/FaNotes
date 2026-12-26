@@ -7561,7 +7561,7 @@ function registerIpcHandlers() {
     const root = await assertCurrentVaultRoot()
     // A newer query with the same `supersede` key replaces one still running (typing); that one answers [].
     const supersede = typeof options?.supersede === 'string' ? options.supersede.slice(0, 40) : undefined
-    return getVaultSearchIndex(root).search(query, { supersede })
+    return getVaultSearchIndex(root).search(query, { supersede, quick: options?.quick === true })
   })
 
   handle(IPC.saveDrawing, async (_event, payload) => {
