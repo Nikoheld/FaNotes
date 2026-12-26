@@ -281,9 +281,9 @@ class VanishedListsTest {
     // ── The matrix ──
 
     private data class Case(val kind: Kind, val format: Format, val action: Action, val long: Boolean, val written: Written, val restart: Boolean, val elsewhere: Boolean) {
-        /** Large, or a loose list beside its archive; one restart, and an empty list, of each. */
+        /** Large, or added to on another device; one restart, and an empty list, of each. */
         val usual = when (written) {
-            Written.ONE -> if (restart) elsewhere && action == Action.TRASH && long else long || (elsewhere && format == Format.ARCHIVE_APP)
+            Written.ONE -> if (restart) elsewhere && action == Action.TRASH && long else long || elsewhere
             else -> long && !restart && elsewhere && action == Action.TRASH
         }
         val name = "${kind.name.lowercase()} ${format.name.lowercase()} ${action.name.lowercase()} ${if (long) "large" else "small"} ${written.name.lowercase()}" +
@@ -397,6 +397,44 @@ class VanishedListsTest {
                     val shown = listOf(w.a, w.b, w.fresh()).map { it.name to entries(kind, shownText(it, kind)).toSortedSet() }
                     report("$name\t${shown.joinToString(" ") { "${it.first}=${it.second}" }}\tfailed: ${failures.joinToString(" | ")}")
                     for ((device, there) in shown) assertEquals(expected, there, "$name on $device")
+                }
+            }
+        }
+    }
+
+    // ── Control: most entries of a large list deleted in the list itself ──
+
+    /**
+     * Deleted tasks leave a mark each and stay deleted. Events leave none: a calendar that lost most of its size at once is not
+     * told from a damaged one, so they come back, as before, and what the user left stays beside it as a copy.
+     */
+    @TestFactory
+    fun controlMostEntriesDeleted(): List<DynamicTest> = Kind.entries.flatMap { kind ->
+        listOf(Format.LOOSE, Format.ARCHIVE).flatMap { format ->
+            listOf(false, true).map { elsewhere ->
+                val name = "control most ${kind.name.lowercase()} ${format.name.lowercase()}" + (if (elsewhere) " elsewhere" else "")
+                DynamicTest.dynamicTest(name) {
+                    val w = World()
+                    if (format != Format.LOOSE) w.a.convertAccount()
+                    val old = (1..300).map { "old-$it" }
+                    val full = list(kind, old, true)
+                    if (format == Format.LOOSE) w.a.put(kind.legacy, full.toByteArray()) else w.a.put(twin(kind), archive(kind, full, "2026-12-01T08:00:00.000Z"))
+                    w.share()
+                    if (elsewhere) {
+                        appWrite(w.b, kind, added(kind, shownText(w.b, kind), "other-1"))
+                        w.b.sync()
+                    }
+                    val gone = old.drop(10)
+                    appWrite(w.a, kind, gone.fold(shownText(w.a, kind)!!) { text, id -> without(kind, text, id) })
+                    val failures = ArrayList<String>()
+                    w.exchange(failures)
+                    w.exchange(failures)
+                    val other = listOfNotNull("other-1".takeIf { elsewhere })
+                    val expected = ((if (kind == Kind.TASKS) old - gone.toSet() else old) + other).toSet()
+                    report("$name\t${listOf(w.a, w.b).joinToString(" ") { "${it.name}=${entries(kind, shownText(it, kind)).size}" }}\tfailed: ${failures.joinToString(" | ")}")
+                    for (device in listOf(w.a, w.b, w.fresh())) assertEquals(expected, entries(kind, shownText(device, kind)), "$name on ${device.name}")
+                    val copies = w.a.files().filter { "Konflikt" in it }
+                    assertEquals(if (kind == Kind.TASKS) 0 else 1, copies.size, "$name: $copies")
                 }
             }
         }

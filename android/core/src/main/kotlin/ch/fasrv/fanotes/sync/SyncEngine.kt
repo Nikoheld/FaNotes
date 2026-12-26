@@ -2114,7 +2114,9 @@ class SyncEngine(
                 val managedKind = managedKindOfPath(path)
                 if (managedKind != null && local != null && changedLocal != null && local.kind != NoteSyncKind.UNREADABLE) {
                     val stored = loadNoteBase(path, base, syncKeys, currentHost)
-                    val mergedList = if (ch.fasrv.fanotes.vault.isFanotePath(path)) {
+                    // Written anew after the user trashed or renamed the old one: what it lacks was never deleted from it.
+                    val mergedList = if (isPendingDelete(table, path)) takeListInto(managedKind, path, local.bytes, plain, options.now())
+                    else if (ch.fasrv.fanotes.vault.isFanotePath(path)) {
                         mergeManagedFanote(managedKind, stored?.let { parseFanoteBase(it, base!!.sha256) }, local.bytes, plain, options.now())
                     } else {
                         mergeManagedNote(managedKind, stored, local.bytes, plain)
@@ -3588,7 +3590,23 @@ class SyncEngine(
         depth: Int,
     ): String {
         val path = entry.path
-        val stat = currentHost.writeIfUnchanged(path, united, options.now(), sha256Hex(localBytes)) ?: return "skipped"
+        // Without the mark of a trash or rename the short list can be what the user left of the long one: it stays as a copy.
+        val at = java.time.Instant.ofEpochMilli(options.now())
+        val copyPath = if (!isPendingDelete(table, path) && lacksRowsOf(localBytes, server, path)) freeConflictCopyPath(path, at, currentHost) else null
+        if (copyPath != null) currentHost.write(copyPath, localBytes, at.toEpochMilli())
+        val stat = currentHost.writeIfUnchanged(path, united, options.now(), sha256Hex(localBytes))
+        if (stat == null) {
+            if (copyPath != null) runCatching { currentHost.remove(copyPath) }
+            return "skipped"
+        }
+        if (copyPath != null) {
+            val conflict = SyncConflict(path, copyPath, isoNow(at.toEpochMilli()))
+            table.conflicts.add(conflict)
+            if (table.conflicts.size > 50) table.conflicts.removeAt(0)
+            log("warn", "“$path” is much shorter than the copy on the server, whose entries came back. The short list is now “$copyPath”.", "conflict", path)
+            options.onConflict(conflict)
+            publish(state.value.copy(conflicts = table.conflicts.toList()))
+        }
         val sha = sha256Hex(server)
         val identity = identitySyncBytes(path, server)?.let { sha256Hex(it) }.orEmpty()
         val more = united !== server
@@ -3598,9 +3616,10 @@ class SyncEngine(
         if (more) log("info", "The entries of the new list “$path” were added to the list on the server.", "merged", path)
         else log("info", "“$path” was restored from the server; the short copy here held nothing else.", "restored", path)
         options.onApplied(listOf(path), emptyList())
-        if (!more || depth > 0) return "written"
-        val fresh = currentHost.scan().firstOrNull { it.path == path } ?: return "written"
-        return uploadPath(fresh, table, syncKeys, active, currentHost, depth + 1)
+        val result = if (copyPath != null) "conflict" else "written"
+        if (!more || depth > 0) return result
+        val fresh = currentHost.scan().firstOrNull { it.path == path } ?: return result
+        return uploadPath(fresh, table, syncKeys, active, currentHost, depth + 1).let { if (copyPath != null) result else it }
     }
 
     private suspend fun deletePath(path: String, table: EngineState, active: SyncSession): String {
