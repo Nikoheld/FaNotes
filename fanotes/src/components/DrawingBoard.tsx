@@ -5446,6 +5446,24 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!paperPagesSized(paper)) return false
     let nextW = paper.offsetWidth
     let nextH = paper.offsetHeight
+    // The tablet stores a page of 2390.8 px, the sheet is painted 2391 px. Read as fractions of the painted sheet, every
+    // reopening moved all ink by that rest: the ink takes the painted size once, and keeps its paper pixel.
+    if (!pendingGrowRemapRef.current && !activeStrokeRef.current && !inkHydratingRef.current && !inkLoadPendingRef.current && !inkLoadFailedRef.current) {
+      const whole = (source: number, painted: number) => (Number.isInteger(source) || Math.abs(source - painted) >= 1 ? source : painted)
+      const page = { w: whole(sourceWidthRef.current, nextW), h: whole(sourceHeightRef.current, nextH) }
+      if (page.w !== sourceWidthRef.current || page.h !== sourceHeightRef.current) {
+        scaleNormalizedSpace(sourceWidthRef.current / page.w, sourceHeightRef.current / page.h)
+        paintedLayoutRef.current = {
+          w: page.w === sourceWidthRef.current ? paintedLayoutRef.current.w : page.w,
+          h: page.h === sourceHeightRef.current ? paintedLayoutRef.current.h : page.h,
+        }
+        sourceWidthRef.current = page.w
+        sourceHeightRef.current = page.h
+        setSourceWidth(page.w)
+        setSourceHeight(page.h)
+        committedCanvasDirtyRef.current = true
+      }
+    }
     const prevW = paintedLayoutRef.current.w
     const prevH = paintedLayoutRef.current.h
     if (nextW === prevW && nextH === prevH && !pendingGrowRemapRef.current) return false
@@ -6047,8 +6065,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const prevH = sourceHeightRef.current
     const prevW = sourceWidthRef.current
     const box = inkAbsoluteBounds(strokesRef.current, prevW, prevH)
-    if (resolvePaperElement()?.classList.contains('is-pdf-note')) {
-      // Ink beside or below a PDF's pages (written on the tablet) stays there; it makes no room.
+    if (openingFitRef.current && resolvePaperElement()?.classList.contains('is-pdf-note')) {
+      // Ink beside or below a PDF's pages (written on the tablet) makes no room when the note is opened. The first change
+      // makes all of it at once: a capped edge let the sheet grow by one margin with every save.
       box.maxX = Math.min(box.maxX, prevW)
       box.maxY = Math.min(box.maxY, prevH)
     }
