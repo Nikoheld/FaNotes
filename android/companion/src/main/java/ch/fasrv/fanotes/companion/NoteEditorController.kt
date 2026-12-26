@@ -718,10 +718,60 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         return fields.filter { !it.side && it.aspect == null }.associate { it.id to ch.fasrv.fanotes.desk.noteTextFieldTopPx(it, document.sourceWidth, document.sourceHeight) / document.sourceWidth }
     }
     private fun changed() {
-        if (readOnly) return
+        if (readOnly) { keepLateWork(); return }
         revision++; dirty = true; error = null
         debounce.schedule()
     }
+
+    /**
+     * The note may not be written any more since the pen came down (`.fanote` was switched off or the account's was undone):
+     * what was on its way goes into a recovery copy, not into the note, and no save is tried that would only be refused.
+     */
+    private fun keepLateWork() {
+        val opened = note ?: return
+        if (opened.inkPending || opened.inkTooLarge) return
+        revision++
+        // Earlier work is still unsaved: its save, and the copy made when that is refused, holds this too.
+        if (dirty) { debounce.schedule(); return }
+        savedRevision = revision
+        // The pictures stay where the note on disk has them.
+        pendingPlacements.clear()
+        val target = revision
+        val ink = document ?: return
+        val text = markdown
+        val copy = recovery
+        val data = recoveryData(opened, dataPatch(boxes, boxes?.fields.orEmpty(), markerToRecord))
+        scope.launch(NonCancellable) {
+            mutex.withLock {
+                copy.atMs = 0L
+                keepRecovery(copy, opened, text, ink, data, target)
+            }
+        }
+    }
+
+    /** What a save changes of the note's data beside the ink: the boxes, tombstones and frame marker as this device has them. */
+    private fun dataPatch(editor: NoteTextFieldEditor?, sentBoxes: List<ch.fasrv.fanotes.desk.NoteTextField>, marker: Int?): (JsonValue.Obj) -> Unit = { payload ->
+        if (editor != null) {
+            val written = writeNoteTextFieldsAndTombstones(payload, sentBoxes, editor.tombstones)
+            payload.put("textFields", written.fields["textFields"])
+            payload.put("textFieldTombstones", written.fields["textFieldTombstones"])
+        }
+        if (marker != null && payload.double("pdfFrame") == null) payload.put("pdfFrame", jsonNumber(marker.toDouble()))
+    }
+
+    /**
+     * The note's data for a recovery copy, as a save would write it. Should that fail, the boxes alone, or none of it;
+     * the second value is true only for all of it.
+     */
+    private fun recoveryData(opened: OpenNote, patch: (JsonValue.Obj) -> Unit): () -> Pair<JsonValue.Obj?, Boolean> = {
+        fun patched(from: JsonValue.Obj?) = JsonValue.Obj().also { next ->
+            from?.fields?.forEach { (key, value) -> if (key != "ink") next.fields[key] = value }
+            patch(next)
+            ch.fasrv.fanotes.desk.keepStoredTextFieldItems(next, opened.payload.array("textFields"))
+        }
+        runCatching { patched(opened.payload) to true }.recoverCatching { patched(null) to false }.getOrDefault(null to false)
+    }
+
     /** Saves now; a `.fanote`'s working copy is then packed into its archive (the app may be left or killed next). */
     fun flush() {
         debounce.cancel()
@@ -756,24 +806,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val base = editor?.base
         val marker = markerToRecord
         // The boxes, tombstones and frame marker as this device has them; the note as read stays the disk-check baseline.
-        val patch: (JsonValue.Obj) -> Unit = { payload ->
-            if (editor != null) {
-                val written = writeNoteTextFieldsAndTombstones(payload, sentBoxes, editor.tombstones)
-                payload.put("textFields", written.fields["textFields"])
-                payload.put("textFieldTombstones", written.fields["textFieldTombstones"])
-            }
-            if (marker != null && payload.double("pdfFrame") == null) payload.put("pdfFrame", jsonNumber(marker.toDouble()))
-        }
-        // The note's data for a recovery copy, as a save would write it. Should that fail, the boxes alone, or none of it;
-        // the second value is true only for all of it.
-        val data: () -> Pair<JsonValue.Obj?, Boolean> = {
-            fun patched(from: JsonValue.Obj?) = JsonValue.Obj().also { next ->
-                from?.fields?.forEach { (key, value) -> if (key != "ink") next.fields[key] = value }
-                patch(next)
-                ch.fasrv.fanotes.desk.keepStoredTextFieldItems(next, opened.payload.array("textFields"))
-            }
-            runCatching { patched(opened.payload) to true }.recoverCatching { patched(null) to false }.getOrDefault(null to false)
-        }
+        val patch = dataPatch(editor, sentBoxes, marker)
+        val data = recoveryData(opened, patch)
         suspend fun keep() = keepRecovery(copy, opened, text, ink, data, target)
         // Only a real edit that removes the prose, the strokes and the boxes may replace a note with a blank file.
         if (!noteBlank(opened.markdown, opened.document, parseNoteTextFields(opened.payload.array("textFields"))) && noteBlank(text, ink, sentBoxes)) rememberCleared(opened)
