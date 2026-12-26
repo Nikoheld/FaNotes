@@ -80,7 +80,7 @@ const createNoteVersions = (host) => {
    * Versions from before `before` that may be deleted to free space: `[{ folder, entries: [{ id, bytes }], isStill }]`, only of
    * notes that are certainly there, and never the newest one of a note. A version is certainly the note's when it lies under
    * the path of the note and has its `created`: another note may have had the name before, and its versions may be all that is
-   * left of it. Two notes with one date tell nothing apart. Text versions (note-history.cjs) have no date and are never named.
+   * left of it. Two notes with one date tell nothing apart. Text versions (note-history.cjs) are never named.
    * `isStill` asks again, right before they go, whether the same note is at the path.
    */
   const oldOnes = async (before) => {

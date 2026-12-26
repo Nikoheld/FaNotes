@@ -13,6 +13,7 @@ import zlib from 'node:zlib'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { convertFixtureVault } = await import('./lib/fanote-fixture.mjs')
@@ -118,7 +119,7 @@ async function launch(profile, { args = [], env = {} } = {}) {
   let browser = null
   const deadline = Date.now() + 60_000
   while (Date.now() < deadline && !browser) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+    try { browser = await connectApp(chromium, port) } catch { await sleep(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited (${child.exitCode}): ${output.slice(-500)}`)
   }
   assert.ok(browser, 'Electron did not open a debugging port')

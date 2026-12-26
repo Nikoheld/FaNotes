@@ -809,8 +809,9 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
      8 MiB cap as today).
    - Both sides changed: the entry-wise three-way merge of 7.5. Otherwise a whole-archive conflict copy
      `X (Konflikt …).fanote` (one file, the family can no longer split).
-   - A side made later (`created`) than the merge base is another note that took the name: never merged, always the
-     conflict copy. The task list and the calendar are exempt.
+   - A side made at another time (`created`, later or earlier) than the merge base is another note that took the name: never
+     merged, always the conflict copy. Exempt: a date this device recorded for the same note (SYNC.md, "A new note under a freed
+     name"), a date that cannot be read, the task list and the calendar.
    - Kotlin has no text merge today and keeps producing conflict copies, which is safe.
 5. **Preview-only changes** lose silently (6.3).
 6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes` of `GET /account`, or the public

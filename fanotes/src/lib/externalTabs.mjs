@@ -183,3 +183,14 @@ export const conflictDeviceName = (configured, platform) => {
   if (platform === 'linux') return 'Linux-Gerät'
   return 'Gerät'
 }
+
+/**
+ * Does this save carry nothing but page statistics? Such a save is no edit (the sync does not wait for it) and never
+ * creates a file that is gone. In doubt no: then it is saved like something typed.
+ * For a PDF the text decides, `savedContent` is what its tab last read or saved: closing a tab or quitting saves its
+ * statistics and its last typed text the same way. For the other notes the main process compares the text with the file.
+ */
+export const isStatisticsOnlySave = ({ untyped, quiet, historyInk, pdf, content, savedContent }) => {
+  if (!untyped || historyInk) return false
+  return pdf ? typeof savedContent === 'string' && content === savedContent : Boolean(quiet)
+}
