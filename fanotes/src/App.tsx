@@ -6366,13 +6366,18 @@ export default function App({ startupBootstrap }: AppProps) {
     // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
     const syncPath = syncPathOfEntry(treeRef.current, path)
     const inside = filesInFolder(treeRef.current, path)
-    // Before the look: nothing may be waited for between it and the file call.
+    // The names first, then the saves being written (whileNoteMoves), then the look: nothing may be waited for between it and the file call.
     const left = await syncEngine.beginLeaving(syncPath)
     let nextPath: string
     try {
-      const ready = await change.before(syncPath, inside)
-      if (!ready) { left(true); return }
-      nextPath = await whileNoteMoves(path, () => window.fanotes.renameEntry(path, nextName, ready.vaultId), (next) => next || undefined)
+      const moved = await whileNoteMoves(path, async () => {
+        const ready = await change.before(syncPath, inside)
+        if (!ready) return null
+        return { to: await window.fanotes.renameEntry(path, nextName, ready.vaultId), ready }
+      }, (done) => done?.to || undefined)
+      if (!moved) { left(true); return }
+      const { ready } = moved
+      nextPath = moved.to
       if (nextPath && nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
@@ -6515,9 +6520,14 @@ export default function App({ startupBootstrap }: AppProps) {
       const left = await syncEngine.beginLeaving(syncPath)
       let nextPath: string
       try {
-        const ready = await change.before(syncPath, inside)
-        if (!ready) { left(true); return }
-        nextPath = await whileNoteMoves(path, () => window.fanotes.moveEntry(path, destFolder, ready.vaultId), (next) => next || undefined)
+        const moved = await whileNoteMoves(path, async () => {
+          const ready = await change.before(syncPath, inside)
+          if (!ready) return null
+          return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId), ready }
+        }, (done) => done?.to || undefined)
+        if (!moved) { left(true); return }
+        const { ready } = moved
+        nextPath = moved.to
         if (nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
         if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
         if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
@@ -6649,7 +6659,7 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     let mutationMarked = false
     let syncPath = path
-    let dropShares: (() => ReturnType<typeof dropShareSources>) | null = null
+    let dropShares = null as (() => ReturnType<typeof dropShareSources>) | null
     let left: (refused?: boolean) => void = () => undefined
     try {
       const active = activePathRef.current
@@ -6677,24 +6687,28 @@ export default function App({ startupBootstrap }: AppProps) {
       trashedPathsRef.current.add(path)
       const shareBindings = await publicShareLive.unbindUnder(path, syncPath).catch(() => [])
       left = await syncEngine.beginLeaving(syncPath)
-      const ready = await change.before(syncPath, inside)
-      if (!ready) {
-        left(true)
-        trashedPathsRef.current.delete(path)
-        return
-      }
-      dropShares = () => dropShareSources(path, syncPath, ready.vaultId, inside, ready.there)
-      let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
+      let trashed: { undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>> } | null
       try {
-        undoToken = await whileNoteMoves(path, () => window.fanotes.trashEntry(path, ready.vaultId), () => null)
+        trashed = await whileNoteMoves(path, async () => {
+          const ready = await change.before(syncPath, inside)
+          if (!ready) return null
+          dropShares = () => dropShareSources(path, syncPath, ready.vaultId, inside, ready.there)
+          return { undoToken: await window.fanotes.trashEntry(path, ready.vaultId) }
+        }, (done) => (done ? null : undefined))
       } catch (error) {
         if (session === vaultSessionGenerationRef.current && treeRef.current === without) treeSyncRef.current!.patch(shown)
         if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
         throw error
       }
+      if (!trashed) {
+        left(true)
+        trashedPathsRef.current.delete(path)
+        return
+      }
+      const { undoToken } = trashed
       syncEngine.markGone(syncPath, await filesGoneWith(path))
       left()
-      const shareSources = dropShares()
+      const shareSources = dropShares!()
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
       vaultStructureRevisionRef.current += 1
