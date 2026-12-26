@@ -306,16 +306,24 @@ The server still has the old note under that path. Nobody may take the new note 
    server still has exactly that delete. A name freed on *another* device is not covered: a short note there is listed as not
    uploaded until it has grown.
 4. When the other device edited the old note meanwhile, the new note keeps the name and the edited old one becomes a conflict
-   copy. The device with the new note knows that from 2. The other device knows it from the archive: with a common version, and
-   when the `created` of one side is **later** than the `created` of the common version (compared as times), the two are not
-   merged, whatever the entries are (text, ink, pictures, side pages). The same date decides whether a remote version with the
-   text of the common one "differs only in its preview": a later one is another note. "Later", not "different", because a merge
-   may take the earlier date. With an earlier date the two merge, and this device's version goes whole into its history first.
-   A missing or unreadable date says nothing, and the lists are exempt. A merge writes the `created` of the common version,
-   so the date does not get later for the same note. (Exception: undo a conversion and convert again. The harm is a copy.)
-   Shared cases: `scripts/fixtures/fanote-another-note-cases.json`.
+   copy. The device with the new note knows that from 2. Both devices also know it from the archive: with a common version, a side
+   whose `created` is a readable time and **different** from every date the common note is known by, later or earlier, is another
+   note. The two are not merged, whatever the entries are (text, ink, pictures, side pages); a delete meant for the old note does
+   not take it; and it goes up also when its text is that of the common version (a template). A missing or unreadable date
+   (anything but date, time and offset) proves nothing, and the lists are exempt.
+   Shared cases: `scripts/fixtures/fanote-note-dates-cases.json`.
+5. The dates a note is known by are that of the common version and that of this device's own file at the last sync (`created` in the
+   sync state; `dates` beside it when there is more than one, at most four, the common version's first; older versions ignore both). They differ when one note was converted on two
+   devices: a file with equal content is left as it is. An edit of such a file goes up with the date of the common version and
+   nothing else changed (`withDate`; an archive this version can only read goes up as it is), and a merge writes that date too, so
+   the other devices never see a new one. The file here keeps its own. Once the server's version takes its place, its earlier date is
+   still kept in `dates`.
+   The record of an older version has no `created`. The date is added while the file is unchanged since the last sync (its bytes are
+   the common version's, or its content, size and time are those recorded), a part of the files per cycle after the uploads and only until the user writes, and never while a mark
+   from 1 or 2 is open.
 
-Limits: an *older* note that was renamed to the freed name is merged like an edit on the other device. A loose `.md`/`.famd`
+Limits: a note whose conversion was undone and that was converted again, or that was converted twice and edited before this version
+first saw it unchanged, counts as another note: when both sides changed, both are kept. A loose `.md`/`.famd`
 has no such date: when the device with the new note syncs first and both notes share lines, the other device still merges its
 edit into the new note. Its own version goes whole into the note's history first when the merge takes a quarter of its lines
 or half of its ink away (`losesMuch` in `electron/note-history.cjs`), not only every 12 hours.
@@ -350,6 +358,41 @@ file. A version that is no longer known (after a restart, or many pages ago) cou
 The save only replaces the file it read, five attempts at most; on a drive that reports another time or inode at every look
 the bytes decide.
 
+### Two notes of one name, and one note with two dates (`.fanote`)
+
+An archive keeps the date in its manifest (`created`) for life, so a file whose readable date is another one, earlier or later, is
+another note: it is never merged with the one the devices had, a deletion of that one does not take it, and it is uploaded even when
+its content is the same (two notes of one template). A date that cannot be read proves nothing. The task list and the calendar are
+exempt: the apps write them anew.
+
+One note can have two dates: converted on two devices, each archive has its own. With equal content the file here is left as it is, and
+its date is recorded beside the common version (Android: `created` in the file's entry of the sync state; older versions
+ignore it and drop it when they write the state). Both dates are then that note. Such a file is uploaded with the common version's
+date, so the other devices never see a new one.
+
+A record of an older version has no such date. While the file is unchanged it is the same note whatever its date says, and
+the date is added, up to 64 MB of archives in a cycle. Unchanged means: the hash of the whole file is the recorded one (a new time does not
+matter), or, when the recorded hash is that of the other device's archive, the same content, size and time. The marks of the user's own rename or trash go before all of this.
+
+Accepted limits: another program that puts a note with the same content, size and time under the name before the date was
+added is not noticed. A note converted twice and edited before the first cycle after the update can end as a conflict copy,
+and so can one whose other device still runs an older version.
+
+### Files the app itself moves or deletes (Android)
+
+The store announces a rename, a move or a deletion before the first file leaves (`NoteChanges.going`: the note, its `.famd`,
+side pages and versions in one report) and says at the end what really went (`gone`) and what did not (`stayed`). In between the
+sync treats these paths as busy: it neither brings them back nor deletes them in the account. The open report is in the
+state as `leaving` (older versions ignore it). When an app ended in the middle, the next cycle drops the mark of every file that still
+lies there and deletes only what is really missing. A folder that lists nothing, or lacks other files nobody took away, may not
+really be there (a card, a storage provider): then nothing is decided and the report waits (`settleLeaving`). When files come back
+into it, it had been emptied, and what was announced comes back too. A file that is being brought back is looked at again right
+before and after it is written.
+
+Limit, as on the desktop: when a rename fails halfway and a sync ran in between, the file that had moved is put back, and the
+copy the sync had sent under the new name stays beside it. And when the folder had also lost other files after the app ended in the middle of a
+rename, the note can come back under its old name as well: a duplicate instead of a deletion on a guess.
+
 ### The first ink of a note, drawn on two devices
 
 Each device gives new ink its own id and its own page size, so two first drawings used to be two different pages and
@@ -365,6 +408,18 @@ always ended as a conflict copy. When the common version has no ink and no ink l
 - Both notes are kept as before when there is no common version, one stroke id stands for two strokes, both sides have
   different sections, or the page sizes differ and a side has text boxes, note links, annotations, sections or a stroke
   without readable points.
+
+### A task list or calendar in the trash
+
+When one device trashes the list (or renames it) and another device changed it meanwhile, the change beats the deletion: the list stays
+with its old entries too, joined by whatever the first device has put in a new list since. Without a change by the other device the
+trashed list stays in the trash. How two lists are joined is in `MANAGED_NOTES_MERGE.md`.
+
+Whether the list is a new one or the old one put back is the rule of `MANAGED_NOTES_MERGE.md` ("A new list in place of a long one"),
+with the desktop's cases (`scripts/fixtures/new-list-cases.json`, `common`). Android asks at each look while the mark is open
+(`isListWrittenAnew`). The mark goes once the account's version is the common one (merged, sent, or found there already), after that write or upload
+went through, and stays while the list was not compared yet (it was busy, or a save came in between). A list taken away once more
+meanwhile keeps its mark: the engine counts how often a path was taken away.
 
 ### `.fanotes/` metadata
 

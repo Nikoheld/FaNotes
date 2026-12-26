@@ -6,7 +6,7 @@ import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, 
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
 import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd } from './famd'
 import { famdWithText } from './webNoteRecord'
-import { noteContentLinkedToInk, noteInkMarkerId } from './noteInkLink'
+import { archivedNoteInk, noteContentLinkedToInk, noteInkMarkerId } from './noteInkLink'
 import {
   PDF_OCR_FORMAT,
   sanitizePdfOcrCache,
@@ -1906,8 +1906,10 @@ export function createBrowserApi(): FaNotesApi {
       const content = files.get(target)?.content ?? await archives.readText(target)
       if (content === null || content === undefined) return null
       const id = noteInkMarkerId(parseFamd(content).markdown)
-      if (!id) return null
-      const record = drawings.get(id) ?? await archivedDrawing(id)
+      const famd = files.has(target) ? null : /\.famd$/iu.test(target) ? content : await archives.readText(companionNotePath(logical, '.famd'))
+      if (!id && !famd) return null
+      const record = archivedNoteInk(famd, id ? drawings.get(id) ?? await archivedDrawing(id) : null, id, stem(fileName(logical)))
+      if (!id && !record) return null
       if (!record) throw new Error('Die Handschriftseite der Notiz wurde nicht gefunden.')
       return clone(record)
     },

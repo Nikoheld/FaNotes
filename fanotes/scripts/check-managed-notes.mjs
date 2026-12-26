@@ -207,24 +207,28 @@ const makeDevice = (id, name) => {
   const files = new Map()
   const store = { state: new Map(), secrets: new Map() }
   let clock = 1_700_000_000_000
-  /** `beforeUpload`: runs once, right before the next upload reaches the server. `refused`: uploads answered with 409. */
-  const wire = { beforeUpload: null, refused: 0, puts: 0, fail: null, unreadable: null }
+  /** `beforeUpload`: runs once, right before the next upload reaches the server. `refused`: uploads answered with 409. `guard`: true, the server refuses the file sent next as much too short, every time.
+   * `afterScan`, `beforeWrite`, `whileDownloading`: run once, after the next look at the folder, before the next write to it, during the next download. */
+  const wire = { beforeUpload: null, refused: 0, puts: 0, fail: null, unreadable: null, guard: false, afterScan: null, beforeWrite: null, whileDownloading: null }
   let engine
   const open = () => {
     engine = new SyncEngine(new SyncApi(ORIGIN, async (input, init = {}) => {
       const hook = init.method === 'PUT' ? wire.beforeUpload : null
       if (hook) { wire.beforeUpload = null; await hook() }
-      if (init.method === 'PUT' && wire.fail) return new Response(JSON.stringify({ error: 'refused' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      if (init.method === 'PUT' && wire.guard === true) wire.guard = String(input)
+    if (init.method === 'PUT' && wire.guard === String(input)) { wire.puts += 1; return new Response(JSON.stringify({ error: 'refused', reason: 'guard' }), { status: 409, headers: { 'content-type': 'application/json' } }) }
+    if (init.method === 'PUT' && wire.fail) return new Response(JSON.stringify({ error: 'refused' }), { status: 400, headers: { 'content-type': 'application/json' } })
       const response = await fetch(input, init)
+      if (/\/files\//u.test(String(input)) && (init.method ?? 'GET') === 'GET' && wire.whileDownloading) { const during = wire.whileDownloading; wire.whileDownloading = null; await during() }
       if (init.method === 'PUT') wire.puts += 1
       if (init.method === 'PUT' && response.status === 409) wire.refused += 1
       return response
     }))
     engine.attach({
       async vaultId() { return `vault-managed-${id}` },
-      async scan() { return [...files].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
+      async scan() { const seen = [...files].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })); const after = wire.afterScan; wire.afterScan = null; await after?.(); return seen },
       async read(path) { const file = files.get(path); if (!file || wire.unreadable === path) throw new Error(file ? 'EACCES' : 'ENOENT'); return file.bytes },
-      async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
+      async write(path, bytes, mtimeMs, _vault, expect) { const before = wire.beforeWrite; wire.beforeWrite = null; await before?.(); if (before && expect?.sha256 && expect.sha256 !== createHash('sha256').update(files.get(path)?.bytes ?? '').digest('hex')) throw new Error('SYNC_STALE: changed'); clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
       async remove(path) { files.delete(path) },
       async readState(vault) { return store.state.get(vault) ?? null },
       async writeState(vault, json) { if (json === null) store.state.delete(vault); else store.state.set(vault, json) },
@@ -877,6 +881,143 @@ for (const list of Object.values(LISTS)) for (const extension of ['md', 'fanote'
     await a.put(path, doc([...ids, 'mine']), list.name)
     await settle(a, b)
     for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [[...ids.slice(1), 'mine'].sort(), []])
+  })
+}
+
+// ── A list that changes while a sync is running ─────────────────────────────
+for (const list of Object.values(LISTS)) for (const extension of ['md', 'fanote']) {
+  const path = `${list.name}.${extension}`
+  const other = `Alt.${extension}`
+  const doc = (...ids) => list.text(ids.map((id) => list.entry(id)))
+  const all = ['old-1', 'old-2', 'old-3', 'old-4']
+  const away = (a, how) => {
+    if (how === 'renamed') a.files.set(other, a.files.get(path))
+    a.files.delete(path)
+    a.engine.markGone(path, [])
+  }
+  /** What this device, the other one and a new one show: the entries of the list, of the renamed one, and the copies. */
+  const shown = async (a, b) => {
+    await settle(a, b)
+    await settle(a, b)
+    const c = makeDevice(`${accounts}-c`, 'Neu')
+    c.store.secrets.set('account', a.store.secrets.get('account'))
+    await c.engine.start()
+    await c.sync()
+    assert.deepEqual([a.engine.state.gone, a.engine.state.replaced, a.engine.state.pendingDeletes], [undefined, undefined, []], 'no mark stays')
+    return [a, b, c].map((device) => [path, other].map((name) => (device.files.has(name) ? list.ids(device.text(name)).sort() : null)).concat([device.copies()]))
+  }
+  const start = async () => {
+    const [a, b] = await pair()
+    await a.put(path, doc(...all), list.name)
+    await settle(a, b)
+    return [a, b]
+  }
+  for (const how of ['trashed', 'renamed']) {
+    const same = (now, renamed) => Array(3).fill([now, how === 'renamed' ? renamed : null, []])
+    await check(`during the sync: ${how} while its edit is being sent: it is gone everywhere (${path})`, async () => {
+      const [a, b] = await start()
+      await a.put(path, doc(...all, 'mine'), list.name)
+      a.wire.beforeUpload = async () => away(a, how)
+      assert.deepEqual(await shown(a, b), same(null, ['mine', ...all]))
+    })
+    await check(`during the sync: trashed, written anew, and ${how} while the new one is being sent: it is gone everywhere (${path})`, async () => {
+      const [a, b] = await start()
+      away(a, 'trashed')
+      await a.put(path, doc('new-1'), list.name)
+      a.wire.beforeUpload = async () => away(a, how)
+      assert.deepEqual(await shown(a, b), same(null, ['new-1']))
+    })
+    await check(`during the sync: trashed, written anew, ${how} and written anew again while the first is being sent: only the last is there (${path})`, async () => {
+      const [a, b] = await start()
+      away(a, 'trashed')
+      await a.put(path, doc('new-1'), list.name)
+      a.wire.beforeUpload = async () => { away(a, how); await a.put(path, doc('new-2'), list.name) }
+      assert.deepEqual(await shown(a, b), same(['new-2'], ['new-1']))
+    })
+    await check(`during the sync: the same (${how}), and the other device adds one before the last is sent: nothing it holds is lost (${path})`, async () => {
+      const [a, b] = await start()
+      away(a, 'trashed')
+      await a.put(path, doc('new-1'), list.name)
+      a.wire.beforeUpload = async () => { away(a, how); await a.put(path, doc('new-2'), list.name) }
+      await a.sync()
+      await b.sync()
+      await b.put(path, doc('new-1', 'other-1'), list.name)
+      await b.sync()
+      assert.deepEqual(await shown(a, b), same(['new-1', 'new-2', 'other-1'], ['new-1']))
+    })
+    await check(`during the sync: written anew and sent, then ${how} right after the last look at the folder: it is gone everywhere (${path})`, async () => {
+      const [a, b] = await start()
+      away(a, 'trashed')
+      await a.put(path, doc('new-1'), list.name)
+      a.wire.beforeUpload = async () => { a.wire.afterScan = async () => away(a, how) }
+      assert.deepEqual(await shown(a, b), same(null, ['new-1']))
+      assert.equal(a.wire.afterScan, null, 'it was looked at')
+    })
+  }
+  for (const late of ['while the list of the server is loaded', 'right before it is written']) await check(`during the sync: trashed, an empty one written, the other device added one, and a save lands here ${late}: nothing is lost (${path})`, async () => {
+    const [a, b] = await start()
+    away(a, 'trashed')
+    await a.put(path, doc(), list.name)
+    await b.put(path, doc(...all, 'other-1'), list.name)
+    await b.sync()
+    let saved = false
+    a.wire[late.startsWith('while') ? 'whileDownloading' : 'beforeWrite'] = async () => { saved = true; await a.put(path, doc('new-1'), list.name) }
+    assert.deepEqual(await shown(a, b), Array(3).fill([['new-1', ...all, 'other-1'], null, []]))
+    assert.ok(saved)
+  })
+}
+
+// ── The edge of the server's size guard ─────────────────────────────────────
+// The server measures the encrypted list, 28 bytes more: at least 4096 before, and at most 1024 or less than a quarter after. A task
+// list that was put back and emptied goes there with its deletion marks. Whatever the server says, it must come to an end.
+{
+  const path = 'Hausaufgaben.md'
+  const sized = (size, make) => {
+    const text = make(size - encoder.encode(make(0)).byteLength)
+    assert.equal(encoder.encode(text).byteLength, size)
+    return text
+  }
+  /** Six tasks whose ids are so long that the list with nothing but their marks has `after` bytes. */
+  const marks = (ids) => tasksText([], { deletedTasks: ids.map((id) => ({ id, deletedAt: at(1) })) })
+  const idsFor = (after) => {
+    const make = (pad) => Array.from({ length: 6 }, (_, index) => `t${index}${'x'.repeat(Math.floor(pad / 6) + (index < pad % 6 ? 1 : 0))}`)
+    let ids = []
+    sized(after, (pad) => marks(ids = make(pad)))
+    return ids
+  }
+  const long = (size, ids) => sized(size, (pad) => tasksText(ids.map((id, index) => task(id, { title: `A${index}`, notes: 'x'.repeat(Math.floor(pad / 6) + (index < pad % 6 ? 1 : 0)) }))))
+  const emptiedAll = async (before, after, guard = false) => {
+    const ids = idsFor(after)
+    const [a, b] = await pair()
+    await a.put(path, long(before, ids))
+    await settle(a, b)
+    const file = a.files.get(path)
+    a.files.delete(path)
+    a.engine.markGone(path, [])
+    a.files.set(path, file)
+    await a.put(path, marks(ids))
+    a.wire.guard = guard
+    await a.sync()
+    // The second sync may send a new conflict copy; then it is over.
+    await a.sync()
+    const sent = a.wire.puts
+    await a.sync()
+    assert.equal(a.wire.puts, sent, 'nothing is sent any more')
+    assert.deepEqual([a.engine.state.replaced, a.engine.getState().failed], [undefined, []], 'it is settled, not given up')
+    a.wire.guard = false
+    await settle(a, b)
+    assert.equal(a.engine.state.replaced, undefined)
+    return [a, b].map((device) => [LISTS.homework.ids(device.text(path)).length, device.copies().map((copy) => LISTS.homework.ids(device.text(copy)).length)])
+  }
+  for (const before of [4067, 4068, 4095, 4096]) for (const after of [996, 997, 1024]) await check(`size guard: a task list of ${before} bytes put back and emptied to ${after}: it settles (${path})`, async () => {
+    const [was, now] = [before + 28, after + 28]
+    const refused = was >= 4096 && (now <= 1024 || now * 4 < was)
+    // Refused: the whole list again, and the emptied one in a copy. Else it is empty on both.
+    const expected = refused ? [6, [0]] : [0, []]
+    assert.deepEqual(await emptiedAll(before, after), [expected, expected])
+  })
+  await check(`size guard: a server that refuses the joined list as well gets it once, then it is a copy (${path})`, async () => {
+    assert.deepEqual(await emptiedAll(3000, 1024, true), [[6, [0]], [6, [0]]])
   })
 }
 

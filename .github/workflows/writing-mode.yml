@@ -13,7 +13,7 @@ on:
       - 'fanotes/scripts/check-first-ink.mjs'
       - 'fanotes/scripts/fixtures/first-ink-cases.json'
       - 'fanotes/scripts/check-another-note-cases.mjs'
-      - 'fanotes/scripts/fixtures/fanote-another-note-cases.json'
+      - 'fanotes/scripts/fixtures/fanote-note-dates-cases.json'
       - 'fanotes/electron/gone-files.cjs'
       - 'fanotes/electron/note-history.cjs'
       - 'fanotes/src/lib/goneEntry.ts'

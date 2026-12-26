@@ -5,10 +5,12 @@
 //   node scripts/check-fanote-web.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 
+const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const fixtureDir = path.join(appRoot, 'scripts', 'fixtures', 'fanote')
 const vault = JSON.parse(readFileSync(path.join(fixtureDir, 'vectors.json'), 'utf8'))
@@ -248,6 +250,30 @@ await test('sync host: an archive arrives and leaves as the exact bytes, never a
   assert.deepEqual(await host.read('Bio/Zellen.fanote'), bytes)
   assert.deepEqual((await host.scan()).map((item) => item.path), ['Bio/Zellen.fanote'])
   assert.equal(files.size, 0, 'no legacy note file next to the archive')
+})
+
+await test('handwriting is read from the note itself: without its record, and when the record is older', async () => {
+  const link = await vite.ssrLoadModule('/src/lib/noteInkLink.ts')
+  const famd = require('../electron/famd.cjs')
+  const { packV2Ink } = require('../electron/famdV2.mjs')
+  const at = (hour) => `2026-12-01T0${hour}:00:00.000Z`
+  const page = (count, hour) => ({ schemaVersion: 1, title: 'Blatt', sourceWidth: 1000, sourceHeight: 1400, createdAt: at(8), updatedAt: at(hour), strokes: Array.from({ length: count }, (_, index) => ({ id: `s${index}`, color: '#112233', baseWidth: 3, points: [{ x: 0.1, y: 0.1, pressure: 0.5, t: 0 }, { x: 0.2, y: 0.2 + index / 100, pressure: 0.5, t: 8 }] })) })
+  const record = (count, hour) => ({ id: 'blatt-1', title: 'Blatt', updatedAt: at(hour), imageRelativePath: 'x.png', dataRelativePath: 'x.json', drawingJson: JSON.stringify(page(count, hour)) })
+  const strokesOf = (found) => JSON.parse(found.drawingJson).strokes
+  for (const ink of [page(3, 9), packV2Ink(page(3, 9))]) {
+    const text = famd.serializeFamd('# Blatt\n<!-- fanotes-ink:blatt-1 -->\n', { updatedAt: at(9), ink }, 'v2')
+    const found = link.archivedNoteInk(text, null, 'blatt-1', 'Blatt')
+    assert.equal(found.id, 'blatt-1')
+    assert.equal(strokesOf(found).length, 3)
+    assert.ok(strokesOf(found).every((stroke) => stroke.points.length === 2 && Math.abs(stroke.points[0].x - 0.1) < 0.001), 'every point')
+    assert.equal(strokesOf(link.archivedNoteInk(text, record(1, 8), 'blatt-1', 'Blatt')).length, 3, 'an older record does not hide newer strokes')
+    assert.equal(strokesOf(link.archivedNoteInk(text, record(5, 9), 'blatt-1', 'Blatt')).length, 3, 'the same age: the note')
+    const newer = { ...record(5, 9), updatedAt: '2026-12-01T09:30:00.000Z' }
+    assert.equal(strokesOf(link.archivedNoteInk(text, newer, 'blatt-1', 'Blatt')).length, 5, 'a record that came before its archive')
+  }
+  const empty = famd.serializeFamd('# Blatt\n', { updatedAt: at(9), ink: page(0, 9) }, 'v2')
+  assert.equal(strokesOf(link.archivedNoteInk(empty, record(2, 8), 'blatt-1', 'Blatt')).length, 2, 'an old note whose handwriting is only in the record')
+  assert.equal(link.archivedNoteInk('# Text\n', null, null, 'Blatt'), null)
 })
 
 await test('browserApi: every write path refuses archive notes and no archive writer is linked in', () => {

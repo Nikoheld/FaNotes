@@ -78,12 +78,14 @@ joins it (R), and the result is uploaded in the same cycle (`joinNewList`, cases
   really new calendar. In the task list every id counts. An empty list is new. Otherwise it is the old list, renamed back or
   restored: the ordinary merge with the common version, and the size guard as for any list. Without the mark it is always the
   ordinary merge. The common version is only let go after this look; while the list cannot be read, the mark stays.
+  A mark set again while a sync runs stays for the next sync, also when the name was marked before.
   Limits: put back and then every old entry deleted, or only such made events left, counts as new, so the old entries come back.
   An imported `.ics` keeps the ids of its file: imported again into a new calendar, it counts as the old one.
 - **Only after the user's own trash or rename** in the app (the open mark, `isNewList`). Any other list the guard refuses keeps
   its conflict copy, also when it holds nothing new: it may be the user's own large deletion, and the copy is its only trace.
 - **L without entries, or an empty file:** R as it is, no copy.
-- **Refused** (also a damaged L, another note, or a result that is still very short): L stays as a conflict copy beside R.
+- **Refused** (also a damaged L, another note, or a result that is still very short, measured as the server does:
+  encrypted, 28 bytes more; or one the server refuses all the same): L stays as a conflict copy beside R.
 
 A short list is replaced as the user did it: the old entries are in the trash, or in the renamed file. Another device changed
 it at the same time: its version comes back, and the new list joins it without a common version, as above. The version synced
