@@ -18,7 +18,7 @@ const path = require('node:path')
 const { openWithRetry, renameWithRetry } = require('./fs-retry.cjs')
 const { isWindowsUnsafePath } = require('./entry-names.cjs')
 const { storedStateShowsSync } = require('./syncHistory.mjs')
-const { scanVault } = require('./sync-scan-pool.cjs')
+const { scanVault } = require('./sync-scan.cjs')
 
 // The engine enforces the limit the server states (GET /account usage.maxFileBytes, 100 MiB when it says nothing, at
 // most 1 GiB); the host only has to be able to carry a file of that size (Node's readFile stops at 2 GiB).

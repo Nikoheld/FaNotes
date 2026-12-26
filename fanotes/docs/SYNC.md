@@ -80,7 +80,8 @@ folder structure and contents are never visible to the server; sizes and change 
 
 Everything under `FANOTES_SYNC_DIR` (default `/var/lib/fanotes-sync`) belongs to `www-data`,
 the systemd unit lists it as the only writable path besides the other data directories, and
-nginx streams `/api/v1/sync/` bodies straight to Node with a 110 MB limit.
+nginx streams `/api/v1/sync/` bodies straight to Node (270 MB at most). Cloudflare in front of it refuses a body over
+100 MB, so no request carries more than 90 MiB.
 
 ## Endpoints
 
@@ -106,10 +107,36 @@ and `X-FaNotes-Account: <accountId>`.
 | `PUT /files/:id` | Upload with `If-Match: <baseRevision>`; 409 with the current entry on a mismatch. |
 | `DELETE /files/:id` | Tombstone with the same precondition. |
 
-Limits: 1 GiB per file (files above 16 MiB upload in chunks of at most 90 MiB), 15 GB (1 GB for the first 7 days of a new account) and 50 000 files per account, 20 devices, sessions expire after
-90 days without use. Rate limits per address and per account guard `prelogin`, `register`,
+Limits (all numbers are under "Limits at a glance"): 1 GiB per file, 15 GiB (1 GiB for the first 7 days of a new account)
+and 50 000 files per account, 20 devices, sessions expire after 90 days without use. Rate limits per address and per account guard `prelogin`, `register`,
 `login`, `password` and `delete`. All of them can be tuned through
 `FANOTES_SYNC_MAX_FILE_BYTES`, `FANOTES_SYNC_QUOTA_BYTES` and `FANOTES_SYNC_MAX_FILES`.
+
+## Limits at a glance
+
+`npm run check:docs` compares every value here with the code. The apps take the limits of the server from `GET /limits`
+and `GET /account`; what a server does not name falls back to the value in the app.
+
+| Limit | Value | Set in | Name |
+| --- | --- | --- | --- |
+| One synced file (server) | 1 GiB | `../fanotes-site/sync-api.mjs` | `DEFAULT_MAX_BLOB_BYTES` |
+| One synced file (desktop reads at most) | 1 GiB | `electron/sync.cjs` | `MAX_FILE_BYTES` |
+| One synced file when the server names no limit | 100 MiB | `src/lib/sync/engine.ts` | `DEFAULT_MAX_FILE_BYTES` |
+| One request | 90 MiB | `../fanotes-site/sync-api.mjs` | `MAX_REQUEST_BYTES` |
+| Files from this size on go up in chunks | 16 MiB | `../fanotes-site/sync-api.mjs` | `CHUNKED_MIN_BYTES` |
+| One chunk | 32 MiB | `../fanotes-site/sync-api.mjs` | `CHUNK_BYTES` |
+| Storage per account | 15 GiB | `../fanotes-site/sync-api.mjs` | `QUOTA_BYTES` |
+| Storage in the first days of an account | 1 GiB | `../fanotes-site/sync-api.mjs` | `NEW_ACCOUNT_QUOTA_BYTES` |
+| Files per account | 50 000 | `../fanotes-site/sync-api.mjs` | `MAX_FILES` |
+| Devices per account | 20 | `../fanotes-site/sync-api.mjs` | `MAX_DEVICES` |
+| Older versions of a file on the server | 8 | `../fanotes-site/sync-api.mjs` | `MAX_REVISIONS_KEPT` |
+| One file in a share between users (server) | 256 MiB | `../fanotes-site/user-shares.mjs` | `MAX_FILE_BYTES` |
+| One file in a share when the server names no limit | 50 MiB | `src/lib/sync/userShares.ts` | `DEFAULT_SHARE_MAX_FILE_BYTES` |
+| Files in a share between users | 3 000 | `../fanotes-site/user-shares.mjs` | `MAX_SHARE_FILES` |
+| Size of a share between users | 512 MiB | `../fanotes-site/user-shares.mjs` | `MAX_SHARE_BYTES` |
+| One file in a link share | 96 MiB | `../fanotes-site/share-files.mjs` | `fileBytes` |
+| Files of a link share together | 512 MiB | `../fanotes-site/share-files.mjs` | `shareBytes` |
+| Live state of a link share | 32 MiB | `../fanotes-site/share-live.mjs` | `stateBytes` |
 
 ## The sync cycle
 
@@ -183,12 +210,12 @@ synced file type stands in the desktop's file tree (`electron/tree-files.cjs`), 
 setting lists everything from the start, because the skip list holds only 1,000 entries. Entries that did not fit
 (a linked folder that is offline for long) are remembered as a mark in the state: once there is room again, or that folder is
 back, everything is listed from the start. Marks for deleted and renamed files have no limit. The desktop lists the vault in a
-worker thread (`electron/sync-scan-pool.cjs`), so a big vault does not hold up the pen. Linked folders (folder locations)
+worker thread (`electron/sync-scan.cjs`), so a big vault does not hold up the pen. Linked folders (folder locations)
 take part: the desktop host walks their real folders and maps files back to the logical path; a file that
 is new on this device is written to the folder's first location. Local-only: other dot folders, history,
 trash, caches, temp and lock files.
 
-**Failures are never silent.** A file that cannot upload (above 100 MB, unreadable or damaged, refused by
+**Failures are never silent.** A file that cannot upload (above the server's limit of 1 GiB, unreadable or damaged, refused by
 the server, account storage full) is listed in `failed` with its reason: the status line reads "3 Dateien
 nicht hochgeladen", Settings → Konto & Sync lists each file with a retry button. One refused file does not stop the
 files after it. Changes that wait (an open note, notes in the new format before the account is converted) are named as such,
@@ -204,7 +231,7 @@ restores the mtime is still found and compared by content.
 
 Skipped: the local history (`.fanotes/history`), the tablet trash (`.fanotes/trash`), tree cache, onboarding state, hidden files
 other than `.fanotes/`, editor lock files (`.~lock.*`, `~$*`, `*.tmp`), `.DS_Store`,
-`Thumbs.db`, `desktop.ini`, and anything above 100 MB (reported in the log).
+`Thumbs.db`, `desktop.ini`, and anything above the server's limit for one file (reported in the log).
 
 **A note that became much shorter** (under a quarter, from 4 KB) is uploaded only when the user cut it in the open editor,
 which had loaded the whole file (`markEdited`; kept in the state until the upload). Otherwise it may be half a file: it
@@ -605,7 +632,7 @@ is never part of vault cloud sync. Revoking removes the local copy at once. With
 recipient's saves go back through the same share; on a clash the shared version takes the path and the
 local one is kept as a "Konflikt" copy.
 
-Limits: 50 MB per shared file, 3000 files and 512 MB per share. A shared note is its `.md` / `.famd` /
+Limits: 90 MiB per shared file (one request; the server itself takes 256 MiB), 3000 files and 512 MiB per share. A shared note is its `.md` / `.famd` /
 `.pdf` family, or its one `.fanote` archive; a shared folder is everything syncable below it. A share does not follow a rename of the
 shared path on the owner's side. What happens when the note is converted to `.fanote`, when that is undone, and to shares of converted notes from before the title
 named the archive: `docs/FANOTE_FORMAT.md` 2.5.
@@ -647,7 +674,7 @@ share record already holds the readable markdown. Its text is therefore a Yjs do
   moves the live state's `marker` to the record's revision; a record found past the marker is merged three-way
   against its history entry for the marker, so text typed after it is never reverted.
 - Updates are checked before they touch a document: only the root Y.Text `text` with plain strings, at most
-  `noteChars` per note and `stateBytes` (8 MB) for the encoded state of all notes of a share (tried on a copy
+  `noteChars` per note and `stateBytes` (32 MiB) for the encoded state of all notes of a share (tried on a copy
   near a cap; shrinking is always allowed). A refused update (400/413) changes nothing else: no state is
   unloaded, the pending materialization stays.
 - A share made before live editing is seeded from its record text on first use (new random lineage).
@@ -687,8 +714,8 @@ the PDF note they are converted to), handwriting-only `.famd` pages and pictures
   its `.famd` (with the text marks), so the marks are live like any text.
 - **Files** (`fanotes-site/share-files.mjs`). `PUT /api/v1/share/<id>/files/<sha256>` uploads the bytes once (the
   desktop asks with `HEAD` first); the server checks the hash, the type the note names (PDF, PNG, JPEG, WebP, GIF,
-  by their first bytes) and the caps: `FANOTES_SHARE_FILE_BYTES` (96 MB; the desktop app opens PDFs up to 512 MB, larger ones are not shared) and
-  `FANOTES_SHARE_FILES_BYTES` per share (512 MB). Files live in `<share dir>/<id>.files/<hash>` (0600), are swept
+  by their first bytes) and the caps: `FANOTES_SHARE_FILE_BYTES` (96 MiB; the desktop app opens PDFs up to 512 MB, larger ones are not shared) and
+  `FANOTES_SHARE_FILES_BYTES` per share (512 MiB). Files live in `<share dir>/<id>.files/<hash>` (0600), are swept
   when no note names them and deleted with the share. `GET` serves a file to anyone holding the link (that is the
   membership of a link share, view or edit) only while a note of the share names it, as an attachment with its fixed
   type, `nosniff` and a sandbox policy. Editors cannot change the bytes; the owner replaces a file by sharing again.
@@ -699,7 +726,7 @@ the PDF note they are converted to), handwriting-only `.famd` pages and pictures
   liveInk.ts), `dead`, `fields` (text box id -> JSON, liveFields.ts), `fdead` and `meta` (`w`, `h`: the page the
   0-1 strokes refer to; `pages`: where the PDF pages sit, for the browser). The server checks every struct of an
   update against that shape (it resolves where an overwrite or an insert lands), refuses anything else with 400 and
-  caps strokes (20 000), points per stroke and per note, text boxes, and the share's state (32 MB). A refused update
+  caps strokes (20 000), points per stroke and per note, text boxes, and the share's state (32 MiB). A refused update
   changes nothing. Answers carry `ink: 1`; desktops bind the board to the document only then. Strokes go out on
   pen-up, the pen position with the name as presence; undo stays per person (DrawingBoard keeps the others' strokes
   in its undo snapshots).

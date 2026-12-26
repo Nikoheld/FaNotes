@@ -13,6 +13,8 @@ export const LONG_PRESS_MS = 500
 export const LONG_PRESS_TOLERANCE_PX = 10
 /** A finger that moves before this is scrolling; after it, a draggable item is picked up. */
 export const TOUCH_DRAG_ARM_MS = 250
+/** The menu timer ran this late: the page was busy, and what the finger did meanwhile may still be waiting. */
+const LATE_TIMER_MS = 50
 /** The click a finger release produces arrives right after pointerup. */
 const CLICK_SWALLOW_MS = 400
 /** A trusted `contextmenu` this soon after a finger touch (with no mouse or pen in between) came from the finger. */
@@ -36,6 +38,7 @@ type PressState = {
   startY: number
   x: number
   y: number
+  /** When the finger landed, by the event's own time. */
   startedAt: number
   target: Element
   source: HTMLElement | null
@@ -58,6 +61,23 @@ export function isTouchReleasedEvent(event: Event): boolean {
 
 export function isTouchLongPressEvent(event: Event): boolean {
   return Boolean((event as unknown as Record<string, unknown>)[TOUCH_CONTEXT_MENU_FLAG])
+}
+
+/**
+ * When the finger did this, not when a busy page got round to it. The event's own time runs on the clock of
+ * performance.now(); a missing one, or one from another clock that lies ahead, falls back to now.
+ */
+function eventTime(event: Event): number {
+  const now = performance.now()
+  return event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now
+}
+
+/** When the finger first left the spot it pressed. A busy page gets several moves as one event with the last one's time. */
+function leftSpotAt(event: PointerEvent, state: PressState): number {
+  // Chromium has the single moves only on a secure page (not over plain http).
+  const moves = (event as Partial<PointerEvent>).getCoalescedEvents?.() ?? []
+  const first = moves.find((move) => Math.hypot(move.clientX - state.startX, move.clientY - state.startY) > LONG_PRESS_TOLERANCE_PX)
+  return eventTime(first ?? event)
 }
 
 function mouseInit(x: number, y: number, view: Window): MouseEventInit {
@@ -223,7 +243,7 @@ export function installTouchInput(doc: Document = document): () => void {
       startY: event.clientY,
       x: event.clientX,
       y: event.clientY,
-      startedAt: performance.now(),
+      startedAt: eventTime(event),
       target,
       source,
       timer: 0,
@@ -234,7 +254,12 @@ export function installTouchInput(doc: Document = document): () => void {
       over: null,
       droppable: false,
     }
-    state.timer = view.setTimeout(() => fireContextMenu(state), LONG_PRESS_MS)
+    const menuAt = state.startedAt + LONG_PRESS_MS
+    state.timer = view.setTimeout(() => {
+      if (performance.now() - menuAt <= LATE_TIMER_MS) { fireContextMenu(state); return }
+      // The page was busy. The finger may have moved on or lifted long ago, so those events get their turn first.
+      state.timer = view.setTimeout(() => fireContextMenu(state), LATE_TIMER_MS)
+    }, Math.max(0, menuAt - performance.now()))
     press = state
   }
 
@@ -276,7 +301,7 @@ export function installTouchInput(doc: Document = document): () => void {
     if (!state.dragging) {
       if (state.fired) return
       if (Math.hypot(state.x - state.startX, state.y - state.startY) <= LONG_PRESS_TOLERANCE_PX) return
-      if (state.source && performance.now() - state.startedAt >= TOUCH_DRAG_ARM_MS) beginDrag(state)
+      if (state.source && leftSpotAt(event, state) - state.startedAt >= TOUCH_DRAG_ARM_MS) beginDrag(state)
       else clear()
       if (!state.dragging) return
     }
