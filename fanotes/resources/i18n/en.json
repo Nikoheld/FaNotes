@@ -3085,6 +3085,7 @@
   "Diese Backup-Datei wurde nicht gefunden.": "This backup file was not found.",
   "Diese Backup-Methode ist nicht erlaubt.": "This backup method is not allowed.",
   "Diese Datei darf höchstens": "This file can be at most",
+  "Diese Datei der Geschichte wird gerade auch an einem anderen Ort geändert. Dein Text bleibt hier und ist noch nicht gespeichert.": "This file of the story is being changed in another place right now. Your text stays here and is not saved yet.",
   "Diese Datei enthält keine Handschrift-Daten.": "This file contains no handwriting data.",
   "Diese Datei enthält keine Handschrift.": "This file contains no handwriting.",
   "Diese Datei gibt es nicht mehr. Es ist nur die andere Fassung übrig.": "This file no longer exists. Only the other version is left.",

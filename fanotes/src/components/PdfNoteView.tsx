@@ -1559,6 +1559,26 @@ export function PdfNoteView({
     return () => { cancelled = true }
   }, [revealToken, pdf, scrollToPage]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Right after a PDF is opened from the file list the focus is still in the list: Ctrl+F means the PDF on screen there
+  // too. A text field, a dialog or a second PDF beside this one keeps the key.
+  const openFindRef = useRef(find.openBar)
+  openFindRef.current = find.openBar
+  useEffect(() => {
+    if (inputDisabled) return undefined
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || keyOf(event).toLowerCase() !== 'f') return
+      const view = viewRef.current
+      const target = event.target instanceof Element ? event.target : null
+      if (!view?.getClientRects().length || (target && view.contains(target))) return
+      if (target?.closest('input, textarea, select, [contenteditable="true"], .modal-backdrop, [role="dialog"], [role="menu"]') || document.querySelector('.modal-backdrop')) return
+      if ([...document.querySelectorAll('.pdf-note-view')].filter((other) => other.getClientRects().length).length !== 1) return
+      event.preventDefault()
+      openFindRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [inputDisabled])
+
   const handleChromeKey = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
     if (inputDisabled) return
     const target = event.target as HTMLElement

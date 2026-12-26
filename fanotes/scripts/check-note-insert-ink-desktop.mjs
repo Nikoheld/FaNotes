@@ -9,6 +9,7 @@
 //   draw-waiting      (no PDF: its strokes wait too) Ctrl+Z twice, then a stroke: the second one waited, and must not take the stroke
 //   erase, lasso      (small, no PDF) an eraser path, or a drag of the selected ink, right after Ctrl+Z does nothing at all
 //   draw-quit         a stroke right after Ctrl+Z, then the app is closed at once: the stroke is in the file
+//   draw-quit-late    (PDF) the same while the undo takes some seconds: closing the note writes the reading time as well
 //   draw-insert       a stroke as soon as the insertion is on the page, then Ctrl+Z (which takes that stroke) and once more
 //   write-on, write-redo  24 strokes in a row right after Ctrl+Z (or its redo), the processor four times slower
 //                     (NOTE_INSERT_INK_CPU): each is in the file once, whole, and where the sheet was under it at the press
@@ -74,7 +75,7 @@ const FRIEND = '#1d3557'
 const SOURCE = `# Quelle\n\n${Array.from({ length: 24 }, (_u, k) => `Zeile ${k + 1} der Quelle.`).join('\n\n')}\n\n<!-- fanotes-worksheet:pic-1 -->\n<!-- fanotes-ink:quelle-ink -->\n`
 
 const WORDS = SOURCE.replace('<!-- fanotes-worksheet:pic-1 -->\n', '').replace('Quelle', 'Worte').replace('quelle-ink', 'worte-ink')
-const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'tidy-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed']
+const CASES = ['key', 'key-late', 'button', 'button-late', 'draw-undo', 'draw-insert', 'slow', 'slow-read', 'typing', 'boxes', 'draw-waiting', 'erase', 'lasso', 'draw-quit', 'write-on', 'write-redo', 'rest-undo', 'rest-redo', 'tidy-redo', 'press-ready', 'place', 'place-text', 'place-drawn', 'place-recoloured', 'place-cut', 'place-erased', 'place-two', 'place-two-first', 'place-away', 'place-narrow', 'place-friend', 'draw-slow-frames', 'draw-switch', 'draw-switch-tab', 'library', 'library-outside', 'library-newer', 'library-draw', 'nothing-left', 'redo-stroke', 'redo-older', 'redo-typed', 'draw-quit-late']
 const CHANGED = CASES.slice(CASES.indexOf('place-recoloured'), CASES.indexOf('draw-slow-frames'))
 const pick = (value, all) => (value ? value.split(',').filter((name) => all.includes(name)) : all)
 const [part, parts] = (process.env.NOTE_INSERT_INK_PART || '1/1').split('/').map(Number)
@@ -86,7 +87,7 @@ const slower = Number(process.env.NOTE_INSERT_INK_CPU) || 4
 const run = async (format, size) => {
   const label = `${format} ${size > 100 ? 'full' : 'small'}`
   const profile = createProfile(`note-insert-ink-${format}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => (!name.startsWith('draw-switch') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'rest-undo', 'rest-redo', 'tidy-redo', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
+  const names = Array.from({ length: rounds }, (_u, round) => cases.filter((name) => ((!name.startsWith('draw-switch') && name !== 'draw-quit-late') || format === 'pdf') && (name !== 'boxes' || (format === 'md' && size < 100)) && (!['erase', 'lasso'].includes(name) || (format !== 'pdf' && size < 100)) && !(['draw-waiting', 'draw-slow-frames', 'rest-undo', 'rest-redo', 'tidy-redo', 'redo-older', 'redo-typed'].includes(name) || name.startsWith('place') ? format === 'pdf' : false) && !(name === 'place-friend' && format === 'fanote') && (name !== 'press-ready' || size > 100) && !(name.startsWith('library') && (format === 'pdf' || (name !== 'library' && size > 100) || (['library-outside', 'library-newer'].includes(name) && format !== 'fanote'))) && !(name === 'nothing-left' && size > 100)).map((name) => ({ name, note: `Ziel ${name} ${round + 1}` }))).flat()
   const at = (name) => path.join(profile.vault, name)
   const write = (name, body, strokes, prose, textFields = []) => {
     if (prose) fs.writeFileSync(at(`${name}.md`), body)
@@ -647,6 +648,13 @@ const run = async (format, size) => {
           }, note)
         }
         if (name.startsWith('button')) await undoByButton(); else await history('Control+z')
+        if (name === 'draw-quit-late') {
+          // The step itself takes more than the 3 s after which closing the note writes the reading time (a slow computer).
+          const told = (mark) => fs.existsSync(calls) && fs.readFileSync(calls, 'utf8').includes(`${mark} note-insert-undo`)
+          await until(() => told('>'), 'the undo has begun', 15_000, 5)
+          inkWrites({ delay: 3500 })
+          void until(() => told('<'), 'the undo is written', 30_000, 20).catch(() => {}).then(() => inkWrites(null))
+        }
         if (name.startsWith('draw-switch')) {
           await until(() => page.evaluate(() => window.__switched), 'a stroke while the note is closed', 15_000, 20)
           if (name === 'draw-switch') await page.locator('.file-tree__entry-button', { hasText: 'Start' }).first().click()
@@ -670,7 +678,7 @@ const run = async (format, size) => {
           await place(note, drawnAt)
         } else if (name === 'draw-waiting') {
           await history('Control+z'); await draw(); await holds('the key that waited did not take the stroke', `${mine}/0/1`)
-        } else if (name === 'draw-quit' || name === 'draw-slow-frames') {
+        } else if (name === 'draw-quit' || name === 'draw-quit-late' || name === 'draw-slow-frames') {
           // Straight away: a PDF note keeps the stroke while it is opened again.
           const drawnAt = await draw()
           await quit(app, page); await stop(app, browser)
