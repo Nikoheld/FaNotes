@@ -29,7 +29,7 @@ const CASES = [
   { name: 'Dazu', what: 'the tablet added a stroke', change: added, steps: 0 },
   { name: 'Weg', what: 'the tablet erased a stroke', change: erased, steps: 0 },
   { name: 'Beides', what: 'the tablet erased one and added one', change: (ink) => added(erased(ink)), steps: 0 },
-  { name: 'Abgleich', what: 'a sync added a stroke while the note was closed', change: added, steps: 0, running: true },
+  { name: 'Sync', what: 'a sync added a stroke while the note was closed', change: added, steps: 0, running: true },
   { name: 'Frueher', what: 'stored by an older FaNotes, without a mark', change: ({ inkHistory: { page: _page, ...inkHistory }, ...ink }) => ({ ...ink, inkHistory }), steps: 0 },
 ]
 

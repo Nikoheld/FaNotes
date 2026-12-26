@@ -124,7 +124,7 @@ try {
     // An older version takes the steps as ever: it does not look at the mark.
     assert.equal(decodeInkHistory(saved.strokes, saved.inkHistory, () => null).undo.length, 1)
   }
-  assert.match(board, /decodeInkHistory\(strokes, fittingInkHistory\(raw\)/)
+  assert.match(board, /withFittingInkHistory\(JSON\.parse\(initialDrawingJson\)\)[\s\S]{0,1200}decodeInkHistory\(strokes, raw\.inkHistory/)
   assert.match(board, /const encoded = fittingInkHistory\(raw, \(_stroke, index\) => marks\[index\]\)/)
   assert.match(board, /drawingDocumentJson\(withInkHistoryMark\(drawing, savedStrokeMark\)\)/)
   assert.match(board, /undoRef\.current = history\.undo/)

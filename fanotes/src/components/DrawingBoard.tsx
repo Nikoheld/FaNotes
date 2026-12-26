@@ -143,7 +143,7 @@ import type {
 } from '../lib/handwritingDb'
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
 import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
-import { fittingInkHistory, inkStrokeMark, withInkHistoryMark } from '../../electron/inkHistoryMark.mjs'
+import { fittingInkHistory, inkStrokeMark, withFittingInkHistory, withInkHistoryMark } from '../../electron/inkHistoryMark.mjs'
 import { carryStepEntries } from '../lib/inkStepCarry'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
@@ -4626,13 +4626,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     if (!packedInk?.columns) {
       try {
-        const document: unknown = JSON.parse(initialDrawingJson)
+        // Undo steps name strokes by their place: another device may have added or erased some since.
+        const document: unknown = withFittingInkHistory(JSON.parse(initialDrawingJson))
         if (!document || typeof document !== 'object') throw new Error('Kein Zeichnungsobjekt')
         const raw = document as Partial<DrawingDocument>
         const strokes = safeInkStrokes(raw.strokes, initialColorRef.current)
         const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => safeInkStrokes(value, initialColorRef.current, { clampToSheet: false }))
-        // Undo steps name strokes by their place: another device may have added or erased some since.
-        const history = decodeInkHistory(strokes, fittingInkHistory(raw), (entry) => {
+        const history = decodeInkHistory(strokes, raw.inkHistory, (entry) => {
           const parsed = safeInkStrokes([entry], initialColorRef.current)
           return parsed.length === 1 ? parsed[0] : null
         })
