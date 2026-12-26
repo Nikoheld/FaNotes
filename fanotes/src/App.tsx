@@ -4788,6 +4788,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // Shares between users (desktop): the push channel opens once the sync engine has an account.
       userShares.attach(syncApi, {
         isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
+        hasUnsaved: (path) => syncDepsRef.current.conflictBusyReason(path) !== null,
         archiveOf: (logicalPath) => { const archive = syncPathOfEntry(treeRef.current, logicalPath); return archive !== logicalPath ? archive : null },
         prepareFiles: async (paths) => { const result = await syncDepsRef.current.prepareConflictFiles(paths); if (result.failed.length) throw new Error('not packed') },
         onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
