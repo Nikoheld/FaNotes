@@ -56,7 +56,14 @@ try {
     ok(`${name}: the zoom is kept`, after > before + 0.1, `${before} -> ${after}`)
   }
   // Left while the remembered place is still being put back: the place that is remembered stays (a note and a PDF).
-  const spot = () => page.evaluate(() => {
+  // In the note the paragraph counts: the height of the text above it is an estimate until it was on screen once.
+  const paragraph = () => page.evaluate(() => {
+    const y = document.querySelector('.unified-note-view').getBoundingClientRect().top + 300
+    const lines = [...document.querySelectorAll('.unified-note-view .cm-line')].filter((line) => /^Absatz \d+/u.test(line.textContent))
+    const near = (line) => { const box = line.getBoundingClientRect(); return Math.max(0, box.top - y, y - box.bottom) }
+    return Number(lines.sort((a, b) => near(a) - near(b))[0]?.textContent.match(/\d+/u)[0] ?? -1)
+  })
+  const sheetSpot = () => page.evaluate(() => {
     const sheet = document.querySelector('.unified-paper').getBoundingClientRect()
     const view = document.querySelector('.unified-note-view').getBoundingClientRect()
     return Math.round((view.top + 300 - sheet.top) / Number.parseFloat(document.querySelector('.paper-sheet-plane')?.style.zoom || '1'))
@@ -81,22 +88,27 @@ try {
     tab(title).click()
     requestAnimationFrame(look)
   }), { title: name, turns: wheel })
-  for (const name of ['Lang', 'Weit']) {
+  for (const [name, spot, least, most] of [['Lang', paragraph, 40, 2], ['Weit', sheetSpot, 2500, 160]]) {
     await openFile(page, name)
     await sleep(2500)
     await page.mouse.move(700, 500)
     for (let i = 0; i < 12; i += 1) { await page.mouse.wheel(0, 500); await sleep(60) }
     await sleep(900)
     const before = await spot()
+    let zoomed = await zoom()
+    const again = async () => { await sleep(900); await openFile(page, name); await sleep(2500); return spot() }
+    await openFile(page, 'Text')
+    const calm = await again()
+    ok(`${name}: left in peace, it opens at the same place`, before > least && Math.abs(calm - before) <= most, `${before} -> ${calm}`)
     await openFile(page, 'Text')
     await sleep(900)
     for (const wheel of [0, 0, 1, 1]) {
-      const zoomed = await openAndLeave(name, wheel)
-      await sleep(900)
-      await openFile(page, name)
-      await sleep(2500)
-      const after = await spot()
-      ok(`${name}: left at once${wheel ? ' after a zoom step' : ''}, it opens at the same place`, before > 2500 && Math.abs(after - before) < 160, `${before} -> ${after}, ${zoomed}`)
+      const how = await openAndLeave(name, wheel)
+      const after = await again()
+      ok(`${name}: left at once${wheel ? ' after a zoom step' : ''}, it opens at the same place`, how.startsWith('left') && Math.abs(after - before) <= most, `${before} -> ${after}, ${how}`)
+      const now = await zoom()
+      ok(`${name}: left at once${wheel ? ' after a zoom step, the step is kept' : ', the zoom stays'}`, wheel ? now > zoomed + 0.05 : Math.abs(now - zoomed) < 0.02, `${zoomed} -> ${now}`)
+      zoomed = now
       await openFile(page, 'Text')
       await sleep(900)
     }

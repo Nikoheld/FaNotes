@@ -367,6 +367,9 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     // Measured while this note's sheet is still in the DOM. The effect cleanup
     // runs after React swapped in the next note, so it must not measure then.
     let latestEntry: Omit<PaperViewMemoryEntry, 'at'> | null = null
+    // The zoom the page was given without the user, so the only one a fit mark can stand for: the PDF takes its mark away
+    // with the next render, and a zoom saved before that would be fitted again the next time.
+    let fittedZoom = viewRef.current.zoom
     const writePage = () => (
       scroller.querySelector<HTMLElement>('.unified-paper')
       ?? scroller.querySelector<HTMLElement>('.paper-sheet-plane')
@@ -386,7 +389,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       const zoom = Math.max(0.01, view.zoom)
       const centre = paperCentreFromCamera(scroller, scrollerRect, pageRect, view.zoom)
       const anchor = findPaperTextAnchorProvider(scroller)?.anchorAtClientY(scrollerRect.top) ?? null
-      const fit = paperViewFitOf(scroller.getAttribute(PAPER_VIEW_FIT_ATTR))
+      const fit = Math.abs(view.zoom - fittedZoom) <= 0.006 ? paperViewFitOf(scroller.getAttribute(PAPER_VIEW_FIT_ATTR)) : null
       latestEntry = {
         zoom: view.zoom,
         rotation: view.rotation,
@@ -924,10 +927,14 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     const unsubscribeCentreHold = storeRef.current.subscribe(scheduleCentreHold)
     scheduleCentreHold()
     const unsubscribeZoom = storeRef.current.subscribe(() => {
-      if (!userAdjustedRef.current) return
-      userAdjustedRef.current = false
       const view = viewRef.current
-      const base = latestEntry ?? remembered
+      if (!userAdjustedRef.current) {
+        fittedZoom = view.zoom
+        return
+      }
+      userAdjustedRef.current = false
+      const last = latestEntry ?? remembered
+      const base = last && Math.abs(view.zoom - fittedZoom) > 0.006 ? { ...last, fit: undefined } : last
       // Zoom before the saved spot fits: keep that spot and only store the
       // new zoom. Stopping the restore here would leave the short page on screen.
       if (base && !rememberedSpotReachable()) {
