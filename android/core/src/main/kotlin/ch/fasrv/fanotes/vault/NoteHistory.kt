@@ -6,9 +6,11 @@ import ch.fasrv.fanotes.desk.confirmDialogShadow
 import ch.fasrv.fanotes.desk.confirmShadowFrame
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.escapeJson
+import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
+import ch.fasrv.fanotes.sync.madeAtAnotherTime
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
@@ -21,7 +23,7 @@ import kotlin.math.roundToInt
 /**
  * Local note history in the desktop layout from `electron/note-history.cjs`.
  * A note gains one weekly snapshot and one snapshot every 12 hours. The
- * 12-hour snapshot is removed after two days. Markdown snapshots also keep
+ * 12-hour snapshot is removed after two days, but never the newest one of a note. Markdown snapshots also keep
  * the `.famd` companion. The index is written before an old file is deleted,
  * so a crash cannot drop the newest revision.
  */
@@ -55,7 +57,17 @@ data class HistorySnapshot(
     val tier: String? = null,
     val ext: String? = null,
     val companion: Boolean = false,
+    /** The `created` of the `.fanote` it was saved from, as its manifest writes it. None: a loose note, or an older app. */
+    val noteCreated: String? = null,
+    /** The entry as the index has it: a rewrite keeps what this version of the app does not know. */
+    internal val stored: JsonValue.Obj? = null,
 )
+
+/** The note a path has now, for its history. [created]: of its `.fanote`; a loose note has none. */
+data class HistoryNote(val created: String? = null)
+
+/** [versions]: of the note itself, newest first. [ofAnother]: surely of another note that had the path before. */
+data class NoteHistoryList(val versions: List<HistorySnapshot>, val ofAnother: List<HistorySnapshot>)
 
 fun historyDirectory(notePath: String): String {
     val normalized = notePath.replace('\\', '/')
@@ -84,7 +96,7 @@ internal fun blankBytes(bytes: ByteArray): Boolean {
 /**
  * [recordNoteHistory] for the bytes of the file as it is on disk: a big note is not decoded into a string to be
  * recorded, and the previous snapshot is compared byte for byte. [must]: recorded however recent the last one is, for
- * the usual short time; throws when it cannot be.
+ * the usual short time; throws when it cannot be. [noteCreated]: the date of the `.fanote` the bytes are from.
  */
 fun recordNoteHistoryBytes(
     io: VaultIo,
@@ -94,7 +106,9 @@ fun recordNoteHistoryBytes(
     idSuffix: String = randomHistorySuffix(),
     companion: ByteArray? = null,
     must: Boolean = false,
+    noteCreated: String? = io.noteCreated,
 ) {
+    val note = HistoryNote(noteCreated?.takeIf(::isNoteDate))
     val companionBytes = companion?.takeIf { !blankBytes(it) } ?: ByteArray(0)
     val nowMs = snapshotMillis(createdAt) ?: return
     io.historyMoves?.settle(notePath)
@@ -102,7 +116,7 @@ fun recordNoteHistoryBytes(
     val index = readHistoryIndex(io, directory)
     if (blankBytes(content) && companionBytes.isEmpty()) {
         if (io.read("$directory/index.json") == null) return
-        val retained = retainHistory(index.snapshots, nowMs)
+        val retained = retainHistory(index.snapshots, nowMs, note)
         commitHistory(io, directory, index, retained.kept, retained.removed)
         return
     }
@@ -112,9 +126,12 @@ fun recordNoteHistoryBytes(
         if (must) throw java.io.IOException("No room in the history of $notePath")
         return
     }
-    var retained = retainHistory(index.snapshots, nowMs)
+    var retained = retainHistory(index.snapshots, nowMs, note)
     val ext = snapshotExtension(notePath)
-    val last = retained.kept.lastOrNull()
+    // A version of another note says nothing about this one: neither whether it changed nor how old its last version is.
+    val groups = splitByNote(retained.kept, note)
+    val own = if (note.created != null) groups.own else groups.unnamed
+    val last = (groups.own + groups.unnamed).maxByOrNull { snapshotMillis(it.createdAt) ?: 0L }
     var changed = true
     if (last != null) {
         val previous = io.read(snapshotFile(directory, last))
@@ -125,7 +142,7 @@ fun recordNoteHistoryBytes(
         }
         changed = previous == null || !previous.contentEquals(bytes) || !previousCompanion.contentEquals(companionBytes)
     }
-    val tier = if (changed) nextHistoryTier(retained.kept, nowMs) ?: if (must) "short" else null else null
+    val tier = if (changed) nextHistoryTier(own, nowMs) ?: if (must) "short" else null else null
     val storeCompanion = ext != ".famd" && companionBytes.isNotEmpty() && companionBytes.size <= HISTORY_LARGE_MAX_BYTES
     if (must && changed && ext != ".famd" && companionBytes.isNotEmpty() && !storeCompanion) throw java.io.IOException("No room in the history of $notePath")
     if (!changed || tier == null || (bytes.isEmpty() && !storeCompanion)) {
@@ -133,11 +150,11 @@ fun recordNoteHistoryBytes(
         commitHistory(io, directory, index, retained.kept, retained.removed)
         return
     }
-    if (large) retained = makeRoomForLarge(io, directory, retained)
+    if (large) retained = makeRoomForLarge(io, directory, retained, own)
     if (!SNAPSHOT_ID.matches(idSuffix)) throw IllegalArgumentException("Ungültiger Verlaufseintrag.")
     val id = "${createdAt.replace(':', '-').replace('.', '-')}-$idSuffix"
     if (!SNAPSHOT_ID.matches(id)) throw IllegalArgumentException("Ungültiger Verlaufseintrag.")
-    val entry = HistorySnapshot(id, createdAt, bytes.size, tier, ext, storeCompanion)
+    val entry = HistorySnapshot(id, createdAt, bytes.size, tier, ext, storeCompanion, note.created)
     val primary = "$directory/$id$ext"
     io.write(primary, bytes)
     if (storeCompanion) {
@@ -191,8 +208,8 @@ private fun keepArchiveBeforeMerge(io: VaultIo, path: String, bytes: ByteArray, 
         val ink = if (mine.has(famd)) mine.read(famd) else null
         if (mine.has(md)) {
             val ending = mine.manifest.legacyExtension?.takeIf { it == ".markdown" } ?: ".md"
-            recordNoteHistoryBytes(io, fanoteStem(path) + ending, mine.read(md), companion = ink, must = true)
-        } else if (ink != null) recordNoteHistoryBytes(io, fanoteStem(path) + ".famd", ink, must = true)
+            recordNoteHistoryBytes(io, fanoteStem(path) + ending, mine.read(md), companion = ink, must = true, noteCreated = mine.manifest.created)
+        } else if (ink != null) recordNoteHistoryBytes(io, fanoteStem(path) + ".famd", ink, must = true, noteCreated = mine.manifest.created)
         true
     }
 } catch (_: Exception) {
@@ -228,15 +245,25 @@ fun relocateNoteHistory(io: VaultIo, from: String, to: String): String? {
 private fun historyIndexJson(io: VaultIo, file: String): JsonValue.Obj? =
     runCatching { io.read(file)?.let { parseJson(it.decodeToString()) as? JsonValue.Obj } }.getOrNull()
 
-fun listNoteHistory(io: VaultIo, notePath: String, nowMs: Long = System.currentTimeMillis()): List<HistorySnapshot> {
+/** The versions of [note], newest first ([listNoteHistories]). */
+fun listNoteHistory(io: VaultIo, notePath: String, nowMs: Long = System.currentTimeMillis(), note: HistoryNote? = HistoryNote()): List<HistorySnapshot> =
+    listNoteHistories(io, notePath, note, nowMs).versions
+
+/**
+ * The history of the path, and the clean-up of what is over its time. [note]: the one that is there now. Null when none is
+ * certainly there: then every version is shown as the note's and none goes, they may be all that is left of it.
+ */
+fun listNoteHistories(io: VaultIo, notePath: String, note: HistoryNote?, nowMs: Long = System.currentTimeMillis()): NoteHistoryList {
     io.historyMoves?.settle(notePath)
     val directory = historyDirectory(notePath)
     val index = readHistoryIndex(io, directory)
-    val retained = retainHistory(index.snapshots, nowMs)
+    if (note == null) return NoteHistoryList(index.snapshots.asReversed().toList(), emptyList())
+    val retained = retainHistory(index.snapshots, nowMs, note)
     if (retained.removed.isNotEmpty() || index.snapshots != retained.kept) {
         commitHistory(io, directory, index, retained.kept, retained.removed)
     }
-    return retained.kept.asReversed()
+    val (another, own) = retained.kept.asReversed().partition { madeAtAnotherTime(it.noteCreated, note.created) }
+    return NoteHistoryList(own, another)
 }
 
 /** Snapshot times of a note, read-only (unlike [listNoteHistory] it never prunes). Newest last. */
@@ -257,10 +284,10 @@ fun readNoteHistory(io: VaultIo, notePath: String, snapshotId: String): HistoryS
     } else {
         null
     }
-    return HistorySnapshotFile(entry.id, entry.createdAt, content, companion)
+    return HistorySnapshotFile(entry.id, entry.createdAt, content, companion, entry.noteCreated)
 }
 
-data class HistorySnapshotFile(val id: String, val createdAt: String, val content: String, val companion: String? = null)
+data class HistorySnapshotFile(val id: String, val createdAt: String, val content: String, val companion: String? = null, val noteCreated: String? = null)
 
 fun historyTimestamp(epochMs: Long): String = HISTORY_CLOCK.format(Instant.ofEpochMilli(epochMs))
 
@@ -372,15 +399,44 @@ private fun snapshotDiskBytes(io: VaultIo, directory: String, snapshot: HistoryS
     return primary + companion
 }
 
-/** Keeps at most [HISTORY_LARGE_KEEP] - 1 older large snapshots, so the new one makes [HISTORY_LARGE_KEEP]. */
-private fun makeRoomForLarge(io: VaultIo, directory: String, retained: RetainedHistory): RetainedHistory {
-    val large = retained.kept.filter { snapshotDiskBytes(io, directory, it) > HISTORY_MAX_BYTES }
+/** Keeps at most [HISTORY_LARGE_KEEP] - 1 older large snapshots of the note, so the new one makes [HISTORY_LARGE_KEEP]. [own]: its versions. */
+private fun makeRoomForLarge(io: VaultIo, directory: String, retained: RetainedHistory, own: List<HistorySnapshot>): RetainedHistory {
+    val large = own.filter { snapshotDiskBytes(io, directory, it) > HISTORY_MAX_BYTES }
     val drop = large.take((large.size - (HISTORY_LARGE_KEEP - 1)).coerceAtLeast(0)).map { it.id }.toSet()
     if (drop.isEmpty()) return retained
     return RetainedHistory(retained.kept.filter { it.id !in drop }, retained.removed + retained.kept.filter { it.id in drop })
 }
 
-private fun retainHistory(snapshots: List<HistorySnapshot>, nowMs: Long): RetainedHistory {
+/** Whether the shared date rule can read [created]: it differs from one of two others. */
+private fun isNoteDate(created: String): Boolean =
+    madeAtAnotherTime(created, "1970-01-01T00:00:00Z") || madeAtAnotherTime(created, "1971-01-01T00:00:00Z")
+
+/**
+ * [own]: of the note there now. [unnamed]: without a readable date, of a loose note or an older app. [others]: of another
+ * note, or of one that cannot be told apart from it.
+ */
+private class HistoryGroups(val own: List<HistorySnapshot>, val unnamed: List<HistorySnapshot>, val others: List<HistorySnapshot>)
+
+private fun splitByNote(snapshots: List<HistorySnapshot>, note: HistoryNote): HistoryGroups {
+    val created = note.created?.takeIf(::isNoteDate)
+    val (dated, unnamed) = snapshots.partition { it.noteCreated?.let(::isNoteDate) == true }
+    val (own, others) = dated.partition { created != null && !madeAtAnotherTime(it.noteCreated, created) }
+    return HistoryGroups(own, unnamed, others)
+}
+
+/**
+ * The clean-up, the same on the desktop (`noteHistoryPolicy.mjs`, cases in `scripts/fixtures/text-version-cases.json`): the
+ * versions of the note and those without a date are thinned each for themselves, and the newest of each stays. Those of
+ * another note stay as they are.
+ */
+private fun retainHistory(snapshots: List<HistorySnapshot>, nowMs: Long, note: HistoryNote): RetainedHistory {
+    val groups = splitByNote(snapshots, note)
+    val kept = (groups.others + thinHistory(groups.own, nowMs) + thinHistory(groups.unnamed, nowMs)).sortedBy { snapshotMillis(it.createdAt) ?: 0L }
+    val keptIds = kept.map { it.id }.toSet()
+    return RetainedHistory(kept, snapshots.filter { it.id !in keptIds })
+}
+
+private fun thinHistory(snapshots: List<HistorySnapshot>, nowMs: Long): List<HistorySnapshot> {
     val sorted = snapshots.sortedBy { snapshotMillis(it.createdAt) ?: 0L }
     val kept = mutableListOf<HistorySnapshot>()
     var lastWeek: Long? = null
@@ -416,8 +472,10 @@ private fun retainHistory(snapshots: List<HistorySnapshot>, nowMs: Long): Retain
             lastAny = at
         }
     }
-    val keptIds = kept.map { it.id }.toSet()
-    return RetainedHistory(kept, snapshots.filter { it.id !in keptIds })
+    // The newest one stays until there is a newer one, however old it is.
+    val newest = sorted.lastOrNull { snapshotMillis(it.createdAt) != null }
+    if (newest != null && kept.none { it.id == newest.id }) kept += newest.copy(tier = "short", ext = storedExtension(newest))
+    return kept
 }
 
 private fun nextHistoryTier(snapshots: List<HistorySnapshot>, nowMs: Long): String? {
@@ -459,7 +517,8 @@ private fun commitHistory(
     for (entry in removed) deleteSnapshotFiles(io, directory, entry)
 }
 
-private class HistoryIndex(var path: String?, val snapshots: MutableList<HistorySnapshot>)
+/** [stored]: the index as it was read. A rewrite keeps the fields this version of the app does not know. */
+private class HistoryIndex(var path: String?, val snapshots: MutableList<HistorySnapshot>, val stored: JsonValue.Obj? = null)
 
 private fun readHistoryIndex(io: VaultIo, directory: String): HistoryIndex {
     val raw = io.read("$directory/index.json")?.decodeToString() ?: return HistoryIndex(null, mutableListOf())
@@ -484,9 +543,11 @@ private fun parseHistoryIndex(raw: String): HistoryIndex {
                 obj.string("tier"),
                 obj.string("ext"),
                 obj.bool("companion") == true,
+                obj.string("noteCreated"),
+                obj,
             )
         }
-        HistoryIndex(parsed.string("path"), snapshots.toMutableList())
+        HistoryIndex(parsed.string("path"), snapshots.toMutableList(), parsed)
     } catch (_: Exception) {
         HistoryIndex(null, mutableListOf())
     }
@@ -512,18 +573,22 @@ private fun keepUnreadableHistoryIndex(io: VaultIo, directory: String) {
 private fun writeHistoryIndex(io: VaultIo, directory: String, index: HistoryIndex) {
     keepUnreadableHistoryIndex(io, directory)
     val snapshots = index.snapshots.joinToString(",\n") { snapshot ->
-        val companion = if (snapshot.companion) ",\n      \"companion\": true" else ""
-        """
-        |    {
-        |      "id": ${escapeJson(snapshot.id)},
-        |      "createdAt": ${escapeJson(snapshot.createdAt)},
-        |      "bytes": ${snapshot.bytes},
-        |      "tier": ${escapeJson(snapshot.tier ?: "week")},
-        |      "ext": ${escapeJson(snapshot.ext ?: ".md")}$companion
-        |    }
-        """.trimMargin()
+        val fields = LinkedHashMap(snapshot.stored?.fields ?: linkedMapOf<String, JsonValue>(
+            "id" to jsonString(snapshot.id),
+            "createdAt" to jsonString(snapshot.createdAt),
+            "bytes" to jsonNumber(snapshot.bytes.toDouble()),
+        ))
+        fields["tier"] = jsonString(snapshot.tier ?: "week")
+        fields["ext"] = jsonString(snapshot.ext ?: ".md")
+        if (snapshot.stored == null) {
+            if (snapshot.companion) fields["companion"] = JsonValue.Bool(true)
+            snapshot.noteCreated?.let { fields["noteCreated"] = jsonString(it) }
+        }
+        fields.entries.joinToString(",\n", "    {\n", "\n    }") { (key, value) -> "      ${escapeJson(key)}: ${value.stringify()}" }
     }
-    val pathField = index.path?.let { ",\n  \"path\": ${escapeJson(it)}" }.orEmpty()
-    val json = "{\n  \"format\": \"$HISTORY_FORMAT\",\n  \"snapshots\": [\n$snapshots\n  ]$pathField\n}\n"
+    val others = index.stored?.fields.orEmpty().filterKeys { it !in setOf("format", "snapshots", "path") }
+    val rest = (listOfNotNull(index.path?.let { "path" to jsonString(it) }) + others.toList())
+        .joinToString("") { (key, value) -> ",\n  ${escapeJson(key)}: ${value.stringify()}" }
+    val json = "{\n  \"format\": \"$HISTORY_FORMAT\",\n  \"snapshots\": [\n$snapshots\n  ]$rest\n}\n"
     io.write("$directory/index.json", json.encodeToByteArray())
 }
