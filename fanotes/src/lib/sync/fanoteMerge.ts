@@ -5,6 +5,7 @@
 // Entries are compared by their CRC-32 and size from the zip directory, so a large `document.pdf` is never
 // inflated to find out that it did not change. Only the entry that wins is extracted.
 import {
+  ENTRY_DOCUMENT_PDF,
   ENTRY_MANIFEST,
   ENTRY_MIMETYPE,
   ENTRY_NOTE_FAMD,
@@ -18,6 +19,7 @@ import {
   type FanoteGenerator,
   type ZipEntryInfo,
 } from '../fanote'
+import { placeholderPage } from '../fanote/placeholderPreview'
 import { FAMD_SCHEMA, famdEncodingForSave, logicalFamdBytes, parseFamd, serializeFamd, type FamdPayload } from '../famd'
 import { linkFirstInk } from './firstInk'
 import { mergeManagedNote, mergeNoteStrict, sameNoteContent } from './autoMerge'
@@ -86,6 +88,19 @@ export type FanoteBaseParts = {
   entries: Array<{ info: ZipEntryInfo; data: Uint8Array }>
   /** About how large the base gets. */
   size: number
+}
+
+/**
+ * Whether `remote` is another note than the one this device synced: its `created` is later than that of the common version
+ * (docs/SYNC.md, "A new note under a freed name"). Without a kept common version the local archive, an edit of it, says so.
+ */
+export const isAnotherNote = (remote: Uint8Array, base: Uint8Array | null, local: Uint8Array): boolean => {
+  try {
+    const known = base ? (JSON.parse(decoder.decode(base)) as { created?: string }).created : openFanote(local).manifest.created
+    return Date.parse(openFanote(remote).manifest.created) > Date.parse(known ?? '')
+  } catch {
+    return false
+  }
 }
 
 /** Cheap: reads the directory and the manifest. Null when the archive does not open or its text is too large to keep. */
@@ -236,27 +251,6 @@ const mergeFirstInk = (base: FanoteBase, mineOf: (name: string) => Uint8Array | 
  */
 export const PLACEHOLDER_PREVIEWS: ReadonlySet<string> = new Set(['2188686895:820', '2004421409:615'])
 
-/** The tablet's placeholder page, byte for byte: a fixed file that readers know by its hash, so it is never translated. */
-const placeholderPage = (): Uint8Array => {
-  const text = 'BT /F1 18 Tf 72 720 Td (Vorschau wird auf dem Computer erstellt.) Tj ET'
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ]
-  let out = '%PDF-1.4\n'
-  const offsets = objects.map((body, index) => {
-    const at = out.length
-    out += `${index + 1} 0 obj\n${body}\nendobj\n`
-    return at
-  })
-  const xref = out.length
-  const table = offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')
-  return encoder.encode(`${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${table}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`)
-}
-
 const hasPreview = (archive: FanoteArchive) => archive.has(ENTRY_PREVIEW_PDF) && Boolean(archive.manifest.preview)
 const hasRenderedPreview = (archive: FanoteArchive) => {
   const page = hasPreview(archive) ? archive.directory.byName.get(ENTRY_PREVIEW_PDF) : undefined
@@ -282,6 +276,40 @@ export const lostOnlyItsPreview = (now: Uint8Array, before: Uint8Array): boolean
     if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind) return false
     const withoutPreview = (bytes: Uint8Array, archive: FanoteArchive) => bytes.byteLength - (archive.directory.byName.get(ENTRY_PREVIEW_PDF)?.compressedSize ?? 0)
     return !muchSmaller(withoutPreview(now, left), withoutPreview(before, right)) && holdsContent(contentSizes(left), contentSizes(right))
+  } catch {
+    return false
+  }
+}
+
+/** The kind of note an archive holds, null when it does not open or this version cannot edit it. */
+export const fanoteKindOf = (bytes: Uint8Array): string | null => {
+  try {
+    const archive = openFanote(bytes)
+    return archive.readOnly ? null : archive.kind
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether `other` is a note of another kind that was there before the list `list` was made: only such a note can have made
+ * room for it. False when either does not open or has no usable date.
+ */
+export const isOlderOtherKind = (other: Uint8Array, list: Uint8Array): boolean => {
+  try {
+    const [left, right] = [openFanote(other), openFanote(list)]
+    return !left.readOnly && !right.readOnly && Boolean(left.kind) && left.kind !== right.kind && Date.parse(left.manifest.created) < Date.parse(right.manifest.created)
+  } catch {
+    return false
+  }
+}
+
+/** Whether `kept` is the note of `before` under another name, with everything it held (it may have been edited since). */
+export const isNoteKept = (kept: Uint8Array, before: Uint8Array): boolean => {
+  try {
+    const [left, right] = [openFanote(kept), openFanote(before)]
+    if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.manifest.created !== right.manifest.created) return false
+    return fingerprintsOf(left).get(ENTRY_DOCUMENT_PDF) === fingerprintsOf(right).get(ENTRY_DOCUMENT_PDF) && holdsContent(contentSizes(left), contentSizes(right))
   } catch {
     return false
   }
@@ -320,6 +348,36 @@ export const withPreviewOf = async (local: Uint8Array, remote: Uint8Array, gener
   }
 }
 
+/**
+ * The archive of a text note with `text` in place of its text, also in the copy of the text its handwriting file starts
+ * with. For a merge only, so its preview is that of the old text. Null when the archive cannot be edited.
+ */
+export const withNoteText = async (bytes: Uint8Array, text: string, generator: FanoteGenerator): Promise<Uint8Array | null> => {
+  try {
+    const archive = openFanote(bytes)
+    if (archive.readOnly || archive.kind !== 'markdown') return null
+    const { title, created, modified, legacyExtension, preview } = archive.manifest
+    const entries = new Map([...fingerprintsOf(archive).keys()].map((name) => [name, extract(bytes, archive, name)] as const))
+    const before = decoder.decode(entries.get(ENTRY_NOTE_MD))
+    entries.set(ENTRY_NOTE_MD, encoder.encode(text))
+    const famd = entries.get(ENTRY_NOTE_FAMD)
+    if (famd) {
+      const source = decoder.decode(famd)
+      const { markdown, payload } = parseFamd(source)
+      if (payload && markdown.trim() === before.replace(/\r\n?/gu, '\n').trim()) entries.set(ENTRY_NOTE_FAMD, encoder.encode(serializeFamd(text, payload, famdEncodingForSave(source))))
+    }
+    if (hasPreview(archive)) entries.set(ENTRY_PREVIEW_PDF, extract(bytes, archive, ENTRY_PREVIEW_PDF))
+    return (await writeFanote({
+      kind: 'markdown', title, created, modified, generator, entries,
+      preview: preview && hasPreview(archive) ? { source: preview.source } : null,
+      ...(typeof legacyExtension === 'string' ? { legacyExtension } : {}),
+      unknownKeys: archive.unknownKeys,
+    })).bytes
+  } catch {
+    return null
+  }
+}
+
 export type FanoteMergeInput = {
   /** Null: no common version is known. Then only the task list and the calendar can be merged (managedMerge.ts). */
   base: FanoteBase | null
@@ -329,6 +387,8 @@ export type FanoteMergeInput = {
   now: Date
   /** What the sync takes per file: a merge above it gets a placeholder in place of its rendered preview. */
   maxBytes?: number
+  /** The task list or the calendar: merged entry by entry, whenever each side was made. */
+  managed?: boolean
 }
 
 /**
@@ -346,6 +406,9 @@ export const mergeFanote = async (input: FanoteMergeInput, why: MergeWhy = {}): 
     const base = input.base ?? unknownBase(left, right)
     if (!base) return null
     if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.kind !== base.kind) return null
+    // Later than in the common version: another note took the name of the old one there (docs/SYNC.md, "A new note under
+    // a freed name"). Two notes are never mixed. A date that cannot be read says nothing.
+    if (input.base && !input.managed && [left, right].some((side) => Date.parse(side.manifest.created) > Date.parse(base.created))) return null
     why.reason = 'archive-entry'
     const leftPrints = fingerprintsOf(left)
     const rightPrints = fingerprintsOf(right)

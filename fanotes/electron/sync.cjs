@@ -28,6 +28,7 @@ const MAX_STATE_BYTES = 64 * 1024 * 1024
 const SECRETS_PREFIX_ENCRYPTED = 'safe1:'
 const SECRETS_PREFIX_LOCAL = 'local1:'
 const SECRETS_PREFIX_PLAIN = 'plain1:'
+const DEVICE_KEYS_UNREADABLE = 'Die Schlüssel der Konten ohne Passwort lassen sich gerade nicht lesen. Sie bleiben unverändert. Entsperre den Schlüsselbund und versuche es erneut; hilft das nicht, starte FaNotes neu.'
 const LOCAL_KEY_BYTES = 32
 
 const normalizeRelative = (raw) => {
@@ -228,7 +229,7 @@ const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root
  * @param {() => Record<string, string[]>} [deps.folderLocations]  linked folders of the active vault (logical folder -> real folders)
  * @param {(root: string, relativePath: string, operation: () => Promise<any>) => Promise<any>} [deps.serialize]
  *   runs a sync write or removal in the app's per-note write queue, so it never interleaves with the user's own save
- * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeReplace]
+ * @param {(root: string, relativePath: string, next?: Uint8Array) => Promise<void>} [deps.beforeReplace]
  *   called before sync overwrites or removes an existing file (the app keeps a version-history snapshot of notes)
  * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeRename]
  *   awaited when the new bytes are complete in the temporary file, right before it takes the name of the vault file. A
@@ -333,6 +334,37 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
     } catch {
       throw new Error('Die lokale Sync-Anmeldung konnte nicht entschlüsselt werden.')
     }
+  }
+
+  const isSealed = (raw) => raw.startsWith(SECRETS_PREFIX_ENCRYPTED) || raw.startsWith(SECRETS_PREFIX_LOCAL)
+
+  /** Opens a sealed file. Throws while the keyring is locked or when the key does not fit. */
+  const openSealed = async (raw) => {
+    if (raw.startsWith(SECRETS_PREFIX_ENCRYPTED)) {
+      if (!await keyringReady() || !encryptionAvailable()) throw new Error('Die Sync-Anmeldung ist mit dem Schlüsselbund dieses Systems geschützt, der gerade nicht verfügbar ist.')
+      return safeStorage.decryptString(Buffer.from(raw.slice(SECRETS_PREFIX_ENCRYPTED.length), 'base64'))
+    }
+    const key = await readLocalKey()
+    if (!key) throw new Error('Die lokale Sync-Anmeldung konnte nicht entschlüsselt werden.')
+    return openLocal(raw.slice(SECRETS_PREFIX_LOCAL.length), key)
+  }
+
+  /**
+   * A sealed file that cannot be opened now (a locked keyring) may hold the only key of an account, so it is never replaced
+   * unseen. The device keys stay as they are: the write is refused. The sign-in is moved aside as a copy, so signing in
+   * again keeps working; signing out (`removing`) removes the sign-in, as asked.
+   */
+  const keepUnreadableSecrets = async (secretsPath, slot, removing) => {
+    const raw = await fsp.readFile(secretsPath, 'utf8').catch((error) => {
+      if (error?.code === 'ENOENT') return null
+      throw error
+    })
+    if (raw === null || !raw.trim() || raw.startsWith(SECRETS_PREFIX_PLAIN)) return
+    if (isSealed(raw) && await openSealed(raw).then(() => true, () => false)) return
+    if (slot === 'device-keys') throw new Error(DEVICE_KEYS_UNREADABLE)
+    if (removing) return
+    const copy = `${secretsPath}.unreadable-${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16)}`
+    await atomicWriteBytes(copy, Buffer.from(raw, 'utf8'), 0)
   }
 
   /** Vault path or linked-folder path to the real file. `forChange`: refused inside a linked folder that is offline. */
@@ -456,7 +488,7 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
             throw new Error(`SYNC_STALE: ${normalized} changed since it was read.`)
           }
         }
-        if (exists) await beforeReplace(root, normalized)
+        if (exists) await beforeReplace(root, normalized, bytes)
         await atomicWriteBytes(target, bytes, Number(mtimeMs), base, beforeRename && (() => beforeRename(root, normalized)))
         const info = await fsp.lstat(target)
         return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
@@ -522,28 +554,22 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, keyringRead
         if (error?.code === 'ENOENT') return null
         throw error
       }
-      if (raw.startsWith(SECRETS_PREFIX_ENCRYPTED)) {
-        if (!await keyringReady() || !encryptionAvailable()) throw new Error('Die Sync-Anmeldung ist mit dem Schlüsselbund dieses Systems geschützt, der gerade nicht verfügbar ist.')
-        return safeStorage.decryptString(Buffer.from(raw.slice(SECRETS_PREFIX_ENCRYPTED.length), 'base64'))
-      }
-      if (raw.startsWith(SECRETS_PREFIX_LOCAL)) {
-        const key = await readLocalKey()
-        if (!key) throw new Error('Die lokale Sync-Anmeldung konnte nicht entschlüsselt werden.')
-        return openLocal(raw.slice(SECRETS_PREFIX_LOCAL.length), key)
-      }
       if (raw.startsWith(SECRETS_PREFIX_PLAIN)) {
         await fsp.rm(secretsPath, { force: true })
         return null
       }
-      return null
+      // Keys in a form this version does not know are there, not missing: only a missing file means "no keys".
+      if (slot === 'device-keys' && raw.trim() && !isSealed(raw)) throw new Error(DEVICE_KEYS_UNREADABLE)
+      return isSealed(raw) ? openSealed(raw) : null
     },
     async writeSecrets(json, slot) {
       const secretsPath = secretsPathFor(slot)
+      if (json !== null && (typeof json !== 'string' || json.length > 64 * 1024)) throw new Error('Die Sync-Anmeldedaten sind ungültig.')
+      await keepUnreadableSecrets(secretsPath, slot, json === null)
       if (json === null) {
         await fsp.rm(secretsPath, { force: true })
         return
       }
-      if (typeof json !== 'string' || json.length > 64 * 1024) throw new Error('Die Sync-Anmeldedaten sind ungültig.')
       let encoded = null
       if (await keyringReady() && encryptionAvailable()) {
         try {

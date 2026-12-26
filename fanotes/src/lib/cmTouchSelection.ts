@@ -1,4 +1,4 @@
-import { EditorSelection, type Extension } from '@codemirror/state'
+import { EditorSelection, type Extension, type SelectionRange } from '@codemirror/state'
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
 import { isTouchLongPressEvent, isTouchReleasedEvent } from './touchInput'
 
@@ -90,10 +90,26 @@ class TouchSelectionPlugin {
     return performance.now() < this.ignoreMouseUntil
   }
 
+  /** What was selected when the finger came down. */
+  private selectedBefore: SelectionRange | null = null
+
+  /**
+   * After a single tap on selected text Chromium keeps the selection. The menu is closed then, so the next typed
+   * letter would replace the text unnoticed: put the caret where the finger tapped, like a tap anywhere else.
+   */
+  tapped(event: MouseEvent): void {
+    const main = this.view.state.selection.main
+    if (!(event instanceof PointerEvent) || event.pointerType !== 'touch' || event.detail !== 1) return
+    if (main.empty || !this.selectedBefore?.eq(main)) return
+    const pos = this.view.posAtCoords({ x: event.clientX, y: event.clientY })
+    if (pos !== null) this.view.dispatch({ selection: EditorSelection.cursor(pos), userEvent: 'select.pointer' })
+  }
+
   private lastPointerId = 0
   private readonly onWindowPointerDown = (event: PointerEvent): void => {
     this.ignoreMouseUntil = 0
     if (event.pointerType === 'touch') this.lastPointerId = event.pointerId
+    this.selectedBefore = event.pointerType === 'touch' ? this.view.state.selection.main : null
     if (!this.active) return
     const target = event.target
     if (target instanceof Node && (this.menu.contains(target) || this.start.contains(target) || this.end.contains(target))) return
@@ -266,6 +282,10 @@ const plugin = ViewPlugin.fromClass(TouchSelectionPlugin, {
       if (!this.longPress(event, isTouchReleasedEvent(event))) return false
       event.preventDefault()
       return true
+    },
+    click(event: MouseEvent) {
+      this.tapped(event)
+      return false
     },
     mousedown(event: MouseEvent) {
       if (!this.releaseMouse()) return false

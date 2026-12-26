@@ -20,6 +20,9 @@
       "vite/client"
     ],
     "paths": {
+      "@fanote/*": [
+        "../../fanotes/src/lib/fanote/*"
+      ],
       "@sync/*": [
         "../../fanotes/src/lib/sync/*"
       ],

@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react'
 import type { NoteTab, VaultEntry } from '../types'
-import { getUiLocale } from '../i18n'
+import { getUiDateLocale, uiText } from '../i18n'
 
 type MaybePromise = void | Promise<void>
 
@@ -34,12 +34,10 @@ type FolderRow = {
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 const dateFormatters = new Map<string, Intl.DateTimeFormat>()
 const dateFormatter = () => {
-  const locale = getUiLocale()
-  let formatter = dateFormatters.get(locale)
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat(locale, { day: '2-digit', month: 'short' })
-    dateFormatters.set(locale, formatter)
-  }
+  const known = dateFormatters.get(getUiDateLocale())
+  if (known) return known
+  const formatter = new Intl.DateTimeFormat(getUiDateLocale(), { day: 'numeric', month: 'short' })
+  dateFormatters.set(getUiDateLocale(), formatter)
   return formatter
 }
 
@@ -81,7 +79,7 @@ function formatModified(entry?: VaultEntry) {
 
 function pathParent(path: string) {
   const parts = path.split('/').filter(Boolean)
-  return parts.length > 1 ? parts.slice(0, -1).join(' / ') : 'Vault'
+  return parts.length > 1 ? parts.slice(0, -1).join(' / ') : uiText('Vault', 'Vault')
 }
 
 function subjectHue(index: number) {
@@ -118,7 +116,7 @@ function summarizeFolders(entries: VaultEntry[]): FolderRow[] {
   if (looseNotes.length) {
     rows.push({
       id: '__root-notes__',
-      name: 'Allgemein',
+      name: uiText('Allgemein', 'General'),
       depth: 0,
       notes: looseNotes,
       latest: looseNotes[0],
@@ -450,7 +448,7 @@ export function VaultOverview({
       <div className="vault-overview__shell">
         <header className="vault-overview__header">
           <div className="vault-overview__heading">
-            <h1 id="vault-overview-title">Ordnerübersicht</h1>
+            <h1 id="vault-overview-title">Übersicht</h1>
             <p>Alle Ordner auf einen Blick. Tippe eine Zeile an, um die letzte Notiz zu öffnen.</p>
           </div>
           <div className="vault-overview__header-actions">
@@ -459,7 +457,7 @@ export function VaultOverview({
               <span>Neue Notiz</span>
             </button>
             <button
-              aria-label="Vault-Übersicht schließen"
+              aria-label="Übersicht schließen"
               className="vault-overview__close"
               title="Schließen"
               type="button"
@@ -528,7 +526,7 @@ export function VaultOverview({
                             <strong className="vault-overview__name">{folder.name}</strong>
                             {folder.subfolders > 0 && (
                               <span>
-                                {folder.subfolders} {folder.subfolders === 1 ? 'Unterordner' : 'Unterordner'}
+                                {`${folder.subfolders} Unterordner`}
                               </span>
                             )}
                           </span>

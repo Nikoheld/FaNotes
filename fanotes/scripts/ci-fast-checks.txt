@@ -188,8 +188,13 @@ check-enhanced-math.cjs
 check-startup-preflight.cjs
 check-display-mode.cjs
 check-i18n-translate.mjs
+check-i18n-user-content.mjs
+check-i18n-user-names.mjs
 check-i18n-mixed.mjs
 check-i18n-catalog.mjs
+check-i18n-complete.mjs
+check-helper-texts.mjs
+check-ui-wording.mjs
 check-image-pdf.mjs
 check-recommendations.mjs
 check-qwen-vision.cjs
@@ -246,4 +251,5 @@ check-ink-external-reload.mjs
 check-typing-arrival.mjs
 check-ink-arrival.cjs
 check-ink-step-carry.mjs
+check-list-names.mjs
 check-vault-watch.cjs

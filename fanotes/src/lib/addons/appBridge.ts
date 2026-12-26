@@ -143,7 +143,7 @@ export const createAppAddonBridge = (deps: AppAddonDeps): AddonHostBridge => ({
     },
     exists: async (path) => flattenNoteTree(deps.tree()).some((note) => note.path === path),
     write: async (path, content) => {
-      if (!/\.(md|markdown)$/iu.test(path)) throw new Error('Add-ons können nur Markdown-Notizen (.md) schreiben.')
+      if (!/\.(md|markdown)$/iu.test(path)) throw new Error('Add-ons können nur Textnotizen schreiben.')
       if (deps.updateOpenNote(path, content)) return
       await deps.writeFile(path, content)
     },

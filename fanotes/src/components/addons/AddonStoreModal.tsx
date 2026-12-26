@@ -42,7 +42,7 @@ const ADDONS_DOCS_URL = 'https://github.com/Nikoheld/FaNotes-Addons#readme'
 
 const formatDate = (iso: string) => {
   const date = new Date(iso)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(getUiDateLocale(), { year: 'numeric', month: 'short', day: 'numeric' })
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(getUiDateLocale(), { dateStyle: 'medium' })
 }
 
 const initials = (name: string) => name.split(/\s+/u).map((part) => part[0] ?? '').join('').slice(0, 2).toUpperCase() || '?'
@@ -254,7 +254,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
       <div className="addon-detail">
         <button type="button" className="addon-detail__back" onClick={() => setDetail(null)}>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 6l-6 6 6 6" /></svg>
-          Zurück zur Übersicht
+          Zurück zu den Add-ons
         </button>
         <header className="addon-detail__header">
           <AddonIcon manifest={manifest} load={iconLoader(installed ?? null, entry)} />
@@ -350,7 +350,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
       {cache.index && !cache.index.entries.length && !cache.error ? <p className="addon-store__notice">Die Quelle enthält noch keine Add-ons. Sobald ein Pull Request in {source.label} gemerged wurde, erscheint das Add-on hier – ohne FaNotes-Update.</p> : null}
       {cache.index?.problems.length ? (
         <details className="addon-store__problems">
-          <summary>{cache.index.problems.length} Einträge wurden übersprungen</summary>
+          <summary>{cache.index.problems.length === 1 ? '1 Eintrag wurde übersprungen' : `${cache.index.problems.length} Einträge wurden übersprungen`}</summary>
           <ul data-i18n-ignore>{cache.index.problems.slice(0, 20).map((problem, index) => <li key={index}>{problem}</li>)}</ul>
         </details>
       ) : null}
@@ -367,7 +367,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
                 <p className="addon-card__description" data-i18n-ignore>{entry.manifest.description}</p>
                 <div className="addon-card__tags">
                   {entry.manifest.categories.map((item) => <span key={item} className="addon-tag">{CATEGORY_LABELS[item]}</span>)}
-                  {entry.manifest.permissions.length ? <span className="addon-tag addon-tag--muted">{entry.manifest.permissions.length} Berechtigungen</span> : <span className="addon-tag addon-tag--muted">Keine Berechtigungen</span>}
+                  {entry.manifest.permissions.length ? <span className="addon-tag addon-tag--muted">{entry.manifest.permissions.length === 1 ? '1 Berechtigung' : `${entry.manifest.permissions.length} Berechtigungen`}</span> : <span className="addon-tag addon-tag--muted">Keine Berechtigungen</span>}
                 </div>
               </div>
               <div className="addon-card__action" onClick={(event) => event.stopPropagation()}>
@@ -419,8 +419,8 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
                     <StatusBadge status={status} />
                     {updateIds.has(record.id) ? <span className="addon-tag addon-tag--update">Update verfügbar</span> : null}
                     {withdrawnIds.has(record.id) ? <span className="addon-tag addon-tag--warn" title="Das Add-on steht nicht mehr im Verzeichnis. Es läuft weiter, bekommt aber keine Updates mehr.">Nicht mehr im Verzeichnis</span> : null}
-                    {commands.length ? <span className="addon-tag addon-tag--muted">{commands.length} Befehle</span> : null}
-                    {panels.length ? <span className="addon-tag addon-tag--muted">{panels.length} Panels</span> : null}
+                    {commands.length ? <span className="addon-tag addon-tag--muted">{commands.length === 1 ? '1 Befehl' : `${commands.length} Befehle`}</span> : null}
+                    {panels.length ? <span className="addon-tag addon-tag--muted">{panels.length === 1 ? '1 Panel' : `${panels.length} Panels`}</span> : null}
                   </div>
                   {status?.error ? <p className="addon-row__error" data-i18n-ignore>{status.error}</p> : null}
                 </div>
@@ -448,7 +448,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
       <section className="addon-detail__section">
         <h4>Eigenes Add-on veröffentlichen</h4>
         <ol className="addon-develop__steps">
-          <li>Forke <b data-i18n-ignore>{source.label}</b> und lege einen Ordner <code>addons/&lt;deine-id&gt;/</code> mit <code>manifest.json</code>, <code>main.js</code> und <code>README.md</code> an.</li>
+          <li>Forke <b data-i18n-ignore>{source.label}</b> und lege diesen Ordner mit diesen Dateien an: <code>addons/&lt;id&gt;/</code> · <code>manifest.json</code> · <code>main.js</code> · <code>README.md</code></li>
           <li>Teste es hier über „Lokal laden“ – FaNotes startet es sofort im isolierten Worker.</li>
           <li>Öffne einen Pull Request. Die Prüfung im Repository validiert Manifest, Größe und Syntax; nach dem Merge wird der Index automatisch neu gebaut und das Add-on erscheint bei allen Nutzern – ganz ohne FaNotes-Update.</li>
         </ol>
@@ -554,7 +554,7 @@ function LogList({ status }: { status: AddonStatus | undefined }) {
     <ul className="addon-log" data-i18n-ignore>
       {logs.slice(-80).reverse().map((entry, index) => (
         <li key={`${entry.at}-${index}`} className={`level-${entry.level}`}>
-          <time>{new Date(entry.at).toLocaleTimeString(getUiDateLocale())}</time>
+          <time>{new Date(entry.at).toLocaleTimeString(getUiDateLocale(), { timeStyle: 'medium' })}</time>
           <span>{entry.text}</span>
         </li>
       ))}
