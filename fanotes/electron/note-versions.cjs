@@ -26,6 +26,7 @@ const isAttachment = (name) => name.startsWith(ENTRY.pictures) || name.startsWit
  * @param {(root: string) => Promise<string[]>} host.archives  every archive path of the vault; throws when a folder does not answer
  * @param {(root: string, relative: string) => Promise<string>} host.absolute
  * @param {(relative: string) => Promise<boolean>} host.isLoose  a file (no archive) is at this path
+ * @param {(root: string, relative: string) => Promise<{ there: boolean, noteCreated?: string }>} host.textNoteAt  the note whose text versions a path shows, the same answer as for listNoteHistory
  * @param {(relative: string) => Promise<object|null>} host.mount  the archive of a note's path, opened: { archivePath, archiveRelativePath, kind }
  */
 const createNoteVersions = (host) => {
@@ -79,7 +80,7 @@ const createNoteVersions = (host) => {
    * Versions from before `before` that may be deleted to free space: `[{ folder, entries: [{ id, bytes }], isStill }]`, only of
    * notes that are certainly there, and never the newest one of a note. A version is certainly the note's when it lies under
    * the path of the note and has its `created`: another note may have had the name before, and its versions may be all that is
-   * left of it. Two notes with one date tell nothing apart. Text versions (note-history.cjs) have no date and are never named.
+   * left of it. Two notes with one date tell nothing apart. Text versions (note-history.cjs) are never named.
    * `isStill` asks again, right before they go, whether the same note is at the path.
    */
   const oldOnes = async (before) => {
@@ -128,8 +129,16 @@ const createNoteVersions = (host) => {
     }
     for (const item of await noteHistory.listAllNoteHistories(root)) {
       // An unanswered question about the note leaves its versions out: it may well be there.
-      if (item.path && await isThere(item.path).catch(() => true)) continue
-      add(item.folder, item.path, item.snapshots.map((entry) => ({ id: `text.${item.folder}.${entry.id}`, createdAt: entry.createdAt, bytes: entry.bytes })))
+      // In a folder no path leads to: of a note that is gone, though another one has its name.
+      const apart = item.path && noteHistory.historyFolderName(item.path) !== item.folder
+      let { snapshots } = item
+      if (item.path && !apart && await isThere(item.path).catch(() => true)) {
+        // The note is there: only what its own history leaves out.
+        const note = await host.textNoteAt(root, item.path).catch(() => ({ there: false }))
+        snapshots = note.there ? noteHistory.versionsOfAnother(snapshots, note.noteCreated) : []
+        if (!snapshots.length) continue
+      }
+      add(item.folder, item.path, snapshots.map((entry) => ({ id: `text.${item.folder}.${entry.id}`, createdAt: entry.createdAt, bytes: entry.bytes })))
     }
     for (const row of rows.values()) row.versions.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     return [...rows.values()].sort((a, b) => Date.parse(b.versions[0].createdAt) - Date.parse(a.versions[0].createdAt))

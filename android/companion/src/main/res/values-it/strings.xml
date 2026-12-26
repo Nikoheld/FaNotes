@@ -919,6 +919,15 @@
     <string name="disconnect_superseded_body">La scuola è stata ricollegata su un altro dispositivo dopo che l’hai disconnessa qui. Lì resta collegata.</string>
     <string name="share_diagnostics">Condividi diagnostica</string>
     <string name="sign_in_failed">Accesso non riuscito.</string>
+    <string name="sign_in_still_saving">L’ultima modifica è ancora in fase di salvataggio. Accedi di nuovo tra un momento.</string>
+    <string name="sign_in_unsaved_title">Accesso non avvenuto</string>
+    <string name="sign_in_unsaved">Impossibile salvare «%1$s». Aprila per risolvere il problema, poi accedi di nuovo.</string>
+    <string name="sign_in_open_unsaved">Aprila</string>
+    <string name="sign_in_note_kept">Impossibile salvare «%1$s». Le ultime modifiche sono in una copia in «Copie di sicurezza».</string>
+    <string name="commute_school_changed">La scuola o l’account è cambiato. Questa tratta non è stata salvata.</string>
+    <string name="commute_moving_title">I tuoi tragitti si stanno ancora trasferendo</string>
+    <string name="commute_moving_body">I tragitti di prima dell’accesso non sono ancora nel tuo account. Kanti+ continua a provare.</string>
+    <string name="commute_routes_moving">I tuoi tragitti precedenti si stanno ancora trasferendo nel tuo account, perciò non è stato salvato. Riprova tra poco.</string>
     <string name="signin_cancelled">Accesso alla scuola annullato.</string>
     <string name="starts">Inizia</string>
     <string name="starts_at">Inizio</string>
