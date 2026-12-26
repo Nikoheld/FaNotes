@@ -640,10 +640,13 @@ class AppGraph(context: Context) {
     )
 
     /** The open vault with its id, as one: a switch cannot come between them. */
-    class BoundVault(val id: String, val io: VaultIo, val store: NoteStore)
+    class BoundVault(val id: String, val io: VaultIo, val store: NoteStore, private val workspace: ch.fasrv.fanotes.vault.FanoteWorkspace) {
+        /** After a write into a folder that is no longer open: nothing else packs its archives any more. */
+        fun pack() { workspace.packAll() }
+    }
 
     @Synchronized
-    fun boundVault() = BoundVault(vaultId, vault, store)
+    fun boundVault() = BoundVault(vaultId, vault, store, fanoteWorkspace)
 
     fun useDirectory(root: File) {
         // The links of the vault being left are tied to it first (see ShareService).

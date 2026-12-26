@@ -311,9 +311,9 @@ try {
       const cdp = await context.newCDPSession(page)
       const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y, id: 1 }] })
       await page.evaluate(() => {
-        // Before the app's own listeners, on the clock the app uses.
-        window.addEventListener('pointerdown', () => { window.finger = { down: performance.now() } }, true)
-        window.addEventListener('pointermove', () => { if (window.finger) window.finger.moved ??= performance.now() }, true)
+        // Before the app's own listeners, by the time of the event as the app does.
+        window.addEventListener('pointerdown', (event) => { window.finger = { down: event.timeStamp } }, true)
+        window.addEventListener('pointermove', (event) => { if (window.finger) window.finger.moved ??= event.timeStamp }, true)
         window.addEventListener('contextmenu', () => { if (window.finger) window.finger.menu = true }, true)
       })
       const pickUpTab = async () => {
