@@ -2,11 +2,13 @@
 //   - Escape closes "Mehr Werkzeuge" and "Strichbreite" (their panels kept the key to themselves) and pen mode stays
 //   - "Werkzeugleiste anpassen" opens on the toolbar it was asked from; Escape closes the dialog and pen mode stays
 //   - the panel of the figures leaves the note's toolbar free
+//   - a figure tapped at the left edge of the sheet gets paper around it at once, like a pen stroke
 //   - PDF: the page number follows the pages while the wheel turns; the page box still names the page it jumped to
 //   - PDF with blank pages beside it: finding a word that is in view sideways does not push the sheet to the side
 //   - the page organizer says that ink stays in the original; its close button is on the right
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
@@ -24,6 +26,17 @@ const shots = process.env.PEN_MENUS_SHOTS || ''
 const profile = createProfile('pen-menus-')
 fs.writeFileSync(path.join(profile.vault, 'Text.md'), '# Physik\n\nEin Absatz.\n')
 fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf(Array.from({ length: 5 }, () => '[0 0 595 842]')))
+const { serializeFamd, emptyFamdPayload, parseFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
+const at = '2026-11-01T00:00:00.000Z'
+const figureNote = path.join(profile.vault, 'Figur.famd')
+fs.writeFileSync(figureNote, serializeFamd('', {
+  ...emptyFamdPayload(at),
+  ink: {
+    schemaVersion: 1, title: 'Figur', paperStyle: 'grid', sourceWidth: 900, sourceHeight: 1600, createdAt: at, updatedAt: at,
+    strokes: [{ color: '#000000', baseWidth: 4, pressureEnabled: true, points: [0.3, 0.35, 0.4].map((x) => ({ x, y: 0.4, t: 0, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) }],
+  },
+  paperStyle: 'grid',
+}))
 const app = launch(profile)
 let browser = null
 try {
@@ -67,6 +80,29 @@ try {
   const room = await page.evaluate(() => document.querySelector('.lw-figure-library').getBoundingClientRect().top - document.querySelector('.editor-toolbar').getBoundingClientRect().bottom)
   ok('the figures leave the toolbar free', room >= 0, Math.round(room))
   await shot('figures')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+d')
+
+  // ---- A figure at the edge ----
+  await openFile(page, 'Figur')
+  await page.waitForFunction(() => document.querySelector('.note-tab.active')?.textContent.includes('Figur'))
+  await sleep(1200)
+  await usePen()
+  await button('Figuren').click()
+  await sleep(500)
+  const sheet = await page.evaluate(() => { const box = document.querySelector('.unified-paper').getBoundingClientRect(); return { left: box.left, top: box.top } })
+  await page.mouse.click(sheet.left + 24, Math.max(sheet.top, 120) + 320)
+  const placed = () => {
+    try {
+      const { ink } = parseFamd(fs.readFileSync(figureNote, 'utf8')).payload
+      const figure = ink.strokes.find((entry) => entry.figureId)
+      return figure && { x: Math.round(figure.points[0].x * ink.sourceWidth), size: figure.baseWidth }
+    } catch { return null }
+  }
+  await until(placed, 'the figure on disk')
+  await sleep(1500)
+  await shot('figure-edge')
+  ok('a figure at the left edge of the sheet has paper around it', placed().x >= placed().size * 0.4, JSON.stringify(placed()))
   await page.keyboard.press('Escape')
   await page.keyboard.press('Control+d')
 

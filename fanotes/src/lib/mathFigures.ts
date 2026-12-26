@@ -68,7 +68,7 @@ export const clampFigureLineWidth = (value: unknown, fallback: number) => {
 }
 
 const yawPitch = (): MathFigureParam[] => [
-  { id: 'yaw', label: 'Drehung', min: 0, max: 360, step: 1, value: 35 },
+  { id: 'yaw', label: 'Blickrichtung', min: 0, max: 360, step: 1, value: 35 },
   { id: 'pitch', label: 'Neigung', min: -60, max: 60, step: 1, value: 24 },
 ]
 
