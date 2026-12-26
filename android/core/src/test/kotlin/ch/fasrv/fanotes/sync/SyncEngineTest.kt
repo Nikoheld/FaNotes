@@ -920,6 +920,66 @@ class SyncEngineTest {
         }
     }
 
+    /** [inner], where the user saves something right between the sync's last look at a file and its change of it. */
+    private class SavedMeanwhile(private val inner: MemoryHost) : SyncHost by inner {
+        var save: (() -> Unit)? = null
+        var asked = 0
+        private fun saved() { save?.also { save = null; asked += 1 }?.invoke() }
+        override suspend fun removeIfUnchanged(path: String, expectedSha256: String): Boolean { saved(); return inner.removeIfUnchanged(path, expectedSha256) }
+        override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? { saved(); return inner.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256) }
+    }
+
+    @Test
+    fun aSaveRightBeforeTheSyncDeletesTheNoteKeepsIt() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val late = SavedMeanwhile(hostB)
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), late, "FaNotes")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notiz.md", "# T\n\none\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.files.remove("Notiz.md")
+            engineA.markDeleted("Notiz.md")
+            engineA.syncNow()
+            late.save = { hostB.put("Notiz.md", "# T\n\none\ntwo\n".encodeToByteArray(), 5_000) }
+            engineB.syncNow()
+            assertEquals(1, late.asked)
+            engineB.syncNow()
+            assertEquals("# T\n\none\ntwo\n", hostB.read("Notiz.md").decodeToString())
+            engineA.syncNow()
+            assertEquals("# T\n\none\ntwo\n", hostA.read("Notiz.md").decodeToString())
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aNewNoteWrittenRightBeforeTheSyncRestoresTheMissingOneIsNotWrittenOver() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val late = SavedMeanwhile(host)
+        val engine = engine(SyncApi(server), late, "FaNotes")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Notiz.md", "# T\n\none\n".encodeToByteArray(), 1_000)
+            engine.syncNow()
+            host.files.remove("Notiz.md")
+            late.save = { host.put("Notiz.md", "# New\n\nnew text\n".encodeToByteArray(), 5_000) }
+            engine.syncNow()
+            assertEquals(1, late.asked)
+            engine.syncNow()
+            assertEquals("# New\n\nnew text\n", host.read("Notiz.md").decodeToString())
+        } finally {
+            engine.close()
+        }
+    }
+
     @Test
     fun aNoteReallyEditedHereSurvivesADeleteFromAnotherDevice() = runBlocking {
         val server = MemorySyncServer()
@@ -5471,6 +5531,11 @@ private class StagedHost(private val inner: MemoryHost, journal: java.io.File) :
         check(ch.fasrv.fanotes.vault.writeStaged(Target(path), open, size, sha256) == ch.fasrv.fanotes.vault.StagedWrite.WRITTEN)
         val stored = synchronized(inner.files) { inner.files.getValue(path) }
         return SyncScanEntry(path, stored.first.size.toLong(), stored.second)
+    }
+
+    override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? {
+        val now = synchronized(inner.files) { inner.files[path]?.first }?.let { sha256Hex(it) }
+        return if (now == expectedSha256) writeVerified(path, open, size, sha256, mtimeMs) else null
     }
 }
 

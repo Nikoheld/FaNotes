@@ -181,7 +181,7 @@ export const placeNewNoteLink = (
   const targetPath = sanitizePath(created?.targetPath)
   if (!sourcePath) throw new Error('Die Verlinkung braucht eine Quellnotiz.')
   if (!targetPath || targetPath === sourcePath || !/\.md$/iu.test(targetPath)) {
-    throw new Error('Die Verlinkung muss auf eine neue Markdown-Notiz zeigen.')
+    throw new Error('Die Verlinkung muss auf eine neue Notiz zeigen.')
   }
   const link = sanitizeNoteLink({
     id: input.id,

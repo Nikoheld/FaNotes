@@ -127,6 +127,50 @@ class FanoteTabletTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    private fun conflictCopies(folder: String) = file(folder).list().orEmpty().filter { "(Konflikt " in it }.map { "$folder/$it" }
+
+    /** The old and the new note of one name, with the same text: only their date tells them apart. */
+    private fun openWhileAnotherNoteTakesTheName(): Pair<FaNotesViewModel, ByteArray> {
+        flag(true)
+        val text = "# Zelle\n\nVorlage\n".toByteArray()
+        put("Bio/Zelle.fanote", newMarkdownFanote("Zelle", text, generator, "2026-12-01T08:00:00.000Z"))
+        val model = started()
+        model.openPath("Bio/Zelle.fanote")
+        settle("open") { model.open.value?.path == "Bio/Zelle.fanote" }
+        val another = newMarkdownFanote("Zelle", text, generator, "2026-12-20T08:00:00.000Z")
+        put("Bio/Zelle.fanote", another)
+        return model to another
+    }
+
+    @Test
+    fun anUnsavedEditGoesIntoACopyWhenAnotherNoteTookTheName() {
+        val (model, another) = openWhileAnotherNoteTakesTheName()
+        model.updateMarkdown("# Zelle\n\nVorlage\nspät vom Tablet\n")
+        model.saveInBackground()
+        settle("the page shows the new note") { conflictCopies("Bio").size == 1 && !model.markdown.value.contains("spät vom Tablet") }
+        val copy = conflictCopies("Bio").single()
+        assertTrue(archiveText(copy).contains("spät vom Tablet"))
+        settle("the notice names the copy") { model.message.value.orEmpty().contains(copy.substringAfterLast('/')) }
+        assertEquals("Bio/Zelle.fanote", model.open.value?.path)
+        assertEquals("2026-12-20T08:00:00.000Z", model.open.value?.created)
+        graph.packFanotes()
+        assertArrayEquals(another, file("Bio/Zelle.fanote").readBytes())
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun withNothingUnsavedThePageShowsTheOtherNoteWithoutACopy() {
+        val (model, another) = openWhileAnotherNoteTakesTheName()
+        model.openPath("Bio/Zelle.fanote", force = true)
+        settle("the new note is shown") { model.open.value?.created == "2026-12-20T08:00:00.000Z" }
+        model.saveInBackground()
+        idle()
+        graph.packFanotes()
+        assertEquals(emptyList<String>(), conflictCopies("Bio"))
+        assertEquals(null, model.message.value)
+        assertArrayEquals(another, file("Bio/Zelle.fanote").readBytes())
+    }
+
     @Test
     fun withTheFlagOffANoteIsShownButItsArchiveNeverChanges() {
         flag(false)

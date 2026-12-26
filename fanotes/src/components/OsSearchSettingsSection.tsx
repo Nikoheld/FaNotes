@@ -47,7 +47,7 @@ export function OsSearchSettingsSection({ settings, update }: Props) {
       <div className="setting-row">
         <div className="setting-copy">
           <span>In der Systemsuche anzeigen</span>
-          <small>FaNotes legt für jede Notiz eine reine Textdatei mit Titel, Text, Handschrift-Erkennung, PDF-Text und Arbeitsblatt-Text an. So finden Windows-Suche, GNOME, KDE und Linux-Dateisuchen deine Notizen, und ein Klick öffnet die Notiz in FaNotes. Die Dateien enthalten nur, was die Notizen schon im Klartext enthalten, und bleiben auf diesem Gerät. Ordner, die du von der Synchronisation oder vom KI-Zugriff ausnimmst, werden nicht aufgenommen. Beim Ausschalten werden alle Dateien und Einträge entfernt.</small>
+          <small>FaNotes legt für jede Notiz eine reine Textdatei mit Titel, Text, Handschrift-Erkennung, PDF-Text und Arbeitsblatt-Text an. So finden Windows-Suche, GNOME, KDE und Linux-Dateisuchen deine Notizen, und ein Klick öffnet die Notiz in FaNotes. Die Dateien enthalten nur, was die Notizen schon im Klartext enthalten, und bleiben auf diesem Gerät. Ordner, die du von der Synchronisation oder vom AI-Zugriff ausnimmst, werden nicht aufgenommen. Beim Ausschalten werden alle Dateien und Einträge entfernt.</small>
         </div>
         <div className="setting-control">
           <button type="button" className={`toggle ${settings.osSearchEnabled ? 'is-on' : ''}`} role="switch" aria-checked={settings.osSearchEnabled} aria-label="In der Systemsuche anzeigen" onClick={() => update('osSearchEnabled', !settings.osSearchEnabled)}><span /></button>
@@ -59,7 +59,7 @@ export function OsSearchSettingsSection({ settings, update }: Props) {
           <div className="setting-row">
             <div className="setting-copy">
               <span>Ordner der Suchdateien</span>
-              <small>{status.count} Dateien. Sie liegen bewusst außerhalb des Vaults und werden nie synchronisiert.</small>
+              <small><span>{status.count === 1 ? '1 Datei' : `${status.count} Dateien`}</span> · Sie liegen bewusst außerhalb des Vaults und werden nie synchronisiert.</small>
             </div>
             <div className="setting-control"><input data-i18n-ignore readOnly value={status.folder} aria-label="Ordner der Suchdateien" /></div>
           </div>
