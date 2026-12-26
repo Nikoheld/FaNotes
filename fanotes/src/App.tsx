@@ -1469,6 +1469,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteLinksRef = useRef<NoteLinkRecord[]>([])
   /** The note whose stored links `noteLinksRef` holds; null until they are read (or when the read failed). */
   const noteLinksPathRef = useRef<string | null>(null)
+  /** Set while a change of the links could not be written: the list before it (persistNoteLinks). */
+  const unsavedLinksRef = useRef<{ path: string; base: readonly NoteLinkRecord[] } | null>(null)
   const noteTextFieldsRef = useRef<NoteTextField[]>([])
   /** The boxes as last read from or written to disk, per note: the common ground of the next per-box merge. */
   /** Per note the boxes on disk as this window last saw them. None for a note whose boxes are not read yet, or could not be read. */
@@ -2190,6 +2192,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // on this sheet (nor remapped with it and written into this note) while its own are still being read.
     noteLinksRef.current = []
     noteLinksPathRef.current = null
+    unsavedLinksRef.current = null
     setNoteLinks([])
     if (!path) {
       textFieldSavePathRef.current = null
@@ -3817,7 +3820,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The versions this text was made from. The file may hold one of them, nothing else: a version written meanwhile
     // (the sync merged another device's edit into it) is refused, merged into the tab and saved with it.
     const basedOn = tabsRef.current.find((candidate) => candidate.path === path)
-    const expect = statistics && !outside ? [noteTextFingerprint(content)] : basedOn && !outside && !isPdfNotePath(path) ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
+    const expect = statistics && !outside ? [noteTextFingerprint(content)] : basedOn && !outside ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
     if (outside && options?.untyped) return true
     // A statistics-only write (no typing happened) must not flash "Speichern…".
     if (!options?.quiet) setSaveState('saving')
@@ -3864,7 +3867,7 @@ export default function App({ startupBootstrap }: AppProps) {
           syncEngine.markCleared(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path)
         }
         // `expect` held: the tab was made from the whole file on the disk, so a much shorter text is a real cut.
-        if (expect && !options?.untyped) syncEngine.markEdited(path)
+        if (expect && !options?.untyped && !isPdfNotePath(path)) syncEngine.markEdited(path)
         syncEngine.notifyLocalChange()
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
@@ -5577,30 +5580,36 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushNoteTextFields, queueNoteTextFields])
 
   const persistNoteLinks = useCallback(async (path: string, links: readonly NoteLinkRecord[]) => {
-    // Every write replaces the note's whole list. A list not read from this note (its read has not come back,
-    // failed, or found no companion yet) is merged with what is stored, by id, so the write drops none of them.
-    let next = [...links]
-    if (noteLinksPathRef.current !== path) {
-      const failed = 'Die Verlinkungen dieser Notiz sind noch nicht geladen. Es wurde nichts überschrieben.'
-      if (typeof window.fanotes.readNoteLinks !== 'function') throw new Error(failed)
-      let stored: unknown
-      try {
-        stored = await window.fanotes.readNoteLinks(path)
-      } catch {
-        throw new Error(failed)
-      }
-      if (!Array.isArray(stored)) throw new Error(failed)
-      const ids = new Set(next.map((link) => link.id))
-      next = [...(stored as NoteLinkRecord[]).filter((link) => !ids.has(link.id)), ...next]
-      if (activePathRef.current === path) noteLinksPathRef.current = path
-    }
+    // Only the change from the list known here is written: links of another device or window that this list lacks stay in the
+    // file (listMerge.mjs). A list not read from this note (its read has not come back, or failed) knows nothing of the file.
+    const known = noteLinksPathRef.current === path ? noteLinksRef.current : []
+    // A write that failed left its change on the screen: it goes with this one.
+    const base = unsavedLinksRef.current?.path === path ? unsavedLinksRef.current.base : known
     // Shown only while this note is the open one (a link set just before a switch must not show on the next note).
-    if (activePathRef.current === path) {
+    const show = (next: NoteLinkRecord[]) => {
+      if (activePathRef.current !== path) return
       noteLinksRef.current = next
       setNoteLinks(next)
     }
+    const loaded = noteLinksPathRef.current === path
+    const sent = [...links]
+    if (loaded) show(sent)
     if (!window.fanotes.writeNoteLinks) return
-    await window.fanotes.writeNoteLinks(path, next)
+    let stored: NoteLinkRecord[]
+    try {
+      stored = await window.fanotes.writeNoteLinks(path, sent, base)
+    } catch (error) {
+      if (loaded) unsavedLinksRef.current ??= { path, base }
+      throw error
+    }
+    if (unsavedLinksRef.current?.path === path && unsavedLinksRef.current.base === base) unsavedLinksRef.current = null
+    // The next change starts from what the file holds now. A link keeps its place on the screen: a page that grew since has moved it.
+    // Changed again meanwhile: that write is on its way and brings the list.
+    if (!Array.isArray(stored) || activePathRef.current !== path || (loaded && noteLinksRef.current !== sent)) return
+    const places = new Map(noteLinksRef.current.map(({ id, page, x, y, side, aspect }) => [id, { page, x, y, side, aspect }]))
+    noteLinksPathRef.current = path
+    const next = stored.map((link) => (places.has(link.id) ? { ...link, ...places.get(link.id) } : link))
+    if (JSON.stringify(next) !== JSON.stringify(noteLinksRef.current)) show(next)
   }, [])
 
   // A remap (the ink board grew the page, a box got its sheet basis) is written only for the note on screen,
@@ -5639,27 +5648,14 @@ export default function App({ startupBootstrap }: AppProps) {
   }
 
   const persistNoteBackups = useCallback(async (path: string, backups: NoteBackupSnapshot[]) => {
-    // The list on screen can be empty only because the read failed or has not finished:
-    // merge with what is stored (by id) so a write never drops older backups.
-    let merged = backups
-    if (noteBackupsReadyPathRef.current !== path) {
-      if (!window.fanotes.readNoteBackups) throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
-      let stored: unknown
-      try {
-        stored = await window.fanotes.readNoteBackups(path)
-      } catch {
-        throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
-      }
-      if (!Array.isArray(stored)) throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
-      const ids = new Set(backups.map((item) => item.id))
-      merged = [...listNoteBackups(stored, path).filter((item) => !ids.has(item.id)), ...backups]
-      noteBackupsReadyPathRef.current = path
-    }
-    const next = listNoteBackups(merged, path)
-    noteBackupsRef.current = next
-    setNoteBackups(next)
-    if (!window.fanotes.writeNoteBackups) return
-    await window.fanotes.writeNoteBackups(path, next)
+    // Only the change from the list known here is written, so no backup this window has not read is dropped (listMerge.mjs):
+    // none is known while the read has not finished or failed.
+    const base = noteBackupsReadyPathRef.current === path ? noteBackupsRef.current : []
+    const stored = window.fanotes.writeNoteBackups ? await window.fanotes.writeNoteBackups(path, listNoteBackups(backups, path), base) : backups
+    if (activePathRef.current !== path) return
+    noteBackupsRef.current = listNoteBackups(stored, path)
+    noteBackupsReadyPathRef.current = path
+    setNoteBackups(noteBackupsRef.current)
   }, [])
 
   const persistSubjectBooks = useCallback(async (list: SubjectBookRecord[]) => {
@@ -5802,11 +5798,10 @@ export default function App({ startupBootstrap }: AppProps) {
     return listNoteBackups(stored, path)
   }, [])
 
-  /** Writes a note's full backup list and keeps the toolbar's list in step when it is the open note. */
-  const writeStoredBackups = useCallback(async (path: string, list: NoteBackupSnapshot[]) => {
+  /** Writes what changed from `base` (the list as it was read) to `list` and keeps the toolbar's list in step when it is the open note. */
+  const writeStoredBackups = useCallback(async (path: string, list: NoteBackupSnapshot[], base: readonly NoteBackupSnapshot[]) => {
     if (!window.fanotes.writeNoteBackups) throw new Error('Backups können in dieser Umgebung nicht gespeichert werden.')
-    const next = listNoteBackups(list, path)
-    await window.fanotes.writeNoteBackups(path, next)
+    const next = listNoteBackups(await window.fanotes.writeNoteBackups(path, listNoteBackups(list, path), base), path)
     if (activePathRef.current === path) {
       noteBackupsRef.current = next
       noteBackupsReadyPathRef.current = path
@@ -5987,7 +5982,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const known = new Set(stored.map((item) => item.id))
     const fresh = (await readStoredBackups(path)).filter((item) => !known.has(item.id) && !list.some((item2) => item2.id === item.id))
     if (fresh.length) list = capNoteBackups([...list, ...fresh].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)))
-    await writeStoredBackups(path, list)
+    await writeStoredBackups(path, list, [...stored, ...fresh])
     await sameWay()
     if (version) {
       // What was typed since, here or by somebody else, is kept as well before the text is replaced.
@@ -6003,8 +5998,9 @@ export default function App({ startupBootstrap }: AppProps) {
         const now = latestNoteContent(path) ?? ''
         if (now !== '' && !kept.some((text) => sameText(text, now))) {
           if (round >= 20) throw new Error('Die Notiz wird gerade bearbeitet. Versuche es gleich noch einmal. Es wurde nichts überschrieben.')
-          list = createNoteBackup(await readStoredBackups(path), { notePath: path, content: now, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL, id: `nb-${Date.now().toString(36)}-live${round}` }).list
-          await writeStoredBackups(path, list)
+          const before = await readStoredBackups(path)
+          list = createNoteBackup(before, { notePath: path, content: now, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL, id: `nb-${Date.now().toString(36)}-live${round}` }).list
+          await writeStoredBackups(path, list, before)
           kept.push(now)
           continue
         }
@@ -6035,7 +6031,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const deleteBackupEntry = useCallback(async (path: string, id: string) => {
     const stored = await readStoredBackups(path)
-    await writeStoredBackups(path, deleteNoteBackup(stored, id, path))
+    await writeStoredBackups(path, deleteNoteBackup(stored, id, path), stored)
   }, [readStoredBackups, writeStoredBackups])
 
   const copyBackupAsNote = useCallback(async (path: string, name: string, content: string) => {

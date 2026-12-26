@@ -22,7 +22,7 @@ import { parseNoteBackups, type NoteBackupSnapshot } from './noteBackup'
 import { parseNoteLinks, type NoteLinkRecord } from './noteLink'
 import { parseNoteTextFields, parseNoteTextFieldTombstones } from './noteTextField'
 import { applyNoteTextFieldOps } from '../../electron/noteTextFieldMerge.mjs'
-import { parseAnnotations } from '../../electron/noteAnnotation.mjs'
+import { mergeAnnotations, parseAnnotations } from '../../electron/noteAnnotation.mjs'
 import { parseSubjectBooks, type SubjectBookRecord } from './subjectBook'
 import { isPaperStyle } from './paperStyles'
 import { settingsAfterRestore, settingsForServerBackup } from './serverBackupSettings'
@@ -32,6 +32,7 @@ import { askBrowserAi, chatWithBrowserAi, listBrowserAiModels, transformWithBrow
 import { entriesBelowFolder, uniqueVaultPath } from './webVaultPaths'
 import { createBrowserAddonsApi } from './addons/browserAddonsApi'
 import { createBrowserSyncHost } from './sync/browserSyncHost'
+import { LINK_PLACE_FIELDS, mergeListById } from '../../electron/listMerge.mjs'
 import { WEB_ARCHIVE_READ_ONLY_MESSAGE, WebArchiveStore, dropRestoredShadows, type WebArchiveInfo } from './fanote/webArchives'
 import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from './spellingResources'
 import { loadBrowserHandwritingRecognitionResources } from './handwritingRecognitionResources'
@@ -1954,14 +1955,16 @@ export function createBrowserApi(): FaNotesApi {
       if (!record && archivedFamd === null) return []
       return parseNoteLinks(parseFamd(record?.content ?? archivedFamd ?? '').payload?.noteLinks)
     },
-    writeNoteLinks: async (rawPath, rawLinks) => {
+    writeNoteLinks: async (rawPath, rawLinks, rawBase) => {
       await ready
       const path = normalizePath(rawPath)
       refuseArchiveWrite(path)
-      const links = parseNoteLinks(rawLinks).map((link: NoteLinkRecord) => ({ ...link, sourcePath: path }))
+      const own = (list: unknown) => parseNoteLinks(list).map((link: NoteLinkRecord) => ({ ...link, sourcePath: path }))
+      let links = own(rawLinks)
       const famdPath = companionNotePath(path, '.famd')
       await rewriteRecord(famdPath, (stored = '') => {
         const { markdown, payload } = parseFamd(stored)
+        links = own(mergeListById(own(rawBase), links, own(payload?.noteLinks), { moves: LINK_PLACE_FIELDS }))
         return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), noteLinks: links }, famdEncodingForSave(stored))
       })
       return links
@@ -1988,26 +1991,29 @@ export function createBrowserApi(): FaNotesApi {
       }))
       return entries.length ? { notePath: path, entries } : null
     },
-    writeNoteBackups: async (rawPath, rawBackups) => {
+    writeNoteBackups: async (rawPath, rawBackups, rawBase) => {
       await ready
       const path = normalizePath(rawPath)
       refuseArchiveWrite(path)
-      const backups = parseNoteBackups(rawBackups).map((snapshot: NoteBackupSnapshot) => ({ ...snapshot, notePath: path }))
+      const own = (list: unknown) => parseNoteBackups(list).map((snapshot: NoteBackupSnapshot) => ({ ...snapshot, notePath: path }))
+      let backups = own(rawBackups)
       const famdPath = companionNotePath(path, '.famd')
       await rewriteRecord(famdPath, (stored = '') => {
         const { markdown, payload } = parseFamd(stored)
+        backups = own(mergeListById(own(rawBase), backups, own(payload?.noteBackups)))
         return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), noteBackups: backups }, famdEncodingForSave(stored))
       })
       return backups
     },
-    writeNoteAnnotations: async (rawPath, rawList) => {
+    writeNoteAnnotations: async (rawPath, rawList, rawBase) => {
       await ready
       const path = normalizePath(rawPath)
       refuseArchiveWrite(path)
-      const list = parseAnnotations(rawList)
+      let list = parseAnnotations(rawList)
       const famdPath = companionNotePath(path, '.famd')
       await rewriteRecord(famdPath, (stored = '') => {
         const { markdown, payload } = parseFamd(stored)
+        list = parseAnnotations(mergeAnnotations(parseAnnotations(rawBase), list, parseAnnotations(payload?.annotations)))
         return serializeFamd(markdown, { ...(payload || emptyFamdPayload()), updatedAt: new Date().toISOString(), annotations: list }, famdEncodingForSave(stored))
       })
       return list
