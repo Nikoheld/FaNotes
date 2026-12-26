@@ -148,6 +148,7 @@
     "check:another-note-cases": "node scripts/check-another-note-cases.mjs",
     "check:old-name-electron": "node scripts/check-old-name-electron.mjs",
     "check:rename-heading-electron": "node scripts/check-rename-heading-electron.mjs",
+    "check:save-follows-rename-electron": "node scripts/check-note-moves.mjs && node scripts/check-save-follows-rename-electron.mjs",
     "check:sync-state-gc": "node scripts/check-sync-state-gc.mjs",
     "check:main-write-load": "node scripts/check-main-write-load.cjs",
     "check:note-html-worker": "node scripts/check-note-html-worker.mjs",

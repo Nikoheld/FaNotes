@@ -2819,6 +2819,7 @@
   "Die Notiz oder das PDF neben dem Hauptfenster lesen": "Read the note or PDF next to the main window",
   "Die Notiz wird bearbeitet…": "Editing the note…",
   "Die Notiz wird gerade bearbeitet. Versuche es gleich noch einmal. Es wurde nichts überschrieben.": "The note is being edited right now. Try again in a moment. Nothing was overwritten.",
+  "Die Notiz wird gerade umbenannt oder verschoben.": "The note is being renamed or moved right now.",
   "Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen.": "The note is transferred to the selected provider for processing.",
   "Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen. Nur bei „Notizen intelligent verlinken“ gehen auch Titel und Pfade deiner anderen Notizen mit.": "The note is transferred to the selected provider for processing. Only with \"Link notes intelligently\" do the titles and paths of your other notes go along.",
   "Die Notiz wurde dupliziert, konnte aber nicht geöffnet werden.": "The note was duplicated, but it could not be opened.",

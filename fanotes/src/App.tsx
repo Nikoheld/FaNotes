@@ -335,7 +335,7 @@ import {
   type NoteOverlaySession,
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
-import { noteMoveTurn, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk } from './lib/noteMoves'
+import { noteAfterMove, noteMoveShown, noteMoveTurn, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
@@ -538,6 +538,8 @@ const MOVED_PATH_ALIAS_MS = 30_000
 /** Width of the split divider track; mirrors `--split-divider` in styles.css. */
 const SPLIT_DIVIDER_PX = 7
 const PAGE_STATS_PERSIST_TICKS = 90
+/** How long whoever asked for a save hears nothing while the note is being renamed: the window and the folder can be left even when that hangs. */
+const SAVE_MOVE_WAIT_MS = 5_000
 const NO_PALETTE_ACTIONS: PaletteAction[] = []
 /** Leaving a note after a shorter stay does not rewrite its file just for the dwell. */
 const PAGE_STATS_MIN_DWELL_DELTA_MS = 3_000
@@ -1468,7 +1470,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const saveTimers = useRef(new Map<string, number>())
   /** Consecutive failed saves per note; drives the retry backoff and keeps the error toast to one. */
   const saveFailuresRef = useRef(new Map<string, number>())
-  const saveContentRef = useRef<((path: string, content: string) => Promise<boolean>) | null>(null)
+  const saveContentRef = useRef<((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => Promise<boolean>) | null>(null)
   const pendingWrites = useRef(new Map<string, string>())
   // Tabs whose file was deleted or edited outside FaNotes are paused: nothing is saved over either side until the user decides.
   const { holds: tabHolds, holdsRef: tabHoldsRef, ownWritesRef: tabOwnWritesRef, savesRef: tabSavesRef, setHold: setTabHold, noteOwnWrite, noteSaved: noteTabSaved, moveTabState, pruneTabState } = useTabHolds()
@@ -3520,10 +3522,36 @@ export default function App({ startupBootstrap }: AppProps) {
     }).catch(() => undefined)
   }, [])
 
+  /**
+   * A save of a note that is being renamed, moved or deleted. Its tab still has the old name, and a file written under that
+   * would be a second note: the save goes to the note's new name once the tab has it. Undefined: nothing of that is under way.
+   */
+  const saveAfterMove = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }): Promise<boolean> | undefined => {
+    const session = vaultSessionGenerationRef.current
+    const moved = noteAfterMove(path)
+    if (!moved) return undefined
+    // Statistics alone: they stay in the window and go with the next save.
+    if (options?.quiet && options.untyped) return Promise.resolve(true)
+    const textOf = (note: string) => pendingWrites.current.get(note) ?? tabsRef.current.find((tab) => tab.path === note)?.content
+    const own = textOf(path) === content
+    const saved = moved.then((now) => {
+      if (session !== vaultSessionGenerationRef.current) return false
+      // In the trash, with everything typed before (`trashEntry`).
+      if (now === null) return true
+      // The tab did not follow (the app failed after the file had moved): its text stays unsaved until the watcher finds the new place.
+      if (!tabsRef.current.some((tab) => tab.path === now)) return false
+      // What was typed since goes along: the text of this save may be older than what the move has saved already.
+      return saveContentRef.current?.(now, own ? textOf(now) ?? content : content, options) ?? false
+    })
+    return Promise.race([saved, new Promise<boolean>((resolve) => { window.setTimeout(() => resolve(false), SAVE_MOVE_WAIT_MS) })])
+  }, [])
+
   const saveContentUntracked = useCallback(async (path: string, content: string, options?: { quiet?: boolean; untyped?: boolean; retry?: number }): Promise<boolean> => {
     const timer = saveTimers.current.get(path)
     if (timer) window.clearTimeout(timer)
     saveTimers.current.delete(path)
+    const following = saveAfterMove(path, content, options)
+    if (following) return following
     // The file was deleted or edited outside FaNotes and nobody has decided yet: write nothing, keep the text.
     if (tabHoldsRef.current[path]) {
       // A conflict resolution holds the tab for a moment; its text is saved when the lock is released.
@@ -3539,11 +3567,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const loaded = options?.untyped ? tabsRef.current.find((candidate) => candidate.path === path) : undefined
     if (loaded && !isPdfNotePath(path) && sameNoteText(content, loaded.savedContent)) {
       const disk: TabDiskState = await window.fanotes.readFile(path).then((text) => ({ exists: true as const, content: text }), (error: unknown) => (isMissingFileError(error) ? { exists: false as const } : null))
-      if (decideUntypedSave({ content, savedContent: loaded.savedContent, ownWrites: tabOwnWritesRef.current.get(path), disk }).action === 'skip') {
+      if (!noteAfterMove(path) && decideUntypedSave({ content, savedContent: loaded.savedContent, ownWrites: tabOwnWritesRef.current.get(path), disk }).action === 'skip') {
         if (pendingWrites.current.get(path) === content) pendingWrites.current.delete(path)
         void checkTabPathRef.current?.(path)
         return true
       }
+      // A rename may have begun while the file was read. From here on nothing is waited for until the write is under way.
+      const movedOn = saveAfterMove(path, content, options)
+      if (movedOn) return movedOn
     }
     // A Markdown file outside the vault: written in place by the main process, with nothing of FaNotes added to it.
     const outside = isExternalNotePath(path)
@@ -3573,11 +3604,11 @@ export default function App({ startupBootstrap }: AppProps) {
           ink: historyInk,
         }, famdEncodingForSave(nextContent))
       }
-      const statisticsOnly = Boolean(options?.quiet && options.untyped && !historyInk)
+      const statisticsOnly = Boolean(options?.untyped && !historyInk && (options.quiet || (loaded && isPdfNotePath(path) && content === loaded.savedContent)))
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined)
+      const written = await writingNote(path, window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined))
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
@@ -3639,6 +3670,11 @@ export default function App({ startupBootstrap }: AppProps) {
           setState: setSaveState,
         })
       }
+      if (options?.quiet && options.untyped && isMissingFileError(error)) {
+        // Statistics of a note whose file is gone: nothing typed is lost, the look at the file says what happened.
+        void checkTabPathRef.current?.(path)
+        return false
+      }
       setSaveState('error')
       const failures = (saveFailuresRef.current.get(path) ?? 0) + 1
       saveFailuresRef.current.set(path, failures)
@@ -3660,7 +3696,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       return false
     }
-  }, [flushPageStats, noteOwnWrite, noteTabSaved, pushEditableShare, tabHoldsRef, tabOwnWritesRef, toast])
+  }, [flushPageStats, noteOwnWrite, noteTabSaved, pushEditableShare, saveAfterMove, tabHoldsRef, tabOwnWritesRef, toast])
   const saveContent = useCallback((path: string, content: string, options?: { quiet?: boolean; untyped?: boolean }) => {
     const save = trackActivity('save', saveContentUntracked(path, content, options))
     const running = runningSavesRef.current.get(path) ?? new Set<Promise<boolean>>()
@@ -3669,7 +3705,7 @@ export default function App({ startupBootstrap }: AppProps) {
     save.then(done, done)
     return save
   }, [saveContentUntracked])
-  saveContentRef.current = (path, content) => saveContent(path, content)
+  saveContentRef.current = saveContent
 
   /** Writes statistics that moved on without any typing, without touching the save indicator. */
   const persistPageStatsQuietly = useCallback((path: string, minDwellDeltaMs: number) => {
@@ -6414,6 +6450,7 @@ export default function App({ startupBootstrap }: AppProps) {
     setTabs((current) => current.map(follow))
     setActivePath(followPath)
     setSplitPath(followPath)
+    noteMoveShown(from)
   }, [])
 
   /** Everything open or remembered under a note's path follows it to its new one (the file is there already). */
@@ -6476,6 +6513,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (nextPath && nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+    } catch (error) {
+      noteMoveShown(path)
+      throw error
     } finally { left() }
     if (session !== vaultSessionGenerationRef.current) return
     await followRenamedPath(path, nextPath)
@@ -6642,6 +6682,9 @@ export default function App({ startupBootstrap }: AppProps) {
         if (nextPath !== path) syncEngine.markGone(syncPath, await filesGoneWith(path))
         if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
         if (nextPath && nextPath !== path) followSharesToPath(path, syncPath, nextPath, ready.vaultId, inside, ready.there)
+      } catch (error) {
+        noteMoveShown(path)
+        throw error
       } finally { left() }
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
@@ -6777,9 +6820,15 @@ export default function App({ startupBootstrap }: AppProps) {
         toast('Verschieben abgebrochen: Die letzten Änderungen konnten nicht sicher gespeichert werden.', 'error')
         return
       }
-      mutatingEntryPathsRef.current.add(path)
-      setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path])
+      // From here on nobody can type into it any more. What was typed while its text was being saved goes along, too.
       mutationMarked = true
+      flushSync(() => setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path]))
+      if (!await flushPendingEntry(path)) {
+        toast('Verschieben abgebrochen: Die letzten Änderungen konnten nicht sicher gespeichert werden.', 'error')
+        return
+      }
+      if (session !== vaultSessionGenerationRef.current) return
+      mutatingEntryPathsRef.current.add(path)
       // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
       syncPath = syncPathOfEntry(treeRef.current, path)
       // Read from the tree before the row goes: which files are below the entry, for the shares that mean them.
@@ -6827,6 +6876,7 @@ export default function App({ startupBootstrap }: AppProps) {
       })
       setTabs((current) => current.filter((tab) => tab.path !== path && !tab.path.startsWith(`${path}/`)))
       forgetPageStats(path)
+      noteMoveShown(path)
       forgetWorkspacePaths(path)
       setActivePath((current) => {
         if (!current || (current !== path && !current.startsWith(`${path}/`))) return current
@@ -6873,6 +6923,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     } finally {
       left()
+      noteMoveShown(path)
       if (mutationMarked) {
         mutatingEntryPathsRef.current.delete(path)
         setMutatingEntryPaths((current) => current.filter((entryPath) => entryPath !== path))
@@ -11730,7 +11781,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           onOpenLink={(href) => { void openHyperlink(href, splitTab.path) }}
                           settings={settings}
                           paperMode
-                          readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}
+                          readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path]) || mutatingEntryPaths.some((entry) => splitTab.path === entry || splitTab.path.startsWith(`${entry}/`))}
                           onTypingHeld={typingHeld}
                           joining={noteLockHoldsKeys(false, tabHolds[splitTab.path]) && !(drawingOpen && focusedPane === 'split')}
                         />
