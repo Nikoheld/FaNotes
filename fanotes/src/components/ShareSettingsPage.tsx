@@ -177,7 +177,7 @@ export function ShareSettingsPage({
             <select aria-label="Notiz oder Ordner" value={selectedPath} onChange={(event) => onSelectPath(event.target.value)}>
               <option value="">Auswählen</option>
               {targets.map((target) => (
-                <option key={`${target.kind}:${target.path}`} value={target.path}>
+                <option key={`${target.kind}:${target.path}`} value={target.path} data-i18n-ignore="">
                   {target.kind === 'folder' ? `${target.path}/` : target.path}
                 </option>
               ))}

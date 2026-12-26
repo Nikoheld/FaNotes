@@ -3,15 +3,37 @@ package ch.fasrv.fanotes.vault
 import ch.fasrv.fanotes.desk.confirmDialogShadow
 import ch.fasrv.fanotes.desk.confirmShadowFavorsDown
 import ch.fasrv.fanotes.desk.confirmShadowFrame
+import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
 import java.nio.file.Files
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class NoteHistoryTest {
+    /** The history holds a note's text and ink. An archive whose picture the merge would drop is not kept whole by it. */
+    @Test
+    fun anArchiveIsKeptOnlyWhenTheMergeHoldsItsOtherEntries() {
+        val folder = java.nio.file.Files.createTempDirectory("fanotes-keep")
+        try {
+            val io = DirectoryVault(folder)
+            val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("Test", "1", "android")
+            val now = "2026-12-01T08:00:00.000Z"
+            val plain = newMarkdownFanote("N", "text\n".encodeToByteArray(), generator, now)
+            val pictured = replaceFanoteEntries(plain, mapOf("assets/one.png" to byteArrayOf(1, 2, 3)), generator, now)!!
+            kotlin.test.assertFalse(keepVersionBeforeMerge(io, "N.fanote", pictured, plain))
+            kotlin.test.assertEquals(0, listNoteHistory(io, "N.md").size)
+            kotlin.test.assertTrue(keepVersionBeforeMerge(io, "N.fanote", plain, pictured))
+            kotlin.test.assertEquals(1, listNoteHistory(io, "N.md").size)
+        } finally {
+            folder.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun snapshotsUseTheDesktopSha1FolderAndTheTwelveHourCadence() {
         val vault = DirectoryVault(Files.createTempDirectory("fanotes-history"))
@@ -150,5 +172,88 @@ class NoteHistoryTest {
         val restored = readNoteHistory(vault, path, history.single().id)
         assertTrue(restored.content.contains("Lecture"))
         assertTrue(restored.companion?.contains("fanotes-famd") == true)
+    }
+
+    /** The older versions of a renamed or moved note, or of the notes in a renamed folder, go with it (FN-29). */
+    @Test
+    fun theHistoryFollowsARenameAndAMove() {
+        val root = Files.createTempDirectory("fanotes-history-moves")
+        val vault = DirectoryVault(root)
+        val store = NoteStore(vault, deviceName = { "Test" })
+        fun versions(path: String) = listNoteHistory(vault, path).map { readNoteHistory(vault, path, it.id).content }
+        val stamp = Instant.now().toString()
+        for (path in listOf("Bio/Zelle.md", "Bio/Tief/Kern.md")) {
+            vault.write(path, "neu\n".encodeToByteArray())
+            recordNoteHistory(vault, path, "alt $path\n", stamp, "aa0001")
+        }
+        val renamed = store.rename("Bio/Zelle.md", "Zellen")
+        assertEquals(listOf("alt Bio/Zelle.md\n"), versions(renamed))
+        val folder = store.rename("Bio", "Biologie")
+        assertEquals("Biologie", folder)
+        assertEquals(listOf("alt Bio/Zelle.md\n"), versions("Biologie/Zellen.md"))
+        assertEquals(listOf("alt Bio/Tief/Kern.md\n"), versions("Biologie/Tief/Kern.md"))
+        assertEquals(emptyList(), versions("Bio/Tief/Kern.md"))
+        // A history that is there already is never replaced.
+        recordNoteHistory(vault, "Biologie/Tief/Rand.md", "eigene\n", stamp, "aa0002")
+        relocateNoteHistory(vault, "Biologie/Zellen.md", "Biologie/Tief/Rand.md")
+        assertEquals(listOf("eigene\n"), versions("Biologie/Tief/Rand.md"))
+        assertEquals(listOf("alt Bio/Zelle.md\n"), versions("Biologie/Zellen.md"))
+        root.toFile().deleteRecursively()
+    }
+
+    /** Going back to an old version: the state it replaces must be in the history, however new the last snapshot is (FN-04). */
+    @Test
+    fun theStateAnOldVersionReplacesIsKept() {
+        val root = Files.createTempDirectory("fanotes-history-keep")
+        val vault = DirectoryVault(root)
+        val store = NoteStore(vault, deviceName = { "Test" })
+        vault.write("Zelle.md", "heute\n".encodeToByteArray())
+        recordNoteHistory(vault, "Zelle.md", "alt\n", Instant.now().minusSeconds(60).toString(), "aa0001")
+        val note = store.readNote("Zelle.md")
+        store.keepInHistory(note)
+        assertEquals(listOf("heute\n", "alt\n"), listNoteHistory(vault, store.historyPath(note)).map { readNoteHistory(vault, "Zelle.md", it.id).content })
+        root.toFile().deleteRecursively()
+    }
+
+    /**
+     * The versions of an archive (`fanote-index.json` and `*.fanote-snapshot`) are the desktop's; they are here when both
+     * use one folder, or with the setting that syncs the history. They follow the note too, and stay when it is deleted.
+     */
+    @Test
+    fun theKeptVersionsOfAnArchiveFollowItAndAreNeverDeleted() {
+        val root = Files.createTempDirectory("fanotes-history-archive")
+        val vault = DirectoryVault(root)
+        val store = NoteStore(vault, deviceName = { "Test" }, fanote = FanoteWorkspace(vault, Files.createTempDirectory("fanotes-history-work").toFile(), FanoteWorkspaceOptions(FanoteTestVault.generator)))
+        fun index(path: String) = """{"v":1,"path":"$path","snapshots":[{"id":"a1","at":"2026-12-25T10:00:00.000Z","created":"2026-12-01T10:00:00.000Z","kind":"markdown","later":[1,{"x":null}]}],"newer":"kept"}"""
+        fun add(path: String) {
+            vault.write(path, newMarkdownFanote("Note", "text\n".encodeToByteArray(), FanoteTestVault.generator, "2026-12-01T10:00:00.000Z"))
+            vault.write("${historyDirectory(path)}/fanote-index.json", index(path).encodeToByteArray())
+            vault.write("${historyDirectory(path)}/a1.fanote-snapshot", path.encodeToByteArray())
+        }
+        fun assertAt(path: String, from: String) {
+            val directory = historyDirectory(path)
+            assertEquals(from, vault.read("$directory/a1.fanote-snapshot")?.decodeToString(), path)
+            assertEquals(parseJson(index(path)).stringify(), parseJson(vault.read("$directory/fanote-index.json")!!.decodeToString()).stringify())
+            assertFalse(vault.exists("$directory/index.json"), "no list of text versions is made for it")
+            if (path != from) assertFalse(vault.exists(historyDirectory(from)), "nothing is left behind")
+        }
+        for (path in listOf("Bio/Zelle.fanote", "Bio/Tief/Kern.fanote", "Rand.fanote")) add(path)
+        assertEquals("Bio/Zellen.fanote", store.rename("Bio/Zelle.fanote", "Zellen"))
+        assertAt("Bio/Zellen.fanote", "Bio/Zelle.fanote")
+        val moved = store.moveEntry("Bio/Zellen.fanote", "")
+        assertAt(moved, "Bio/Zelle.fanote")
+        store.rename("Bio", "Biologie")
+        assertAt("Biologie/Tief/Kern.fanote", "Bio/Tief/Kern.fanote")
+        // Without its list, or with a damaged one, the versions go along as they are.
+        vault.write("${historyDirectory("Rand.fanote")}/fanote-index.json", "{".encodeToByteArray())
+        store.rename("Rand.fanote", "Raender")
+        assertEquals("Rand.fanote", vault.read("${historyDirectory("Raender.fanote")}/a1.fanote-snapshot")?.decodeToString())
+        assertEquals("{", vault.read("${historyDirectory("Raender.fanote")}/fanote-index.json")?.decodeToString())
+        // Deleted, alone or with its folder: the versions stay.
+        store.trashEntry(moved, "t1", "2026-12-25T10:00:00.000Z")
+        store.delete("Biologie")
+        assertAt(moved, "Bio/Zelle.fanote")
+        assertAt("Biologie/Tief/Kern.fanote", "Bio/Tief/Kern.fanote")
+        root.toFile().deleteRecursively()
     }
 }

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""FaNotes Qwen3-VL worker: local VLM inference forced onto the Intel NPU.
+"""FaNotes Qwen3-VL worker: local VLM inference forced onto the Intel NPU (NPU-only, no CPU fallback).
 
 Protocol (one JSON line on stdin → one JSON line on stdout):
   request:  {"command":"probe"} | {"command":"recognize","modelDir":"...","imagePath":"...","prompt":"...","maxNewTokens":96}
-  response: {"ok":true,"devices":[...],"npu":true,...} | {"ok":true,"text":"...","device":"NPU",...} | {"ok":false,"error":"..."}
+  response: {"ok":true,"devices":[...],"npu":true,...} | {"ok":true,"text":"...","device":"NPU",...} | {"ok":false,"error":MESSAGE}
+  MESSAGE:  {"code":"npu-device-file","values":["/sys/class/accel"]}: never a sentence, the app has the words for each code
+            in every language (qwen-vision-messages.cjs).
 """
 
 from __future__ import annotations
@@ -19,9 +21,21 @@ def emit(payload: dict) -> None:
     sys.stdout.flush()
 
 
+def message(code: str, *values: object) -> dict:
+    return {"code": code, "values": [str(value) for value in values]}
+
+
+class WorkerError(RuntimeError):
+    """An error the worker has a message of its own for."""
+
+    def __init__(self, code: str, *values: object) -> None:
+        super().__init__(code)
+        self.message = message(code, *values)
+
+
 def host_npu_driver_hints() -> dict:
     """OS-level hints so users know if the Intel NPU driver is missing."""
-    hints: list[str] = []
+    hints: list[dict] = []
     driver_paths: list[str] = []
     if sys.platform.startswith("linux"):
         for candidate in (
@@ -33,18 +47,11 @@ def host_npu_driver_hints() -> dict:
             if Path(candidate).exists():
                 driver_paths.append(candidate)
         if not driver_paths:
-            hints.append(
-                "Kein Linux-NPU-Gerät gefunden (/dev/accel/…). "
-                "Installiere den Intel NPU Driver (linux-npu-driver / intel-driver-compiler-npu "
-                "+ level-zero) und starte neu. Core Ultra X9/H/V braucht einen aktuellen Treiber."
-            )
+            hints.append(message("npu-device-missing"))
         else:
-            hints.append(f"NPU-Gerätedatei vorhanden: {', '.join(driver_paths)}")
+            hints.append(message("npu-device-file", ", ".join(driver_paths)))
     elif sys.platform.startswith("win"):
-        hints.append(
-            "Unter Windows: Intel NPU-Treiber und Intel Graphics/NPU-Software aus dem "
-            "Intel Driver & Support Assistant installieren, dann neu starten."
-        )
+        hints.append(message("npu-driver-windows"))
     return {"driverPaths": driver_paths, "hints": hints}
 
 
@@ -81,18 +88,16 @@ def probe() -> dict:
         from openvino import Core  # type: ignore
     except Exception as error:  # noqa: BLE001
         detail = str(error).strip() or error.__class__.__name__
-        hint = (
-            "Installiere OpenVINO für denselben Python-Interpreter: "
+        install = (
             'python3 -m pip install --user "openvino>=2026.1" "openvino-genai>=2026.1" "openvino-tokenizers>=2026.1" "pillow>=10.0.0,<12"'
         )
         if sys.platform.startswith("win"):
-            hint = (
-                "Installiere OpenVINO für denselben Python-Interpreter: "
+            install = (
                 'py -3 -m pip install --user "openvino>=2026.1" "openvino-genai>=2026.1" "openvino-tokenizers>=2026.1" "pillow>=10.0.0,<12"'
             )
         return {
             "ok": False,
-            "error": f"OpenVINO ist nicht verfügbar ({detail}). {hint}",
+            "error": message("openvino-unavailable", detail, install),
             "devices": [],
             "npu": False,
             "genai": False,
@@ -105,7 +110,7 @@ def probe() -> dict:
     except Exception as error:  # noqa: BLE001
         return {
             "ok": False,
-            "error": f"OpenVINO-Geräte konnten nicht gelesen werden: {error}",
+            "error": message("openvino-devices-unreadable", error),
             "devices": [],
             "npu": False,
             "genai": False,
@@ -126,8 +131,6 @@ def probe() -> dict:
         genai_error = error
 
     if not has_npu:
-        device_list = ", ".join(devices) if devices else "keine"
-        host_hint = " ".join(host.get("hints") or [])
         return {
             "ok": True,
             "devices": devices,
@@ -136,13 +139,7 @@ def probe() -> dict:
             "npuDevice": None,
             "openvinoVersion": openvino_version,
             "host": host,
-            "error": (
-                "Keine Intel-NPU von OpenVINO erkannt "
-                f"(sichtbare Geräte: {device_list}). "
-                "Dein Core Ultra besitzt eine NPU – OpenVINO sieht sie aber nicht. "
-                f"{host_hint} "
-                "Aktualisiere OpenVINO (≥2026.1 nötig für Qwen3-VL) und den NPU-Treiber."
-            ),
+            "error": message("npu-not-seen", ", ".join(devices)),
         }
 
     if not genai:
@@ -154,14 +151,12 @@ def probe() -> dict:
             "npuDevice": npu_device,
             "openvinoVersion": openvino_version,
             "host": host,
-            "error": (
-                "openvino-genai fehlt "
-                f"({genai_error}). Installiere: "
-                + (
-                    'py -3 -m pip install --user "openvino-genai>=2026.1"'
-                    if sys.platform.startswith("win")
-                    else 'python3 -m pip install --user "openvino-genai>=2026.1"'
-                )
+            "error": message(
+                "genai-unavailable",
+                genai_error,
+                'py -3 -m pip install --user "openvino-genai>=2026.1"'
+                if sys.platform.startswith("win")
+                else 'python3 -m pip install --user "openvino-genai>=2026.1"',
             ),
         }
 
@@ -180,7 +175,7 @@ def load_rgb_image(image_path: Path):
     try:
         from PIL import Image, ImageOps  # type: ignore
     except Exception as error:  # noqa: BLE001
-        raise RuntimeError(f"Pillow fehlt für Bildvorbereitung: {error}") from error
+        raise WorkerError("pillow-unavailable", error) from error
     with Image.open(image_path) as image:
         rgb = image.convert("RGB")
     try:
@@ -250,7 +245,7 @@ def recognize(model_dir: Path, image_path: Path, prompt: str, max_new_tokens: in
         return {
             "ok": False,
             "error": probe_state.get("error")
-            or "Keine Intel-NPU gefunden. Qwen3-VL ist in FaNotes absichtlich NPU-only.",
+            or message("npu-missing"),
             "devices": probe_state.get("devices", []),
             "npu": False,
             "host": probe_state.get("host"),
@@ -258,14 +253,14 @@ def recognize(model_dir: Path, image_path: Path, prompt: str, max_new_tokens: in
     if not probe_state.get("genai"):
         return {
             "ok": False,
-            "error": "openvino-genai fehlt. Installiere OpenVINO GenAI für die NPU-Laufzeit.",
+            "error": message("genai-missing"),
             "devices": probe_state.get("devices", []),
             "npu": True,
         }
     if not model_dir.is_dir():
-        return {"ok": False, "error": "Das Qwen3-VL-Modellverzeichnis fehlt."}
+        return {"ok": False, "error": message("model-missing")}
     if not image_path.is_file():
-        return {"ok": False, "error": "Das Eingabebild fehlt."}
+        return {"ok": False, "error": message("image-missing")}
 
     npu_device = str(probe_state.get("npuDevice") or "NPU")
     # Force NPU exclusively — never fall back to CPU for this optional model.
@@ -277,7 +272,7 @@ def recognize(model_dir: Path, image_path: Path, prompt: str, max_new_tokens: in
     try:
         from openvino_genai import VLMPipeline  # type: ignore
     except Exception as error:  # noqa: BLE001
-        return {"ok": False, "error": f"OpenVINO GenAI VLMPipeline nicht ladbar: {error}"}
+        return {"ok": False, "error": message("pipeline-unavailable", error)}
 
     try:
         pipeline = VLMPipeline(str(model_dir), npu_device)
@@ -286,23 +281,13 @@ def recognize(model_dir: Path, image_path: Path, prompt: str, max_new_tokens: in
         if "qwen3_vl" in detail.lower() and "unsupported" in detail.lower():
             return {
                 "ok": False,
-                "error": (
-                    "OpenVINO GenAI ist zu alt für Qwen3-VL (Unsupported 'qwen3_vl'). "
-                    "FaNotes braucht openvino-genai ≥2026.1. "
-                    "In den Einstellungen erneut „Lizenz akzeptieren & alles laden“ wählen "
-                    "— die Laufzeit wird dann automatisch auf 2026.1+ aktualisiert. "
-                    f"Gerät={npu_device}."
-                ),
+                "error": message("genai-too-old", npu_device),
                 "device": npu_device,
                 "needsRuntimeUpgrade": True,
             }
         return {
             "ok": False,
-            "error": (
-                "Qwen3-VL konnte auf der NPU nicht geladen werden. "
-                "Aktuelle OpenVINO/GenAI-Wheels (≥2026.1) und den aktuellen Intel-NPU-Treiber "
-                f"für Core Ultra nutzen. Gerät={npu_device}. Details: {detail}"
-            ),
+            "error": message("model-not-loaded", npu_device, detail),
             "device": npu_device,
         }
 
@@ -334,11 +319,13 @@ def recognize(model_dir: Path, image_path: Path, prompt: str, max_new_tokens: in
             except TypeError:
                 result = pipeline.generate(prompt, images=[image], max_new_tokens=max_new_tokens)
         text = clean_output_text(result)
+    except WorkerError as error:
+        return {"ok": False, "error": error.message, "device": npu_device}
     except Exception as error:  # noqa: BLE001
-        return {"ok": False, "error": f"NPU-Inferenz fehlgeschlagen: {error}", "device": npu_device}
+        return {"ok": False, "error": message("inference-failed", error), "device": npu_device}
 
     if not text:
-        return {"ok": False, "error": "Qwen3-VL lieferte keinen Text.", "device": npu_device}
+        return {"ok": False, "error": message("no-text"), "device": npu_device}
     if len(text) > 4_000:
         text = text[:4_000].rstrip()
     # Normalize device label for the main process policy check.
@@ -356,13 +343,13 @@ def main() -> int:
     try:
         raw = sys.stdin.readline()
         if not raw:
-            emit({"ok": False, "error": "Leere Worker-Anfrage."})
+            emit({"ok": False, "error": message("request-empty")})
             return 2
         request = json.loads(raw)
         if not isinstance(request, dict):
-            raise ValueError("JSON-Objekt erwartet")
+            raise ValueError("a JSON object is expected")
     except Exception as error:  # noqa: BLE001
-        emit({"ok": False, "error": f"Ungültige Worker-Anfrage: {error}"})
+        emit({"ok": False, "error": message("request-invalid", error)})
         return 2
 
     command = request.get("command")
@@ -370,7 +357,7 @@ def main() -> int:
         emit(probe())
         return 0
     if command != "recognize":
-        emit({"ok": False, "error": f"Unbekannter Befehl: {command!r}"})
+        emit({"ok": False, "error": message("command-unknown", command)})
         return 2
 
     model_dir = Path(str(request.get("modelDir") or ""))
@@ -380,7 +367,7 @@ def main() -> int:
     try:
         max_new_tokens = int(raw_tokens) if raw_tokens is not None else 220
     except (TypeError, ValueError):
-        emit({"ok": False, "error": "Ungültige Tokenanzahl."})
+        emit({"ok": False, "error": message("tokens-invalid")})
         return 2
     max_new_tokens = max(48, min(512, max_new_tokens))
     if not prompt:

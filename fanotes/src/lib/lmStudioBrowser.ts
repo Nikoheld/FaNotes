@@ -141,7 +141,7 @@ const validateRequest = (request: TransformRequest) => {
   if (byteLength(request.markdown) > 1_500_000) throw new Error('Die Notiz ist für einen einzelnen LM-Studio-Auftrag zu groß.')
   const validActions = new Set<LmStudioAction>(['instruction', 'spelling', 'links', 'facts', 'style', 'structure', 'expand', 'summary', 'study', 'markImportant'])
   const actions = [...new Set(request.actions)]
-  if (!actions.length || actions.some((action) => !validActions.has(action))) throw new Error('Die ausgewählten KI-Aktionen sind ungültig.')
+  if (!actions.length || actions.some((action) => !validActions.has(action))) throw new Error('Die ausgewählten AI-Aktionen sind ungültig.')
   if (actions.includes('markImportant') && !isPdfImportantAction(actions)) throw new Error('Wichtiges markieren läuft ohne weitere Aktionen.')
   const instruction = request.instruction.trim().slice(0, 12_000)
   if (actions.includes('instruction') && !instruction) throw new Error('Schreibe zuerst den freien Auftrag für LM Studio.')

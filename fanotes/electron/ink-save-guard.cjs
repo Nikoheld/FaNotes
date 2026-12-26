@@ -12,6 +12,10 @@
  * stored page that still has strokes, is refused.
  */
 const { famdLooksStored, parseFamd } = require('./famd.cjs')
+const { frameOf, pairStrokes, signature, stable } = require('./inkStrokeMatch.mjs')
+
+/** A page that does not say its size. */
+const UNIT = { w: 1000, h: 1000, ox: 0, oy: 0 }
 
 // Collapsed sections park their strokes in `hidden`, and a collapsed section
 // can hold collapsed subsections. A large drawing's save document omits those
@@ -92,15 +96,35 @@ function companionInkNeedsRecord(loaded) {
   return isUnexplainedEmptyPage(loaded.ink)
 }
 
+/** Every stroke of the page `one`, with those of folded sections, is on the page `other`. False in doubt. */
+function holdsAllStrokes(other, one) {
+  if (one === other) return true
+  const list = (page) => (Array.isArray(page.strokes) ? page.strokes : [])
+  const folded = (page) => stable((Array.isArray(page.sections) ? page.sections : []).map((section) => section?.hidden).filter((hidden) => pageHasStrokes(hidden)))
+  if (folded(one) !== folded(other) && folded(one) !== '[]') return false
+  const usable = (stroke) => Array.isArray(stroke?.points) && stroke.points.every((point) => point && typeof point === 'object')
+  if (!list(one).every(usable) || !list(other).every(usable)) return false
+  const [here, there] = [frameOf(one) ?? UNIT, frameOf(other) ?? UNIT]
+  return pairStrokes(list(one), here, list(one).map((stroke) => signature(stroke)), list(other), there, list(other).map((stroke) => signature(stroke))).pairs.every((pair) => pair >= 0)
+}
+
 /**
  * The page a note has only in its drawing record: `ink` (the note's own file, null without a page) holds none, or an
- * unexplained empty one, and the record has strokes. Null when the note's own file decides or there is no record.
- * Throws when the record is there and cannot be read: nobody knows then what the note has.
+ * unexplained empty one, and a record has strokes. `recordTexts`: the record in the vault's library and the copy the note's
+ * archive took along, as far as they are there. The one with all strokes of the other counts, else the newer one, as in the
+ * tablet app (InkCopies.pageFor). `left` then names the record with strokes of its own that is not shown.
+ * Null when the note's own file decides or there is no record with strokes. Throws when one is there and cannot be read:
+ * nobody knows then what the note has.
  */
-function pageOnlyInRecord(ink, recordText) {
+function pageOnlyInRecords(ink, recordTexts) {
   if (ink && typeof ink === 'object' && !isUnexplainedEmptyPage(ink)) return null
-  const document = readRecord(recordText)
-  return document && pageHasStrokes(document) ? document : null
+  const pages = recordTexts.map((text, index) => ({ document: readRecord(text), index })).filter(({ document }) => document && pageHasStrokes(document))
+  if (pages.length < 2 || recordTexts[pages[0].index] === recordTexts[pages[1].index]) return pages.length ? { ...pages[0], left: null } : null
+  const whole = pages.find((page) => pages.every((other) => holdsAllStrokes(page.document, other.document)))
+  if (whole) return { ...whole, left: null }
+  const time = ({ document }) => Date.parse(document.updatedAt) || 0
+  const [newer, older] = time(pages[1]) > time(pages[0]) ? [pages[1], pages[0]] : pages
+  return { ...newer, left: older.index }
 }
 
 /** The record as a drawing, null without one (`recordText` null). Throws when it is damaged. */
@@ -111,29 +135,15 @@ function readRecord(recordText) {
   return document
 }
 
-/**
- * The parsed drawing record a note opens instead of its companion ink, or
- * null to open the companion as before. `loaded` is the opened companion
- * (`openFamdFile`), `recordText` the record's text (null when missing).
- */
-function recordDocumentForEmptyCompanion(loaded, recordText) {
-  if (!companionInkNeedsRecord(loaded) || typeof recordText !== 'string' || !recordText) return null
-  try {
-    return pageOnlyInRecord(loaded.ink, recordText)
-  } catch {
-    return null
-  }
-}
-
 module.exports = {
   companionInkNeedsRecord,
   companionTextHasInk,
+  holdsAllStrokes,
   inkHistoryHasSteps,
   isUnexplainedEmptyPage,
   pageHasStrokes,
-  pageOnlyInRecord,
+  pageOnlyInRecords,
   readRecord,
-  recordDocumentForEmptyCompanion,
   recordTextHasInk,
   refusesEmptyInkSave,
 }

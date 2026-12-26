@@ -34,7 +34,7 @@ class AppClientsRefuseHttpTest {
 
     @Test
     fun workRequestsRefuseHttpForCallsAndStreams() {
-        val transport = OkHttpWorkRequestsTransport()
+        val transport = OkHttpWorkRequestsTransport(ch.fasrv.fanotes.sync.OkHttpSyncTransport(defaultHeaders = { emptyMap() }))
         val request = SyncHttpRequest("GET", plain, emptyMap(), null)
         assertThrows(CleartextRefusedException::class.java) { runBlocking { transport.execute(request) } }
         assertThrows(CleartextRefusedException::class.java) { runBlocking { transport.stream(request) { } } }

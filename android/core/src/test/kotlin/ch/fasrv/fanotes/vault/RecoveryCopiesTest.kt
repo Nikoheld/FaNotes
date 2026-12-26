@@ -243,6 +243,39 @@ class RecoveryCopiesTest {
     }
 
     @Test
+    fun theHashOfThePdfIsAddedToAWholeCopy() {
+        val hash = "0123456789abcdef".repeat(4)
+        val path = "Schule/\",\"pdfSha256\":\"x.fanote"
+        val file = recovery.write(path, "Text", ink(3), now, payload, recovery.newFile(path), NoteMark("2026-11-02T10:00:00.000Z", ""))
+        file.setLastModified(1_700_000_000_000)
+        val listed = recovery.list().single()
+        assertEquals(now, listed.savedAt)
+        assertEquals(path, listed.path)
+        val before = recovery.read(listed)
+        assertTrue(before.complete)
+        assertTrue(before.mark!!.isPdf)
+        assertNull(before.mark!!.hash)
+        assertFalse(recovery.addPdfHash(file, "kein Hash"))
+        assertTrue(recovery.addPdfHash(file, hash))
+        assertEquals(listed, recovery.list().single(), "still the copy the user saw")
+        val after = recovery.read(listed)
+        assertTrue(after.complete)
+        assertEquals(hash, after.mark!!.hash)
+        assertEquals("2026-11-02T10:00:00.000Z", after.mark!!.created)
+        assertEquals("Text", after.markdown)
+        assertSameStrokes(before.document.strokes, after.document.strokes)
+        // A copy that is gone is not made again, and one of an older version is left alone.
+        assertTrue(recovery.delete(listed))
+        assertFalse(recovery.addPdfHash(file, hash))
+        assertFalse(file.exists())
+        val old = copyOf("Alt.pdf")
+        val bytes = old.file.readBytes()
+        assertFalse(recovery.addPdfHash(old.file, hash))
+        assertContentEquals(bytes, old.file.readBytes())
+        assertNull(recovery.read(old).mark)
+    }
+
+    @Test
     fun onlyTheCopyTheUserSawIsDeleted() {
         val other = copyOf("Andere.md")
         val copy = copyOf("Notiz.md")

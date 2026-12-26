@@ -88,7 +88,7 @@ export const scanSource = (path, text) => {
     if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression?.(node)) { collectValue(node.expression, context); return }
     if (ts.isConditionalExpression(node)) {
       // `getUiLanguage() === 'en' ? english : german` already picks the text per language.
-      if (/getUiLanguage\(\)|uiLanguage|activeLanguage|\.en\b|isEnglish/u.test(node.condition.getText(file))) return
+      if (/getUiLanguage\(\)|uiLanguage|activeLanguage|\.en\b|isEnglish|\benglish\b/u.test(node.condition.getText(file))) return
       collectValue(node.whenTrue, context)
       collectValue(node.whenFalse, context)
       return
@@ -110,6 +110,8 @@ export const scanSource = (path, text) => {
       if (UI_CALLS.has(name)) node.arguments.forEach((argument) => collectValue(argument, context))
       return
     }
+    // A [German, English] pair holds the translation already; only its first entry is the source text.
+    if (ts.isArrayLiteralExpression(node) && node.elements.length === 2 && node.elements.every(isStringLike) && /^prop:(?:label|hint|description|title)$/u.test(context)) { collectValue(node.elements[0], context); return }
     if (ts.isArrayLiteralExpression(node)) node.elements.forEach((element) => collectValue(element, context))
   }
 
@@ -142,6 +144,8 @@ export const scanSource = (path, text) => {
       }
     } else if (ts.isPropertyAssignment(node)) {
       const key = ts.isIdentifier(node.name) || ts.isStringLiteral(node.name) ? node.name.text : ''
+      // The English half of a { de, en } table is never translated.
+      if (key === 'en' && ts.isObjectLiteralExpression(node.parent) && node.parent.properties.some((property) => property.name?.getText(file) === 'de')) return
       if (UI_PROPS.has(key)) collectValue(node.initializer, `prop:${key}`)
     } else if (ts.isThrowStatement(node) && node.expression && ts.isNewExpression(node.expression)) {
       node.expression.arguments?.forEach((argument) => collectValue(argument, 'throw'))

@@ -4,6 +4,7 @@ import type { RoomOccupancy } from './freeRooms'
 import type { AdminIndex, AdminUploadResult, ClassWeek, RoomWeek, TimetableSummary } from './timetables'
 import { SCHEDULE_MODES, type ConnectionsQuery } from './commute'
 import type { AlertSettings, Change, CommuteBoards, CommuteConfig, CommuteRoute, CommuteSettings, Connection, LinkStatus, Reveals, Session, Snapshot, Stop, Trip, TripDetail } from '../types'
+import { whileHeld } from './update'
 
 export const API = '/api/v1/kanti-web'
 
@@ -21,7 +22,7 @@ export interface Transport {
 
 export const createApi = (transport: Transport = (input, init) => fetch(input, init)) => {
   let csrf = ''
-  const call = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+  const send = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (method !== 'GET') {
       headers['Content-Type'] = 'application/json'
@@ -49,6 +50,8 @@ export const createApi = (transport: Transport = (input, init) => fetch(input, i
     }
     return value as T
   }
+  // A change on its way: no reload until the answer is here.
+  const call = <T>(method: string, path: string, body?: unknown): Promise<T> => (method === 'GET' ? send<T>(method, path, body) : whileHeld(() => send<T>(method, path, body)))
   const connection = (id: string) => `/connections/${encodeURIComponent(id)}`
   return {
     setCsrf(value: string) { csrf = value },
@@ -128,6 +131,6 @@ export const createAdminApi = (transport: Transport = (input, init) => fetch(inp
   }
   return {
     index: (token: string) => call<AdminIndex>('GET', token),
-    upload: (token: string, file: Blob) => call<AdminUploadResult>('POST', token, file),
+    upload: (token: string, file: Blob) => whileHeld(() => call<AdminUploadResult>('POST', token, file)),
   }
 }

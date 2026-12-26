@@ -120,6 +120,28 @@ class FanoteCompanionTest {
         assertFalse(file("Bio/Zelle.md").exists())
     }
 
+    /** Another note, from the same template, took the name while the editor held an edit: that edit goes into a copy of the old one. */
+    @Test
+    fun anUnsavedEditGoesIntoACopyWhenAnotherNoteTookTheName() {
+        val text = "# Zelle\n\nVorlage\n"
+        fixture.writeBytes("Bio/Zelle.fanote", newMarkdownFanote("Zelle", text.toByteArray(), generator, now))
+        val model = fixture.model()
+        model.graph.setFanoteEnabled(true)
+        val editor = fixture.open(model, "Bio/Zelle.fanote")
+        val another = newMarkdownFanote("Zelle", text.toByteArray(), generator, "2026-12-20T08:00:00.000Z")
+        fixture.writeBytes("Bio/Zelle.fanote", another)
+        editor.editText(text + "spät vom Handy\n")
+        editor.flush()
+        fun copies() = file("Bio").list().orEmpty().filter { "(Konflikt " in it }
+        val end = System.currentTimeMillis() + 10_000
+        while ((copies().isEmpty() || editor.note?.created != "2026-12-20T08:00:00.000Z") && System.currentTimeMillis() < end) { idle(); Thread.sleep(20) }
+        assertTrue(openFanote(file("Bio/${copies().single()}").readBytes()).readText(ENTRY_NOTE_MD).contains("spät vom Handy"))
+        assertEquals("the page shows the new note", "2026-12-20T08:00:00.000Z", editor.note?.created)
+        assertFalse(editor.note!!.markdown.contains("spät vom Handy"))
+        model.graph.packFanotes()
+        assertTrue("the new note, byte for byte", another.contentEquals(file("Bio/Zelle.fanote").readBytes()))
+    }
+
     @Test
     fun aPdfNoteReadsItsDocumentAndSearchReadsArchivesWithoutAWorkingCopy() {
         val pdf = ByteArray(30_000) { (it % 89).toByte() }.also { "%PDF-1.7\n".toByteArray().copyInto(it) }

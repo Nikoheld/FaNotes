@@ -2,7 +2,7 @@ import { Download, Layers, Undo2, Upload } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from 'react'
 import { DialogFrame } from './DialogFrame'
 import { bindHandGestures } from '../../../src/lib/handGestures'
-import { getUiLanguage } from '../i18n'
+import { localizedCopy } from '../i18n'
 import { VaultImg } from './study/VaultImg'
 import { appendQuestionCard, applyReview, cardsFromMarkdown, cardsToTsv, dueCards, gradePreviewDays, parseCardsTsv, reviewQueue, shouldAdoptExternalMarkdown, type FlashGrade } from '../lib/flashcards'
 
@@ -11,7 +11,7 @@ const COPY = {
     kicker: 'Karteikarten',
     close: 'Karteikarten schließen',
     noneDue: 'Keine fälligen Karten. Die nächsten liegen an späteren Tagen.',
-    none: 'Keine Lernfragen in dieser Notiz. Die KI-Aktion Lernfragen erstellt welche.',
+    none: 'Noch keine Karteikarten in dieser Notiz. Markiere Text und wähle „Karteikarte aus Auswahl“.',
     show: 'Antwort zeigen',
     showHint: 'Leertaste',
     noAnswer: 'Keine Antwort hinterlegt.',
@@ -23,9 +23,12 @@ const COPY = {
     progress: (done: number, left: number) => `${done} erledigt · ${left} offen`,
     allDone: (done: number) => `Geschafft: ${done} ${done === 1 ? 'Karte' : 'Karten'} wiederholt.`,
     undo: 'Letzte Antwort rückgängig (Z)',
+    undoLabel: 'Rückgängig',
     undone: 'Rückgängig gemacht.',
     exportTsv: 'Als TSV exportieren (Anki)',
+    exportLabel: 'Exportieren',
     importTsv: 'TSV oder CSV importieren',
+    importLabel: 'Importieren',
     imported: (count: number) => `${count} Karten importiert.`,
     importNone: 'Keine Karten in der Datei gefunden.',
     today: 'heute',
@@ -35,7 +38,7 @@ const COPY = {
     kicker: 'Flashcards',
     close: 'Close flashcards',
     noneDue: 'No cards due. The next ones are on later days.',
-    none: 'No study questions in this note. The AI action Study questions creates them.',
+    none: 'No flashcards in this note yet. Select text and choose “Flashcard from selection”.',
     show: 'Show answer',
     showHint: 'Space',
     noAnswer: 'No answer saved.',
@@ -47,9 +50,12 @@ const COPY = {
     progress: (done: number, left: number) => `${done} done · ${left} left`,
     allDone: (done: number) => `All done: ${done} ${done === 1 ? 'card' : 'cards'} reviewed.`,
     undo: 'Undo last answer (Z)',
+    undoLabel: 'Undo',
     undone: 'Undone.',
     exportTsv: 'Export as TSV (Anki)',
+    exportLabel: 'Export',
     importTsv: 'Import TSV or CSV',
+    importLabel: 'Import',
     imported: (count: number) => `${count} cards imported.`,
     importNone: 'No cards found in the file.',
     today: 'today',
@@ -57,7 +63,7 @@ const COPY = {
   },
 }
 
-const text = () => (getUiLanguage() === 'en' ? COPY.en : COPY.de)
+const text = () => localizedCopy(COPY.de, COPY.en)
 
 const GRADE_KEYS: Record<string, FlashGrade> = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' }
 
@@ -240,9 +246,9 @@ export function FlashcardReview({
       {card && (
         <div className="flashcard-dialog__card">
           <div className="flashcard-dialog__progress" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={reviewed} aria-label={copy.progress(reviewed, queue.length)}><span style={{ width: `${total ? Math.round((reviewed / total) * 100) : 0}%` }} /></div>
-          <strong className="flashcard-dialog__front">{card.front}</strong>
+          <strong className="flashcard-dialog__front" data-i18n-ignore="">{card.front}</strong>
           {card.frontImage && <VaultImg className="lw-card-image" src={card.frontImage} draggable={false} />}
-          {revealed ? <p className="flashcard-dialog__back">{card.back || copy.noAnswer}</p> : <button type="button" className="secondary-button" data-autofocus="" title={copy.showHint} onClick={() => setRevealed(true)}>{copy.show}</button>}
+          {revealed ? <p className="flashcard-dialog__back" data-i18n-ignore="">{card.back || copy.noAnswer}</p> : <button type="button" className="secondary-button" data-autofocus="" title={copy.showHint} onClick={() => setRevealed(true)}>{copy.show}</button>}
           {revealed && (
             <div className="flashcard-dialog__grades">
               <button type="button" className="secondary-button" title="1" onClick={() => grade('again')}>{copy.again}<small className="flashcard-dialog__interval">{preview('again')}</small></button>
@@ -255,9 +261,9 @@ export function FlashcardReview({
         </div>
       )}
       <div className="flashcard-dialog__tools">
-        <button type="button" className="icon-button" title={copy.undo} aria-label={copy.undo} disabled={!undoStack.current.length} onClick={undo}><Undo2 size={15} /></button>
-        <button type="button" className="icon-button" title={copy.exportTsv} aria-label={copy.exportTsv} disabled={!cards.length} onClick={exportDeck}><Download size={15} /></button>
-        <button type="button" className="icon-button" title={copy.importTsv} aria-label={copy.importTsv} onClick={() => importRef.current?.click()}><Upload size={15} /></button>
+        <button type="button" className="secondary-button" title={copy.undo} disabled={!undoStack.current.length} onClick={undo}><Undo2 size={14} aria-hidden="true" /> {copy.undoLabel}</button>
+        <button type="button" className="secondary-button" title={copy.exportTsv} disabled={!cards.length} onClick={exportDeck}><Download size={14} aria-hidden="true" /> {copy.exportLabel}</button>
+        <button type="button" className="secondary-button" title={copy.importTsv} onClick={() => importRef.current?.click()}><Upload size={14} aria-hidden="true" /> {copy.importLabel}</button>
         <input ref={importRef} type="file" accept=".tsv,.csv,.txt,text/tab-separated-values,text/csv,text/plain" hidden onChange={(event) => { importDeck(event.target.files?.[0]); event.target.value = '' }} />
         {notice && <small role="status">{notice}</small>}
       </div>

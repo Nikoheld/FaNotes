@@ -755,6 +755,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         suspend fun keep() = keepRecovery(copy, opened.path, text, ink, data, target)
         // Only a real edit that removes the prose, the strokes and the boxes may replace a note with a blank file.
         if (!noteBlank(opened.markdown, opened.document, parseNoteTextFields(opened.payload.array("textFields"))) && noteBlank(text, ink, sentBoxes)) rememberCleared(opened)
+        else ch.fasrv.fanotes.sync.clearedSyncPaths(opened.path).forEach(graph.engine::markEdited)
         saving = true
         try {
             // guardDisk: a version written meanwhile by another device is never overwritten (see NoteStore.save).

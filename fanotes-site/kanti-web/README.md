@@ -53,6 +53,12 @@ exactly like the apps do it. A browser paired by code has no password, so it sho
   images (data: URLs), audio and video (blob: URLs, needs `media-src 'self' blob:`) and stories (read only). Markdown
   text can be edited; the save only goes through when the file is still what the edit started from (otherwise
   nothing is written). Ink editing is not available in the browser.
+- What pdf.js needs for some PDFs only is copied from `pdfjs-dist` into `assets/pdfjs-<version>/` and fetched when a
+  PDF asks for it: the JBIG2 and JPEG 2000 decoders in plain JavaScript (the CSP allows no WebAssembly; the same
+  folder setting makes fax scans work) and the character maps for Chinese, Japanese and Korean text. Their licences
+  lie beside them: JBIG2 (`LICENSE_JBIG2`, `LICENSE_PDFJS_JBIG2`), OpenJPEG (`LICENSE_OPENJPEG`,
+  `LICENSE_PDFJS_OPENJPEG`), the character maps (`cmaps/LICENSE`). A page that cannot be drawn completely says so and
+  offers the download.
 - The build imports `fanotes/src/lib/sync/{crypto,api}.ts`: a deploy that stages only `fanotes-site` must stage
   that directory too.
 

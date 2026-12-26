@@ -137,7 +137,7 @@ export function WorkRequestsPanel({ client, version, platform, onClose, onSent }
             <li key={item.id}>
               <button type="button" className="wr-item" onClick={() => setSelected(item.id)}>
                 {item.kind === 'feature' ? <Lightbulb size={15} /> : <Bug size={15} />}
-                <span className="wr-item-title">{item.title}</span>
+                <span className="wr-item-title" data-i18n-ignore="">{item.title}</span>
                 <StatusChip request={item} />
               </button>
             </li>))}</ul>}
@@ -171,10 +171,10 @@ function RequestDetail({ client, id, onBack }: { client: WorkRequestsClient; id:
     <div className="wr-detail">
       <button type="button" className="secondary-button wr-back" onClick={onBack}>Zurück</button>
       <div className="wr-detail-head">
-        <strong>{request.title}</strong>
+        <strong data-i18n-ignore="">{request.title}</strong>
         <StatusChip request={request} />
       </div>
-      <p className="wr-desc">{request.description}</p>
+      <p className="wr-desc" data-i18n-ignore="">{request.description}</p>
       {percent !== null && (
         <div className="wr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: `${percent}%` }} /></div>
       )}

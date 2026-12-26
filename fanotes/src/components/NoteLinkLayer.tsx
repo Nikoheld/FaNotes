@@ -211,6 +211,7 @@ export function NoteLinkLayer({
             <button
               type="button"
               className={`note-link-marker is-${appearance} ${selected ? 'is-selected' : ''}`}
+              data-i18n-ignore-attrs="title aria-label"
               title={link.label}
               aria-label={link.label}
               data-note-link-style={link.style}
@@ -232,7 +233,7 @@ export function NoteLinkLayer({
               }}
             >
               {showSymbol ? <Link2 size={14} aria-hidden="true" /> : null}
-              {showText ? <span>{link.label}</span> : null}
+              {showText ? <span data-i18n-ignore="">{link.label}</span> : null}
             </button>
             {onRemove && (
               <button

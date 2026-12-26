@@ -22,7 +22,8 @@ import kotlin.coroutines.resumeWithException
  */
 class OkHttpSyncTransport(
     private val client: OkHttpClient = defaultSyncHttpClient(),
-    private val defaultHeaders: () -> Map<String, String> = { emptyMap() },
+    /** Sent with every request that does not set them itself. No default: an app must say its `Accept-Language`. */
+    private val defaultHeaders: () -> Map<String, String>,
 ) : SyncTransport {
     override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse = run(request, null)
 

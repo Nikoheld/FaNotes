@@ -1,7 +1,7 @@
 import { ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { deleteMyDiagnostics, getInstallStatus, previewManualReport, previewQueuedDiagnostics, rotateInstallId, sendLogsNow } from '../lib/diagnosticsClient'
-import { getUiLanguage } from '../i18n'
+import { uiSentence } from '../i18n'
 import { DIAGNOSTICS_MAX_COMMENT_INPUT } from '../lib/diagnostics.mjs'
 import type { AppSettings } from '../types'
 import './diagnostics.css'
@@ -25,8 +25,7 @@ export function DiagnosticsCard({ settings, update }: { settings: AppSettings; u
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [installId, setInstallId] = useState('')
-  const en = getUiLanguage() === 'en'
-  const say = (de: string, english: string) => setNotice(en ? english : de)
+  const say = (de: string, english: string) => setNotice(uiSentence(de, english))
   const master = settings.diagnosticsEnabled
   useEffect(() => { void getInstallStatus().then((status) => setInstallId(status?.installId ?? '')) }, [])
 

@@ -28,6 +28,8 @@ const val SAF_DOWNLOAD_IN_MEMORY_BYTES = 32L * 1024 * 1024
 
 /** User-selected vault. Paths stay the same forward-slash shape the desktop syncs. */
 class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
+    override val historyMoves = ch.fasrv.fanotes.vault.HistoryMoves(this)
+
     private val root: DocumentFile
         get() = DocumentFile.fromTreeUri(context, tree) ?: error("The selected folder is not available")
 

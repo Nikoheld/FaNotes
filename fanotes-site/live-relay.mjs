@@ -113,7 +113,7 @@ const dropState = (key) => {
 
 const evictIdle = (now = Date.now()) => {
   for (const [key, state] of shares) {
-    if (state.timer || state.dirty || now - (state.usedAt ?? 0) < limits().idleMs) continue
+    if (state.timer || state.dirty || state.writing || now - (state.usedAt ?? 0) < limits().idleMs) continue
     dropState(key)
   }
 }
@@ -228,7 +228,7 @@ const writeState = async (state, shareId) => {
 
 /** One write per state at a time, in order: an older copy never lands on a newer one. */
 const queueWrite = (state, shareId) => {
-  const run = (state.writing ?? Promise.resolve()).then(() => writeState(state, shareId))
+  const run = (state.writing ?? Promise.resolve()).then(() => writeState(state, shareId)).finally(() => { if (state.writing === run) state.writing = null })
   state.writing = run
   return run
 }
@@ -257,11 +257,17 @@ export const flushLiveRelay = async () => {
   }))
 }
 
-/** The share was revoked or deleted: drop everything buffered for it. */
-export const forgetLiveShare = (shareId) => {
+/**
+ * The share was revoked or deleted: drop everything buffered for it. The memory is empty at once; the promise ends when
+ * the read and the write that were already under way are over, so only then may the caller remove the folder. Neither
+ * takes a lock: waiting for them while holding one is safe.
+ */
+export const forgetLiveShare = async (shareId) => {
+  const underWay = [loading.get(shareId)?.promise, shares.get(shareId)?.writing]
   loading.delete(shareId)
   dropState(shareId)
   setUsage(shareId, '', 0)
+  await Promise.allSettled(underWay)
 }
 
 export const resetLiveForTests = () => {
@@ -295,6 +301,9 @@ const readBody = async (request, limit, fail) => {
 }
 
 const ROOM_ID = /^[a-f0-9]{32}$/u
+
+const roomLock = (room) => `live:room:${room}`
+export const shareLiveLock = (shareId) => `live:${shareId}`
 
 const roomMapping = (share, channel) => {
   for (const mapping of Object.values(share.liveRooms ?? {})) if (mapping.room === channel) return mapping
@@ -355,9 +364,9 @@ const roomAccounts = async (host, room) => {
 /** Where a message for `channel` goes: the room it maps to, or the share's own channel (two people). */
 const targetFor = async (host, share, channel) => {
   if (roomMapping(share, channel)) {
-    return { key: channel, dir: host.roomDir(), lock: `live:room:${channel}`, accounts: await roomAccounts(host, channel) }
+    return { key: channel, dir: host.roomDir(), lock: roomLock(channel), accounts: await roomAccounts(host, channel) }
   }
-  return { key: share.id, dir: host.dir(), lock: `live:${share.id}`, accounts: parties(share) }
+  return { key: share.id, dir: host.dir(), lock: shareLiveLock(share.id), accounts: parties(share) }
 }
 
 const channelOf = (fail, raw) => {
@@ -509,12 +518,18 @@ export const listLiveRooms = async ({ auth, deps, id }, host) => {
   deps.sendJson(200, { rooms: Object.entries(share.liveRooms ?? {}).map(([channel, mapping]) => ({ channel, room: mapping.room, wrap: mapping.wrap, gen: mapping.gen })) })
 }
 
-/** Removes a room's buffer when no share maps it any more. */
+/**
+ * Removes a room's buffer when no share maps it any more. Under the room's lock: a message being taken in is finished
+ * first, and the next one finds no mapping. A caller may hold the 'index' lock, nobody waits for that one in here.
+ */
 export const sweepLiveRoom = async (host, room) => {
   if (!ROOM_ID.test(room)) return
-  for (const share of await host.allShares()) if (roomMapping(share, room)) return
-  forgetLiveShare(room)
-  await fs.rm(join(host.roomDir(), room), { recursive: true, force: true }).catch(() => {})
+  await host.withLock(roomLock(room), async () => {
+    for (const share of await host.allShares()) if (roomMapping(share, room)) return
+    await forgetLiveShare(room)
+    await fs.rm(join(host.roomDir(), room), { recursive: true, force: true })
+      .catch((error) => console.warn('Live rooms: the buffer of an ended room could not be removed:', error?.code ?? 'unknown'))
+  })
 }
 
 export const putLiveRoom = async ({ auth, deps, id, request }, host) => {

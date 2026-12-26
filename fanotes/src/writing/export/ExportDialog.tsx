@@ -121,8 +121,8 @@ export function ExportDialog(props: ExportDialogProps) {
           <label className="wm-export-field">{L('Umfang', 'Scope')}
             <select value={scope} disabled={busy} onChange={(event) => setScope(event.target.value as 'book' | 'chapter' | 'scene')}>
               <option value="book">{L('Ganzes Buch', 'Whole book')}</option>
-              <option value="chapter" disabled={!props.currentChapter}>{props.currentChapter ? `${L('Aktuelles Kapitel', 'Current chapter')}: ${props.currentChapter.title}` : L('Aktuelles Kapitel', 'Current chapter')}</option>
-              <option value="scene" disabled={!props.currentScene}>{props.currentScene ? `${L('Aktuelle Szene', 'Current scene')}: ${props.currentScene.title}` : L('Aktuelle Szene', 'Current scene')}</option>
+              <option value="chapter" data-i18n-ignore="" disabled={!props.currentChapter}>{props.currentChapter ? `${L('Aktuelles Kapitel', 'Current chapter')}: ${props.currentChapter.title}` : L('Aktuelles Kapitel', 'Current chapter')}</option>
+              <option value="scene" data-i18n-ignore="" disabled={!props.currentScene}>{props.currentScene ? `${L('Aktuelle Szene', 'Current scene')}: ${props.currentScene.title}` : L('Aktuelle Szene', 'Current scene')}</option>
             </select>
           </label>
           {format !== 'txt' && (

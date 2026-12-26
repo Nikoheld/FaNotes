@@ -28,6 +28,10 @@ fun resolveUiLanguage(preference: String?, deviceLanguages: List<String>): Strin
     return "en"
 }
 
+/** `Accept-Language` for the FaNotes server: the language the app shows. */
+fun acceptLanguageHeader(preference: String?, deviceLanguages: List<String>): Map<String, String> =
+    mapOf("Accept-Language" to resolveUiLanguage(preference, deviceLanguages))
+
 /** Swiss spelling: UI text never shows "ß". */
 fun swissSpelling(text: String): String = if (text.indexOf('ß') < 0) text else text.replace("ß", "ss")
 

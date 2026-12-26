@@ -90,7 +90,7 @@ export function InsertNoteDialog({ title, dropped, notes, openPath, page, busy, 
             />
             <ul className="move-to-dialog__list" id={`${titleId}-list`} role="listbox" aria-label={uiText('Notizen', 'Notes')} ref={listRef}>
               {shown.map((note, at) => (
-                <li key={note.path} role="option" aria-selected={at === index} className={at === index ? 'is-active' : ''} title={note.path} onClick={() => setCursor(at)} onDoubleClick={() => { if (!busy) onInsert(note.path, position) }}>
+                <li key={note.path} role="option" aria-selected={at === index} className={at === index ? 'is-active' : ''} data-i18n-ignore-attrs="title" title={note.path} onClick={() => setCursor(at)} onDoubleClick={() => { if (!busy) onInsert(note.path, position) }}>
                   <FileText size={14} aria-hidden="true" />
                   <span className="move-to-dialog__name" data-i18n-ignore="">{note.title}</span>
                   <small data-i18n-ignore={note.path === openPath ? undefined : ''}>{note.path === openPath ? uiText('diese Notiz', 'this note') : note.folder}</small>

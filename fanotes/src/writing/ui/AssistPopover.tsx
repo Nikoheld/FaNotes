@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMenuKeyboard } from '../../lib/useMenuKeyboard'
 import type { Issue } from '../assist/rules'
 import { loadThesaurus, synonyms, type SynonymGroup } from '../assist/thesaurus'
-import { L, uiEnglish } from './i18n'
+import { L } from './i18n'
 
 export type PopoverTarget = {
   block: string
@@ -64,7 +64,7 @@ export function AssistPopover({ target, focusRequest, onReplace, onIgnore, onAdd
       <button type="button" className="wm-assist-close" aria-label={L('Schliessen', 'Close')} onClick={onClose}><X size={13} /></button>
       {issue && (
         <section>
-          <p className={`wm-assist-message is-${issue.category}`}>{uiEnglish() ? issue.message.en : issue.message.de}</p>
+          <p className={`wm-assist-message is-${issue.category}`}>{L(issue.message.de, issue.message.en)}</p>
           {issue.replacements.length > 0 && (
             <div className="wm-assist-replacements">
               {issue.replacements.map((replacement, index) => (
@@ -88,7 +88,7 @@ export function AssistPopover({ target, focusRequest, onReplace, onIgnore, onAdd
           {groups?.length === 0 && <p className="wm-assist-hint">{thesaurusError ? L('Thesaurus nicht verfügbar.', 'Thesaurus not available.') : L('Keine Synonyme gefunden.', 'No synonyms found.')}</p>}
           {groups?.map((group, index) => (
             <div key={index} className="wm-assist-group">
-              {group.label && <small>{uiEnglish() ? group.label.en : group.label.de}</small>}
+              {group.label && <small>{L(group.label.de, group.label.en)}</small>}
               <div data-i18n-ignore>
                 {group.words.map((synonym) => (
                   <button key={synonym} type="button" onClick={() => onReplace(word.from, word.to, keepCase(word.text, synonym))}>{synonym}</button>

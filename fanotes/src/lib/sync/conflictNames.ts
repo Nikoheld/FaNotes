@@ -1,7 +1,11 @@
 // How the names of conflict copies are read (see conflicts.ts). On its own, because the audit tools of the main process
 // need the names and not the note merge.
 
-const COPY_STEM = /^(.+) \(Konflikt (.+?) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})(?: (\d{1,13}))?\)$/u
+/**
+ * The word in the name. Written is always "Konflikt": installed versions find a copy by that word alone. Read are the words of
+ * the other interface languages as well, so a later version can write them without an older one taking the copy for a note.
+ */
+const COPY_STEM = /^(.+) \((?:Konflikt|Conflict|Conflit|Conflitto) (.+?) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})(?: (\d{1,13}))?\)$/u
 
 export const splitPath = (path: string) => {
   const slash = path.lastIndexOf('/')

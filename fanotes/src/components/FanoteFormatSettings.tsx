@@ -7,7 +7,7 @@ import { fanoteMigration } from '../lib/fanote/migrationClient'
 import type { AppSettings } from '../types'
 
 const formatBytes = (bytes: number) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(bytes >= 104857600 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`)
-const formatDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(getUiDateLocale(), { year: 'numeric', month: '2-digit', day: '2-digit' }) : '')
+const formatDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(getUiDateLocale(), { dateStyle: 'medium' }) : '')
 
 type Props = {
   settings: AppSettings
@@ -90,7 +90,7 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
           <ul>
             {state.blocking.map((device) => (
               <li key={device.deviceId}>
-                <b>{device.name}</b>
+                <b data-i18n-ignore="">{device.name}</b>
                 <small>{device.platform}{device.version ? ` · ${device.version}` : ''} · <span>zuletzt aktiv</span> {formatDate(device.lastSeenAt)}</small>
               </li>
             ))}

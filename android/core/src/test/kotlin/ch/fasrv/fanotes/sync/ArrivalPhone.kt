@@ -22,7 +22,7 @@ object ArrivalPhone {
         val vault = DirectoryVault(vaultDir)
         var secrets: String? = null
         val stateFile = root.resolve("state.json").toFile()
-        val api = SyncApi(OkHttpSyncTransport(OkHttpClient()), args[0], clientHeader = { syncClientHeader("kantiplus", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) })
+        val api = SyncApi(OkHttpSyncTransport(OkHttpClient(), defaultHeaders = { emptyMap() }), args[0], clientHeader = { syncClientHeader("kantiplus", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) })
         val engine = SyncEngine(api, SyncEngineOptions(platform = "android-phone", deviceName = { "Phone" }, automatic = { true }))
         engine.attach(object : SyncHost {
             override suspend fun vaultId() = "vault-arrival"

@@ -48,12 +48,27 @@ try {
     (n) => `Die Datei „${n}“ kam beschädigt vom Server.`,
     (n) => `Löschen: „${n}“ · Seiten · Datei`,
     (n) => `„${n}“ (Ordner), Notiz`,
+    // FN-47: a path and a name before a verb of the interface.
+    (n) => `/home/${n}/Schule`,
+    (n) => `C:\\${n}\\Schule`,
+    (n) => `${n}: Cornell öffnen`,
+    (n) => `${n} schließen`,
   ]
-  for (const name of names) {
-    for (const shape of shapes) {
-      const out = t(shape(name))
-      assert.ok(out.includes(name), `user name «${name}» was changed: «${shape(name)}» -> «${out}»`)
+  const kept = (language) => {
+    for (const name of [...names, 'Abbrechen', 'Löschen', 'Fach']) {
+      for (const shape of shapes) {
+        // "Datei schließen" and "Einstellungen schließen" are fixed texts of the app.
+        if (catalogs[language][shape(name)] !== undefined) continue
+        const out = t(shape(name))
+        assert.ok(out.includes(name), `${language}: user name «${name}» was changed: «${shape(name)}» -> «${out}»`)
+      }
     }
+  }
+  const catalogs = Object.fromEntries(['en', 'fr', 'it'].map((language) => [language, JSON.parse(fs.readFileSync(new URL(`../resources/i18n/${language}.json`, import.meta.url), 'utf8'))]))
+  for (const language of ['fr', 'it', 'en']) {
+    await i18n.setUiLanguage(language)
+    i18n.warmUiTranslator()
+    kept(language)
   }
 
   // Word-internal substrings and glued names never turn into catalog translations.

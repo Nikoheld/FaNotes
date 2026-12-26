@@ -239,7 +239,7 @@ export function FirstRunOnboarding({ subjects, onComplete }: FirstRunOnboardingP
           <p className="first-run-note"><FolderOpen size={16} /><span><strong>Sauber vorbereitet</strong> – jeder Ordner erhält eine eigene Farbe und erscheint direkt in der Seitenleiste.</span></p>
           {error && <p className="first-run-error" role="alert">{error}</p>}
           <footer className="first-run-actions">
-            <p>{selected.size ? `${selected.size} ${selected.size === 1 ? 'Ordner' : 'Ordner'} + Eingang` : 'Nur Eingang'} wird angelegt.</p>
+            <p>{selected.size ? `${selected.size} Ordner + Eingang wird angelegt.` : 'Nur Eingang wird angelegt.'}</p>
             <button className="primary-button first-run-continue" type="button" disabled={busy} onClick={() => void submit()}>
               {busy ? <><LoaderCircle className="spin" size={17} /> Wird vorbereitet …</> : <>FaNotes einrichten <ArrowRight size={17} /></>}
             </button>

@@ -165,11 +165,15 @@ describe('unknown fields', () => {
     expect(await save('monthly')).toEqual(['recurrence', 'recurrenceInterval', 'recurrenceMonthDays', 'recurrenceNthWeekdays'])
   })
 
-  it('deleting the first day of such a series skips the day instead of moving the series', async () => {
-    for (const tail of [',"recurrenceInterval":2', ',"recurrenceDays":[1,3]']) {
+  it('deleting the first day of such a series does what the desktop does', async () => {
+    // A day list keeps its start and skips the day; every second week moves on by two weeks.
+    for (const [tail, expected] of [
+      [',"recurrenceDays":[1,3]', { start: '2026-11-02T18:00', exceptionDates: ['2026-11-02'] }],
+      [',"recurrenceInterval":2', { start: '2026-11-16T18:00', exceptionDates: [] }],
+    ] as const) {
       const { actions, text } = setup({ [CALENDAR_NOTE_PATH]: rawNote('calendar', calendarBody(tail)) })
       await actions.skipOccurrence('e1', '2026-11-02')
-      expect(stored(text(CALENDAR_NOTE_PATH)).events[0]).toMatchObject({ start: '2026-11-02T18:00', exceptionDates: ['2026-11-02'] })
+      expect(stored(text(CALENDAR_NOTE_PATH)).events[0]).toMatchObject(expected)
     }
   })
 

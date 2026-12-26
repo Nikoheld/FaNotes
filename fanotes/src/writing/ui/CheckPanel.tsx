@@ -9,7 +9,7 @@ import type { WritingController } from '../editor/controller'
 import { makeDoc } from '../editor/doc'
 import { runsText } from '../model/runs'
 import type { StoryLanguage } from '../model/types'
-import { L, formatNumber, uiEnglish } from './i18n'
+import { L, formatNumber } from './i18n'
 
 export type AutocorrectSettings = { enabled: boolean; quotes: boolean; dashes: boolean; ellipsis: boolean; capitalize: boolean; spelling: boolean; swissSs: boolean }
 export const defaultAutocorrectSettings = (): AutocorrectSettings => ({ enabled: true, quotes: true, dashes: true, ellipsis: true, capitalize: true, spelling: true, swissSs: true })
@@ -109,7 +109,7 @@ export function CheckPanel({ controller, assistant, settings, onSettings, autoco
               <small>{L(...CATEGORY_LABEL[entry.issue.category])}</small>
               <span>…{entry.text.slice(Math.max(0, entry.issue.from - 24), entry.issue.from)}<mark>{entry.text.slice(entry.issue.from, entry.issue.to) || '␣'}</mark>{entry.text.slice(entry.issue.to, entry.issue.to + 24)}…</span>
             </button>
-            <p>{uiEnglish() ? entry.issue.message.en : entry.issue.message.de}</p>
+            <p>{L(entry.issue.message.de, entry.issue.message.en)}</p>
             <div className="wm-note-actions">
               {entry.issue.replacements.slice(0, 3).map((replacement) => <button key={replacement} type="button" className="secondary-button wm-small" data-i18n-ignore onClick={() => apply(entry, replacement)}>{replacement || L('entfernen', 'remove')}</button>)}
               <button type="button" className="wm-icon" title={L('Ignorieren', 'Ignore')} onClick={() => ignore(entry)}><EyeOff size={13} /></button>

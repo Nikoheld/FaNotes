@@ -14,8 +14,14 @@ type AttributeSnapshot = { source: string; translated: string }
 const STORAGE_KEY = 'fanotes.uiLanguage'
 const LANGUAGE_PATTERN = /^(de|en|fr|it)(?:[-_]|$)/iu
 const TRANSLATED_ATTRIBUTES = ['aria-label', 'alt', 'placeholder', 'title', 'data-tooltip'] as const
+/**
+ * Names and texts of the user are never translated: the element carries `data-i18n-ignore` (text and attributes), or
+ * `data-i18n-ignore-attrs="title aria-label"` when only its attributes hold a name. The classes below do the same for
+ * lists that render names in many places. `scripts/check-i18n-user-names.mjs` fails on a name without a mark.
+ */
 const USER_CONTENT_SELECTOR = [
   '[data-i18n-ignore]',
+  '[translate="no"]',
   '[contenteditable="true"]',
   '.cm-content',
   '.markdown-preview',
@@ -29,6 +35,8 @@ const USER_CONTENT_SELECTOR = [
   '.search-results > button > p',
   '.lm-result-source',
   '.lm-preview-empty b',
+  '.palette-note .palette-action-copy',
+  '.study-subjects > div > b',
   '.vault-overview__recent-copy',
   '.vault-overview__name',
   '.homework-card-body',
@@ -36,6 +44,17 @@ const USER_CONTENT_SELECTOR = [
   '.homework-field input',
   '.homework-field textarea',
 ].join(',')
+
+/** Attributes that hold a name while the text inside the element is the app's own. */
+const USER_ATTRIBUTE_SELECTORS: Readonly<Partial<Record<(typeof TRANSLATED_ATTRIBUTES)[number], string>>> = {
+  title: '.note-tab, .vault-overview__recent-item, .palette-note',
+}
+
+function userAttribute(element: Element, attribute: (typeof TRANSLATED_ATTRIBUTES)[number]): boolean {
+  if (element.getAttribute('data-i18n-ignore-attrs')?.split(' ').includes(attribute)) return true
+  const selector = USER_ATTRIBUTE_SELECTORS[attribute]
+  return Boolean(selector && element.matches(selector))
+}
 
 let preference: UiLanguagePreference = readStoredPreference()
 let activeLanguage: UiLanguage = resolveUiLanguage(preference)
@@ -52,6 +71,8 @@ const EXACT_ONLY_REPLACEMENTS = new Set(['Frei', 'Breite', 'Pinsel', 'Farben', '
 
 /** Composed chrome strings join catalog phrases with punctuation (Sync · Zuletzt, Name: Wert, Titel (2)). */
 const QUOTED_NAME = /[„“”«»"]/u
+/** The path of a folder on the computer is a name, never a text. */
+const FOLDER_PATH = /^(?:~?[\\/]|[A-Za-z]:[\\/])\S/u
 const COMPOSED_SEPARATOR = /[·–—:;,()|/]|\s-\s|[.!?]\s/u
 
 const textSnapshots = new WeakMap<Text, { source: string; translated: string }>()
@@ -99,6 +120,47 @@ export const uiText = (german: string, english: string): string => {
 export const uiFormat = (german: string, english: string, values: Readonly<Record<string, string | number | null | undefined>>): string => (
   uiText(german, english).replace(/\{(p\d+)\}/gu, (_, name: string) => String(values[name] ?? ''))
 )
+
+/**
+ * `uiText` for a sentence that already holds its values. fr and it translate the German sentence with the catalog and the
+ * templates; without an entry they show the English one, never the German one.
+ */
+export const uiSentence = (german: string, english: string): string => {
+  if (activeLanguage === 'de') return german
+  if (activeLanguage === 'en') return english
+  if (!catalog) return german
+  const exact = catalog[german]
+  if (exact !== undefined) return exact
+  const translated = translateUiText(german)
+  return translated === german ? english : translated
+}
+
+const localizedCopies = new WeakMap<object, { language: UiLanguage; copy: unknown }>()
+
+/** A German/English table of interface texts in the language shown: fr and it read every German text through `uiSentence`. */
+export function localizedCopy<T extends object>(german: T, english: unknown): T {
+  if (activeLanguage === 'de') return german
+  if (activeLanguage === 'en') return english as T
+  if (!catalog) return german
+  const cached = localizedCopies.get(german)
+  if (cached?.language === activeLanguage) return cached.copy as T
+  const localize = (de: unknown, en: unknown): unknown => {
+    if (typeof de === 'string') return uiSentence(de, String(en))
+    if (typeof de === 'function') return (...values: unknown[]) => localize(de(...values), (en as (...input: unknown[]) => unknown)(...values))
+    if (Array.isArray(de)) return de.map((value, index) => localize(value, (en as unknown[])[index]))
+    if (de && typeof de === 'object') return Object.fromEntries(Object.entries(de).map(([key, value]) => [key, localize(value, (en as Record<string, unknown>)[key])]))
+    return de
+  }
+  const copy = localize(german, english)
+  localizedCopies.set(german, { language: activeLanguage, copy })
+  return copy as T
+}
+
+/** Short weekday names in the UI language, Sunday first (the order of `Date.getDay()`). */
+export const uiWeekdays = (): string[] => {
+  const format = new Intl.DateTimeFormat(getUiLocale(), { weekday: 'short', timeZone: 'UTC' })
+  return Array.from({ length: 7 }, (_, day) => format.format(new Date(Date.UTC(2023, 0, 1 + day))))
+}
 
 /** German or English text for places that only ship those two (templates, files written to disk): fr and it use English. */
 export function getUiContentLanguage(): 'de' | 'en' {
@@ -234,10 +296,30 @@ function rememberDerived(source: string, translated: string): string {
   return translated
 }
 
+const SHORTCUT_WORDS: Readonly<Record<string, readonly [en: string, fr: string, it: string]>> = {
+  Strg: ['Ctrl', 'Ctrl', 'Ctrl'],
+  Umschalt: ['Shift', 'Maj', 'Maiusc'],
+  Entf: ['Del', 'Suppr', 'Canc'],
+  Leertaste: ['Space', 'Espace', 'Spazio'],
+  Mausrad: ['mouse wheel', 'molette', 'rotellina'],
+}
+const SHORTCUT = /^(?:(.+) \()?((?:Strg|Umschalt|Alt|Ctrl)(?:\/⌘)?[+ ](?:(?:Strg|Umschalt|Alt)[+ ])*(?:Entf|Leertaste|Mausrad|Enter|Esc|Tab|F\d{1,2}|\S))(\))?$/u
+
+/** A key combination ("Strg+Umschalt+B") alone or behind a label in brackets: the keys carry the names on the keyboard of that language. */
+function translateShortcut(source: string): string | null {
+  const match = SHORTCUT.exec(source)
+  if (!match || Boolean(match[1]) !== Boolean(match[3])) return null
+  const column = activeLanguage === 'en' ? 0 : activeLanguage === 'fr' ? 1 : 2
+  const keys = match[2].replace(/\p{L}+/gu, (word) => SHORTCUT_WORDS[word]?.[column] ?? word)
+  return match[1] ? `${translateCore(match[1])} (${keys})` : keys
+}
+
 function translateCore(source: string): string {
   if (activeLanguage === 'de' || !catalog) return source
   const exact = catalog[source]
   if (exact !== undefined) return exact
+  const keys = translateShortcut(source)
+  if (keys !== null) return keys
   const remembered = derivedMemo.get(source)
   if (remembered !== undefined) return remembered
   // The rule chain builds English sentences; fr / it translate through the catalog and its fragments only.
@@ -258,7 +340,7 @@ function translateCore(source: string): string {
   if (!COMPOSED_SEPARATOR.test(source)) return rememberDerived(source, source)
   // Quotation marks wrap a user-chosen name (note, folder, file): patching around it would rewrite the name
   // or garble the sentence, so a quoted string must match a catalog entry or a template as a whole.
-  if (QUOTED_NAME.test(source)) return rememberDerived(source, source)
+  if (QUOTED_NAME.test(source) || FOLDER_PATH.test(source)) return rememberDerived(source, source)
   return rememberDerived(source, replaceCatalogFragments(source, replacementExpression, catalog))
 }
 
@@ -552,10 +634,7 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
   const generalOpen = /^Allgemein: (.+) öffnen$/u.exec(source)
   if (generalOpen) return `General: open ${generalOpen[1]}`
   const openNamed = /^(.+): (.+) öffnen$/u.exec(source)
-  if (openNamed) {
-    const folder = catalog[openNamed[1]] ?? openNamed[1]
-    return `${folder}: open ${openNamed[2]}`
-  }
+  if (openNamed) return `${openNamed[1]}: open ${openNamed[2]}`
   const knowledgeGraph = /^Visueller Wissensgraph mit (\d+) (?:Fach|Fächern) und (\d+) Notizen$/u.exec(source)
   if (knowledgeGraph) {
     const subjects = Number(knowledgeGraph[1])
@@ -563,7 +642,7 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
     return `Visual knowledge graph with ${subjects} ${subjects === 1 ? 'subject' : 'subjects'} and ${notes} ${notes === 1 ? 'note' : 'notes'}`
   }
   const closeNamed = /^(.+) schließen$/u.exec(source)
-  if (closeNamed) return `Close ${catalog[closeNamed[1]] ?? closeNamed[1]}`
+  if (closeNamed) return `Close ${closeNamed[1]}`
   const trashEntry = /^(Notiz|Ordner) „(.+)“ in den Papierkorb verschieben\?$/u.exec(source)
   if (trashEntry) return `Move ${trashEntry[1] === 'Ordner' ? 'folder' : 'note'} “${trashEntry[2]}” to the trash?`
   const pageTimestamps = /^Erstellt (.+) · Geändert (.+)$/u.exec(source)
@@ -761,7 +840,7 @@ function translateAttributes(element: Element) {
   if (ignored(element)) return
   const snapshots = attributeSnapshots.get(element) ?? new Map<string, AttributeSnapshot>()
   for (const attribute of TRANSLATED_ATTRIBUTES) {
-    if (attribute === 'title' && element.matches('.note-tab, .vault-overview__recent-item')) continue
+    if (userAttribute(element, attribute)) continue
     const current = element.getAttribute(attribute)
     if (current === null) continue
     const previous = snapshots.get(attribute)

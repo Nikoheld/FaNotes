@@ -134,16 +134,16 @@ export function McpSettingsSection({ settings, update }: Props) {
       <div id="settings-mcp-local" className="setting-card">
         <div className="setting-card-title"><Bot size={16} /><span>MCP-Server</span></div>
         <div className="setting-row">
-          <div className="setting-copy"><span>MCP-Server aktivieren</span><small>Ein lokaler MCP-Server liest deinen Vault direkt von dieser Festplatte. KI-Programme wie Claude, Cursor oder ChatGPT können dann Notizen, Aufgaben, Kalender, Karteikarten und Geschichten ansehen. Nichts wird hochgeladen, bis dein KI-Programm es abruft.</small></div>
+          <div className="setting-copy"><span>MCP-Server aktivieren</span><small>Ein lokaler MCP-Server liest deinen Vault direkt von dieser Festplatte. AI-Programme wie Claude, Cursor oder ChatGPT können dann Notizen, Aufgaben, Kalender, Karteikarten und Geschichten ansehen. Nichts wird hochgeladen, bis dein AI-Programm es abruft.</small></div>
           <div className="setting-control">{toggle('mcpEnabled', 'MCP-Server aktivieren')}</div>
         </div>
         <div className="setting-row">
-          <div className="setting-copy"><span>Schreibzugriff</span><small>Aus: die KI darf nur lesen. An: sie darf Notizen anlegen, Text an Notizen anhängen sowie Aufgaben hinzufügen und abhaken. Bestehende Notizen werden nie überschrieben.</small></div>
+          <div className="setting-copy"><span>Schreibzugriff</span><small>Aus: die AI darf nur lesen. An: sie darf Notizen anlegen, Text an Notizen anhängen sowie Aufgaben hinzufügen und abhaken. Bestehende Notizen werden nie überschrieben.</small></div>
           <div className="setting-control">{toggle('mcpWriteAccess', 'Schreibzugriff')}</div>
         </div>
         <div className="setting-row">
-          <div className="setting-copy"><span>Ausgeschlossene Ordner</span><small>Ein Ordner je Zeile, zum Beispiel Privat. Diese Ordner sind für die KI unsichtbar. Das interne Verzeichnis .fanotes ist es immer.</small></div>
-          <div className="setting-control"><textarea value={settings.mcpExcludedFolders} rows={3} aria-label="Für die KI ausgeschlossene Ordner" onChange={(event) => update('mcpExcludedFolders', event.target.value)} /></div>
+          <div className="setting-copy"><span>Ausgeschlossene Ordner</span><small>Ein Ordner je Zeile, zum Beispiel Privat. Diese Ordner sind für die AI unsichtbar. Das interne Verzeichnis .fanotes ist es immer.</small></div>
+          <div className="setting-control"><textarea value={settings.mcpExcludedFolders} rows={3} aria-label="Für die AI ausgeschlossene Ordner" onChange={(event) => update('mcpExcludedFolders', event.target.value)} /></div>
         </div>
         <div className="setting-callout"><ShieldCheck size={15} /> Der Server antwortet nur dir selbst: über stdio nur dem Programm, das ihn startet, über HTTP nur auf 127.0.0.1 mit Token.</div>
       </div>
@@ -151,7 +151,7 @@ export function McpSettingsSection({ settings, update }: Props) {
       <div className="setting-card">
         <div className="setting-card-title"><TerminalSquare size={16} /><span>Verbinden über stdio</span></div>
         {error && <div className="setting-callout" role="alert">{error}</div>}
-        {info && !settings.mcpEnabled && <div className="setting-callout">Der Zugriff ist noch aus. Die Konfiguration kann schon kopiert werden. Das KI-Programm sieht die Werkzeuge, sobald du den Zugriff erlaubst.</div>}
+        {info && !settings.mcpEnabled && <div className="setting-callout">Der Zugriff ist noch aus. Die Konfiguration kann schon kopiert werden. Das AI-Programm sieht die Werkzeuge, sobald du den Zugriff erlaubst.</div>}
         {info?.stdio.appImage && !info.stdio.copied && <div className="setting-callout">Dieser Befehl startet die komplette App und braucht eine Bildschirmsitzung (DISPLAY). Ohne Anzeige, etwa per SSH, funktioniert er nicht.</div>}
         {snippets && masked && (
           <>

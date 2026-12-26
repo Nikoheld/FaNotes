@@ -5,6 +5,7 @@
 import type { FanoteImportHostApi, FanoteImportLeft, FanoteImportResult } from '../../types'
 import type { FanoteFormatView } from '../sync/api'
 import type { SyncEngine } from '../sync/engine'
+import { freeLooseListNames, uniteVaultLists } from './looseLists'
 
 export type OldNotesEngine = Pick<SyncEngine, 'getState' | 'getSession' | 'syncNow' | 'markDeleted' | 'fanoteFormatState' | 'vaultHasSyncHistory' | 'whileQuiet' | 'heldLegacyPaths' | 'uploadLimitBytes'>
 
@@ -324,6 +325,7 @@ export class OldNotesImporter {
       await engine.syncNow('manual')
       if (!isCaughtUp(engine)) return { ...outcome, waiting: 'sync', retry: true }
     }
+    await freeLooseListNames()
     const maxArchiveBytes = permission.synced ? await engine.uploadLimitBytes() : 0
     for (;;) {
       let result: FanoteImportResult | null = null
@@ -336,9 +338,13 @@ export class OldNotesImporter {
         if (!now) { outcome.waiting = 'shares'; return }
         if (!now.allowed || now.synced !== permission.synced || !isTarget(engine, target)) { outcome.waiting = 'not-allowed'; return }
         if (!roots) { outcome.waiting = 'shares'; return }
+        // An old task list or calendar beside its archive goes into it first: the import would make a separate copy of it.
+        const united = await uniteVaultLists()
+        if (!isTarget(engine, target)) return
+        for (const path of united.removed) engine.markDeleted(path)
         // A file the sync could not transfer (listed there with its reason): the note it belongs to or is shown in waits.
         const exclude = [...roots, ...(now.synced ? engine.getState().failed.map(({ path }) => path.replace(/(\.story)\/.*$/iu, '$1')) : [])]
-        const answer = await host.run({ exclude, vault: target.vault, synced: now.synced, maxArchiveBytes, explicit, limit: BATCH })
+        const answer = await host.run({ exclude, vault: target.vault, synced: now.synced, maxArchiveBytes, explicit, limit: BATCH, listCopies: united.copies })
         if ('waiting' in answer) { outcome.waiting = answer.waiting; return }
         result = 'error' in answer ? answer.partial ?? null : answer
         if ('error' in answer) problem = failure(answer.error)

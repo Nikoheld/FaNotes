@@ -7,18 +7,23 @@ import ch.fasrv.fanotes.famd.noteInkId
 import ch.fasrv.fanotes.famd.safeWorksheetSource
 import ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown
 import ch.fasrv.fanotes.famd.worksheetRecordPath
+import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
 import ch.fasrv.fanotes.fanote.FanoteKind
+import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.deepCopy
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.parseJson
 import ch.fasrv.fanotes.json.stringify
+import ch.fasrv.fanotes.sync.isLaterNote
+import ch.fasrv.fanotes.sync.madeAtAnotherTime
+import ch.fasrv.fanotes.sync.sha256Hex
 import java.util.UUID
 
 /** Nothing of a damaged copy can be read: no note was made. */
 class NothingToRestoreException : IllegalStateException("Nothing in this recovery copy can be read")
 
-/** [complete] is false when the copy was damaged, or a PDF or worksheet the ink belongs to is gone. */
+/** [complete] is false when the copy was damaged, or a PDF or worksheet the ink belongs to is gone or not surely its own. */
 class RestoredCopy(val path: String, val complete: Boolean)
 
 /**
@@ -37,8 +42,8 @@ fun restoreRecoveredWork(store: NoteStore, io: VaultIo, work: RecoveredWork, suf
     val parent = source?.substringBeforeLast('/', "").orEmpty()
     val folder = if (parent.isNotEmpty() && io.exists(parent)) parent else ""
     val name = "${source?.let(::titleOf)?.ifBlank { null } ?: untitled} $suffix"
-    val pdf = source?.let { pdfOf(store, io, it) }
-    val pdfGone = pdf == null && source?.endsWith(".pdf", ignoreCase = true) == true
+    val found = source?.let { noteOf(store, io, work, it) }
+    val pdf = found?.pdf
 
     val created = if (pdf != null) store.importUniquePdf(folder, "$name.pdf", pdf) else store.createUniqueMarkdown(folder, name)
     val path = if (io.exists(created)) created else fanoteTwinOf(created)
@@ -50,7 +55,7 @@ fun restoreRecoveredWork(store: NoteStore, io: VaultIo, work: RecoveredWork, suf
             sheets.markdown.replaceFirst(Regex("""<!--\s*fanotes-ink:${Regex.escape(old)}\s*-->"""), "<!-- fanotes-ink:${note.inkId} -->")
         } ?: sheets.markdown
         store.save(note, work.document, body, payloadPatch = { payload -> work.payload?.let { addRecovered(payload, it, path) } })
-        return RestoredCopy(path, work.complete && !pdfGone && sheets.complete)
+        return RestoredCopy(path, work.complete && found?.pdfGone != true && sheets.complete)
     } catch (error: Throwable) {
         // Only what was made here a moment ago; the copy still holds the work.
         runCatching { store.delete(path) }
@@ -70,21 +75,102 @@ private fun addRecovered(payload: JsonValue.Obj, recovered: JsonValue.Obj, path:
     if (links.isNotEmpty()) payload.put("noteLinks", noteLinksJson(links))
 }
 
+/** What was found of the copy's note: its PDF, and whether it had one that cannot be found or is not surely its own. */
+private class FoundNote(val pdf: ByteArray?, val pdfGone: Boolean)
+
 /**
- * The PDF of the note at [path] or of the archive it became; null when it is no PDF note or is gone. This opens the
- * archive, so [io] then also finds the worksheets inside it.
+ * Finds the note of [work] and its PDF. The path decides only when nothing says otherwise: the note may have been renamed,
+ * moved or put into the trash since, and another one may have its name. This opens the archive of the note, so the vault then
+ * also finds the worksheets inside it.
  */
-private fun pdfOf(store: NoteStore, io: VaultIo, path: String): ByteArray? = try {
-    val archive = if (isFanotePath(path)) path else fanoteTwinOf(path)
-    when {
-        path.endsWith(".pdf", ignoreCase = true) && io.exists(path) -> io.read(path)
-        io.exists(archive) -> store.fanote?.editing(archive) { session ->
-            if (session.kind == FanoteKind.PDF) session.treeIo.read(session.pdfTreePath) else null
-        }
-        else -> null
-    }?.takeIf(::looksLikePdf)
+private fun noteOf(store: NoteStore, io: VaultIo, work: RecoveredWork, path: String): FoundNote {
+    val mark = work.mark
+    val named = path.endsWith(".pdf", ignoreCase = true)
+    if (mark == null) {
+        val pdf = pdfOf(store, io, path) { created, note -> !contradicts(work, created, note) }
+        return FoundNote(pdf.bytes, pdf.bytes == null && (named || pdf.refused))
+    }
+    val sheets = worksheetIdsFromMarkdown(work.markdown.orEmpty()).isNotEmpty()
+    if (!mark.isPdf && !sheets) return FoundNote(null, false)
+    // A loose PDF has no date. Without a hash nothing tells it from another one, so it is judged like in an older copy.
+    val datelessCopy = mark.created == null && mark.hash == null
+    val here = pdfOf(store, io, path) { created, note ->
+        if (datelessCopy) !contradicts(work, created, note) else madeAtTheSameTime(created, mark.created) || (mark.hash != null && note.pdfHash() == mark.hash)
+    }
+    if (!mark.isPdf) {
+        // Only its worksheets are needed: opened wherever it is now.
+        if (!here.found) find(io, mark)?.let { at -> runCatching { store.fanote?.editing(at) { } } }
+        return FoundNote(null, false)
+    }
+    val pdf = here.bytes ?: if (datelessCopy) null else find(io, mark)?.let { at -> pdfOf(store, io, at) { _, _ -> true }.bytes }
+    return FoundNote(pdf, pdf == null)
+}
+
+/**
+ * The path of the note [mark] was made for, among all notes of the vault: the one with the same PDF, or else the only one
+ * made at the same moment. Null when there is none, or when several have the date and no hash decides.
+ */
+private fun find(io: VaultIo, mark: NoteMark): String? = try {
+    if (mark.created == null && mark.hash == null) null else search(io, mark)
 } catch (_: Exception) {
     null
+}
+
+private fun search(io: VaultIo, mark: NoteMark): String? {
+    val files = io.walkFiles().map { it.path }.filter(::isVisibleNotePath).sorted()
+    val dated = ArrayList<String>()
+    for (path in files) if (isFanotePath(path)) {
+        val manifest = runCatching { openVaultFanote(io, path)?.use { it.manifest } }.getOrNull() ?: continue
+        if (mark.hash != null && manifest.entries[ENTRY_DOCUMENT_PDF]?.sha256.equals(mark.hash, ignoreCase = true)) return path
+        if (madeAtTheSameTime(manifest.created, mark.created)) dated += path
+    }
+    if (dated.isNotEmpty()) return dated.singleOrNull()
+    if (mark.hash == null) return null
+    return files.firstOrNull { path ->
+        path.endsWith(".pdf", ignoreCase = true) && runCatching { io.openInput(path)?.use { streamSha256(it).first } }.getOrNull() == mark.hash
+    }
+}
+
+/**
+ * A copy of an older version names no note, only a path. These say that another note has it now: its archive was made after
+ * the copy was written, or both have handwriting and it was begun at different times.
+ */
+private fun contradicts(work: RecoveredWork, created: String?, note: NoteAtPath): Boolean {
+    if (isLaterNote(created, work.savedAt)) return true
+    val drawn = work.document.strokes.isNotEmpty() || work.document.opaqueStrokes.isNotEmpty()
+    if (!drawn) return false
+    val there = note.ink() ?: return false
+    return (there.strokes.isNotEmpty() || there.opaqueStrokes.isNotEmpty()) && madeAtAnotherTime(there.createdAt, work.document.createdAt)
+}
+
+private class NoteAtPath(val pdf: ByteArray?, val ink: () -> InkDocument?) {
+    fun pdfHash(): String? = pdf?.let(::sha256Hex)
+}
+
+/** [found]: the note at the path was taken for the copy's own. [refused]: it has a PDF, but was not. */
+private class PdfAtPath(val bytes: ByteArray?, val found: Boolean, val refused: Boolean)
+
+/** The PDF at [path] or in the archive the note there became, if [isOwn] (given the archive's date) says it is the copy's note. */
+private fun pdfOf(store: NoteStore, io: VaultIo, path: String, isOwn: (String?, NoteAtPath) -> Boolean): PdfAtPath {
+    fun judge(created: String?, bytes: ByteArray?, ink: () -> InkDocument?): PdfAtPath {
+        val pdf = bytes?.takeIf(::looksLikePdf)
+        val own = isOwn(created, NoteAtPath(pdf) { runCatching(ink).getOrNull() })
+        return PdfAtPath(pdf.takeIf { own }, own, !own && pdf != null)
+    }
+    return try {
+        val archive = if (isFanotePath(path)) path else fanoteTwinOf(path)
+        when {
+            path.endsWith(".pdf", ignoreCase = true) && io.exists(path) -> judge(null, io.read(path)) { store.readNote(path).document }
+            io.exists(archive) -> store.fanote?.editing(archive) { session ->
+                judge(session.meta.created, if (session.kind == FanoteKind.PDF) session.treeIo.read(session.pdfTreePath) else null) {
+                    session.store.readNote(session.mainTreePath).document
+                }
+            }
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    } ?: PdfAtPath(null, false, false)
 }
 
 private class CopiedSheets(val markdown: String, val complete: Boolean)

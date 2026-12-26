@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - 'fanotes/src/App.tsx'
+      - 'fanotes/src/lib/touchInput.ts'
       - 'fanotes/src/lib/workspaceNav.ts'
       - 'fanotes/src/components/SplitInkEditor.tsx'
       - 'fanotes/src/components/PaperView.tsx'

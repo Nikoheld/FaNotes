@@ -175,40 +175,67 @@ class Desktop(private val driver: DesktopDriver, val name: String, platform: Str
  * vault; the tablet's app-private vault is the same class) and the host the apps pass (CompanionGraph.host()).
  * [platform] is `android` for the tablet app and `android-phone` for Kanti+.
  */
-class AndroidDevice(origin: String, val name: String, platform: String, root: Path) : AutoCloseable {
+class AndroidDevice(origin: String, val name: String, platform: String, root: Path, history: Boolean = false, mergeBases: Boolean = false) : AutoCloseable {
     val vaultDir: Path = Files.createDirectories(root.resolve("vault"))
     private val stateDir: Path = Files.createDirectories(root.resolve("sync-state"))
     val vault = DirectoryVault(vaultDir)
     @Volatile private var secrets: String? = null
+    /** How often a file's content was fetched from the server. */
+    val downloads = java.util.concurrent.atomic.AtomicInteger()
+    private val http = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") })
+    private val counting = object : SyncTransport {
+        private fun count(request: SyncHttpRequest) { if (request.method == "GET" && "/files/" in request.url) downloads.incrementAndGet() }
+        override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse { count(request); return http.execute(request) }
+        override suspend fun executeTo(request: SyncHttpRequest, open: (status: Int, headers: Map<String, String>) -> java.io.OutputStream?): SyncHttpResponse { count(request); return http.executeTo(request, open) }
+    }
     val api = SyncApi(
-        OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") }),
+        counting,
         origin,
         clientHeader = { syncClientHeader(if (platform == "android-phone") "kantiplus" else "tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) },
     )
-    val engine = SyncEngine(api, SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }))
+    /** Notes "open in an editor": the sync leaves them alone. */
+    @Volatile var busy: Set<String> = emptySet()
+    /** The version history has no room: a merge may not write over this device's version. */
+    @Volatile var refuseHistory = false
+    private val newEngine = { SyncEngine(api, SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }, includeHistory = { history }, isPathBusy = { it in busy })) }
+    @Volatile var engine = newEngine()
+        private set
+    private val host = object : SyncHost {
+        override suspend fun vaultId(): String = "vault-$name"
+        override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
+        override suspend fun read(path: String): ByteArray = vault.read(path) ?: throw NoSuchElementException(path)
+        override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
+            vault.write(path, bytes)
+            return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+        }
+        override suspend fun remove(path: String) { vault.delete(path) }
+        override suspend fun trash(path: String) {
+            ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
+        }
+        private val bases = java.util.concurrent.ConcurrentHashMap<String, String>()
+        override suspend fun readMergeBase(slot: String): String? = bases[slot]
+        override suspend fun writeMergeBase(slot: String, json: String?) { if (json == null || !mergeBases) bases.remove(slot) else bases[slot] = json }
+        override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean = !refuseHistory && ch.fasrv.fanotes.vault.keepVersionBeforeMerge(vault, path, bytes, merged)
+        override suspend fun readState(vaultId: String): String? = stateDir.resolve("state.json").toFile().takeIf { it.isFile }?.readText()
+        override suspend fun writeState(vaultId: String, json: String?) {
+            val file = stateDir.resolve("state.json").toFile()
+            if (json == null) file.delete() else file.writeText(json)
+        }
+        override suspend fun readSecrets(): String? = secrets
+        override suspend fun writeSecrets(json: String?) { secrets = json }
+    }
 
     init {
-        engine.attach(object : SyncHost {
-            override suspend fun vaultId(): String = "vault-$name"
-            override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
-            override suspend fun read(path: String): ByteArray = vault.read(path) ?: throw NoSuchElementException(path)
-            override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
-                vault.write(path, bytes)
-                return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
-            }
-            override suspend fun remove(path: String) { vault.delete(path) }
-            override suspend fun trash(path: String) {
-                ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
-            }
-            override suspend fun readState(vaultId: String): String? = stateDir.resolve("state.json").toFile().takeIf { it.isFile }?.readText()
-            override suspend fun writeState(vaultId: String, json: String?) {
-                val file = stateDir.resolve("state.json").toFile()
-                if (json == null) file.delete() else file.writeText(json)
-            }
-            override suspend fun readSecrets(): String? = secrets
-            override suspend fun writeSecrets(json: String?) { secrets = json }
-        })
+        engine.attach(host)
         runBlocking { engine.start() }
+    }
+
+    /** The app is killed and starts again: only what it wrote down is left. No sync yet. */
+    fun restart() {
+        engine.close()
+        engine = newEngine()
+        engine.attach(host)
+        runBlocking { engine.start(syncNow = false) }
     }
 
     fun login(who: String, password: String) = runBlocking { engine.login(who, password); settle() }

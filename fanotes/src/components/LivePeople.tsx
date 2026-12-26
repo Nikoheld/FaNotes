@@ -28,7 +28,7 @@ export function LivePeople({ people, status, connecting = false }: { people: rea
           style={{ backgroundColor: person.color }}
           title={person.pen ? `${person.name} schreibt gerade` : `${person.name} ist gerade in dieser Notiz`}
         >
-          {liveInitials(person.name)}
+          <span data-i18n-ignore="">{liveInitials(person.name)}</span>
         </span>
       ))}
       {!people.length && !offline && <span className="live-solo" title="Änderungen erscheinen bei allen sofort, sobald jemand dazukommt.">Live</span>}

@@ -136,7 +136,7 @@ try {
   await page.waitForSelector('.ai-actions-menu input', { timeout: 10_000 })
   await page.screenshot({ path: path.join(shots, '4-menu.png') })
   await openMore()
-  await page.keyboard.type('Lernkarten')
+  await page.keyboard.type('Karteikarten')
   await page.keyboard.press('Enter')
   await page.waitForSelector('.ai-actions-picks', { timeout: 20_000 })
   await page.screenshot({ path: path.join(shots, '5-cards.png') })

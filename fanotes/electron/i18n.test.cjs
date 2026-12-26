@@ -75,3 +75,15 @@ test('dialog options localize title, message, buttons and filter names only', ()
   assert.equal(localizeDialogOptions(options, 'de'), options)
   assert.equal(options.title, 'Neuer Ordner', 'the input object is not mutated')
 })
+
+// FN-47: a note, folder or path named like a word of the app keeps its name in dialogs and messages.
+test('names and folder paths of the user are not translated', () => {
+  for (const language of ['en', 'fr', 'it']) {
+    for (const name of ['Abbrechen', 'Fach', 'Löschen', 'Einstellungen']) {
+      for (const text of [`/home/${name}/Schule`, `~/${name}/Notizen, Dateien`, `C:\\${name}\\Schule`, `${name}: Cornell öffnen`, `Unbekannt „${name}“ · Datei, Notiz`]) {
+        const out = localizeText(text, language)
+        assert.ok(out.includes(name), `${language}: «${text}» became «${out}»`)
+      }
+    }
+  }
+})

@@ -30,7 +30,7 @@ export const ConversionTokenStrip = memo(function ConversionTokenStrip({ tokens,
           key={token.id}
           title={token.context?.changed ? `Durch Wortkontext „${token.context.word}“ gewählt` : undefined}
         >
-          <span className="lw-token-value">{token.char}</span>
+          <span className="lw-token-value" data-i18n-ignore="">{token.char}</span>
           <span className={`lw-token-score ${token.confidence < 55 ? 'is-low' : ''}`}>{token.confidence}%</span>
           {token.context?.changed && <span className="lw-token-context">Kontext</span>}
           {token.alternatives.length > 1 && <div className="lw-token-alternatives">
@@ -41,7 +41,7 @@ export const ConversionTokenStrip = memo(function ConversionTokenStrip({ tokens,
                 className={alternative.labelId === token.labelId ? 'is-active' : ''}
                 title={`${alternative.name} · ${alternative.confidence}%`}
                 onClick={() => onPick(token.id, alternative.labelId)}
-              >{alternative.char}</button>
+              ><span data-i18n-ignore="">{alternative.char}</span></button>
             ))}
           </div>}
         </div>

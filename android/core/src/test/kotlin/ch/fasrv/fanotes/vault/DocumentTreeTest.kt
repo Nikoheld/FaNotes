@@ -182,4 +182,32 @@ class DocumentTreeTest {
         assertTrue(empty.complete)
         assertEquals(0, empty.bytes.size)
     }
+
+    /** The provider's list of a folder that went away since its parent was listed: the walk starts again, and finds the note where it is now. */
+    @Test
+    fun aFolderMovedDuringTheWalkIsFoundAtItsNewPlace() {
+        val provider = crowded()
+        val moving = object : DocumentSource by provider {
+            var moved = false
+            override fun children(directoryId: String): List<DocumentChild> {
+                if (directoryId == "d2" && !moved) {
+                    moved = true
+                    provider.directories.getValue("d1").clear()
+                    provider.directories.remove("d2")
+                    provider.dir("root", "d3", "Physik")
+                    provider.file("d3", "g", "Kraft.md")
+                }
+                return provider.children(directoryId)
+            }
+        }
+        assertEquals(setOf("Physik/Kraft.md", "Notiz.md"), DocumentTree(moving, "root").walkFiles().map { it.path }.toSet())
+    }
+
+    @Test
+    fun aFolderThatIsThereAndCannotBeReadFailsTheWalkAtOnce() {
+        val provider = crowded()
+        provider.directories.remove("d2")
+        assertFailsWith<IOException> { DocumentTree(provider, "root").walkFiles() }
+        assertEquals(1, provider.listings.count { it == "root" })
+    }
 }

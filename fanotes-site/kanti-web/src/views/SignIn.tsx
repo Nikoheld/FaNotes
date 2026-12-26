@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../lib/api'
 import { deriveFromPassword, type SyncKdf } from '@sync/crypto'
 import { isPreviewLogin, kdfSupported } from '../lib/auth'
+import { useReloadHold } from '../lib/update'
 import { useKanti } from '../state'
 import { useVault } from '../vault/store'
 import { Banner, Button, Card, Icon, Logo, type IconName } from '../components/ui'
@@ -15,6 +16,8 @@ export const PairingPanel = ({ onDone }: { onDone: (added: number) => void | Pro
   const [failure, setFailure] = useState('')
   const [now, setNow] = useState(Date.now())
   const finished = useRef(false)
+  // The code on screen is being typed into the app: a new page would show another one.
+  useReloadHold(state === 'waiting')
 
   const begin = async () => {
     try {

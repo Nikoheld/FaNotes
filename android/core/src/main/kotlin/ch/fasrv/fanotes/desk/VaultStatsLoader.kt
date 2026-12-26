@@ -436,10 +436,12 @@ class VaultStatsLoader(
     }
 
     /** Snapshot times of a note, from the saved ones when the note is unchanged. Null when the history cannot be listed. */
-    private fun historyFor(file: StatScanFile, folders: Lazy<Map<String, VaultEntry>?>): List<Long>? {
+    private fun historyFor(file: StatScanFile, folders: Lazy<HistoryFolders?>): List<Long>? {
         synchronized(lock) { history[file.path] }?.let { if (it.size == file.size && it.mtime == file.mtime) return it.stamps }
         val directories = folders.value ?: return null
-        val stamps = readHistoryStamps(file.path, directories)
+        val stamps = readHistoryStamps(file.path, directories.byName)
+        // The history of a renamed folder was still on its way: right in the next run, so not kept.
+        if (directories.settled == null || directories.settled != historySettled()) return stamps
         synchronized(lock) {
             history[file.path] = CachedHistory(file.size, file.mtime, stamps)
             dirty = true
@@ -448,11 +450,17 @@ class VaultStatsLoader(
     }
 
     /** The history folders of the vault, listed once: a note without one needs no further read. */
-    private fun historyFolders(): Map<String, VaultEntry>? = try {
-        io.list(historyDirectory("x").substringBeforeLast('/')).filter { it.directory }.associateBy { it.path.substringAfterLast('/') }
+    private fun historyFolders(): HistoryFolders? = try {
+        val settled = historySettled()
+        HistoryFolders(io.list(historyDirectory("x").substringBeforeLast('/')).filter { it.directory }.associateBy { it.path.substringAfterLast('/') }, settled)
     } catch (_: IOException) {
         null
     }
+
+    /** [settled]: the state of the renamed folders before the listing (see [ch.fasrv.fanotes.vault.HistoryMoves.settled]). */
+    private class HistoryFolders(val byName: Map<String, VaultEntry>, val settled: Long?)
+
+    private fun historySettled(): Long? = io.historyMoves.let { if (it == null) 0L else it.settled }
 
     private fun readHistoryStamps(notePath: String, folders: Map<String, VaultEntry>): List<Long> {
         val folder = folders[historyDirectory(notePath).substringAfterLast('/')] ?: return emptyList()

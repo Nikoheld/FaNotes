@@ -622,7 +622,7 @@ export function AiActions({
       const chosen = result.cards.filter((_card, index) => picked.has(index))
       if (!chosen.length) return
       ok = applyDocTransform((live) => chosen.reduce((text, card) => appendQuestionCard(text, card.front, card.back), live), target.doc,
-        (chosen.length === 1 ? uiText('1 Lernkarte unter „Lernfragen“ angelegt.', '1 flashcard added under “Lernfragen”.') : uiFormat('{p1} Lernkarten unter „Lernfragen“ angelegt.', '{p1} flashcards added under “Lernfragen”.', { p1: chosen.length })))
+        (chosen.length === 1 ? uiText('1 Karteikarte angelegt.', '1 flashcard added.') : uiFormat('{p1} Karteikarten angelegt.', '{p1} flashcards added.', { p1: chosen.length })))
     } else if (result.kind === 'marks') {
       if (current.pdfMarks) {
         const chosen = current.pdfMarks.filter((_mark, index) => picked.has(index))
@@ -1090,11 +1090,11 @@ function ResultCard({ session, position, width, cardRef, autoInsert, canInsert, 
         {(status === 'input' || status === 'no-picture') && target.imageDataUrl && <AiPicturePreview src={target.imageDataUrl} />}
         {conversation && (session.thread ?? []).map((turn, index) => (
           <div className="ai-question-row" key={index}>
-            {turn.question && <p className="ai-question">{turn.question}</p>}
+            {turn.question && <p className="ai-question" data-i18n-ignore="">{turn.question}</p>}
             <MarkdownPreview content={turn.answer} className="ai-actions-answer" />
           </div>
         ))}
-        {conversation && question && status !== 'input' && !canEditQuestion && <div className="ai-question-row" ref={questionRef}><p className="ai-question">{question}</p></div>}
+        {conversation && question && status !== 'input' && !canEditQuestion && <div className="ai-question-row" ref={questionRef}><p className="ai-question" data-i18n-ignore="">{question}</p></div>}
         {status === 'input' && (
           <div className="ai-actions-input">
             {def.option && (
@@ -1126,7 +1126,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, canInsert, 
                 : uiText('Die AI arbeitet …', 'The AI is working …')}</p>
             {streamed && (kind === 'answer' || kind === 'insert'
               ? <MarkdownPreview content={streamed} className="ai-actions-answer" />
-              : kind === 'edit' ? <pre className="ai-actions-raw">{streamed}</pre> : null)}
+              : kind === 'edit' ? <pre className="ai-actions-raw" data-i18n-ignore="">{streamed}</pre> : null)}
           </div>
         )}
 
@@ -1142,7 +1142,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, canInsert, 
             <p>{uiFormat('{p1} kann mit dem gewählten Modell keine Bilder lesen.', '{p1} cannot read pictures with the selected model.', { p1: AI_PROVIDER_LABELS[(session.noPicture?.at(-1) ?? '') as keyof typeof AI_PROVIDER_LABELS] ?? 'AI' })}</p>
             {sendableText && <>
               <p>{uiText('Dieser Text wurde im Bereich erkannt:', 'This text was recognised in the area:')}</p>
-              <blockquote>{target.area?.text}</blockquote>
+              <blockquote data-i18n-ignore="">{target.area?.text}</blockquote>
             </>}
             <div className="ai-no-picture-choices">
               {sendableText && <button type="button" onClick={onSendText}><FileText size={14} />{uiText('Nur diesen Text senden', 'Send only this text')}</button>}
@@ -1172,7 +1172,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, canInsert, 
         {status === 'done' && result?.kind === 'cards' && (
           <ul className="ai-actions-picks">
             {result.cards.map((card, index) => (
-              <li key={index}><label><input type="checkbox" checked={session.picked.has(index)} onChange={() => onTogglePick(index)} /><span><strong>{card.front}</strong><small>{card.back}</small></span></label></li>
+              <li key={index}><label><input type="checkbox" checked={session.picked.has(index)} onChange={() => onTogglePick(index)} /><span data-i18n-ignore=""><strong>{card.front}</strong><small>{card.back}</small></span></label></li>
             ))}
           </ul>
         )}
@@ -1180,7 +1180,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, canInsert, 
         {status === 'done' && result?.kind === 'marks' && (
           <ul className="ai-actions-picks">
             {(session.pdfMarks ?? result.marks).map((mark, index) => (
-              <li key={index}><label><input type="checkbox" checked={session.picked.has(index)} onChange={() => onTogglePick(index)} /><span><mark>{mark.quote}</mark>{'page' in mark && <small>{uiText('Seite', 'Page')} {mark.page}</small>}</span></label></li>
+              <li key={index}><label><input type="checkbox" checked={session.picked.has(index)} onChange={() => onTogglePick(index)} /><span><mark data-i18n-ignore="">{mark.quote}</mark>{'page' in mark && <small>{uiText('Seite', 'Page')} {mark.page}</small>}</span></label></li>
             ))}
           </ul>
         )}
@@ -1224,7 +1224,7 @@ function ConstructSummary({ result, scale, onScale }: { result: Extract<Interpre
   const cm = (mm: number) => (mm / 10).toFixed(1)
   return (
     <div className="ai-actions-construct">
-      <p className="ai-actions-note"><strong>{result.title || uiText('Konstruktion', 'Construction')}</strong> · {cm(drawing.width)} × {cm(drawing.height)} cm</p>
+      <p className="ai-actions-note"><strong data-i18n-ignore="">{result.title || uiText('Konstruktion', 'Construction')}</strong> · {cm(drawing.width)} × {cm(drawing.height)} cm</p>
       <AiConstructionPreview drawing={drawing} />
       {fit < 1 && <>
         <p className="ai-actions-warn"><CircleAlert size={13} />{uiText('Die Konstruktion ist grösser als der freie Platz auf der Seite.', 'The construction is larger than the free space on the page.')}</p>
@@ -1238,13 +1238,13 @@ function DiffView({ segments, picked, onToggle }: { segments: readonly DiffSegme
   return (
     <div className="ai-actions-diff" role="group" aria-label={uiText('Änderungen', 'Changes')}>
       {segments.map((segment, index) => segment.kind === 'same'
-        ? <span key={index}>{trimSame(segment.text, index === 0, index === segments.length - 1)}</span>
+        ? <span key={index} data-i18n-ignore="">{trimSame(segment.text, index === 0, index === segments.length - 1)}</span>
         : (
           <button type="button" key={index} role="checkbox" aria-checked={picked.has(segment.hunk.id)} className={`ai-actions-hunk ${picked.has(segment.hunk.id) ? 'is-on' : 'is-off'}`}
             title={picked.has(segment.hunk.id) ? uiText('Änderung übernehmen: an. Klicken zum Ablehnen.', 'Change accepted. Click to reject.') : uiText('Änderung abgelehnt. Klicken zum Übernehmen.', 'Change rejected. Click to accept.')}
             onClick={() => onToggle(segment.hunk.id)}>
-            {segment.hunk.before && <del>{showWhitespace(segment.hunk.before)}</del>}
-            {segment.hunk.after && <ins>{showWhitespace(segment.hunk.after)}</ins>}
+            {segment.hunk.before && <del data-i18n-ignore="">{showWhitespace(segment.hunk.before)}</del>}
+            {segment.hunk.after && <ins data-i18n-ignore="">{showWhitespace(segment.hunk.after)}</ins>}
           </button>
         ))}
     </div>

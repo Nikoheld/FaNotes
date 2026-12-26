@@ -268,7 +268,7 @@ function imageCandidates(source, notePath) {
 var isLocalImageSource = (source) => !/^[a-z][a-z0-9+.-]*:/iu.test(source) && !source.startsWith("//") && /\.(?:png|jpe?g|gif|webp)$/iu.test(source);
 
 // src/lib/sync/conflictNames.ts
-var COPY_STEM = /^(.+) \(Konflikt (.+?) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})(?: (\d{1,13}))?\)$/u;
+var COPY_STEM = /^(.+) \((?:Konflikt|Conflict|Conflit|Conflitto) (.+?) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})(?: (\d{1,13}))?\)$/u;
 var splitPath = (path) => {
   const slash = path.lastIndexOf("/");
   const directory = slash >= 0 ? path.slice(0, slash + 1) : "";

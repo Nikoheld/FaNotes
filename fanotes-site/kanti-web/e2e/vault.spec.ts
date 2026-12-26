@@ -281,7 +281,7 @@ test('notes: library, sanitised markdown, handwriting, PDF, image, audio, story,
   expect(problems).toEqual([])
 })
 
-test('own data: tasks and calendar kept as .fanote archives are not shown as empty and nothing is written beside them', async ({ page }) => {
+test('own data: damaged .fanote archives are not shown as empty, not written and nothing is written beside them', async ({ page }) => {
   const { email, client } = await vaultAccount(base())
   await signIn(page, email)
   await expect(page.getByText(TASK_TITLE).first()).toBeVisible()
@@ -292,15 +292,15 @@ test('own data: tasks and calendar kept as .fanote archives are not shown as emp
   await page.getByRole('button', { name: /Neue Aufgabe/ }).click()
   await page.getByLabel('Was ist zu tun?').fill('E2E Aufgabe Ny')
   await page.getByRole('button', { name: 'Aufgabe speichern' }).click()
-  await expect(page.getByRole('dialog').getByText('Die Aufgabendatei lässt sich nicht lesen.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('dialog').getByText('Nicht gespeichert: Die Datei ist beschädigt.')).toBeVisible()
   expect(await read('Hausaufgaben.md')).toBe(before)
   // Loaded afresh, both pages say so and offer no form.
   await page.reload()
   await skipTour(page)
-  await expect(page.getByText('Die Aufgabendatei lässt sich nicht lesen.', { exact: false })).toBeVisible()
+  await expect(page.getByText('Die Aufgabendatei ist beschädigt.', { exact: false })).toBeVisible()
   await expect(page.getByRole('button', { name: /Neue Aufgabe/ })).toHaveCount(0)
   await page.goto('/termine')
-  await expect(page.getByText('Der Kalender lässt sich nicht lesen.', { exact: false })).toBeVisible()
+  await expect(page.getByText('Die Kalenderdatei ist beschädigt.', { exact: false })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Neuer Termin' })).toHaveCount(0)
 })
 
@@ -368,7 +368,7 @@ test('notes: unsaved text stays when the list no longer has the note, and when a
   await expect(editor).toHaveValue('E2E nur hier getippt')
   // Saving does not bring the deleted note back.
   await page.getByRole('button', { name: 'Notiz speichern' }).click()
-  await expect(page.getByText('woanders geändert')).toBeVisible()
+  await expect(page.getByText('Es wurde nichts gespeichert.')).toBeVisible()
   await expect(editor).toHaveValue('E2E nur hier getippt')
   expect((await client.list()).map((entry) => entry.path)).not.toContain(NOTE_PATH)
   await page.getByRole('button', { name: 'Abbrechen' }).click()

@@ -14,6 +14,18 @@ export class DamagedNoteError extends Error {}
 /** The file was changed elsewhere in the same place: the user's change could not be put on top of it. */
 export class ManagedClashError extends Error {}
 
+/** Another note (a PDF, a handwriting page) has the name of the list and could not be moved aside: nothing was written. */
+export class ManagedNameTakenError extends Error {}
+
+type NameClearer = (title: string) => Promise<void>
+let clearName: NameClearer = async () => undefined
+/**
+ * How a note of another kind that sits at the list's place (`Kalender.pdf`, stored as `Kalender.fanote`) gets out of the
+ * way: the app renames it to `Kalender (PDF)`, as the user would, so open tabs, links, history and the sync follow.
+ */
+export const setManagedNameClearer = (clearer: NameClearer) => { clearName = clearer }
+export const clearManagedName = (title: string) => clearName(title)
+
 const readOrNull = async (path: string): Promise<string | null> => {
   try {
     return await window.fanotes.readFile(path)
@@ -36,7 +48,12 @@ export const rewriteManagedNote = async (path: string, title: string, change: (t
       let target = path
       let held = text
       if (held === null) {
-        target = (await window.fanotes.createNote('', title)).relativePath
+        await clearManagedName(title)
+        // Never into `Kalender 2.md`: nobody would find the entry there.
+        target = (await window.fanotes.createNote('', title, { exact: true }).catch((error: unknown) => {
+          if (isMissingNoteError(error) || !/EEXIST/u.test(String((error as Error)?.message))) throw error
+          throw new ManagedNameTakenError(`Eine andere Notiz heißt „${title}“. Benenne sie um, dann lässt sich der Eintrag speichern.`)
+        })).relativePath
         held = await window.fanotes.readFile(target)
       }
       await window.fanotes.writeFile(target, next, { expect: [noteTextFingerprint(held)] })

@@ -20,10 +20,11 @@ export const formatHeldLabel = (count: number) => (count === 1 ? '1 Notiz im neu
 /** Short status text shared by the status bar and the settings section. */
 export const syncStatusLabel = (state: SyncPublicState) => {
   if (state.account && state.vaultSync === false && state.status === 'idle') return 'Cloud-Sync aus'
-  const held = `${state.heldRemote > 0 ? ` · ${heldLabel(state.heldRemote)}` : ''}${(state.formatHeld ?? 0) > 0 ? ` · ${formatHeldLabel(state.formatHeld ?? 0)}` : ''}`
+  const waiting = [...(state.heldRemote > 0 ? [heldLabel(state.heldRemote)] : []), ...((state.formatHeld ?? 0) > 0 ? [formatHeldLabel(state.formatHeld ?? 0)] : [])]
+  const held = waiting.map((text) => ` · ${text}`).join('')
   switch (state.status) {
     case 'syncing': return state.progress && state.progress.total ? `${state.progress.phase === 'pull' ? 'Holt' : state.progress.phase === 'push' ? 'Lädt hoch' : 'Prüft'} ${state.progress.done}/${state.progress.total}${uploadShare(state.progress.bytes)}` : 'Synchronisiert …'
-    case 'idle': return state.failed.length ? `${failedLabel(state.failed.length)}${held}` : `Synchron${held}`
+    case 'idle': return state.failed.length ? `${failedLabel(state.failed.length)}${held}` : waiting.join(' · ') || 'Synchron' // "Synchron" beside notes that wait would be wrong
     case 'offline': return 'Offline – wartet auf Verbindung'
     case 'error': return 'Sync-Fehler'
     case 'paused': return `${state.pausedUntil ? `Sync pausiert – geht um ${clockTime(state.pausedUntil)} weiter` : 'Sync pausiert'}${held}`

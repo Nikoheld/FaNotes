@@ -1215,6 +1215,19 @@ await test('handwriting with pictures goes into its note with them; a picture th
   assert.ok(await has(root, '.fanotes/assets/ink-9.json'))
 })
 
+await test('strokes that are only in the copy a note took along stay there when newer handwriting and another drawing record arrive', async () => {
+  const text = '# A\n\n<!-- fanotes-ink:ink-9 -->\n'
+  const inner = JSON.stringify(ink(3))
+  const root = await empty({ 'A.md': text, 'A.famd': famdFor(text, { ink: ink(1) }), '.fanotes/assets/ink-9.json': inner })
+  await importAll(root)
+  await write(root, 'A.famd', famdFor(text, { ink: ink(2) }), 1)
+  await write(root, '.fanotes/assets/ink-9.json', utf8(JSON.stringify(ink(1))), 1)
+  await importAll(root)
+  const archives = (await walkFiles(root)).filter((file) => file.endsWith('.fanote'))
+  assert.ok(archives.length >= 1)
+  for (const file of archives) assert.equal((await readingOf(root, file)).entries['assets/ink-9.json'], sha(utf8(inner)), file)
+})
+
 await test('handwriting that may belong to a note is left alone, also by a device without a record; nothing is written', async () => {
   const pdf = fakePdf(3000, 1)
   const cases = [

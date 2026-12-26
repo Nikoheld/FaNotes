@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DrawingLibraryDocument } from '../types'
 import type { DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
+import { noteMoveTurn, writeNoteInk } from '../lib/noteMoves'
+import { inkSaveNote } from '../lib/overlayInteract'
 import { inkJsonForRewrite } from '../lib/packedInk'
 import {
   mergePdfSideInk,
@@ -15,7 +17,8 @@ import {
 /** What PdfNoteView reports while side pages are laid out. `epoch` changes with any re-layout the ink must follow. */
 export type PdfSideLayoutHandle = { path: string; epoch: string; measure: () => PdfSideLayout | null }
 
-export type PdfSideBoard = { key: number; document: DrawingLibraryDocument | null }
+/** `path`: the PDF whose ink and side pages the document was made from. */
+export type PdfSideBoard = { path: string | null; key: number; document: DrawingLibraryDocument | null }
 
 const MEMORY_KEY = 'fanotes.pdfSidePages.v1'
 /** Side boards get keys of their own, far from the app's drawing-session counter. */
@@ -107,6 +110,13 @@ export function usePdfSidePages(options: {
   const optionsRef = useRef(options)
   optionsRef.current = options
   const contextRef = useRef<Context | null>(null)
+  /** The board of a PDF that was left can still save: only its own context tells its side pages from the PDF. */
+  const leftContextsRef = useRef(new Map<string, Context>())
+  const leaveContext = useCallback((next: string | null) => {
+    const context = contextRef.current
+    if (context && context.path !== next) leftContextsRef.current.set(context.path, context)
+    contextRef.current = null
+  }, [])
   const layoutRef = useRef<PdfSideLayoutHandle | null>(null)
   layoutRef.current = layoutHandle
   const loadTokenRef = useRef(0)
@@ -138,7 +148,7 @@ export function usePdfSidePages(options: {
       return false
     }
     if (token !== loadTokenRef.current) return true
-    contextRef.current = null
+    leaveContext(path)
     setBoard(null)
     setSource(null)
     try {
@@ -153,18 +163,18 @@ export function usePdfSidePages(options: {
       optionsRef.current.onError(error instanceof Error ? error.message : 'Die leeren Seiten konnten nicht geladen werden.')
     }
     return true
-  }, [flushOpenBoard])
+  }, [flushOpenBoard, leaveContext])
 
   useEffect(() => {
     if (!shown || !activePath) {
       loadTokenRef.current += 1
-      contextRef.current = null
+      leaveContext(activePath)
       setBoard(null)
       setSource(null)
       return
     }
     void reload(activePath)
-  }, [activePath, reload, sessionKey, shown])
+  }, [activePath, leaveContext, reload, sessionKey, shown])
 
   // Merge once the companion is read and PdfNoteView laid the pairs out.
   useEffect(() => {
@@ -178,6 +188,7 @@ export function usePdfSidePages(options: {
     const layout = layoutHandle.measure()
     if (!layout) return
     const merged = mergePdfSideInk(source.pdfDrawing, source.store, layout, { title: `Handschrift · ${optionsRef.current.title}` })
+    leftContextsRef.current.delete(source.path)
     contextRef.current = {
       path: source.path,
       source,
@@ -192,6 +203,7 @@ export function usePdfSidePages(options: {
     }
     sideBoardKey += 1
     setBoard({
+      path: source.path,
       key: sideBoardKey,
       document: {
         id: source.pdfDocument?.id ?? '',
@@ -206,8 +218,8 @@ export function usePdfSidePages(options: {
   }, [activePath, layoutHandle, reload, shown, source])
 
   const onSaveDrawing = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null): Promise<DrawingSaveResult> => {
-    const context = contextRef.current
-    const notePath = notePathOverride ?? optionsRef.current.activePath
+    const notePath = notePathOverride ?? inkSaveNote(payload.notePath, optionsRef.current.activePath)
+    const context = contextRef.current?.path === notePath ? contextRef.current : leftContextsRef.current.get(notePath ?? '')
     if (!context || notePath !== context.path) return optionsRef.current.saveDrawing(payload, notePathOverride)
     const drawing = JSON.parse(payload.drawingJson) as Record<string, unknown>
     const live = layoutRef.current?.path === context.path ? layoutRef.current.measure() : null
@@ -217,7 +229,7 @@ export function usePdfSidePages(options: {
       try {
         // No file until a side page has ink; once written, an emptied page set is written too.
         if (split.store.ink.length || context.fileExists) {
-          await window.fanotes.writePdfSidePages!(context.path, serializePdfSidePages(split.store))
+          await writeNoteInk(context.path, payload.noteTurn ?? noteMoveTurn(), (path) => window.fanotes.writePdfSidePages!(path, serializePdfSidePages(split.store)))
           context.fileExists = true
         }
         context.lastSideFingerprint = split.sideFingerprint
@@ -243,6 +255,7 @@ export function usePdfSidePages(options: {
     // A failed save keeps the board and its strokes: no toggle until it works.
     if (!(await flushOpenBoard())) return
     const turningOff = Boolean(memory[path])
+    leftContextsRef.current.delete(path)
     loadTokenRef.current += 1
     contextRef.current = null
     setBoard(null)
@@ -276,7 +289,8 @@ export function usePdfSidePages(options: {
     available,
     shown,
     /** Null: the normal board. `key: 0`: no board until the side pages are merged. */
-    board: shown ? (board ?? { key: 0, document: null }) : null,
+    // The render right after a switch between two PDFs still has the previous one's board: it never shows on the next note.
+    board: shown ? (board && board.path === activePath ? board : { path: activePath, key: 0, document: null }) : null,
     onSaveDrawing,
     toggle,
     onSideLayout,

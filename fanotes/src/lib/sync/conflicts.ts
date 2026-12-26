@@ -53,7 +53,7 @@ export const isConflictCopyPath = (path: string) => parseConflictCopyPath(path) 
  */
 export const keptVersionPath = (copyPath: string) => {
   const { directory, stem, extension } = splitPath(copyPath)
-  return `${directory}${stem.replace(/ \(Konflikt (.+)\)$/u, ' (Fassung $1)')}${extension}`
+  return `${directory}${stem.replace(/ \((?:Konflikt|Conflict|Conflit|Conflitto) (.+)\)$/u, ' (Fassung $1)')}${extension}`
 }
 
 /** `Name (… 2).ext` for `Name (…).ext`: the numbering Android uses for a second copy in the same minute. */

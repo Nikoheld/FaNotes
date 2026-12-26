@@ -40,6 +40,19 @@ class NewNoteArchiveTest {
     }
 
     @Test
+    fun importedPdfIsAnArchiveToo() = withStore(true) { root, store ->
+        val path = store.importUniquePdf("Bio", "Skript.pdf", FanoteTestVault.pdfBytes)
+        assertEquals("Bio/Skript.fanote", path)
+        assertEquals(listOf("Skript.fanote"), root.resolve("Bio").toFile().list()!!.toList())
+        val archive = ch.fasrv.fanotes.fanote.openFanote(Files.readAllBytes(root.resolve(path)))
+        assertEquals("pdf", archive.manifest.kind)
+        assertTrue(archive.read("document.pdf").contentEquals(FanoteTestVault.pdfBytes))
+        assertEquals("Bio/Skript 2.fanote", store.importUniquePdf("Bio", "Skript.pdf", FanoteTestVault.pdfBytes))
+        store.importUniquePdf("Mit mir geteilt/Ben", "Blatt.pdf", FanoteTestVault.pdfBytes)
+        assertTrue(Files.exists(root.resolve("Mit mir geteilt/Ben/Blatt.pdf")))
+    }
+
+    @Test
     fun sharedInboxAndFlagOffStayLegacy() {
         withStore(true) { root, store ->
             store.createMarkdown("Mit mir geteilt/Ben", "Aus Freigabe")

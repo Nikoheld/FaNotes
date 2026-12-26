@@ -116,3 +116,17 @@ test('a damaged index is made anew from the files and kept beside the new one', 
     assert.equal(fs.readFileSync(path.join(directory, 'index.unreadable.json'), 'utf8'), '{"format":"fanotes-hi')
   })
 })
+
+test('a version that takes much of a note away is kept at once, not after 12 hours', async () => {
+  await withVault(async (root) => {
+    const old = Array.from({ length: 20 }, (_, line) => `Zeile ${line}`).join('\n')
+    const edited = `${old}\nGerade getippt.`
+    const minute = 60 * 1000
+    await history.recordNoteHistorySnapshot(root, 'a.md', old, { now: BASE })
+    await history.recordNoteHistorySnapshot(root, 'a.md', edited, { now: BASE + minute, force: history.losesMuch(edited, `${edited}\nMehr.`) })
+    assert.equal((await history.listNoteHistory(root, 'a.md', BASE + minute)).length, 1, 'an ordinary merge keeps the 12 hours')
+    await history.recordNoteHistorySnapshot(root, 'a.md', edited, { now: BASE + minute, force: history.losesMuch(edited, 'Eine andere Notiz.') })
+    const files = fs.readdirSync(onlyHistoryDir(root)).filter((name) => name.endsWith('.md'))
+    assert.ok(files.some((name) => fs.readFileSync(path.join(onlyHistoryDir(root), name), 'utf8') === edited), 'what was typed is in the history, whole')
+  })
+})

@@ -37,7 +37,7 @@ const BRIEF_HINT_TEXTS = new Set([
   'Öffne zuerst eine Notiz, dann PDF einfügen.',
   'Öffne eine Notiz im Editor, um sie zu formatieren.',
   'Öffne eine Notiz im Editor, um sie zu exportieren.',
-  'Öffne eine Markdown-Notiz, um das Datum einzufügen.',
+  'Öffne eine Notiz, um das Datum einzufügen.',
   'Wechsle zur Tastatur, um das Datum in den Text zu setzen.',
 ])
 

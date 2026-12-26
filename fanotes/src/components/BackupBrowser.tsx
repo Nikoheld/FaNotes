@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { Archive, ChevronLeft, FilePlus2, LoaderCircle, RotateCcw, Save, Search, Trash2 } from 'lucide-react'
 import { DialogFrame } from './DialogFrame'
 import type { OtherNoteHistory } from '../types'
-import { getUiLocale, uiText, uiFormat } from '../i18n'
+import { getUiDateLocale, getUiLocale, uiText, uiFormat } from '../i18n'
 import { companionNotePath, inkHasMarks, isPdfNotePath, parseFamd, stripFamdPayload } from '../lib/famd'
 import { diffNoteLines } from '../lib/markdownDiff'
 import { NOTE_BACKUP_BEFORE_RESTORE_LABEL, type NoteBackupSnapshot, type NoteBackupSummary } from '../lib/noteBackup'
@@ -61,12 +61,12 @@ const message = (error: unknown, fallback: string) => (error instanceof Error &&
 
 const formatClock = (value: string) => {
   const date = new Date(value)
-  return Number.isFinite(date.getTime()) ? date.toLocaleTimeString(getUiLocale(), { hour: '2-digit', minute: '2-digit' }) : ''
+  return Number.isFinite(date.getTime()) ? date.toLocaleTimeString(getUiDateLocale(), { hour: '2-digit', minute: '2-digit' }) : ''
 }
 
 const formatFull = (value: string) => {
   const date = new Date(value)
-  return Number.isFinite(date.getTime()) ? date.toLocaleString(getUiLocale(), { dateStyle: 'full', timeStyle: 'short' }) : value
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(getUiDateLocale(), { dateStyle: 'full', timeStyle: 'short' }) : value
 }
 
 const relativeLatest = (value: string, now = new Date()) => {
@@ -75,7 +75,7 @@ const relativeLatest = (value: string, now = new Date()) => {
   const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) / 86_400_000)
   if (days <= 0) return uiText('zuletzt heute', 'last today')
   if (days === 1) return uiText('zuletzt gestern', 'last yesterday')
-  return uiFormat('zuletzt {p1}', 'last {p1}', { p1: date.toLocaleDateString(getUiLocale(), { dateStyle: 'medium' }) })
+  return uiFormat('zuletzt {p1}', 'last {p1}', { p1: date.toLocaleDateString(getUiDateLocale(), { dateStyle: 'medium' }) })
 }
 
 const summaryOf = (path: string, backups: NoteBackupSnapshot[]): NoteBackupSummary | null => (
@@ -325,7 +325,7 @@ export function BackupBrowser({ notePaths, activePath: openPath, initialFilter =
   const dayLabel = (group: { relative: 'today' | 'yesterday' | 'date'; date: Date }) => (
     group.relative === 'today' ? uiText('Heute', 'Today')
       : group.relative === 'yesterday' ? uiText('Gestern', 'Yesterday')
-        : new Intl.DateTimeFormat(getUiLocale(), { dateStyle: 'full' }).format(group.date)
+        : new Intl.DateTimeFormat(getUiDateLocale(), { dateStyle: 'full' }).format(group.date)
   )
 
   return (

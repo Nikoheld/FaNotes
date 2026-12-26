@@ -63,11 +63,11 @@ function LessonLine({ lesson, onOpen, exam = false, tasks = [] }: { lesson: Kant
       <button type="button" className={`kanti-lesson${lesson.state ? ` is-${lesson.state}` : ''}${exam ? ' is-exam' : ''}`} onClick={() => onOpen?.(lesson)} disabled={!onOpen}>
         <time>{clock(lesson.start)}<small>{clock(lesson.end)}</small></time>
         <span className="kanti-lesson__main">
-          <strong>{lesson.subject}</strong>
-          <small>{[lesson.room, people].filter(Boolean).join(' · ')}</small>
+          <strong data-i18n-ignore="">{lesson.subject}</strong>
+          <small data-i18n-ignore="">{[lesson.room, people].filter(Boolean).join(' · ')}</small>
         </span>
         {label ? <span className="cal-badge">{label}</span> : null}
-        {tasks.length ? <span className="cal-badge" data-testid="kanti-lesson-tasks" title={tasks.map((task) => task.title).join('\n')}>{uiFormat('Aufgaben: {p1}', 'Tasks: {p1}', { p1: tasks.length })}</span> : null}
+        {tasks.length ? <span className="cal-badge" data-testid="kanti-lesson-tasks" data-i18n-ignore-attrs="title" title={tasks.map((task) => task.title).join('\n')}>{uiFormat('Aufgaben: {p1}', 'Tasks: {p1}', { p1: tasks.length })}</span> : null}
       </button>
     </li>
   )
@@ -116,8 +116,8 @@ function ExamLine({ exam, onOpen }: { exam: KantiLesson, onOpen?: (exam: KantiLe
       <button type="button" className={`kanti-lesson is-exam${exam.state ? ` is-${exam.state}` : ''}`} onClick={() => onOpen?.(exam)} disabled={!onOpen} title={onOpen ? uiText('Lernnotiz zur Prüfung öffnen', 'Open the revision note for this exam') : undefined}>
         <time>{dateOnly(exam.start.slice(0, 10))}<small>{clock(exam.start)}</small></time>
         <span className="kanti-lesson__main">
-          <strong>{exam.subject}</strong>
-          <small>{[shortDay(exam.start.slice(0, 10)), exam.room, exam.teachers.join(', ')].filter(Boolean).join(' · ')}</small>
+          <strong data-i18n-ignore="">{exam.subject}</strong>
+          <small data-i18n-ignore="">{[shortDay(exam.start.slice(0, 10)), exam.room, exam.teachers.join(', ')].filter(Boolean).join(' · ')}</small>
         </span>
         {label ? <span className="cal-badge">{label}</span> : null}
       </button>
@@ -193,8 +193,8 @@ function Timetable({ today, onOpenLesson }: { today: string, onOpenLesson: (less
                       title={[lesson.subject, `${hhmm(start)}–${hhmm(end)}`, label, lesson.room].filter(Boolean).join(' · ')}
                       onClick={() => onOpenLesson(lesson)}
                     >
-                      <span className="kanti-slot__title"><strong>{lesson.subject}</strong>{label ? <span className="cal-badge">{label}</span> : null}</span>
-                      <small>{[hhmm(start), lesson.room, lesson.substitute || lesson.teachers[0]].filter(Boolean).join(' · ')}</small>
+                      <span className="kanti-slot__title"><strong data-i18n-ignore="">{lesson.subject}</strong>{label ? <span className="cal-badge">{label}</span> : null}</span>
+                      <small data-i18n-ignore="">{[hhmm(start), lesson.room, lesson.substitute || lesson.teachers[0]].filter(Boolean).join(' · ')}</small>
                     </button>
                   )
                 })}
@@ -224,9 +224,9 @@ function Grades({ revealed, onToggle, status }: { revealed: boolean, onToggle: (
         <button type="button" className="cal-today" aria-pressed={revealed} onClick={onToggle}>{revealed ? <EyeOff size={13} /> : <Eye size={13} />} {revealed ? 'Noten verbergen' : 'Noten anzeigen'}</button>
       </div>
       {courses.map((course) => (
-        <section key={course.key} className="kanti-course" aria-label={course.label}>
+        <section key={course.key} className="kanti-course" data-i18n-ignore-attrs="aria-label" aria-label={course.label}>
           <header>
-            <h3>{course.label}</h3>
+            <h3 data-i18n-ignore="">{course.label}</h3>
             <span title={course.sport ? uiText('Sport zählt nicht zum Gesamtschnitt.', 'Sport does not count toward the overall average.') : undefined}>
               <strong data-testid={`kanti-avg-${course.key}`}>{value(course.average, true)}</strong>
               {course.zeugnis != null && course.zeugnis !== course.average ? <small> ({value(course.zeugnis)})</small> : null}
@@ -235,7 +235,7 @@ function Grades({ revealed, onToggle, status }: { revealed: boolean, onToggle: (
           <ul className="kanti-grades">
             {course.marks.map((entry) => (
               <li key={entry.grade.id} className={entry.hidden ? 'is-hidden' : entry.counted ? '' : 'is-pending'}>
-                <span className="kanti-grades__title">{entry.grade.title || '–'}{entry.weight !== 1 ? <small> · {uiFormat('Gewicht {p1}', 'Weight {p1}', { p1: round2(entry.weight) })}</small> : null}</span>
+                <span className="kanti-grades__title"><span data-i18n-ignore="">{entry.grade.title || '–'}</span>{entry.weight !== 1 ? <small> · {uiFormat('Gewicht {p1}', 'Weight {p1}', { p1: round2(entry.weight) })}</small> : null}</span>
                 <time>{entry.grade.date ? dateOnly(entry.grade.date.slice(0, 10)) : ''}</time>
                 <b>{entry.hidden ? uiText('verdeckt', 'hidden') : value(entry.mark)}</b>
               </li>
@@ -292,10 +292,10 @@ function Subjects({ folders, topLevelFolders }: { folders: string[], topLevelFol
           return (
             <li key={subject.key}>
               <label>
-                <span>{subject.name}{subject.codes.length ? <small> · {subject.codes.join(', ')}</small> : null}</span>
-                <select value={mapped} disabled={!doc || !api?.writeSchoolSubjects} aria-label={uiFormat('Ordner für {p1}', 'Folder for {p1}', { p1: subject.name })} onChange={(event) => { void choose(subject, event.target.value || null) }}>
-                  <option value="">{autoLabel}</option>
-                  {sortedFolders.map((folder) => <option key={folder} value={folder}>{folder}</option>)}
+                <span data-i18n-ignore="">{subject.name}{subject.codes.length ? <small> · {subject.codes.join(', ')}</small> : null}</span>
+                <select value={mapped} disabled={!doc || !api?.writeSchoolSubjects} data-i18n-ignore-attrs="aria-label" aria-label={uiFormat('Ordner für {p1}', 'Folder for {p1}', { p1: subject.name })} onChange={(event) => { void choose(subject, event.target.value || null) }}>
+                  <option value="" data-i18n-ignore="">{autoLabel}</option>
+                  {sortedFolders.map((folder) => <option key={folder} value={folder} data-i18n-ignore="">{folder}</option>)}
                 </select>
               </label>
             </li>

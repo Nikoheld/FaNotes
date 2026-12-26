@@ -34,7 +34,7 @@ class OkHttpSyncTransportTest {
 
     private fun origin() = server.url("/").toString().trimEnd('/')
 
-    private fun api(timeoutMs: Long = SYNC_REQUEST_TIMEOUT_MS) = SyncApi(OkHttpSyncTransport(plainHttpTestClient()), origin(), timeoutMs)
+    private fun api(timeoutMs: Long = SYNC_REQUEST_TIMEOUT_MS) = SyncApi(OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { emptyMap() }), origin(), timeoutMs)
 
     @Test
     fun accountDeletionSendsTheAuthKeyInTheDeleteBody() = runBlocking {
@@ -89,7 +89,7 @@ class OkHttpSyncTransportTest {
     fun aBodyThatBreaksOffHalfWayFailsTheRequestInsteadOfHangingIt() = runBlocking {
         val body = "x".repeat(256 * 1024)
         repeat(2) { server.enqueue(MockResponse().setResponseCode(200).setBody(body).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)) }
-        val transport = OkHttpSyncTransport(plainHttpTestClient())
+        val transport = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { emptyMap() })
         withTimeout(10_000) {
             assertFailsWith<java.io.IOException> { transport.execute(SyncHttpRequest("GET", "${origin()}/files/x", emptyMap(), null)) }
         }

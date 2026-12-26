@@ -6,6 +6,7 @@ import {
   randomBytes, sha256Hex, toBase64, unwrapVaultSecret, type SyncKdf, type SyncKeys,
 } from '@sync/crypto'
 import { SyncApi, SyncApiError, type SyncRemoteEntry, type SyncSession } from '@sync/api'
+import { CLIENT_HEADER, EXACT_BASE_HEADER, formatOf, stampOf, type FormatAnswer, type FormatState } from './format'
 import type { KeyStore, StoredVault } from './keystore'
 
 const encoder = new TextEncoder()
@@ -22,7 +23,7 @@ export const UPLOAD_MAX_BYTES = UPLOAD_BODY_MAX_BYTES - SEAL_BYTES
 export const MAX_WRITE_ATTEMPTS = 3
 
 export class VaultError extends Error {
-  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'too-large' | 'gone' | 'calendar' | 'failed', message: string) {
+  constructor(readonly code: 'conflict' | 'guard' | 'unauthorized' | 'offline' | 'quota' | 'corrupt' | 'unavailable' | 'refused' | 'converting' | 'unconfirmed' | 'gone' | 'calendar' | 'too-large' | 'failed', message: string) {
     super(message)
     this.name = 'VaultError'
   }
@@ -45,6 +46,23 @@ const fromApiError = (error: unknown): VaultError => {
   return new VaultError('failed', error instanceof Error ? error.message : String(error))
 }
 
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((value, index) => value === b[index])
+
+/** Every upload names the revision it was decided on and nothing else counts (see format.ts). */
+const exactUploads = (init: RequestInit | undefined, url: string): RequestInit | undefined => {
+  if (init?.method !== 'PUT' || !url.includes('/api/v1/sync/files/')) return init
+  const headers = new Headers(init.headers)
+  headers.set(EXACT_BASE_HEADER, '1')
+  return { ...init, headers }
+}
+
+/** Every request says which formats this build reads (see format.ts). */
+export const createSyncApi = (origin: string, fetchImpl?: typeof fetch): SyncApi => {
+  const api = new SyncApi(origin, (input, init) => (fetchImpl ?? fetch)(input, exactUploads(init, String(input))))
+  api.clientHeader = () => CLIENT_HEADER
+  return api
+}
+
 export interface VaultFile { bytes: Uint8Array; revision: number; mtimeMs: number }
 /** What a read finds: the file, or nothing (never written, or deleted: `revision` is then the base for a new write). */
 export type VaultRead = VaultFile | { bytes: null; revision: number; mtimeMs: 0 }
@@ -65,6 +83,11 @@ export interface ClientOptions {
   now?: () => number
 }
 
+export interface WriteOptions {
+  /** A new task list or calendar: it may be far smaller than a deleted one before it. */
+  anew?: boolean
+}
+
 /** `mutate` gets the current bytes (null when the file does not exist) and returns the next bytes, or null for "leave it". */
 export type Mutation = (current: Uint8Array | null) => Uint8Array | null | Promise<Uint8Array | null>
 
@@ -73,6 +96,8 @@ export class VaultClient {
   private index = new Map<string, SyncRemoteEntry>()
   private cursor = 0
   private indexed = false
+  /** Where the account stands on the way to `.fanote`, as of the last complete `sync`. */
+  private format: FormatAnswer = { state: 'unknown', epoch: -1 }
   private syncing: Promise<unknown> = Promise.resolve()
 
   private constructor(
@@ -86,7 +111,7 @@ export class VaultClient {
 
   /** Signs in at the sync API, opens the vault secret with the wrapping key and keeps access (see keystore.ts). */
   static async login(input: LoginInput, options: ClientOptions): Promise<VaultClient> {
-    const api = new SyncApi(options.origin, options.fetchImpl)
+    const api = createSyncApi(options.origin, options.fetchImpl)
     let answer
     try {
       answer = await api.login({ email: input.email, authKey: input.authKey, device: { name: input.deviceName, platform: 'web' } })
@@ -119,7 +144,7 @@ export class VaultClient {
     try {
       const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: stored.token.iv as BufferSource, additionalData: encoder.encode(stored.accountId) }, stored.tokenKey, stored.token.data as BufferSource)
       const session: SyncSession = { accountId: stored.accountId, deviceId: stored.deviceId, token: decoder.decode(plain), expiresAt: stored.expiresAt, email: stored.email }
-      return new VaultClient(new SyncApi(options.origin, options.fetchImpl), options.store, session, stored.keys, options, { tokenKey: stored.tokenKey, sealed: stored.token })
+      return new VaultClient(createSyncApi(options.origin, options.fetchImpl), options.store, session, stored.keys, options, { tokenKey: stored.tokenKey, sealed: stored.token })
     } catch {
       await options.store.wipe()
       return null
@@ -146,8 +171,9 @@ export class VaultClient {
   async pathId(path: string): Promise<string> { return fileIdFor(this.keys, path) }
 
   /**
-   * Brings the list of what exists up to date (cheap: only entries changed since the last call). One round at a time:
-   * rounds that overlap would share the cursor, so that one stops early and takes a part of the list for the whole.
+   * Brings the list of what exists, and the account's format state with it, up to date (cheap: only entries changed
+   * since the last call). One round at a time: rounds that overlap would share the cursor, so that one stops early
+   * and takes a part of the list for the whole.
    */
   sync(): Promise<void> {
     const round = this.syncing.then(() => this.readChanges(), () => this.readChanges())
@@ -156,15 +182,32 @@ export class VaultClient {
   }
 
   private async readChanges(): Promise<void> {
-    for (let page = 0; page < 500; page += 1) {
-      let answer
-      try { answer = await this.api.changes(this.session, this.cursor) } catch (error) { throw fromApiError(error) }
-      for (const entry of answer.entries) this.remember(entry)
-      const advanced = answer.nextSince > this.cursor
-      if (advanced) this.cursor = answer.nextSince
-      if (!answer.more || !advanced) break
+    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
+      const entries: SyncRemoteEntry[] = []
+      let cursor = this.cursor
+      let format: FormatAnswer | null = null
+      let agreed = true
+      for (let page = 0; page < 500 && agreed; page += 1) {
+        let answer
+        try { answer = await this.api.changes(this.session, cursor) } catch (error) { throw fromApiError(error) }
+        const said = formatOf(answer)
+        // State or run changed between two pages: what was read so far may belong to either. Read the round again.
+        agreed = format === null || stampOf(said) === stampOf(format)
+        format = said
+        entries.push(...answer.entries)
+        const advanced = answer.nextSince > cursor
+        if (advanced) cursor = answer.nextSince
+        if (!answer.more || !advanced) break
+      }
+      if (!agreed) continue
+      for (const entry of entries) this.remember(entry)
+      this.cursor = cursor
+      this.format = format ?? { state: 'unknown', epoch: -1 }
+      this.indexed = true
+      return
     }
-    this.indexed = true
+    this.format = { state: 'unknown', epoch: -1 }
+    throw new VaultError('unavailable', 'The account kept changing while its files were listed.')
   }
 
   /** An answer that was long on its way never puts an older entry back over a newer one (this page's own write). */
@@ -172,6 +215,11 @@ export class VaultClient {
     const known = this.index.get(entry.id)
     if (!known || entry.revision >= known.revision) this.index.set(entry.id, entry)
   }
+
+  /** As of the last `sync`; asks nothing itself, as `formatStamp`. */
+  async formatState(): Promise<FormatState> { return this.format.state }
+
+  async formatStamp(): Promise<string> { return stampOf(this.format) }
 
   async read(path: string): Promise<VaultRead> {
     const id = await fileIdFor(this.keys, path)
@@ -226,22 +274,34 @@ export class VaultClient {
    * and the same change is applied to the fresh content (at most MAX_WRITE_ATTEMPTS times). A newer remote
    * version is never overwritten blindly.
    */
-  async update(path: string, mutate: Mutation): Promise<{ revision: number; bytes: Uint8Array } | null> {
+  async update(path: string, mutate: Mutation, options: WriteOptions = {}): Promise<{ revision: number; bytes: Uint8Array } | null> {
     const id = await fileIdFor(this.keys, path)
     if (!this.indexed) await this.sync()
+    let sent: Uint8Array | null = null
     for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
       // After a stale rejection what the server holds has changed: look again before re-applying the change.
       if (attempt > 1) await this.sync()
+      const decidedOn = stampOf(this.format)
       const current = await this.readId(id, path)
+      // The server holds what was just sent: the upload arrived, was sent again when its answer was lost, and met itself.
+      if (sent && current.bytes && sameBytes(current.bytes, sent)) return { revision: current.revision, bytes: sent }
       const next = await mutate(current.bytes)
       if (next === null) return null
+      // A check inside `mutate` heard of another state or conversion run than the bytes were read under: start again.
+      if (stampOf(this.format) !== decidedOn) {
+        if (attempt === MAX_WRITE_ATTEMPTS) throw new VaultError('conflict', 'The account kept changing. Nothing was overwritten.')
+        continue
+      }
       // Said before the bytes are hashed, encrypted and sent for nothing.
       if (next.byteLength > UPLOAD_MAX_BYTES) throw new VaultError('too-large', `The file “${path}” is too large for the browser.`)
       const sha256 = await sha256Hex(next)
       const meta = await encryptMeta(this.keys, id, { path, mtimeMs: (this.options.now ?? Date.now)(), size: next.byteLength, sha256 })
       const blob = await encryptBytes(this.keys, id, next)
+      // The server's flag against its shrink guard, only for a list that is started again where one was deleted.
+      const clear = options.anew === true && current.bytes === null && current.revision > 0
       try {
-        const revision = await this.api.upload(this.session, id, current.revision, meta, await sha256Hex(blob), blob, { blank: next.byteLength === 0 })
+        sent = next
+        const revision = await this.api.upload(this.session, id, current.revision, meta, await sha256Hex(blob), blob, { blank: next.byteLength === 0, clear })
         this.remember({ id, revision, deleted: false, size: blob.byteLength, sha256: await sha256Hex(blob), meta, updatedAt: null, deviceId: this.session.deviceId })
         return { revision, bytes: next }
       } catch (error) {

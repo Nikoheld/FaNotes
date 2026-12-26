@@ -73,7 +73,7 @@ const useNoteLayers = (state: NotePopoutState | null) => {
         Promise.allSettled((worksheetIds ? worksheetIds.split(',') : []).map((id) => window.fanotes.readWorksheet(id))),
       ])
       // The note's own companion first; the drawing library holds the ink of notes without one.
-      const ink = companion?.ink ?? (inkId ? await window.fanotes.readDrawing(inkId).catch(() => null) : null)
+      const ink = companion?.ink ?? (inkId ? await window.fanotes.readFamdInk(path).catch(() => null) ?? await window.fanotes.readDrawing(inkId).catch(() => null) : null)
       if (!alive) return
       setLayers((current) => {
         // A read that failed says nothing about the note: what is shown stays.
@@ -271,7 +271,7 @@ export default function NotePopoutWindow() {
     <div className={`note-popout theme-${theme}${settings.compactMode ? ' compact' : ''}${settings.reduceMotion ? ' no-motion' : ''}`} data-note-path={path}>
       {customCss && <style>{customCss}</style>}
       <header className="note-popout-bar">
-        <span className="note-popout-title" title={path}>
+        <span className="note-popout-title" data-i18n-ignore="" title={path}>
           {pdf ? <File aria-hidden="true" size={14} /> : <FileText aria-hidden="true" size={14} />}
           <strong>{title}</strong>
         </span>
@@ -303,7 +303,7 @@ export default function NotePopoutWindow() {
         showHud={false}
         openZoom={pdf ? undefined : splitFitZoom}
       >
-        <article ref={paperRef} className={`unified-paper ${pdf ? 'is-pdf-note' : ''}`} aria-label={title}>
+        <article ref={paperRef} className={`unified-paper ${pdf ? 'is-pdf-note' : ''}`} data-i18n-ignore-attrs="aria-label" aria-label={title}>
           <Suspense fallback={<div className="pdf-note-status"><LoaderCircle className="spin" size={18} /></div>}>
             {pdf ? (
               <SafeBoundary name="PDF-Notiz" fallbackTitle="Der PDF-Viewer ist abgestürzt">

@@ -67,7 +67,7 @@ export function MoveToDialog({ label, targets, onPick, onClose }: MoveToDialogPr
             onClick={() => pick(target)}
           >
             {target.path ? <Folder size={14} aria-hidden="true" /> : <Home size={14} aria-hidden="true" />}
-            <span className="move-to-dialog__name">{target.path ? (query ? target.path : target.name) : uiText('Oberste Ebene', 'Top level')}</span>
+            <span className="move-to-dialog__name" data-i18n-ignore="">{target.path ? (query ? target.path : target.name) : uiText('Oberste Ebene', 'Top level')}</span>
             {target.current && <small>{uiText('liegt hier', 'already here')}</small>}
           </li>
         ))}

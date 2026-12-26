@@ -18,8 +18,8 @@ const chromeEnd = app.indexOf('editor-stage', chromeStart)
 assert.ok(chromeStart >= 0 && chromeEnd > chromeStart)
 const chrome = app.slice(chromeStart, chromeEnd)
 for (const token of [
-  'Tag hinzufügen',
-  'Tag entfernen',
+  'Schlagwort hinzufügen',
+  'Schlagwort entfernen',
   '<PaperStylePicker',
   'Seitenleiste einblenden',
   'Update bereit',

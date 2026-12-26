@@ -94,13 +94,13 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
               const deleted = !exists(note.path) && trashed(note.path)
               return (
               <li key={note.path} className={deleted ? 'is-deleted' : note.path === activePath ? 'is-active' : ''}>
-                <button type="button" className="quick-access__note" title={note.path} aria-disabled={deleted || undefined} onClick={() => open(note.path)}>
+                <button type="button" className="quick-access__note" data-i18n-ignore-attrs="title" title={note.path} aria-disabled={deleted || undefined} onClick={() => open(note.path)}>
                   {/\.pdf$/iu.test(note.path) ? <File size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
-                  <span>{note.title}</span>
+                  <span data-i18n-ignore="">{note.title}</span>
                   {deleted && <span className="sr-only">{`, ${uiText('Diese Notiz wurde gelöscht', 'This note was deleted')}`}</span>}
                 </button>
                 {id === 'pinned' && !deleted && (
-                  <button type="button" className="quick-access__unpin" aria-label={uiFormat('{p1} lösen', 'Unpin {p1}', { p1: note.title })} title="Von der Leiste lösen" onClick={() => onUnpin(note.path)}>
+                  <button type="button" className="quick-access__unpin" data-i18n-ignore-attrs="aria-label" aria-label={uiFormat('{p1} lösen', 'Unpin {p1}', { p1: note.title })} title="Von der Leiste lösen" onClick={() => onUnpin(note.path)}>
                     <PinOff size={12} aria-hidden="true" />
                   </button>
                 )}

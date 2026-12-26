@@ -69,7 +69,8 @@ export const Agenda = () => {
           <Toggle checked={past} onChange={setPast} label={t.showPast} />
         </div>
       </div>
-      {vault.mode === 'ready' && !vault.own.calendarReadable ? <Banner tone="warning" icon="warning">{t.calendarUnreadable}</Banner> : null}
+      {vault.mode === 'ready' && !vault.own.calendarReadable ? <Banner tone="warning" icon="warning">{vault.own.calendarProblem ? t.calendarArchiveProblem(vault.own.calendarProblem) : t.calendarUnreadable}</Banner> : null}
+      {vault.mode === 'ready' && vault.own.calendarSecondFile ? <p className="muted small">{t.calendarSecondFile}</p> : null}
       <div className="agenda-layout">
         <div className="agenda-timeline">
           {list.length ? groupByWeek(list).map(([monday, items]) => (

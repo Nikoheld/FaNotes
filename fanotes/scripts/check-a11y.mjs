@@ -264,7 +264,7 @@ const runCombo = async (language, theme, onboarding = false) => {
       await keyboardDialog(name, '', () => viaPalette(query), { auditOpen: true })
     }
     // Full-page views
-    for (const [name, query] of [['overview', 'Vault-Übersicht'], ['glyphenwerk', 'GlyphenWerk'], ['statistics', 'Lernzeit']]) {
+    for (const [name, query] of [['overview', 'Übersicht'], ['glyphenwerk', 'GlyphenWerk'], ['statistics', 'Lernzeit']]) {
       if (only && !only.includes(name)) continue
       await viaPalette(query)
       await audit(name)

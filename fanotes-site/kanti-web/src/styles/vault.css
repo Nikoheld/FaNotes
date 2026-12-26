@@ -6,6 +6,7 @@
 .vault-unlock { margin-top: var(--s3); max-width: 420px; }
 .task-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: 9px 10px; border-radius: var(--radius-m); }
 .task-row + .task-row { border-top: 1px solid var(--hairline); }
+.task-second-file { padding: 4px 10px; }
 .task-main { display: flex; flex-direction: column; min-width: 0; }
 .task-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .task-row.important .task-title::before { content: ''; display: inline-block; width: 3px; height: 14px; margin-right: 6px; border-radius: 2px; background: var(--warning); vertical-align: -2px; }
@@ -79,6 +80,7 @@ span.task-main { cursor: default; }
 .pdf-tools { display: flex; align-items: center; gap: var(--s2); }
 .pdf-pages { display: flex; flex-direction: column; align-items: center; gap: var(--s3); overflow: auto; max-height: 75vh; padding: 4px; background: var(--sunken); border-radius: var(--radius-m); }
 .pdf-page canvas { display: block; background: #fff; box-shadow: var(--shadow-1); }
+.pdf-page-note { position: absolute; inset: var(--s2) var(--s2) auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3); background: var(--warning-soft); color: var(--warning); border-radius: var(--radius-s); font-size: var(--text-s); }
 @media (max-width: 1000px) {
   .columns-notes { grid-template-columns: minmax(0, 1fr); }
   .notes-library { position: static; max-height: none; }

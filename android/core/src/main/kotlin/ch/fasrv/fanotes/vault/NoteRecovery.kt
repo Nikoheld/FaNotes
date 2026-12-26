@@ -19,7 +19,8 @@ import java.io.OutputStreamWriter
  * It is plain JSON (`fanotes-recovery-v1`: path, savedAt, markdown, ink, payload), written one stroke at a time so even
  * a page that is too large for a note file is stored, and replaced atomically, so it is either the previous or the new
  * copy. `path` and `savedAt` always come first: a list of the copies needs only the start of each file. `payload` (the
- * note's other data: text boxes, links, study marks) is missing in copies of older versions.
+ * note's other data: text boxes, links, study marks) is missing in copies of older versions, and so are `noteCreated` and
+ * `pdfSha256`, which say which note it was ([NoteMark]). An older version of the app passes over them.
  */
 class NoteRecovery(private val dir: File) {
     fun fileFor(path: String): File = File(dir, sha1Hex(normalize(path)) + ".json")
@@ -31,7 +32,7 @@ class NoteRecovery(private val dir: File) {
      * Writes the edit of [path] to [target]; returns the file. Throws when the device cannot store it. [payload] is the
      * note's payload; the ink in it is left out, [document] holds the current one. What of it cannot be written (too
      * large, no memory) never costs the strokes and the text: the copy then holds only the text boxes, or none of it,
-     * and [onPartial] hears that something is missing.
+     * and [onPartial] hears that something is missing. [mark] says which note this is; [addPdfHash] completes it later.
      */
     fun write(
         path: String,
@@ -40,6 +41,7 @@ class NoteRecovery(private val dir: File) {
         savedAt: String,
         payload: JsonValue.Obj? = null,
         target: File = fileFor(path),
+        mark: NoteMark? = null,
         onPartial: () -> Unit = {},
     ): File {
         dir.mkdirs()
@@ -59,6 +61,7 @@ class NoteRecovery(private val dir: File) {
                 writer.write(escapeJson(normalize(path)))
                 writer.write(",\"savedAt\":")
                 writer.write(escapeJson(savedAt))
+                if (mark != null) writer.write(mark.fields())
                 writer.write(",\"markdown\":")
                 writer.write(escapeJson(markdown))
                 writer.write(",\"ink\":")
@@ -91,12 +94,41 @@ class NoteRecovery(private val dir: File) {
             temp.delete()
             throw error
         }
-        if (!temp.renameTo(target)) {
+        if (!synchronized(replacing) { temp.renameTo(target) }) {
             temp.delete()
             throw java.io.IOException("Could not store the recovery copy")
         }
         return target
     }
+
+    /**
+     * Puts the [sha256] of the note's PDF into the copy [file], in the room [write] left for it. The copy is whole before
+     * and after, and its size and time stay, so it is still the one a list shows. False when it is gone or has no room.
+     */
+    fun addPdfHash(file: File, sha256: String): Boolean {
+        if (!NoteMark.isHash(sha256) || file.parentFile != dir) return false
+        return try {
+            synchronized(replacing) {
+                val time = file.lastModified()
+                // Never made anew: the copy may have been deleted meanwhile.
+                java.nio.channels.FileChannel.open(file.toPath(), java.nio.file.StandardOpenOption.READ, java.nio.file.StandardOpenOption.WRITE).use { channel ->
+                    val head = ByteArray(minOf(channel.size(), HEAD_BYTES.toLong()).toInt())
+                    val buffer = java.nio.ByteBuffer.wrap(head)
+                    while (buffer.hasRemaining() && channel.read(buffer) >= 0) Unit
+                    val at = NoteMark.hashAt(head.toString(Charsets.ISO_8859_1))
+                    if (at < 0) return false
+                    val hash = java.nio.ByteBuffer.wrap(sha256.toByteArray(Charsets.ISO_8859_1))
+                    while (hash.hasRemaining()) channel.write(hash, at.toLong() + hash.position())
+                }
+                file.setLastModified(time)
+            }
+            true
+        } catch (_: java.io.IOException) {
+            false
+        }
+    }
+
+    private val replacing = Any()
 
     private fun jsonOrNull(payload: JsonValue.Obj, keep: (String) -> Boolean): String? = try {
         val part = JsonValue.Obj()

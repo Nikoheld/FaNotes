@@ -45,3 +45,18 @@ test('a write into a linked folder creates folders only inside its location', as
   assert.equal(fs.existsSync(path.join(linked, 'Mathe', 'Notiz.md')), true)
   assert.deepEqual(fs.readdirSync(vault), [])
 })
+
+test('the version history hears what replaces a note, before it is replaced', async (t) => {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'sync-history-'))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(base, 'Notiz.md'), 'alt')
+  const heard = []
+  const host = createSyncHost({
+    vaultRoot: async () => base,
+    userDataDirectory: path.join(base, 'state'),
+    safeStorage: { isEncryptionAvailable: () => false },
+    beforeReplace: async (root, name, next) => { heard.push([name, Buffer.from(next).toString(), fs.readFileSync(path.join(root, name), 'utf8')]) },
+  })
+  await host.write('Notiz.md', bytes, 0)
+  assert.deepEqual(heard, [['Notiz.md', '# Notiz\n', 'alt']])
+})

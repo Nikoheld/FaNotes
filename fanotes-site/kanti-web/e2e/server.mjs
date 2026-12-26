@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createECDH, randomBytes } from 'node:crypto'
-import { liveCsp, syncBodyLimit } from './nginx.mjs'
+import { forwardedSyncPaths, liveCsp, syncBodyLimit } from './nginx.mjs'
 
 const port = Number(process.env.E2E_PORT || 4783)
 const dist = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
@@ -19,6 +19,7 @@ process.env.FANOTES_SYNC_DIR = join(root, 'sync')
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 
 const { handleSyncRequest } = await import(`${site}sync-api.mjs`)
+const forwarded = forwardedSyncPaths()
 const { createSchulnetzRuntime } = await import(`${site}schulnetz-api.mjs`)
 const { createKantiWebApi, createKantiWebAppRoutes, createKantiWebStore } = await import(`${site}kanti-web-api.mjs`)
 
@@ -74,12 +75,20 @@ const serveStatic = async (url, response) => {
   response.end(body)
 }
 
+let signIns = 0
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://localhost')
-    // The whole suite signs in more often than one address may in 15 minutes: each browser project counts as its own
-    // client, named the way nginx names one.
-    request.headers['x-real-ip'] = /Mobile/u.test(request.headers['user-agent'] || '') ? '192.0.2.2' : '192.0.2.1'
+    // The whole suite signs in more often than one address may in 15 minutes (20 times): after 10 sign-ins the browsers
+    // come from the next address, named the way nginx names one.
+    if (url.pathname === '/api/v1/kanti-web/login') signIns += 1
+    request.headers['x-real-ip'] = `192.0.2.${1 + Math.floor(signIns / 10) % 250}`
+    // Like nginx: a browser reaches only the forwarded paths of the sync API. The seeding calls of the tests play the
+    // apps, which have a server name of their own with the whole API.
+    if (url.pathname.startsWith('/api/v1/sync/') && /Mozilla/u.test(request.headers['user-agent'] || '') && !forwarded.test(url.pathname)) {
+      response.writeHead(404, { 'Content-Type': 'text/html' }).end('<h1>404 Not Found</h1>')
+      return
+    }
     // Like nginx: a browser's body over the limit does not reach the sync API. The seeding calls of the tests play the
     // apps, which have a server name of their own with a higher limit.
     if (url.pathname.startsWith('/api/v1/sync/') && /Mozilla/u.test(request.headers['user-agent'] || '') && Number(request.headers['content-length'] || 0) > bodyLimit) {

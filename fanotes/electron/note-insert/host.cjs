@@ -131,7 +131,7 @@ function createNoteInsert(host) {
       found.push([id, worksheetsDirectory])
     }
     const record = files.text || files.companion ? await recordOf(text) : null
-    return { worksheets: found, record: record?.bytes?.toString('utf8') ?? null }
+    return { worksheets: found, record: record?.bytes?.toString('utf8') ?? null, innerRecord: await innerRecordOf(files.main, text) }
   }
 
   const worksheetDocument = async (id, directory = null) => {
@@ -204,6 +204,7 @@ function createNoteInsert(host) {
       const side = sideFile ? await fsp.readFile(sideFile.target, 'utf8').catch((error) => { if (error?.code === 'ENOENT') return null; throw error }) : null
       const text = host.stripFamdPayload(host.toLf(host.stripBom(rawText ?? companion ?? '')))
       const record = await recordOf(text)
+      const innerRecord = await innerRecordOf(main, text)
       const worksheets = []
       let worksheetBytes = 0
       for (const id of host.worksheetIdsFromMarkdown(text)) {
@@ -212,7 +213,7 @@ function createNoteInsert(host) {
       }
       return operation({
         notePath, pdf, same, main, companionFile, sideFile, rawText,
-        text, companion, side, record, worksheets, worksheetBytes,
+        text, companion, side, record, innerRecord, worksheets, worksheetBytes,
         mainBytes: pdf ? info.size : 0,
       })
     }
@@ -220,7 +221,7 @@ function createNoteInsert(host) {
     return host.queueFileWrite(main, inner)
   })
 
-  const forWorker = ({ text, companion, side, record, worksheets }) => ({ text, companion, side, record: record?.bytes?.toString('utf8') ?? null, worksheets })
+  const forWorker = ({ text, companion, side, record, innerRecord, worksheets }) => ({ text, companion, side, record: record?.bytes?.toString('utf8') ?? null, innerRecord, worksheets })
 
   /**
    * Writes the files of one step: `{ target, before, after, write, soft, kept }` in order. On a failure everything written
@@ -310,6 +311,18 @@ function createNoteInsert(host) {
       return { target, bytes: await optionalFile(target, MAX_RECORD_BYTES) }
     } catch (error) {
       console.warn('FaNotes: drawing record before note insert:', error?.code ?? error?.message)
+      throw problem('ink-record')
+    }
+  }
+
+  /** The text of the copy of that record in the working copy of an archive (`main`: the note's file in there), else null. It is only read. */
+  const innerRecordOf = async (main, text) => {
+    const id = INK_MARKER.exec(text)?.[1]
+    if (!id || path.basename(path.dirname(main)) !== 'entries') return null
+    try {
+      return (await optionalFile(path.join(path.dirname(main), 'assets', `${id}.json`), MAX_RECORD_BYTES))?.toString('utf8') ?? null
+    } catch (error) {
+      console.warn('FaNotes: drawing record in the archive before note insert:', error?.code ?? error?.message)
       throw problem('ink-record')
     }
   }

@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -284,7 +285,9 @@ await test('stragglers: a duplicate is removed (backup first), a different legac
   await write(root, 'Kalender.md', utf8('# Kalender\n\nvon altem Gerät\n'), 0)
   // 3. a note that only exists as a legacy file
   await write(root, 'Neu.md', utf8('# Neu\n'), 0)
-  const result = await converter.convertStragglers(root)
+  // The app found that these bytes cannot be united with the calendar; without that they wait (check-list-names.mjs).
+  const listCopies = { 'Kalender.md': createHash('sha256').update('# Kalender\n\nvon altem Gerät\n').digest('hex') }
+  const result = await converter.convertStragglers(root, { listCopies })
   assert.equal(result.finished, true)
   assert.equal(result.converted, 3)
   assert.equal(result.duplicates, 1, 'the returning copy (Hausaufgaben.md) is reported as a duplicate, not as a new conversion')
@@ -620,6 +623,22 @@ await test('undo after a rename or a delete does not bring the old note back nex
   // The backup still holds them.
   const [backup] = await converter.listBackups(root)
   assert.equal(await exists(root, `.fanotes/legacy-backup/${backup.id}/Kalender.md`), true)
+})
+
+await test('convert back: strokes that are only in the copy an archive took along (the note was drawn in since, the vault has another record) stay in the archive, which is kept', async () => {
+  const root = path.join(scratch, `inner-ink-${counter += 1}`)
+  const text = '# A\n\n<!-- fanotes-ink:ink-9 -->\n'
+  const inner = utf8(JSON.stringify(ink(3)))
+  const famdBytes = Buffer.from(famdFor(text, { ink: ink(1) }))
+  const { bytes } = await core.writeFanote({ kind: 'markdown', title: 'A', created: '2026-04-01T00:00:00.000Z', modified: '2026-04-01T00:00:00.000Z', generator: { app: 'FaNotes', version: 'y', platform: 'linux' }, entries: new Map([['note.md', utf8(text)], ['note.famd', famdBytes], ['assets/ink-9.json', inner], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+  await write(root, 'A.fanote', bytes, 3)
+  await write(root, '.fanotes/assets/ink-9.json', utf8(JSON.stringify(ink(1))), 3)
+  const result = await converterFor().revertVault(root, null, { allArchives: true })
+  assert.deepEqual(result.failed, [])
+  assert.ok(await exists(root, 'A.md'))
+  const kept = []
+  for (const file of await walkFiles(root)) if (file.endsWith('.fanote')) kept.push((await (await store.readFanoteFile(path.join(root, file))).archive.readAll()).get('assets/ink-9.json'))
+  assert.ok(kept.some((data) => data && Buffer.from(data).equals(Buffer.from(inner))), 'the only copy of the strokes is still in an archive')
 })
 
 await test('account-level undo (allArchives): every archive goes back, also renamed, new and pre-existing ones; nothing is overwritten (review 2, H2)', async () => {

@@ -1,12 +1,15 @@
 // The note library of the vault: which files are notes, folders, sorting, search and the trash list.
 import type { VaultBackend } from './backend'
 import type { VaultEntry } from './client'
+import { openFanote } from '@fanote/archive'
+import { ENTRY_NOTE_FAMD, ENTRY_NOTE_MD } from '@fanote/manifest'
 import { CALENDAR_NOTE_PATH, HOMEWORK_NOTE_PATH, textOf } from './files'
+import { ARCHIVE_PATHS } from './managed'
 import { isListedUserFile } from './upload'
 import { plainText } from '../lib/markdown'
 import { readFamd } from '../lib/famd'
 
-export type NoteKind = 'markdown' | 'famd' | 'pdf' | 'image' | 'audio' | 'video' | 'story' | 'other'
+export type NoteKind = 'markdown' | 'famd' | 'pdf' | 'fanote' | 'image' | 'audio' | 'video' | 'story' | 'other'
 
 /** The day of a file's time, or '' for none: the time comes from whoever wrote the file and can be any number. */
 export const fileDay = (mtimeMs: number): string => {
@@ -19,7 +22,7 @@ export const fileDay = (mtimeMs: number): string => {
 export interface LibNote { path: string; name: string; folder: string; kind: NoteKind; mtimeMs: number; size: number }
 
 const EXTENSIONS: [NoteKind, string[]][] = [
-  ['markdown', ['md', 'markdown']], ['famd', ['famd']], ['pdf', ['pdf']],
+  ['markdown', ['md', 'markdown']], ['famd', ['famd']], ['pdf', ['pdf']], ['fanote', ['fanote']],
   ['image', ['png', 'jpg', 'jpeg', 'webp', 'gif']], ['audio', ['mp3', 'm4a', 'wav', 'ogg', 'oga', 'aac', 'flac']], ['video', ['mp4', 'webm', 'mov', 'm4v', 'ogv']],
 ]
 const MIME: Record<string, string> = {
@@ -36,20 +39,26 @@ export const kindOf = (path: string): NoteKind => {
   return EXTENSIONS.find(([, list]) => list.includes(extension))?.[0] ?? 'other'
 }
 export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
-export const titleOf = (path: string) => baseName(path).replace(/\.(md|markdown|famd|pdf|story)$/iu, '')
+export const titleOf = (path: string) => baseName(path).replace(/\.(md|markdown|famd|pdf|fanote|story)$/iu, '')
 export const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 
 const FAMD_SIBLINGS = ['.md', '.markdown', '.pdf']
 
+/** The task list and the calendar, wherever they live: their own pages show them. */
+const MANAGED = new Set([HOMEWORK_NOTE_PATH, CALENDAR_NOTE_PATH, ...Object.values(ARCHIVE_PATHS)])
+
 const STORY_SEGMENT = /^(.*?\.story)(?:\/|$)/iu
 
-/** What the library shows: the user's notes and files, stories as one entry; nothing internal, no task or calendar file. */
-export const libraryNotes = (entries: VaultEntry[]): LibNote[] => {
+/**
+ * What the library shows: the user's notes and files, stories as one entry; nothing internal, no task or calendar
+ * file. `shown`: such a file that turned out to be something else, and can only be opened here.
+ */
+export const libraryNotes = (entries: VaultEntry[], shown: readonly string[] = []): LibNote[] => {
   const stories = new Map<string, LibNote>()
   const out: LibNote[] = []
   for (const entry of entries) {
     const path = entry.path
-    if (path.split('/').some((part) => part.startsWith('.')) || !isListedUserFile(path) || path === HOMEWORK_NOTE_PATH || path === CALENDAR_NOTE_PATH) continue
+    if (path.split('/').some((part) => part.startsWith('.')) || !isListedUserFile(path) || (MANAGED.has(path) && !shown.includes(path))) continue
     const story = STORY_SEGMENT.exec(path)
     if (story) {
       const root = story[1]
@@ -105,17 +114,38 @@ export const searchNotes = (notes: LibNote[], query: string, texts: Map<string, 
 const MAX_INDEXED_BYTES = 400_000
 const MAX_INDEXED_NOTES = 400
 
-/** The searchable text of the notes (markdown and handwriting notes), read and decrypted one by one; cached by revision-free path. */
-export const buildTextIndex = async (backend: VaultBackend, notes: LibNote[], into: Map<string, string>, isCancelled: () => boolean): Promise<void> => {
-  const candidates = notes.filter((note) => (note.kind === 'markdown' || note.kind === 'famd') && note.size <= MAX_INDEXED_BYTES && !into.has(note.path)).slice(0, MAX_INDEXED_NOTES)
-  for (let at = 0; at < candidates.length; at += 8) {
-    if (isCancelled()) return
-    await Promise.all(candidates.slice(at, at + 8).map(async (note) => {
-      try {
-        const text = textOf((await backend.read(note.path)).bytes) || ''
-        into.set(note.path, plainText(note.kind === 'famd' ? readFamd(text).markdown : text))
-      } catch { into.set(note.path, '') }
-    }))
+/** What one search may hold at once: smaller on a phone. An archive counts twice, as a file and unpacked. */
+export const searchLimits = (phone = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(max-width: 720px)').matches)) =>
+  (phone ? { archive: 2_000_000, unpacked: 3_000_000, atOnce: 1 } : { archive: 8_000_000, unpacked: 8_000_000, atOnce: 2 })
+
+/** The text of an archive: only its main entry is unpacked, and only when it is not too large. */
+const archiveText = async (bytes: Uint8Array, maxUnpacked: number): Promise<string> => {
+  const archive = openFanote(bytes)
+  const name = archive.kind === 'markdown' ? ENTRY_NOTE_MD : archive.kind === 'famd' ? ENTRY_NOTE_FAMD : null
+  const entry = name ? archive.directory.byName.get(name) : undefined
+  if (!name || !entry || entry.size > maxUnpacked) return ''
+  const text = await archive.readText(name)
+  return plainText(archive.kind === 'famd' ? readFamd(text).markdown : text)
+}
+
+/** The searchable text of the notes (markdown and handwriting notes), read and decrypted a few at a time; cached by revision-free path. */
+export const buildTextIndex = async (backend: VaultBackend, notes: LibNote[], into: Map<string, string>, isCancelled: () => boolean, limits = searchLimits()): Promise<void> => {
+  const limit = (kind: NoteKind) => (kind === 'fanote' ? limits.archive : kind === 'markdown' || kind === 'famd' ? MAX_INDEXED_BYTES : -1)
+  const candidates = notes.filter((note) => note.size <= limit(note.kind) && !into.has(note.path)).slice(0, MAX_INDEXED_NOTES)
+  const index = async (note: LibNote) => {
+    try {
+      const { bytes } = await backend.read(note.path)
+      if (!bytes) into.set(note.path, '')
+      else if (note.kind === 'fanote') into.set(note.path, await archiveText(bytes, limits.unpacked))
+      else { const text = textOf(bytes) || ''; into.set(note.path, plainText(note.kind === 'famd' ? readFamd(text).markdown : text)) }
+    } catch { into.set(note.path, '') }
+  }
+  // Plain notes eight at a time, archives one or two: they are the large ones.
+  for (const [group, atOnce] of [[candidates.filter((note) => note.kind !== 'fanote'), 8], [candidates.filter((note) => note.kind === 'fanote'), limits.atOnce]] as const) {
+    for (let at = 0; at < group.length; at += atOnce) {
+      if (isCancelled()) return
+      await Promise.all(group.slice(at, at + atOnce).map(index))
+    }
   }
 }
 
@@ -154,10 +184,11 @@ export const resolveVaultPath = (written: string, from: string, known: Set<strin
 
 /** A wiki link target ("Mechanik", "Physik/Mechanik") to a note path. */
 export const resolveWikiLink = (target: string, notes: LibNote[]): LibNote | null => {
-  const wanted = target.trim().replace(/\.md$/iu, '').toLocaleLowerCase('de')
+  const wanted = target.trim().replace(/\.(?:md|fanote)$/iu, '').toLocaleLowerCase('de')
   if (!wanted) return null
   return notes.find((note) => note.kind === 'markdown' && (note.path.replace(/\.md$/iu, '').toLocaleLowerCase('de') === wanted))
-    || notes.find((note) => (note.kind === 'markdown' || note.kind === 'famd') && note.name.toLocaleLowerCase('de') === wanted) || null
+    || notes.find((note) => note.kind === 'fanote' && (note.path.replace(/\.fanote$/iu, '').toLocaleLowerCase('de') === wanted))
+    || notes.find((note) => (note.kind === 'markdown' || note.kind === 'famd' || note.kind === 'fanote') && note.name.toLocaleLowerCase('de') === wanted) || null
 }
 
 export const bytesToDataUrl = (bytes: Uint8Array, mime: string): string => {

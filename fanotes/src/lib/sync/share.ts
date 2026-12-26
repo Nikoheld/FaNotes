@@ -8,6 +8,7 @@ import { deserializeSections, expandSection, readSectionTitle, sectionPoint, sor
 import { keepMarkOnPage } from '../noteCanvas'
 import { sha256Hex } from './crypto'
 import { noteInkMarkerId } from '../noteInkLink'
+import { isUnreadableInkRecord } from '../overlayInteract'
 import { inkJsonForRewrite } from '../packedInk'
 import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
@@ -194,7 +195,7 @@ export const currentShareVaultId = async (): Promise<string | null> => {
   const sync = typeof window !== 'undefined' ? window.fanotes?.sync : undefined
   if (!sync?.vaultId) return null
   const id = await sync.vaultId()
-  if (!VAULT_ID.test(id)) throw new Error('Der Tresor ist nicht bekannt.')
+  if (!VAULT_ID.test(id)) throw new Error('Der Vault ist nicht bekannt.')
   return id
 }
 
@@ -860,7 +861,9 @@ export const readWholeCompanion = async (path: string, content: string): Promise
   const companion = api.readNoteCompanion ? await api.readNoteCompanion(path, true) : null
   const marker = companion?.ink ? null : noteInkMarkerId(content)
   if (!marker) return companion
-  const ink = await api.readFamdInk?.(path).catch(() => null) ?? await api.readDrawing?.(marker).catch(() => null)
+  // Strokes nobody could read: the drawing store may have an empty page of that name, and the share would go out without them.
+  const own = await api.readFamdInk?.(path).catch((error: unknown) => { if (isUnreadableInkRecord(error)) throw new ShareIncompleteError('unreadable'); return null })
+  const ink = own ?? await api.readDrawing?.(marker).catch(() => null)
   if (!ink) throw new ShareIncompleteError('unreadable')
   return { ...companion, ink }
 }

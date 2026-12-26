@@ -1,6 +1,6 @@
 import { ScanEye } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { getUiLocale, translateUiText, uiFormat } from '../i18n'
+import { getUiDateLocale, getUiLocale, translateUiText, uiFormat } from '../i18n'
 import { clockText } from '../lib/audit/accessBar'
 import type { AuditAccessEntry, AuditAccessStatus, AuditKeptFile } from '../types'
 import { launchOf, Snippet, stdioSnippets } from './McpSettingsSection'
@@ -13,7 +13,7 @@ const REASONS: Record<string, string> = {
   'no-vault': 'Hier nicht möglich: Es ist kein Vault geöffnet.',
   'no-rights': 'Hier nicht möglich: Das Laufwerk mit den App-Daten schützt Dateien nicht vor anderen Benutzern.',
   'no-watch': 'Hier nicht möglich: FaNotes würde nicht bemerken, wenn etwas am Zugriff geändert wird, weil sich der Ordner mit den App-Daten nicht überwachen lässt.',
-  portable: 'In der portablen Version nicht möglich: Sie wird bei jedem Start neu entpackt und beim Schließen gelöscht, ein KI-Programm könnte sich nicht mit ihr verbinden. Mit dem installierten FaNotes geht es.',
+  portable: 'In der portablen Version nicht möglich: Sie wird bei jedem Start neu entpackt und beim Schließen gelöscht, ein AI-Programm könnte sich nicht mit ihr verbinden. Mit dem installierten FaNotes geht es.',
   'vault-changed': 'Nicht eingeschaltet, weil inzwischen ein anderer Vault geöffnet wurde.',
   'too-late': 'Nicht eingeschaltet, weil die Zeit schon abgelaufen war.',
 }
@@ -33,7 +33,7 @@ const ENDED: Record<string, string> = {
 }
 
 const sizeText = (bytes: number) => `${Math.max(1, Math.round(bytes / 1024)).toLocaleString(getUiLocale())} KB`
-const whenText = (time: number) => new Date(time).toLocaleString(getUiLocale(), { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })
+const whenText = (time: number) => new Date(time).toLocaleString(getUiDateLocale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const describe = (entry: AuditAccessEntry) => {
   if (entry.k === 'start') return translateUiText('Eingeschaltet')
   if (entry.k === 'end') return translateUiText(ENDED[entry.reason ?? ''] ?? 'Beendet')
@@ -87,7 +87,7 @@ export function AuditAccessSection() {
       <div className="setting-card-title"><ScanEye size={16} /><span>Prüfzugriff</span></div>
       <div className="setting-row">
         <div className="setting-copy">
-          <span>Ein KI-Programm nachsehen lassen</span>
+          <span>Ein AI-Programm nachsehen lassen</span>
           <small>Für die Fehlersuche auf diesem Computer. Das Programm liest das Protokoll, die Einstellungen, den Sync-Stand und alle Notizen, mit Namen und Text, und kann das Fenster von FaNotes ansehen. An Notizen und Einstellungen ändert es nichts. Was es liest, kann es an seinen Anbieter senden.</small>
           <small>Die in FaNotes gespeicherten Passwörter und Schlüssel sieht es nicht. Was du in Notizen geschrieben hast, sieht es.</small>
           <small data-i18n-ignore role="status">{status.on

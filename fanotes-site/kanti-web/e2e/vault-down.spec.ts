@@ -6,6 +6,7 @@ import { NOTE_PATH, PASSWORD, SUBJECT, TASK_TITLE, refusedAccount, vaultAccount 
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
 
 const REFUSED = 'Deine eigenen Daten lassen sich im Browser noch nicht öffnen.'
+const CONVERTING = 'Deine Notizen werden gerade umgestellt.'
 const UNLOADED = 'Deine eigenen Daten sind gerade nicht erreichbar.'
 const MARKS = 'Eigene Noten und Anpassungen zählen hier im Schnitt und bei den Pluspunkten nicht mit.'
 const PAGES = ['/', '/termine', '/notizen', '/noten?fach=ALPHA-1', '/einstellungen', '/stundenplan', '/absenzen']
@@ -32,13 +33,12 @@ const refuseSync = (page: Page) => page.route(/\/api\/v1\/sync\/(changes|files)/
   status: 426, contentType: 'application/json', body: JSON.stringify({ error: 'Dieses Konto verwendet das neue Notizformat.', reason: 'format' }),
 }))
 
-test('a converted account: every page with own data says it once, without empty lists or buttons', async ({ page }) => {
+test('an account being converted: every page with own data says it once, without empty lists or buttons', async ({ page }) => {
   const { email } = await refusedAccount(base())
   await signIn(page, email)
   for (const path of PAGES) {
     await page.goto(path)
-    await expect(page.getByText(REFUSED), path).toHaveCount(1)
-    await expect(page.getByText('Kanti+ App auf dem Handy'), path).toHaveCount(1)
+    await expect(page.getByText(CONVERTING), path).toHaveCount(1)
     await expectNothingDoomed(page)
   }
   // Grades: the school's mark stands, and it says that own marks are missing from the average.

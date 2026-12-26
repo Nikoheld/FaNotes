@@ -91,7 +91,8 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, notePath, f
       return (
         <a
           href={target ?? undefined}
-          title={target ? readableTarget(target) : undefined}
+          data-i18n-ignore-attrs="title"
+      title={target ? readableTarget(target) : undefined}
           rel="noreferrer noopener"
           onPointerDown={keepFromSheet}
           onMouseDown={(event) => { if (target) event.preventDefault() }}

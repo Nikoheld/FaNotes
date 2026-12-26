@@ -13,6 +13,7 @@ on:
       - 'fanotes/scripts/check-fanote-web.mjs'
       - 'fanotes/scripts/check-pwa-sw.mjs'
       - 'fanotes/scripts/build-web-pwa.mjs'
+      - 'fanotes/resources/i18n/**'
       - 'fanotes/public/**'
       - 'fanotes/vite.config.*'
       - 'fanotes/package.json'

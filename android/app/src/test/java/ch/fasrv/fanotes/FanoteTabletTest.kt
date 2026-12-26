@@ -127,6 +127,50 @@ class FanoteTabletTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    private fun conflictCopies(folder: String) = file(folder).list().orEmpty().filter { "(Konflikt " in it }.map { "$folder/$it" }
+
+    /** The old and the new note of one name, with the same text: only their date tells them apart. */
+    private fun openWhileAnotherNoteTakesTheName(): Pair<FaNotesViewModel, ByteArray> {
+        flag(true)
+        val text = "# Zelle\n\nVorlage\n".toByteArray()
+        put("Bio/Zelle.fanote", newMarkdownFanote("Zelle", text, generator, "2026-12-01T08:00:00.000Z"))
+        val model = started()
+        model.openPath("Bio/Zelle.fanote")
+        settle("open") { model.open.value?.path == "Bio/Zelle.fanote" }
+        val another = newMarkdownFanote("Zelle", text, generator, "2026-12-20T08:00:00.000Z")
+        put("Bio/Zelle.fanote", another)
+        return model to another
+    }
+
+    @Test
+    fun anUnsavedEditGoesIntoACopyWhenAnotherNoteTookTheName() {
+        val (model, another) = openWhileAnotherNoteTakesTheName()
+        model.updateMarkdown("# Zelle\n\nVorlage\nspät vom Tablet\n")
+        model.saveInBackground()
+        settle("the page shows the new note") { conflictCopies("Bio").size == 1 && !model.markdown.value.contains("spät vom Tablet") }
+        val copy = conflictCopies("Bio").single()
+        assertTrue(archiveText(copy).contains("spät vom Tablet"))
+        settle("the notice names the copy") { model.message.value.orEmpty().contains(copy.substringAfterLast('/')) }
+        assertEquals("Bio/Zelle.fanote", model.open.value?.path)
+        assertEquals("2026-12-20T08:00:00.000Z", model.open.value?.created)
+        graph.packFanotes()
+        assertArrayEquals(another, file("Bio/Zelle.fanote").readBytes())
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun withNothingUnsavedThePageShowsTheOtherNoteWithoutACopy() {
+        val (model, another) = openWhileAnotherNoteTakesTheName()
+        model.openPath("Bio/Zelle.fanote", force = true)
+        settle("the new note is shown") { model.open.value?.created == "2026-12-20T08:00:00.000Z" }
+        model.saveInBackground()
+        idle()
+        graph.packFanotes()
+        assertEquals(emptyList<String>(), conflictCopies("Bio"))
+        assertEquals(null, model.message.value)
+        assertArrayEquals(another, file("Bio/Zelle.fanote").readBytes())
+    }
+
     @Test
     fun withTheFlagOffANoteIsShownButItsArchiveNeverChanges() {
         flag(false)
@@ -361,6 +405,49 @@ class FanoteTabletTest {
         settle("saved", 30_000) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100)); !model.splitUnsaved.value }
         assertEquals(listOf("Zelle.md"), file("Spalte").list()!!.sorted())
         assertTrue(file("Spalte/Zelle.md").readText().contains("neu vom Tablet"))
+    }
+
+    /** A PDF stored as `Kalender.fanote`: the first event moves it aside and gets the name, the open PDF goes on under its new one. */
+    @Test
+    fun theFirstEventMovesAPdfWithTheCalendarsNameAside() {
+        val pdf = ch.fasrv.fanotes.vault.newPdfFanote("Kalender", "%PDF-1.4\n%%EOF\n".toByteArray(), generator, "2026-12-01T08:00:00.000Z")
+        flag(true)
+        put("Kalender.fanote", pdf)
+        val model = FaNotesViewModel(app)
+        settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
+        assertArrayEquals("reading changes nothing", pdf, file("Kalender.fanote").readBytes())
+        // The look for another note in the calendar's place reads the vault: on shared storage it must not hold the screen up.
+        val real = graph.vault
+        val looks = java.util.Collections.synchronizedList(ArrayList<Boolean>())
+        graph.vault = object : ch.fasrv.fanotes.vault.VaultIo by real {
+            override fun list(directory: String): List<ch.fasrv.fanotes.vault.VaultEntry> {
+                if (directory.isEmpty()) looks += android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+                return real.list(directory)
+            }
+        }
+        model.addCalendarEvent("Prüfung", "2026-12-28", "school")
+        settle("the event is saved", 30_000) {
+            val text = readManagedNote(DirectoryVault(graph.defaultRoot.toPath()), "Kalender.md")
+            text != null && ch.fasrv.fanotes.desk.parseCalendarMarkdown(text.decodeToString()).events.any { it.title == "Prüfung" }
+        }
+        assertEquals("document.pdf is whole", "%PDF-1.4\n%%EOF\n", openFanote(file("Kalender (PDF).fanote").readBytes()).read(ENTRY_DOCUMENT_PDF).decodeToString())
+        assertFalse(file("Kalender 2.fanote").exists() || file("Kalender 2.md").exists())
+        assertTrue("looked for", looks.isNotEmpty())
+        assertFalse("on the main thread", looks.any { it })
+    }
+
+    /** An archive nobody can read is not known to be another note: nothing is saved and nothing is moved. */
+    @Test
+    fun anEventIsNotSavedOverADamagedCalendar() {
+        flag(true)
+        put("Kalender.fanote", "damaged".toByteArray())
+        val model = FaNotesViewModel(app)
+        settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
+        model.message.value = null
+        model.addCalendarEvent("Prüfung", "2026-12-28", "school")
+        settle("the message", 30_000) { model.message.value != null }
+        assertEquals("damaged", file("Kalender.fanote").readText())
+        assertEquals(listOf("Kalender.fanote"), graph.defaultRoot.list()!!.filter { it.startsWith("Kalender") })
     }
 
     /** The sidebar still names the old file: renaming takes the archive the note is in now. */

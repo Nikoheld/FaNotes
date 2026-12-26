@@ -64,7 +64,7 @@ export const isResettableSetting = (key: keyof AppSettings) => RESETTABLE.has(ke
 
 /** German confirm text: what the full reset changes and what it leaves alone. */
 export const FULL_RESET_RESETS_TEXT = 'Stiftglättung, Handschrift-Feinabstimmung, Leistungs- und Speicheroptionen, Update-Verhalten, Autospeichern, Editor-Verhalten (Zeilenlänge, Zoom, Rechtschreibung, Formatierungszeichen) und Experimente ohne Nebenwirkung.'
-export const FULL_RESET_KEEPS_TEXT = 'Farbschema und Farben, Sprache, Schriften, Konto, Sync, Vault- und Ordnerpfade, KI-Anbieter und Schlüssel, Werkzeugleisten-Profile, eigenes Symbol und Fensteraufteilung.'
+export const FULL_RESET_KEEPS_TEXT = 'Farbschema und Farben, Sprache, Schriften, Konto, Sync, Vault- und Ordnerpfade, AI-Anbieter und Schlüssel, Werkzeugleisten-Profile, eigenes Symbol und Fensteraufteilung.'
 
 /** The settings after a reset: defaults for the behaviour/tuning keys only, everything else stays exactly as it is. */
 export const settingsAfterFullReset = (current: AppSettings, defaults: AppSettings): AppSettings => {

@@ -79,7 +79,7 @@ export function PersonalDictionarySection() {
         ? <small className="personal-dictionary__status">Noch keine eigenen Wörter.</small>
         : <ul className="personal-dictionary__list" aria-label="Eigene Wörter">
           {shown.map((word) => (
-            <li key={word}><span>{word}</span><button type="button" className="icon-button" title="Entfernen" aria-label={`${word} entfernen`} onClick={() => { removePersonalWord(word); setStatus(uiFormat('„{p1}“ entfernt.', '"{p1}" removed.', { p1: word })) }}><X size={13} /></button></li>
+            <li key={word}><span data-i18n-ignore="">{word}</span><button type="button" className="icon-button" title="Entfernen" aria-label={`${word} entfernen`} onClick={() => { removePersonalWord(word); setStatus(uiFormat('„{p1}“ entfernt.', '"{p1}" removed.', { p1: word })) }}><X size={13} /></button></li>
           ))}
         </ul>}
     </div>

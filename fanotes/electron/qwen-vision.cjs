@@ -7,6 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { assertModelDownloadUrl } = require('./download-hosts.cjs')
+const { readWorkerReply } = require('./qwen-vision-messages.cjs')
 
 /**
  * Optional Qwen3-VL vision recognizer for Intel Core Ultra NPUs.
@@ -305,20 +306,20 @@ function createQwenVisionService({
         if (path.isAbsolute(candidate)) {
           const info = await fsp.stat(candidate)
           if (!info.isFile()) {
-            errors.push(`${candidate}: keine ausführbare Datei`)
+            errors.push(`${candidate}: EISDIR`)
             continue
           }
           if (process.platform !== 'win32' && (info.mode & 0o111) === 0) {
-            errors.push(`${candidate}: nicht ausführbar`)
+            errors.push(`${candidate}: EACCES`)
             continue
           }
           return candidate
         }
         const lookedUp = await lookUpCommand(candidate, spawnImpl)
         if (lookedUp && fs.existsSync(lookedUp)) return lookedUp
-        errors.push(`${candidate}: nicht gefunden`)
+        errors.push(`${candidate}: ENOENT`)
       } catch (error) {
-        errors.push(`${candidate}: ${error instanceof Error ? error.message : String(error)}`)
+        errors.push(`${candidate}: ${error?.code ?? (error instanceof Error ? error.message : String(error))}`)
       }
     }
     throw new Error(
@@ -502,7 +503,7 @@ function createQwenVisionService({
             return
           }
           try {
-            resolve(JSON.parse(line))
+            resolve(readWorkerReply(JSON.parse(line)))
           } catch {
             reject(new Error(`Ungültige Worker-Antwort: ${line.slice(0, 200)}`))
           }
@@ -622,12 +623,11 @@ function createQwenVisionService({
       const devices = Array.isArray(runtime.devices) && runtime.devices.length
         ? runtime.devices.join(', ')
         : 'keine'
-      const hostHints = Array.isArray(runtime.host?.hints) ? runtime.host.hints.join(' ') : ''
+      // What the computer itself says about its NPU stands below this text, as a sentence of its own.
       return (
         'Keine Intel-NPU von OpenVINO erkannt '
         + `(sichtbare Geräte: ${devices}). `
         + 'Dein Core Ultra (z. B. Ultra X9 388H) hat eine NPU – sie muss vom Intel-NPU-Treiber und OpenVINO ≥2025 sichtbar sein. '
-        + (hostHints ? `${hostHints} ` : '')
         + 'Qwen3-VL bleibt bewusst NPU-only (kein CPU-Fallback).'
       )
     }

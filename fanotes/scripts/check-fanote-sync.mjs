@@ -1124,6 +1124,34 @@ try {
     D2.engine.dispose()
   }
 
+  // ── Another note at the same name (made later than the one synced) is never mixed with the old one ──
+  {
+    const LATER = '2026-12-05T08:00:00.000Z'
+    const files = { 'files/x.txt': encoder.encode('basis') }
+    const [replacedHere, replacedThere] = ['Tausch hier.fanote', 'Tausch dort.fanote']
+    const old = { md: 'Alte Notiz\n', title: 'Tausch', extra: files }
+    for (const name of [replacedHere, replacedThere]) A.host.put(name, (await makeNote(old)).bytes)
+    await syncOk(A, 'A uploads two notes')
+    await syncOk(B, 'B pulls them')
+    // Different entries on the two sides: without the rule the new text got the old note's file.
+    const another = (await makeNote({ md: 'Ganz andere Notiz\n', title: 'Tausch', created: LATER, extra: files })).bytes
+    const edited = (await makeNote({ ...old, modified: LATER, extra: { 'files/x.txt': encoder.encode('alte Notiz, bearbeitet') } })).bytes
+    A.host.put(replacedThere, another)
+    B.host.put(replacedThere, edited)
+    A.host.put(replacedHere, edited)
+    B.host.put(replacedHere, another)
+    await syncOk(A, 'A uploads its two')
+    await syncOk(B, 'B pulls them and keeps both notes')
+    for (const [name, theirs, mine] of [[replacedThere, another, edited], [replacedHere, edited, another]]) {
+      const copies = conflictCopies(B).filter((copy) => copy.startsWith(`${name.slice(0, -'.fanote'.length)} (`))
+      assert.equal(copies.length, 1, `${name}: one copy beside it`)
+      assert.deepEqual(B.host.bytes(name), theirs, `${name}: the server's note as it is`)
+      assert.deepEqual(B.host.bytes(copies[0]), mine, `${name}: this device's note whole in the copy`)
+    }
+    await syncOk(B, 'B settles')
+    await syncOk(A, 'A settles')
+  }
+
   A.engine.dispose()
   B.engine.dispose()
   console.log('check-fanote-sync: ok')

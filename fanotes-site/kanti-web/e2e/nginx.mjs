@@ -11,6 +11,9 @@ const found = (pattern) => {
 /** The policy of every response; `upgrade-insecure-requests` would turn the test server's http into https. */
 export const liveCsp = () => found(/add_header Content-Security-Policy "([^"]+)" always;/u)[1].replace('; upgrade-insecure-requests', '')
 
+/** The sync paths nginx forwards to this site; every other one is its own 404. */
+export const forwardedSyncPaths = () => new RegExp(found(/location ~ "(\^\/api\/v1\/sync\/[^"]+)"/u)[1], 'u')
+
 /** The largest request body nginx passes on to the sync API, in bytes (`m` is 1024 * 1024). */
 export const syncBodyLimit = () => {
   const [, size, unit] = found(/location ~ "\^\/api\/v1\/sync\/[^"]+" \{\s+client_max_body_size (\d+)([km]);/u)

@@ -1,6 +1,6 @@
 import { ArrowLeft, Check, CheckCircle2, CloudOff, Copy, FileText, Image as ImageIcon, LoaderCircle, PenLine, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { getUiLanguage, getUiLocale, translateUiText } from '../i18n'
+import { getUiDateLocale, getUiLocale, translateUiText, uiSentence } from '../i18n'
 import { createMarkerCoverage, drawInkStroke } from '../lib/inkStrokePaint'
 import { runNoteWork } from '../lib/sync/noteWorkClient'
 import { conflictFingerprint, type ConflictGroup, type ConflictKeep } from '../lib/sync/conflicts'
@@ -11,7 +11,7 @@ import { parseInkPreviewPage } from './InkPreviewLayer'
 import './syncConflicts.css'
 
 /** German or English, chosen when rendering: most lines here carry names, dates or counts. */
-const L = (de: string, en: string) => (getUiLanguage() === 'en' ? en : de)
+const L = uiSentence
 
 type Side = 'original' | 'copy'
 type Loaded = {
@@ -28,12 +28,12 @@ const entryNotice = (entry: ConflictEntry): Notice => {
     return { kind: 'info', text: L(`„${entry.title}“: eine der beiden Fassungen hat sich inzwischen geändert. Nichts wurde ersetzt; vergleiche bitte noch einmal.`, `“${entry.title}”: one of the versions changed in the meantime. Nothing was replaced; please compare again.`) }
   }
   if (entry.state === 'failed') {
-    return { kind: 'error', text: L(`„${entry.title}“ wurde nicht gelöst: ${entry.message ?? 'unbekannter Fehler'}`, `“${entry.title}” was not resolved: ${entry.message ? translateUiText(entry.message) : 'unknown error'}`) }
+    return { kind: 'error', text: L(`„${entry.title}“ wurde nicht gelöst: ${entry.message ?? L('unbekannter Fehler', 'unknown error')}`, `“${entry.title}” was not resolved: ${entry.message ? translateUiText(entry.message) : 'unknown error'}`) }
   }
   return {
     kind: 'success',
     text: keep === 'copy'
-      ? L(`„${entry.title}“: die Fassung von ${group.device ?? 'dem anderen Gerät'} gilt jetzt auf allen Geräten.`, `“${entry.title}”: the version from ${group.device ?? 'the other device'} now applies on all devices.`)
+      ? L(`„${entry.title}“: die Fassung von ${group.device ?? L('dem anderen Gerät', 'the other device')} gilt jetzt auf allen Geräten.`, `“${entry.title}”: the version from ${group.device ?? 'the other device'} now applies on all devices.`)
       : keep === 'original'
         ? L(`„${entry.title}“: die bisherige Fassung bleibt. Die Kopie wurde auf allen Geräten entfernt.`, `“${entry.title}”: the current version stays. The copy was removed on all devices.`)
         : L(`„${entry.title}“: beide Fassungen bleiben als eigene Dateien.`, `“${entry.title}”: both versions stay as separate files.`),
@@ -44,7 +44,7 @@ const formatWhen = (value: string | number | null | undefined) => {
   if (value === null || value === undefined || value === '') return null
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return null
-  return date.toLocaleString(getUiLocale(), { dateStyle: 'medium', timeStyle: 'short' })
+  return date.toLocaleString(getUiDateLocale(), { dateStyle: 'medium', timeStyle: 'short' })
 }
 
 const formatBytes = (bytes: number) => (bytes >= 1024 ** 2 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`)
@@ -403,7 +403,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
   const textual = (preview: ConflictPreview) => preview.kind === 'note' || preview.kind === 'text' || preview.kind === 'story'
   const identicalText = textual(previews.original) && textual(previews.copy) && diff.left.size === 0 && diff.right.size === 0
   const confirmText = confirm === 'copy'
-    ? L(`Die Fassung von ${group.device ?? 'der Kopie'} wird hochgeladen und ersetzt „${group.title}“ auf allen Geräten. Die bisherige Fassung bleibt im Archiv des Sync-Servers${window.fanotes?.platform !== 'web' ? ' und landet auf diesem Computer im Papierkorb' : ''}.`, `The version from ${group.device ?? 'the copy'} is uploaded and replaces “${group.title}” on all devices. The current version stays in the sync server's archive${window.fanotes?.platform !== 'web' ? ' and goes to this computer’s trash' : ''}.`)
+    ? L(`Die Fassung von ${group.device ?? L('der Kopie', 'the copy')} wird hochgeladen und ersetzt „${group.title}“ auf allen Geräten. Die bisherige Fassung bleibt im Archiv des Sync-Servers${window.fanotes?.platform !== 'web' ? ' und landet auf diesem Computer im Papierkorb' : ''}.`, `The version from ${group.device ?? 'the copy'} is uploaded and replaces “${group.title}” on all devices. The current version stays in the sync server's archive${window.fanotes?.platform !== 'web' ? ' and goes to this computer’s trash' : ''}.`)
     : confirm === 'original'
       ? L(`„${group.title}“ bleibt, wie es ist. Die Konfliktkopie wird auf allen Geräten entfernt; sie bleibt im Archiv des Sync-Servers${window.fanotes?.platform !== 'web' ? ' und im Papierkorb dieses Computers' : ''}.`, `“${group.title}” stays as it is. The conflict copy is removed on all devices; it stays in the sync server's archive${window.fanotes?.platform !== 'web' ? ' and in this computer’s trash' : ''}.`)
       : L('Beide Fassungen bleiben. Die Kopie heisst danach „… (Fassung …)“ und ist eine normale Datei.', 'Both versions stay. The copy is renamed “… (Fassung …)” and becomes an ordinary file.')

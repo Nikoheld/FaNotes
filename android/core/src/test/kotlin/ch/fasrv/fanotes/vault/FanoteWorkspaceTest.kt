@@ -221,26 +221,62 @@ class FanoteWorkspaceTest {
         assertEquals(before, mark(first))
     }
 
-    /** Another note took the file while this device had an edit in an entry of its own: it stays that other note. */
+    private fun pdfArchive(mark: String, created: String) = writeFanote(
+        FanoteWriteInput(
+            kind = FanoteKind.PDF.id, title = "Neu", created = created, modified = created, generator = FanoteTestVault.generator,
+            entries = mapOf(ENTRY_DOCUMENT_PDF to (placeholderPreviewPdf() + "\n%$mark\n".toByteArray()), ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+            preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
+        ),
+    ).bytes
+
+    /** Another note, made later, took the file while this device had an edit in an entry of its own: both stay, whole. */
     @Test
-    fun aMergeKeepsTheDateOfTheFileOnDisk() {
+    fun aLaterNoteOfTheSameNameIsNeverMergedWithTheWorkingCopy() {
         val f = fixture()
-        fun pdf(mark: String, created: String) = writeFanote(
-            FanoteWriteInput(
-                kind = FanoteKind.PDF.id, title = "Neu", created = created, modified = created, generator = FanoteTestVault.generator,
-                entries = mapOf(ENTRY_DOCUMENT_PDF to (placeholderPreviewPdf() + "\n%$mark\n".toByteArray()), ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
-                preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
-            ),
-        ).bytes
-        f.io.write("Neu.fanote", pdf("first", "2026-03-02T08:00:00.000Z"))
+        f.io.write("Neu.fanote", pdfArchive("first", "2026-03-02T08:00:00.000Z"))
         f.store.readNote("Neu.fanote")
         val side = "synthetic side page\n".toByteArray()
         FanoteOverlayIo(f.io) { f.workspace }.write(".fanotes/pdf-side/Neu.fanote.famd", side)
-        f.io.write("Neu.fanote", pdf("another", "2026-05-02T08:00:00.000Z"))
-        assertIs<FanotePackResult.Merged>(f.workspace.pack("Neu.fanote"))
+        val another = pdfArchive("another", "2026-05-02T08:00:00.000Z")
+        f.io.write("Neu.fanote", another)
+        val copy = assertIs<FanotePackResult.Conflict>(f.workspace.pack("Neu.fanote")).copyPath
+        assertContentEquals(another, bytes(f, "Neu.fanote"))
+        val kept = openFanote(bytes(f, copy))
+        assertContentEquals(side, kept.read(ENTRY_SIDE_PAGES))
+        assertTrue(kept.read(ENTRY_DOCUMENT_PDF).decodeToString().contains("%first"))
+        assertEquals("2026-03-02T08:00:00.000Z", kept.manifest.created)
+        assertTrue(FANOTE_WRITTEN_BACK in kept.manifest.unknownKeys)
+    }
+
+    /** The two lists stay one note whatever their date says. */
+    @Test
+    fun aListWithAnotherDateIsStillMerged() = listOf("2026-05-02T08:00:00.000Z", "2026-01-02T08:00:00.000Z").forEach { date ->
+        val f = fixture()
+        val path = fanoteTwinOf(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
+        f.io.write(path, pdfArchive("first", "2026-03-02T08:00:00.000Z"))
+        f.workspace.editing(path) { session ->
+            java.io.File(session.dir, "extra").mkdirs()
+            java.io.File(session.dir, "extra/x.txt").writeText("mine")
+            f.workspace.markEdited(session)
+        }
+        f.io.write(path, pdfArchive("first", date))
+        assertIs<FanotePackResult.Merged>(f.workspace.pack(path), date)
+    }
+
+    /** The same note, changed elsewhere, or one whose date nobody can read: an edit in an entry of its own goes into the file, which keeps its date. */
+    @Test
+    fun aMergeKeepsTheDateOfTheFileOnDisk() = listOf("2026-03-02T08:00:00.000Z", "unbekannt").forEach { date ->
+        val f = fixture()
+        f.io.write("Neu.fanote", pdfArchive("first", "2026-03-02T08:00:00.000Z"))
+        f.store.readNote("Neu.fanote")
+        val side = "synthetic side page\n".toByteArray()
+        FanoteOverlayIo(f.io) { f.workspace }.write(".fanotes/pdf-side/Neu.fanote.famd", side)
+        f.io.write("Neu.fanote", pdfArchive("another", date))
+        assertIs<FanotePackResult.Merged>(f.workspace.pack("Neu.fanote"), date)
         val merged = openFanote(bytes(f, "Neu.fanote"))
         assertContentEquals(side, merged.read(ENTRY_SIDE_PAGES))
-        assertEquals("2026-05-02T08:00:00.000Z", merged.manifest.created)
+        assertTrue(merged.read(ENTRY_DOCUMENT_PDF).decodeToString().contains("%another"))
+        assertEquals(date, merged.manifest.created)
     }
 
     /** The archive is replaced after it was hashed but before the working copy is extracted: the pack must still see a newer remote. */
@@ -676,5 +712,23 @@ class FanoteWorkspaceTest {
         println("FANOTE-MEASURE 50MB pdf note working copy: open=${openMs} ms, pack=${packMs} ms, heap growth=${growth / 1024} KiB, archive=${Files.size(root.resolve("Gross.fanote"))} B")
         assertTrue(growth < 32L * 1024 * 1024, "heap grew by $growth bytes")
         root.toFile().deleteRecursively()
+    }
+
+    /** "Frühere Versionen" of a converted note: listed under the path the store names, kept before a restore, moved along. */
+    @Test
+    fun theHistoryOfAnArchiveIsFoundKeptAndMoved() {
+        val f = fixture()
+        val path = "Chemie/Säuren.fanote"
+        val note = f.store.readNote(path)
+        f.store.keepInHistory(note)
+        val listed = listNoteHistory(f.io, f.store.historyPath(note))
+        assertEquals(1, listed.size)
+        assertEquals(note.markdown.trimEnd(), readNoteHistory(f.io, f.store.historyPath(note), listed.single().id).content.trimEnd())
+        val saved = f.store.save(note, note.document, note.markdown + "\nneu\n", "2026-12-25T10:00:00.000Z")
+        f.store.keepInHistory(saved)
+        assertEquals(2, listNoteHistory(f.io, f.store.historyPath(saved)).size)
+        f.workspace.pack(path)
+        val moved = f.store.rename(path, "Laugen")
+        assertEquals(2, listNoteHistory(f.io, f.store.historyPath(f.store.readNote(moved))).size)
     }
 }

@@ -1,6 +1,6 @@
 import { ScrollText } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { getUiLocale, translateUiText, uiFormat } from '../i18n'
+import { getUiDateLocale, getUiLocale, translateUiText, uiFormat } from '../i18n'
 import type { AuditJournalStatus } from '../types'
 import './diagnostics.css'
 
@@ -8,7 +8,7 @@ const sizeText = (bytes: number) => {
   const [value, unit] = bytes >= 1024 ** 2 ? [bytes / 1024 ** 2, 'MB'] : [bytes / 1024, 'KB']
   return `${value.toLocaleString(getUiLocale(), { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`
 }
-const dayText = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(getUiLocale(), { day: 'numeric', month: 'long', year: 'numeric' })
+const dayText = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(getUiDateLocale(), { day: 'numeric', month: 'long', year: 'numeric' })
 
 type Action = 'on' | 'off' | 'clear' | 'folder'
 const FAILED: Record<Action, string> = {

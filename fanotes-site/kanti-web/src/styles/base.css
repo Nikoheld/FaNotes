@@ -96,6 +96,10 @@ button.card:hover, .card[role='button']:hover { border-color: color-mix(in srgb,
 .banner-danger { background: var(--danger-soft); }
 .banner-danger > .icon { color: var(--danger); }
 .banner-text { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+/* A newer version waits (components/UpdateNotice): below an open dialog, above the page. */
+.update-notice { position: fixed; z-index: 40; right: var(--s4); bottom: var(--s4); max-width: calc(100vw - 2 * var(--s4)); display: flex; align-items: center; gap: var(--s3); padding: 10px 14px; background: var(--raised); border: 1px solid var(--hairline); border-radius: var(--radius-m); box-shadow: var(--shadow-3); }
+.update-notice .button { flex: none; }
+@media (max-width: 640px) { .update-notice { bottom: calc(72px + env(safe-area-inset-bottom)); } }
 .banner .button, .banner .link { flex: none; margin: 0; }
 
 .toggle-row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: var(--s4); padding: 10px 2px; cursor: pointer; }

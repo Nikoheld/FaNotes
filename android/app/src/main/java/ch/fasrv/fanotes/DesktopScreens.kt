@@ -8423,7 +8423,8 @@ private fun SettingsPage(
                                     color = LocalStatusInk.current.muted,
                                 )
                                 if (!sync.error.isNullOrBlank()) {
-                                    Text(sync.error.orEmpty(), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                                    val damaged = ch.fasrv.fanotes.sync.DAMAGED_NOTE_MESSAGE
+                                    Text(sync.error.orEmpty().replace(damaged, ch.fasrv.fanotes.desk.ChromeText.ui(damaged)), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                                 }
                                 // Notes of another account: nothing moves until the user takes them over (desktop: E-22).
                                 val foreign = sync.foreignVault

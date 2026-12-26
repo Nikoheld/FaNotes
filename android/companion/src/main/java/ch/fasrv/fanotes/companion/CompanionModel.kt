@@ -1659,12 +1659,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     fun createFolder(title: String) = perform(t(R.string.folder_created)) { graph.store.createFolder(noteFolder, title); graph.engine.notifyLocalChange() }
     fun renameNote(node: VaultNode, title: String) = perform(t(R.string.renamed)) {
-        val next = changingNote(node.path) { graph.store.rename(node.path, title) }
-        if (next != node.path) graph.engine.markDeleted(node.path) else graph.engine.notifyLocalChange()
+        changingNote(node.path) { graph.store.rename(node.path, title) }
+        graph.engine.notifyLocalChange()
     }
     fun moveNote(node: VaultNode, folder: String) = perform(t(R.string.moved)) {
-        val next = changingNote(node.path) { graph.store.moveEntry(node.path, folder) }
-        if (next != node.path) graph.engine.markDeleted(node.path) else graph.engine.notifyLocalChange()
+        changingNote(node.path) { graph.store.moveEntry(node.path, folder) }
+        graph.engine.notifyLocalChange()
     }
     fun duplicateNote(node: VaultNode) = perform(t(R.string.note_duplicated)) {
         changingNote(node.path) { graph.store.duplicateNote(node.path) }
@@ -1672,7 +1672,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
     fun trashNote(node: VaultNode) = perform(t(R.string.moved_to_recently_deleted)) {
         changingNote(node.path) { graph.store.trashEntry(node.path, UUID.randomUUID().toString(), ch.fasrv.fanotes.famd.isoNow()) }
-        graph.engine.markDeleted(node.path)
+        graph.engine.notifyLocalChange()
     }
     /**
      * Runs [change] on the entry [shown] of the library with the conversion kept off it (see NoteGate), and only on that
