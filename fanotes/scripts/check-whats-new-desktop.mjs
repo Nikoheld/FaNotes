@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { connectApp } from './lib/connect-app.mjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const skip = (why) => { console.log(`whats-new-desktop: skipped (${why})`); process.exit(0) }
@@ -60,7 +61,7 @@ const shot = async (page, name, full = false) => {
 /** Own connect: the first-run shell has no file tree, so the page is found by the preload API only. */
 const connectAny = async (app) => {
   let browser = null
-  for (let i = 0; i < 300 && !browser; i += 1) { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${app.port}`) } catch { await sleep(300) } }
+  for (let i = 0; i < 300 && !browser; i += 1) { try { browser = await connectApp(chromium, app.port) } catch { await sleep(300) } }
   if (!browser) throw new Error('no debugging port')
   for (let i = 0; i < 300; i += 1) {
     for (const page of browser.contexts().flatMap((c) => c.pages())) {

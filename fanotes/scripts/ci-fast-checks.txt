@@ -253,3 +253,4 @@ check-ink-arrival.cjs
 check-ink-step-carry.mjs
 check-list-names.mjs
 check-vault-watch.cjs
+check-connect-app.mjs
