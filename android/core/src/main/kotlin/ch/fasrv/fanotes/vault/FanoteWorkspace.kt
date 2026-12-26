@@ -205,6 +205,7 @@ private class SessionTreeIo(
     override fun mkdir(path: String) = if (history("$path/")) vault.mkdir(path) else tree.mkdir(path)
     override fun readHead(path: String, maxBytes: Int) = if (history(path)) vault.readHead(path, maxBytes) else tree.readHead(path, maxBytes)
     override fun freeBytes(): Long = vault.freeBytes()
+    override val historyMoves get() = vault.historyMoves
 }
 
 /** session.json: what the working copy was opened from. Written atomically after every change. */
@@ -371,6 +372,16 @@ class FanoteWorkspace(
 
     /** Runs [block] under the lock of [path] (with the session open now, if any). */
     internal fun <T> locked(path: String, block: () -> T): T = synchronized(lockOf(normalize(path))) { block() }
+
+    /**
+     * Packs and closes the working copy of [path], then runs [action] with nobody saving into it or packing it. Not run
+     * (this throws) while something of the copy is not in the archive.
+     */
+    fun alone(path: String, action: () -> Unit): Unit = locked(path) {
+        close(path)
+        check(!sessions.containsKey(normalize(path))) { "$path has unsaved changes" }
+        action()
+    }
 
     /** The working copy was saved: mark it dirty (the pack happens at the next safe point). */
     private fun edited(session: FanoteSession) {

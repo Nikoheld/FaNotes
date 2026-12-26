@@ -677,4 +677,22 @@ class FanoteWorkspaceTest {
         assertTrue(growth < 32L * 1024 * 1024, "heap grew by $growth bytes")
         root.toFile().deleteRecursively()
     }
+
+    /** "Frühere Versionen" of a converted note: listed under the path the store names, kept before a restore, moved along. */
+    @Test
+    fun theHistoryOfAnArchiveIsFoundKeptAndMoved() {
+        val f = fixture()
+        val path = "Chemie/Säuren.fanote"
+        val note = f.store.readNote(path)
+        f.store.keepInHistory(note)
+        val listed = listNoteHistory(f.io, f.store.historyPath(note))
+        assertEquals(1, listed.size)
+        assertEquals(note.markdown.trimEnd(), readNoteHistory(f.io, f.store.historyPath(note), listed.single().id).content.trimEnd())
+        val saved = f.store.save(note, note.document, note.markdown + "\nneu\n", "2026-12-25T10:00:00.000Z")
+        f.store.keepInHistory(saved)
+        assertEquals(2, listNoteHistory(f.io, f.store.historyPath(saved)).size)
+        f.workspace.pack(path)
+        val moved = f.store.rename(path, "Laugen")
+        assertEquals(2, listNoteHistory(f.io, f.store.historyPath(f.store.readNote(moved))).size)
+    }
 }

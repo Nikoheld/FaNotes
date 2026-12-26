@@ -299,7 +299,11 @@ class AppGraph(context: Context) {
     private val noteChanges = object : ch.fasrv.fanotes.vault.NoteChanges {
         override fun moving(from: String, to: String?, move: () -> Unit) = shares.noteChanges.moving(from, to, move)
     }
-    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges)
+    /** A rename of a folder does not wait for the histories of its notes (see HistoryMoves). */
+    private fun afterMove(work: () -> Unit) {
+        scope.launch { work() }
+    }
+    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges, afterMove = ::afterMove)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
     /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
@@ -345,7 +349,7 @@ class AppGraph(context: Context) {
             }
         }
         // Every build that reads and writes `.fanote` says so, whatever its flag (FANOTE-SERVER-API.md 1).
-        syncApi = SyncApi(OkHttpSyncTransport(), clientHeader = {
+        syncApi = SyncApi(OkHttpSyncTransport(defaultHeaders = ::languageHeader), clientHeader = {
             ch.fasrv.fanotes.sync.syncClientHeader("tablet", installedAppVersion(appContext), "android", listOf(ch.fasrv.fanotes.sync.FANOTE_CAPABILITY))
         })
         engine = SyncEngine(
@@ -469,6 +473,8 @@ class AppGraph(context: Context) {
                         busyWaitMs = fanoteBusyWaitMs,
                         quietMs = fanoteQuietMs,
                         gate = noteGate,
+                        exclusive = { path, action -> fanoteWorkspace.alone(path, action) },
+                        rename = { path, name -> store.rename(path, name) },
                     )
                 },
                 syncCycle = {
@@ -516,7 +522,7 @@ class AppGraph(context: Context) {
         fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
         pendingInserts = pendingInsertsFor(io, id)
         vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
-        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges)
+        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace, newArchiveGenerator = ::newArchiveGenerator, pendingInserts = pendingInserts, changes = noteChanges, afterMove = ::afterMove)
     }
 
     private fun bindSafVault(io: VaultIo, treeUri: String) {
@@ -695,6 +701,10 @@ class AppGraph(context: Context) {
 
     private val deskSealer = KeystoreDeskSealer()
     @Volatile private var deskCache: Pair<String, Map<String, String>>? = null
+
+    /** The app's language for the server, which words its errors in it (else they come in English). */
+    fun languageHeader(): Map<String, String> =
+        ch.fasrv.fanotes.desk.acceptLanguageHeader(readDesk()["ui-language"], listOf(java.util.Locale.getDefault().toLanguageTag()))
 
     /** The desk settings; the AI keys and the homework secret are opened from their keystore-sealed form (B-26). */
     fun readDesk(): Map<String, String> {
