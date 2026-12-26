@@ -1101,13 +1101,18 @@ export default function App({ startupBootstrap }: AppProps) {
   const sidebarVisibleRef = useRef(sidebarVisible)
   sidebarVisibleRef.current = sidebarVisible
   useEffect(() => {
-    const narrow = window.matchMedia(NARROW_WINDOW)
+    let narrow = window.matchMedia(NARROW_WINDOW).matches
     const follow = () => {
-      if (narrow.matches) foldedByWidthRef.current = sidebarVisibleRef.current
-      if (narrow.matches || foldedByWidthRef.current) setSidebarVisible(!narrow.matches)
+      const now = window.matchMedia(NARROW_WINDOW).matches
+      if (now === narrow) return
+      narrow = now
+      if (now) foldedByWidthRef.current = sidebarVisibleRef.current
+      // Drawn before the open page looks at the new width (capture, flushSync): otherwise it takes the width of the
+      // whole window without a sidebar and keeps it.
+      if (now || foldedByWidthRef.current) flushSync(() => setSidebarVisible(!now))
     }
-    narrow.addEventListener('change', follow)
-    return () => narrow.removeEventListener('change', follow)
+    window.addEventListener('resize', follow, true)
+    return () => window.removeEventListener('resize', follow, true)
   }, [])
   const [inspectorVisible, setInspectorVisible] = useState(false)
   // Window fullscreen where only the toolbar and the document stay. Pure CSS hides the rest, so leaving restores the layout as it was.
