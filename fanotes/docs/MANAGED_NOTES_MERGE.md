@@ -72,6 +72,14 @@ joins it (R), and the result is uploaded in the same cycle (`joinNewList`, cases
 - **The same task, different content:** the later `updatedAt` wins. The same or no time: refuse. Events: as above, both stay.
 - **The three standard calendars** every new list starts with are no edit while they are unchanged: one R has under that id,
   perhaps renamed, stays as in R; one R does not have comes back only for an event in it. Also for "The two names", rule 3.
+- **Written anew, or the old list put back?** (`isWrittenAnew`) Looked at once, at the first sync that finds the list changed under
+  the user's open trash or rename mark. It is new when it holds none of the tasks or events of the common version, by id. Calendars do not
+  count, nor do events the app makes itself with a fixed id (`hw:…` for due homework, `schulnetz-…` for an exam): they come back in a
+  really new calendar. In the task list every id counts. An empty list is new. Otherwise it is the old list, renamed back or
+  restored: the ordinary merge with the common version, and the size guard as for any list. Without the mark it is always the
+  ordinary merge. The common version is only let go after this look; while the list cannot be read, the mark stays.
+  Limits: put back and then every old entry deleted, or only such made events left, counts as new, so the old entries come back.
+  An imported `.ics` keeps the ids of its file: imported again into a new calendar, it counts as the old one.
 - **Only after the user's own trash or rename** in the app (the open mark, `isNewList`). Any other list the guard refuses keeps
   its conflict copy, also when it holds nothing new: it may be the user's own large deletion, and the copy is its only trace.
 - **L without entries, or an empty file:** R as it is, no copy.

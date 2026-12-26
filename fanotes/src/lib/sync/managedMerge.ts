@@ -271,6 +271,29 @@ export const mergeManagedText = (kind: ManagedKind, base: string | null, local: 
 }
 
 /**
+ * Events the app makes by itself with a fixed id: due homework (homeworkCalendar.ts) and exams taken over from the school. They
+ * come back in a really new calendar. In the task list every id is an entry of the user's.
+ */
+const GENERATED_EVENT = /^(?:hw:|schulnetz-)/u
+
+/**
+ * Whether the user's trash or rename left `local` as a list written anew, or as the old one put back: it is new when it holds
+ * none of the entries of `base`, the common version (docs/MANAGED_NOTES_MERGE.md, "A new list in place of a long one"). Calendars
+ * are no entries. Without a common version it is taken for new, which deletes nothing. Null: `local` cannot be read.
+ */
+export const isWrittenAnew = (kind: ManagedKind, base: string | null, local: string): boolean | null => {
+  const ids = (source: string) => {
+    const document = readSide(kind, source)?.document
+    if (!document) return null
+    return 'tasks' in document ? document.tasks.map((task) => task.id) : document.events.map((event) => event.id).filter((id) => !GENERATED_EVENT.test(id))
+  }
+  const mine = ids(local)
+  if (!mine) return null
+  const common = new Set(base === null ? [] : ids(base))
+  return !mine.some((id) => common.has(id))
+}
+
+/**
  * `fresh`, a list written anew, without the calendars every new list starts with. They are no edit: one `current` has under
  * the same id, perhaps renamed by the user, stays as it is there, and one the user deleted comes back only for an event in it.
  */

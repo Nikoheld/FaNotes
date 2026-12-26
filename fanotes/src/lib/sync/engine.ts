@@ -3300,6 +3300,8 @@ export class SyncEngine {
         ...fanoteFacts(path, local.bytes),
         ...noteDates(path, local.bytes, undefined, localIsAnother ? [] : dates),
       }
+      // Sent already, before the app ended: from here on this is the common version.
+      if (this.isNewList(path)) this.forgetReplaced(path)
       if (local.sha256 === meta.sha256 && this.mergeBasesOn(path)) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: (await canonicalNote(path, local.bytes, local.judged)).bytes })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
@@ -3814,7 +3816,7 @@ export class SyncEngine {
     // the first in sort order) is synced; the other stays here, is listed as failed and is never changed.
     this.twinLosers = this.findUnicodeTwins(entries)
     for (const [loser, winner] of this.twinLosers) this.failures.set(loser, `Ein Name, der sich nur in der Schreibweise von Umlauten/Akzenten von „${winner}“ unterscheidet, wird schon synchronisiert. Benenne eine der Dateien um.`)
-    if (this.state.gone) for (const entry of entries) this.noteReplaced(entry.path, entry)
+    if (this.state.gone) for (const entry of entries) await this.noteReplaced(entry.path, entry)
     for (const path of this.state.replaced ?? []) if (this.acceptsPath(path) && !present.has(path) && !this.offlineFolderOf(path)) this.forgetReplaced(path)
     for (const entry of entries) {
       if (this.twinLosers.has(entry.path)) continue
@@ -4864,6 +4866,7 @@ export class SyncEngine {
     const state = this.state
     state.pendingDeletes = state.pendingDeletes.filter((entry) => (
       !considered.has(entry)
+      || [...this.unreadLists].some((list) => presentNow.has(list) && (list === entry || list.startsWith(`${entry}/`)))
       || tracked.some((candidate) => (candidate === entry || candidate.startsWith(`${entry}/`)) && !presentNow.has(candidate))
     ))
     const gone = state.gone?.filter((entry) => state.pendingDeletes.includes(entry))
@@ -4925,21 +4928,33 @@ export class SyncEngine {
    * mark is used up after one cycle, while the note can still be open or its upload can fail. The two lists
    * keep their own rule (docs/MANAGED_NOTES_MERGE.md, "A new list in place of a long one").
    */
-  private noteReplaced(path: string, now: { size: number; mtimeMs: number }) {
+  private async noteReplaced(path: string, now: { size: number; mtimeMs: number }) {
     const base = this.state?.files[path]
     if (!this.state || !base || this.state.replaced?.includes(path)) return
     if (base.size === now.size && base.mtimeMs === now.mtimeMs) return
     if (!this.state.gone?.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) return
     if (managedKindOfPath(path) !== null) {
+      // The user may also have put the old list back and gone on in it: then it is no other list, and what it lacks was deleted.
+      const { state } = this
+      const local = await this.host?.read(path).catch(() => null)
+      const anew = local && await runNoteWork('listWrittenAnew', { path, base: await this.loadBase(path, base), baseSha256: base.sha256, local })
+      if (this.state !== state || state.files[path] !== base || state.replaced?.includes(path)) return
+      // Not readable now: the mark stays for the next look (see `settlePendingDeletes`).
+      if (typeof anew === 'boolean') this.unreadLists.delete(path)
+      else this.unreadLists.add(path)
+      if (!anew) return
       // A list written anew: the synced version is no common version of it. An entry it lacks was not deleted.
       this.dropBase(base.id)
     }
     this.state.replaced = [...(this.state.replaced ?? []), path]
   }
 
+  /** Lists under an open mark that could not be read yet, so nobody knows whether they are the old one (see `noteReplaced`). */
+  private readonly unreadLists = new Set<string>()
+
   private async noteReplacedNow(path: string) {
     const stat = await this.statOf(path)
-    if (stat) this.noteReplaced(path, stat)
+    if (stat) await this.noteReplaced(path, stat)
   }
 
   private isReplaced(path: string) {

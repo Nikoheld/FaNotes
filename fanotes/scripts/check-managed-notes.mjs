@@ -164,7 +164,7 @@ await check('rule: no line merge ever touches such a list, in a note of any name
 })
 
 // A list written anew joins the account's (scripts/fixtures/new-list-cases.json).
-const { cases: newListCases } = JSON.parse(readFileSync(new URL('./fixtures/new-list-cases.json', import.meta.url), 'utf8'))
+const { cases: newListCases, common: commonCases } = JSON.parse(readFileSync(new URL('./fixtures/new-list-cases.json', import.meta.url), 'utf8'))
 assert.ok(newListCases.length >= 27, 'the shared cases are there')
 const { noteWork } = await load('/src/lib/sync/noteWork.ts')
 for (const item of newListCases) for (const extension of ['md', 'fanote']) {
@@ -178,6 +178,25 @@ for (const item of newListCases) for (const extension of ['md', 'fanote']) {
     assert.deepEqual(sorted(plain(read.text(textIn(path, result.bytes)))), sorted(plain(read.text(`${read.marker}\n${stringifyForComment({ version: 1, ...item.expected })}\n-->\n`))))
   })
 }
+assert.ok(commonCases.length >= 12, 'the shared cases with a common version are there')
+for (const item of commonCases) for (const extension of ['md', 'fanote']) {
+  const path = `${LISTS[item.kind].name}.${extension}`
+  await check(`list with a common version ${item.id} (.${extension}): ${item.title}`, async () => {
+    const [base, local, remote] = await Promise.all([item.base, item.local, item.server].map((text) => (extension === 'md' ? encoder.encode(text) : archive(LISTS[item.kind].name, text))))
+    const sha = 'a'.repeat(64)
+    const stored = extension === 'md' ? base : buildFanoteBase(base, sha)
+    const anew = item.marked ? await noteWork.listWrittenAnew({ path, base: stored, baseSha256: sha, local }) : false
+    assert.equal(anew, item.anew)
+    if (item.marked) assert.equal(await noteWork.listWrittenAnew({ path, base: null, baseSha256: '', local }), item.anew === null ? null : true, 'without a common version nothing is deleted')
+    const more = { local, remote, generator: GENERATOR, now: Date.parse(T0) }
+    const { result } = anew ? await noteWork.joinNewList({ path, ...more })
+      : extension === 'md' ? noteWork.mergeNote({ base, local, remote, raw: local }) : await noteWork.mergeFanote({ base: stored, baseSha256: sha, managed: true, ...more })
+    if (item.expected === 'refuse') { assert.equal(result, null); return }
+    if (item.expected === 'server') { assert.deepEqual(result, { kind: 'remote' }); return }
+    const read = readAs[item.kind]
+    assert.deepEqual(sorted(plain(read.text(textIn(path, result.kind === 'remote' ? remote : result.bytes)))), sorted(plain(read.text(`${read.marker}\n${stringifyForComment({ version: 1, ...item.expected })}\n-->\n`))))
+  })
+}
 await check('new list: an archive of no bytes adds nothing', async () => {
   const remote = await archive('Kalender', calendarText([event('x')]))
   assert.deepEqual((await noteWork.joinNewList({ path: 'Kalender.fanote', local: new Uint8Array(), remote, generator: GENERATOR, now: 0 })).result, { kind: 'remote' })
@@ -189,29 +208,35 @@ const makeDevice = (id, name) => {
   const store = { state: new Map(), secrets: new Map() }
   let clock = 1_700_000_000_000
   /** `beforeUpload`: runs once, right before the next upload reaches the server. `refused`: uploads answered with 409. */
-  const wire = { beforeUpload: null, refused: 0, puts: 0, fail: null }
-  const engine = new SyncEngine(new SyncApi(ORIGIN, async (input, init = {}) => {
-    const hook = init.method === 'PUT' ? wire.beforeUpload : null
-    if (hook) { wire.beforeUpload = null; await hook() }
-    if (init.method === 'PUT' && wire.fail) return new Response(JSON.stringify({ error: 'refused' }), { status: 400, headers: { 'content-type': 'application/json' } })
-    const response = await fetch(input, init)
-    if (init.method === 'PUT') wire.puts += 1
-    if (init.method === 'PUT' && response.status === 409) wire.refused += 1
-    return response
-  }))
-  engine.attach({
-    async vaultId() { return `vault-managed-${id}` },
-    async scan() { return [...files].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
-    async read(path) { const file = files.get(path); if (!file) throw new Error('ENOENT'); return file.bytes },
-    async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
-    async remove(path) { files.delete(path) },
-    async readState(vault) { return store.state.get(vault) ?? null },
-    async writeState(vault, json) { if (json === null) store.state.delete(vault); else store.state.set(vault, json) },
-    async readSecrets(slot = 'account') { return store.secrets.get(slot) ?? null },
-    async writeSecrets(json, slot = 'account') { if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json) },
-  }, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases: true, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+  const wire = { beforeUpload: null, refused: 0, puts: 0, fail: null, unreadable: null }
+  let engine
+  const open = () => {
+    engine = new SyncEngine(new SyncApi(ORIGIN, async (input, init = {}) => {
+      const hook = init.method === 'PUT' ? wire.beforeUpload : null
+      if (hook) { wire.beforeUpload = null; await hook() }
+      if (init.method === 'PUT' && wire.fail) return new Response(JSON.stringify({ error: 'refused' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      const response = await fetch(input, init)
+      if (init.method === 'PUT') wire.puts += 1
+      if (init.method === 'PUT' && response.status === 409) wire.refused += 1
+      return response
+    }))
+    engine.attach({
+      async vaultId() { return `vault-managed-${id}` },
+      async scan() { return [...files].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
+      async read(path) { const file = files.get(path); if (!file || wire.unreadable === path) throw new Error(file ? 'EACCES' : 'ENOENT'); return file.bytes },
+      async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
+      async remove(path) { files.delete(path) },
+      async readState(vault) { return store.state.get(vault) ?? null },
+      async writeState(vault, json) { if (json === null) store.state.delete(vault); else store.state.set(vault, json) },
+      async readSecrets(slot = 'account') { return store.secrets.get(slot) ?? null },
+      async writeSecrets(json, slot = 'account') { if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json) },
+    }, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases: true, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
+  }
+  open()
   return {
-    engine, files, store, wire,
+    get engine() { return engine }, files, store, wire,
+    /** The app is closed and started again. */
+    restart: async () => { await engine.persistChain; engine.dispose(); open(); await engine.start() },
     put: async (path, text, title) => { clock += 1000; files.set(path, { bytes: path.endsWith('.fanote') ? await archive(title, text, new Date(clock).toISOString()) : encoder.encode(text), mtimeMs: clock }) },
     text: (path) => textIn(path, files.get(path).bytes),
     sync: async () => { await engine.syncNow('manual'); await engine.flushMergeBases(); assert.equal(engine.getState().status, 'idle', `${name}: ${engine.getState().error}`) },
@@ -753,6 +778,106 @@ for (const list of Object.values(LISTS)) {
       assert.equal(a.text(path), b.text(path), 'both devices hold the same list')
     })
   }
+}
+
+// ── A list the user put back ────────────────────────────────────────────────
+// Renamed and renamed back, or trashed and restored: still the old list. What is deleted in it is a deletion, and what the
+// other device deleted meanwhile stays deleted.
+for (const list of Object.values(LISTS)) for (const extension of ['md', 'fanote']) {
+  const path = `${list.name}.${extension}`
+  const doc = (ids, gone = []) => (list.entry === task ? tasksText(ids.map((id) => task(id)), { deletedTasks: gone.map((id) => ({ id, deletedAt: at(1) })) }) : list.text(ids.map((id) => list.entry(id))))
+  const all = ['old-1', 'old-2', 'old-3', 'old-4']
+  const putBack = (a, how) => {
+    const file = a.files.get(path)
+    a.files.delete(path)
+    a.engine.markGone(path, [])
+    if (how === 'renamed') { a.files.set(`Alt.${extension}`, file); a.files.delete(`Alt.${extension}`); a.engine.markGone(`Alt.${extension}`, []) }
+    a.files.set(path, file)
+  }
+  for (const how of ['renamed', 'trashed']) for (const first of ['this device', 'the other device']) for (const restart of [false, true]) {
+    await check(`list put back: ${how} and back, one deleted, the other device deleted one and added one, ${first} syncs first${restart ? ', the app restarted' : ''}: both stay deleted (${path})`, async () => {
+      const [a, b] = await pair()
+      await a.put(path, doc(all), list.name)
+      await settle(a, b)
+      await b.put(path, doc(['old-1', 'old-2', 'old-4', 'other-1'], ['old-3']), list.name)
+      if (first === 'the other device') await b.sync()
+      putBack(a, how)
+      await a.put(path, doc(['old-1', 'old-3', 'old-4'], ['old-2']), list.name)
+      if (restart) await a.restart()
+      await settle(a, b)
+      await settle(a, b)
+      for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [['old-1', 'old-4', 'other-1'], []])
+      assert.equal(a.text(path), b.text(path), 'both devices hold the same list')
+      assert.deepEqual([a.engine.state.replaced, a.engine.state.gone], [undefined, undefined], 'no mark stays')
+    })
+  }
+  // In a really new calendar the app puts due homework and exams back by itself, under the same ids.
+  if (list.entry === event) for (const made of ['hw:t1', 'schulnetz-e1']) await check(`list written anew: it holds ${made} again, made by the app: the old entries stay (${path})`, async () => {
+    const [a, b] = await pair()
+    await a.put(path, doc([...all, made]), list.name)
+    await settle(a, b)
+    await b.put(path, doc([...all, made, 'other-1']), list.name)
+    await b.sync()
+    a.files.delete(path)
+    a.engine.markGone(path, [])
+    await a.put(path, doc([made]), list.name)
+    await settle(a, b)
+    for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [[...all, made, 'other-1'].sort(), []])
+  })
+  if (list.entry === event) await check(`list emptied without a trash or rename, one added: the old entries stay away (${path})`, async () => {
+    const [a, b] = await pair()
+    await a.put(path, doc(all), list.name)
+    await settle(a, b)
+    await b.put(path, doc([...all, 'other-1']), list.name)
+    await b.sync()
+    await a.put(path, doc(['new-1']), list.name)
+    await settle(a, b)
+    for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [['new-1', 'other-1'], []])
+  })
+  await check(`list written anew: it cannot be read at first: the mark waits, the old entries stay (${path})`, async () => {
+    const [a, b] = await pair()
+    await a.put(path, doc(all), list.name)
+    await settle(a, b)
+    a.files.delete(path)
+    a.engine.markGone(path, [])
+    await a.put(path, doc(['new-1']), list.name)
+    a.wire.unreadable = path
+    await a.engine.syncNow('manual')
+    assert.deepEqual(a.engine.state.gone, [path], 'the mark is still there')
+    a.wire.unreadable = null
+    await b.put(path, doc([...all, 'other-1']), list.name)
+    await b.sync()
+    await settle(a, b)
+    for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [[...all, 'new-1', 'other-1'].sort(), []])
+    assert.equal(a.engine.state.gone, undefined)
+  })
+  for (const how of ['put back', 'written anew']) await check(`list ${how}: the app ends after the upload and before its state is saved, then the other device deletes one: it stays deleted (${path})`, async () => {
+    const [a, b] = await pair()
+    await a.put(path, doc(all), list.name)
+    await settle(a, b)
+    const text = how === 'put back' ? doc(['old-1', 'old-3', 'old-4'], ['old-2']) : doc(['new-1', 'new-2'])
+    const ids = list.ids(text)
+    if (how === 'put back') putBack(a, 'renamed')
+    else { a.files.delete(path); a.engine.markGone(path, []) }
+    await a.put(path, text, list.name)
+    await a.engine.persistChain
+    const before = new Map(a.store.state)
+    await a.sync()
+    // What the disk held before that sync, except the file itself.
+    a.engine.dispose()
+    await a.engine.persistChain
+    a.store.state.clear()
+    for (const [slot, value] of before) a.store.state.set(slot, value)
+    await a.restart()
+    await a.sync()
+    assert.deepEqual([a.engine.state.replaced, a.engine.state.gone], [undefined, undefined], 'sent already: no mark stays, and the size guard counts again')
+    await b.sync()
+    await b.put(path, doc(ids.slice(1), [ids[0]]), list.name)
+    await b.sync()
+    await a.put(path, doc([...ids, 'mine']), list.name)
+    await settle(a, b)
+    for (const device of [a, b]) assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [[...ids.slice(1), 'mine'].sort(), []])
+  })
 }
 
 await check('new list as an old file: the pass that puts them together comes soon after the archive is back, also right after another pass', async () => {
