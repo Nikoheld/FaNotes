@@ -704,7 +704,13 @@ if (!builtRenderer || !playwright) {
     if (await diagnostics.isVisible().catch(() => false)) await diagnostics.click()
 
     // Open the docx: converts and opens the PDF note.
+    // The first time it is asked: opening makes a note beside the file. A no leaves everything as it is.
     await row('Bericht.docx').click()
+    await page.locator('.confirm-dialog button', { hasText: 'Abbrechen' }).click()
+    await pause(700)
+    ok('a no to the question creates nothing', !fs.existsSync(v('Bericht.pdf')))
+    await row('Bericht.docx').click()
+    await page.locator('.confirm-dialog button', { hasText: 'PDF-Notiz anlegen' }).click()
     await pdfReady()
     await pause(900)
     ok('opening the docx creates Bericht.pdf next to it', fs.existsSync(v('Bericht.pdf')) && fs.readFileSync(v('Bericht.pdf')).toString('latin1', 0, 5) === '%PDF-')

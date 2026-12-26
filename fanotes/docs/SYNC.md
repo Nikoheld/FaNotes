@@ -374,6 +374,18 @@ always ended as a conflict copy. When the common version has no ink and no ink l
   different sections, or the page sizes differ and a side has text boxes, note links, annotations, sections or a stroke
   without readable points.
 
+### A task list or calendar in the trash
+
+When one device trashes the list (or renames it) and another device changed it meanwhile, the change beats the deletion: the list stays
+with its old entries too, joined by whatever the first device has put in a new list since. Without a change by the other device the
+trashed list stays in the trash. How two lists are joined is in `MANAGED_NOTES_MERGE.md`.
+
+Whether the list is a new one or the old one put back is the rule of `MANAGED_NOTES_MERGE.md` ("A new list in place of a long one"),
+with the desktop's cases (`scripts/fixtures/new-list-cases.json`, `common`). Android asks at each look while the mark is open
+(`isListWrittenAnew`). The mark goes once the account's version is the common one (merged, sent, or found there already), after that write or upload
+went through, and stays while the list was not compared yet (it was busy, or a save came in between). A list taken away once more
+meanwhile keeps its mark: the engine counts how often a path was taken away.
+
 ### `.fanotes/` metadata
 
 The small JSON files under `.fanotes/` are written by every client, often on their own (a page turn, a colour,
