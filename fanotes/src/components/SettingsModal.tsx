@@ -2,7 +2,7 @@ import { readableError } from '../lib/fileErrors'
 import { penWidthShown, penWidthStored } from '../lib/penWidthScale'
 import { settingsSearchTargetAvailable } from '../lib/settingsSearch'
 import { FanoteFormatSettings } from './FanoteFormatSettings'
-import { FULL_RESET_KEEPS_TEXT, FULL_RESET_RESETS_TEXT, SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
+import { SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
 import { defaultSettingsForPlatform } from '../defaults'
 import {
   Accessibility,
