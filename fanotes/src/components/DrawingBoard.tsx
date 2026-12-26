@@ -490,6 +490,7 @@ import {
   INK_WIDTH_ANCHOR_CLASS,
   clearInkExtentStyles,
   inkExtentStyleValues,
+  inkWidthExtentFactor,
   inkOverlayPixelSize,
   INK_MAX_VIEW_QUALITY_ZOOM,
   INK_MIN_INLINE_QUALITY,
@@ -5658,18 +5659,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const applyInkExtentStyles = useCallback((height: number, width: number = sourceWidthRef.current) => {
     const paper = resolvePaperElement()
     if (!paper) return
+    // The width first: the height ratio read off the sheet of the old width was corrected one render later, and when that render
+    // ran in a resize observer, the sheet changed once more in the same frame ("ResizeObserver loop").
+    const widthExtent = inkWidthExtentFactor(Math.max(SOURCE_WIDTH, width))
+    paper.style.setProperty('--ink-width-extent', String(widthExtent))
+    paper.style.setProperty('--ink-page-width', `${Math.max(1, Math.round(width))}px`)
+    paper.classList.add(HAS_INK_EXTENT_CLASS)
+    paper.classList.toggle(INK_WIDTH_ANCHOR_CLASS, inkWidthNeedsAnchor(widthExtent))
     const styles = inkExtentStyleValues(height, Math.max(SOURCE_WIDTH, width), Math.max(1, paper.clientWidth))
     paper.style.setProperty('--ink-extent-ratio', String(styles.extentRatio))
-    paper.style.setProperty('--ink-width-extent', String(styles.widthExtent))
-    paper.style.setProperty('--ink-page-width', `${Math.max(1, Math.round(width))}px`)
     paper.style.setProperty('--ink-page-height', `${Math.max(1, Math.round(height))}px`)
     if (strokesRef.current.length || sectionsRef.current.length || activeStrokeRef.current) inkHeldRef.current = true
     holdInkSheet(paper, inkHeldRef.current ? height : null)
     const origin = textOriginCssPx(sourceOriginXRef.current, sourceOriginYRef.current)
     paper.style.setProperty('--text-origin-x', origin.x)
     paper.style.setProperty('--text-origin-y', origin.y)
-    paper.classList.add(HAS_INK_EXTENT_CLASS)
-    paper.classList.toggle(INK_WIDTH_ANCHOR_CLASS, inkWidthNeedsAnchor(styles.widthExtent))
     const plane = paper.closest('.paper-sheet-plane') as HTMLElement | null
     plane?.style.setProperty('--paper-scroll-room', `${SCROLL_ROOM}px`)
     plane?.style.setProperty('--text-origin-x', origin.x)
@@ -6021,17 +6025,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return false
   }, [resolvePaperElement, setPageExtent])
 
-  const fitPageToInk = useCallback(() => {
+  /** `written`: the strokes just drawn. On a PDF only they make room. */
+  const fitPageToInk = useCallback((written: readonly InkStroke[] = []) => {
     if (activeStrokeRef.current) return false
     const prevH = sourceHeightRef.current
     const prevW = sourceWidthRef.current
-    const box = inkAbsoluteBounds(strokesRef.current, prevW, prevH)
-    if (openingFitRef.current && resolvePaperElement()?.classList.contains('is-pdf-note')) {
-      // Ink beside or below a PDF's pages (written on the tablet) makes no room when the note is opened. The first change
-      // makes all of it at once: a capped edge let the sheet grow by one margin with every save.
-      box.maxX = Math.min(box.maxX, prevW)
-      box.maxY = Math.min(box.maxY, prevH)
-    }
+    const onPdf = Boolean(resolvePaperElement()?.classList.contains('is-pdf-note'))
+    // Ink beside or below a PDF's pages (written on the tablet) makes no room: the pages stand in the middle of the sheet,
+    // so they and that ink moved half of every growth to the side, and each save made the sheet wider again.
+    if (onPdf && !written.length) return false
+    const box = inkAbsoluteBounds(onPdf ? [...written] : strokesRef.current, prevW, prevH)
     if (openingFitRef.current && box.maxX <= prevW + 0.5 && box.maxY <= prevH + 0.5) return false
     const extent = writeExtentFromContent({ minX: 0, minY: 0, maxX: box.maxX, maxY: box.maxY })
     return setPageExtent(Math.max(prevH, extent.height), Math.max(prevW, extent.width))
@@ -8783,7 +8786,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const roomGrown = activeStroke && gestureToolRef.current === 'pen' && !scribbleDeleted && strokesRef.current.includes(activeStroke)
         ? ensureSectionRoom(activeStroke)
         : false
-      if (!roomGrown) fitPageToInk()
+      if (!roomGrown) fitPageToInk(activeStroke && strokesRef.current.includes(activeStroke) ? [activeStroke] : [])
     }
     scheduleRedraw()
   }, [analyzeMathCorrectionSelection, appendPointerEvent, bumpInkRevision, carryStroke, clearShapeDwellTimer, commitPendingSolverTap, commitStrokeToCanvas, ensureSectionRoom, fitPageToInk, inkExtentOf, flushPaintedLayoutGrow, inkMode, keepStepInk, mathSolverEnabled, mode, openMathSolverAtPoint, pointFromEvent, readShapeSnapProfile, planInkWindowNow, redraw, releaseTabletPan, scheduleRedraw, selectionPurpose, setDirty, settings.scribbleEraseSensitivity, sourceHeight, sourceWidth, trySnapActiveShape, queueBeautify, updateHistoryState, wipeLiveInk])
@@ -8899,7 +8902,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: ready.some((stroke) => stroke.purpose !== 'art') })
       setDirty(true)
       updateHistoryState()
-      fitPageToInk()
+      fitPageToInk(ready)
       scheduleRedraw()
     }
 
