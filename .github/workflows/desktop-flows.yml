@@ -163,6 +163,8 @@ on:
       - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
+      - 'fanotes/scripts/check-style-tokens.mjs'
+      - 'fanotes/scripts/style-tokens-known.json'
       - 'fanotes/scripts/check-bughunt-4.mjs'
       - 'fanotes/scripts/check-import-subject-book.mjs'
       - 'fanotes/scripts/check-hyprland-theme.mjs'
