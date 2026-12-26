@@ -295,6 +295,12 @@ always ended as a conflict copy. When the common version has no ink and no ink l
   different sections, or the page sizes differ and a side has text boxes, note links, annotations, sections or a stroke
   without readable points.
 
+### A task list or calendar in the trash
+
+When one device trashes the list (or renames it) and another device changed it meanwhile, the change beats the deletion: the list stays
+with its old entries too, joined by whatever the first device has put in a new list since. Without a change by the other device the
+trashed list stays in the trash. How two lists are joined is in `MANAGED_NOTES_MERGE.md`.
+
 ### `.fanotes/` metadata
 
 The small JSON files under `.fanotes/` are written by every client, often on their own (a page turn, a colour,
