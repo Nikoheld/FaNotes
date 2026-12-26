@@ -731,6 +731,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var openGeneration = 0
+    /** From the change of the folder until its remembered tabs are read (see [switchVaultTo]). */
+    private var adoptingFolder = false
 
     /** The note in the main view, with or without its handwriting. */
     private fun shownPath(): String? = open.value?.path ?: unloaded.value?.path
@@ -850,6 +852,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val generation = ++openGeneration
+        val home = graph.vaultId
         val askedAt = android.os.SystemClock.elapsedRealtime()
         // From before the read until the editor shows the note: the conversion does not take its files in between.
         val hold = graph.noteGate.hold(editorFiles(path))
@@ -862,7 +865,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (splitPath.value == path && (splitNote == null || unloaded.value != null)) {
                     // One of the panes has no handwriting to swap: the note moves over to the main view.
-                    if (!leaveSplit()) return@launch
+                    if (!leaveSplit() || graph.vaultId != home) return@launch
                     letGoOfSplit()
                 }
                 // A reload of the same note (sync, history) keeps the timer; moving to another note stops it.
@@ -934,6 +937,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 // The note is on screen and editable while its backdrop loads: an edit made meanwhile stays unsaved.
                 val shownRevision = editRevision
                 loadBackdrop(note)
+                // Another folder is open by now: this note is none of its tabs, and the page there may hold work already.
+                if (graph.vaultId != home) return@launch
                 refreshBook(note)
                 if (fromHistory == null) noteTrail.value = visitNote(noteTrail.value, path)
                 rememberLastOpen(path)
@@ -949,6 +954,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (generation == openGeneration && open.value?.path == path) resumeStudyTimer(path)
             } catch (error: Exception) {
                 if (error !is kotlinx.coroutines.CancellationException) graph.deviceJournal.openFailed(path, error)
+                if (graph.vaultId != home) return@launch
                 if (generation == openGeneration && fromHistory != null) noteTrail.value = fromHistory
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
             } finally {
@@ -3420,6 +3426,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         splitSaveJob?.cancel()
                         turnPage()
                         turnSplit()
+                        // A note of this folder that is still being read must not come up in the other one: saves would go there.
+                        openGeneration += 1
+                        splitGeneration += 1
+                        adoptingFolder = true
                         swap()
                         open.value = null
                         unloaded.value = null
@@ -3439,7 +3449,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             _vaultLabel.value = label
             vaultUnreachableNotice = null
             graph.engine.switchVault()
-            loadTree()
+            try {
+                loadTree()
+            } finally {
+                adoptingFolder = false
+            }
             adoptWorkspace()
             refreshTagIndex()
             storeWaitingPhotos()
@@ -4440,8 +4454,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** A placed link keeps the note's `.md` name on every device; the note itself may be a converted one. */
     fun openPlacedNoteLink(target: String) {
+        val home = graph.vaultId
         viewModelScope.launch {
-            openPath(withContext(Dispatchers.IO) { runCatching { ch.fasrv.fanotes.vault.noteFileOf(graph.vault, target) }.getOrDefault(target) })
+            val path = withContext(Dispatchers.IO) { runCatching { ch.fasrv.fanotes.vault.noteFileOf(graph.vault, target) }.getOrDefault(target) }
+            if (graph.vaultId == home) openPath(path)
         }
     }
 
@@ -6465,6 +6481,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun persistWorkspace() {
+        // The tabs are still those of the folder before: what this one had open is read first.
+        if (adoptingFolder) return
         val tabs = openTabs.value
         val active = shownPath()?.takeIf { it in tabs }
         val memory = WorkspaceMemory(
@@ -6569,10 +6587,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun conflictFileBytes(path: String): ByteArray? = withContext(Dispatchers.IO) { runCatching { graph.vault.read(path) }.getOrNull() }
 
     fun openHomeworkNote() {
+        val home = graph.vaultId
         viewModelScope.launch {
             val existing = withContext(Dispatchers.IO) {
                 managedText(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
             }
+            if (graph.vaultId != home) return@launch
             if (!ch.fasrv.fanotes.desk.managedNoteAllowsReplace(existing, ::loadHomeworkMarkdown)) {
                 message.value = HOMEWORK_UNREADABLE
                 openPath(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
@@ -7022,6 +7042,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun swapSplitNow() {
         val split = splitNote ?: return
         val main = open.value ?: return
+        val home = graph.vaultId
         if (swappedSplit(main.path, split.path) == null) return
         // Both panes are written first, never over a newer file (A-13). Work done meanwhile, in either of them, is in the
         // next round; somebody who writes on without a break gets the swap later.
@@ -7065,6 +7086,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         refreshBacklinks(savedSplit.path)
         refreshOverlays()
         loadBackdrop(savedSplit)
+        if (graph.vaultId != home) return
         refreshBook(savedSplit)
         noteTrail.value = visitNote(noteTrail.value, savedSplit.path)
         rememberLastOpen(savedSplit.path)
@@ -7757,12 +7779,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ?: target.substringAfter('#', "").trim().takeIf { it.isNotEmpty() }
         if (file.isEmpty()) return
         val source = open.value?.path
+        val home = graph.vaultId
         viewModelScope.launch {
             val notes = flatNotes().map { it.path }
             // Reads the short list of numbered names, and the head of the archives that have the name in the link.
             val path = withContext(Dispatchers.IO) {
                 resolveWikiTarget(file, notes, source, ch.fasrv.fanotes.vault.noteAliases(graph.vault), oldPathOf = { ch.fasrv.fanotes.vault.notePathOutside(graph.vault, it) })
             }
+            if (graph.vaultId != home) return@launch
             when {
                 path == null -> { message.value = "Keine Notiz für [[${file}]]."; return@launch }
                 open.value?.path == path -> jumpToHeading(markdown.value, hash)
