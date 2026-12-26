@@ -485,3 +485,35 @@ test('a pack that takes nothing in tells the window nothing', async (t) => {
   await previewWhile(t, 'Hausaufgaben', async ({ sessions: held }) => { held.onReloaded = (info) => reloaded.push(info) })
   assert.deepEqual(reloaded, [])
 })
+
+// Only a note nobody edited stays away. An edit whose archive is missing is the only copy of it.
+for (const restart of [false, true]) {
+  test(`an edit that could not be packed (full disk) is written although its archive is gone${restart ? ', also after a restart' : ''}`, async (t) => {
+    const { root, vault } = await setup(t)
+    const file = path.join(root, 'Hausaufgaben.fanote')
+    fs.writeFileSync(file, await noteOf({ 'note.md': 'alter Text' }))
+    const sessions = vault.sessions(root)
+    const session = await sessions.open(file)
+    await sessions.saveEntry(file, 'note.md', async () => { fs.writeFileSync(sessions.entryPath(session, 'note.md'), 'nur hier') })
+    const write = store.writeFanoteFile
+    store.writeFanoteFile = async () => { throw Object.assign(new Error('no space'), { code: 'ENOSPC' }) }
+    try { await assert.rejects(sessions.pack(file), /no space/u) } finally { store.writeFanoteFile = write }
+    fs.rmSync(file)
+    if (restart) await new sessions.constructor({ workRoot: sessions.workRoot, appVersion: '1', deviceName: () => 'Test', timings: { tickMs: 1_000_000 } }).recoverAll()
+    else await sessions.pack(file)
+    assert.equal(await textOf(file), 'nur hier')
+    assert.deepEqual(copiesIn(root), [])
+  })
+}
+
+test('the same for a crash right after the save, before anything was marked as edited', async (t) => {
+  const { root, vault } = await setup(t)
+  const file = path.join(root, 'Kalender.fanote')
+  fs.writeFileSync(file, await noteOf({ 'note.md': 'alter Text' }))
+  const sessions = vault.sessions(root)
+  const session = await sessions.open(file)
+  fs.writeFileSync(sessions.entryPath(session, 'note.md'), 'vor dem Absturz')
+  fs.rmSync(file)
+  await new sessions.constructor({ workRoot: sessions.workRoot, appVersion: '1', deviceName: () => 'Test', timings: { tickMs: 1_000_000 } }).recoverAll()
+  assert.equal(await textOf(file), 'vor dem Absturz')
+})
