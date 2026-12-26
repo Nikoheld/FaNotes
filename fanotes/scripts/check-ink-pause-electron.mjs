@@ -3,6 +3,8 @@
 //      one undo step (it used to end at the pause and the rest was dropped)
 //   2. the guard still does its work: after a missed lift the next contact is a stroke of its own, a pen that hovers with a
 //      stuck button bit draws nothing, and the old stroke gains no point
+//      A palm beside the resting pen, landing after or before the guard: the pen's stroke stays one, the palm draws nothing.
+//      A finger that draws after a long silence: the pen that writes on has its ink all the same
 //   3. samples that arrive late carry their own time: a freeze is no hold, the curve stays a curve; a real hold still
 //      straightens the line
 // Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
@@ -93,6 +95,39 @@ try {
     await send('mouseReleased', ...wave(next, 20))
     const both = await added(before, 2, 'the next contact')
     ok('missed lift: the next contact is a stroke of its own', both.length === 2 && JSON.stringify(both[0]) === JSON.stringify(ended[0]) && both[1].length >= 15, `${both.length} strokes, points ${both.map((points) => points.length)}`)
+  }
+
+  // ---- 2b. the palm beside a pen that rests -------------------------------------------------------------------
+  const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y, id: 1 }] })
+  /** `palmAt`: how long the pen has been silent when the hand lands. `silent`: how long until the pen writes on. */
+  const palmBeside = async ({ palmAt, silent }) => {
+    const before = (await strokes()).length
+    const from = nextLane()
+    await send('mousePressed', ...wave(from, 0), { pointerType: 'pen' })
+    for (let i = 1; i <= 20; i += 1) { await send('mouseMoved', ...wave(from, i), { pointerType: 'pen' }); await sleep(8) }
+    const since = Date.now()
+    await sleep(palmAt)
+    const [px, py] = [from.x + 60, from.y + 60]
+    await touch('touchStart', px, py)
+    for (let i = 1; i <= 10; i += 1) { await touch('touchMove', px + i * 10, py + i); await sleep(16) }
+    await sleep(Math.max(0, silent - (Date.now() - since)))
+    const rested = Date.now() - since
+    for (let i = 21; i <= 60; i += 1) { await send('mouseMoved', ...wave(from, i), { pointerType: 'pen' }); if (i < 40) await touch('touchMove', px + 100 + i, py + 10); await sleep(8) }
+    await touch('touchEnd')
+    await send('mouseReleased', ...wave(from, 60), { pointerType: 'pen' })
+    await sleep(900)
+    const drawn = (await strokes()).slice(before)
+    return { rested, drawn, end: from.x + 300, told: `rest ${rested} ms, ${drawn.length} strokes, points ${drawn.map((points) => points.length)}, width ${drawn.map((points) => Math.round(width(points)))}` }
+  }
+  for (const [name, palmAt] of [['the palm lands after the guard', 2200], ['the palm lands first, then the guard', 500]]) {
+    const { drawn, told } = await palmBeside({ palmAt, silent: 2900 })
+    ok(`${name}: one stroke from first to last point, none of the palm`, drawn.length === 1 && drawn[0].length >= 50 && width(drawn[0]) > 270, told)
+  }
+  {
+    const { drawn, end, told } = await palmBeside({ palmAt: 6600, silent: 7200 })
+    const last = drawn.at(-1) ?? []
+    ok('a touch after a long silence counts as a finger again', drawn.length === 3 && width(drawn[1]) > 60, told)
+    ok('and the pen that writes on beside it has its ink', last.length >= 30 && Math.abs(Math.max(...last.map(([x]) => x)) - end) < 12, told)
   }
 
   // ---- 3. a freeze is no hold ---------------------------------------------------------------------------------

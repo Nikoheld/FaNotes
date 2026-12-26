@@ -336,7 +336,7 @@ import {
   type NoteOverlaySession,
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
-import { noteAfterMove, noteMoveShown, noteMoveTurn, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
+import { noteAfterMove, noteMoveShown, noteMoveTurn, notePathNow, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
@@ -3021,6 +3021,14 @@ export default function App({ startupBootstrap }: AppProps) {
   const openRequestRef = useRef(0)
   const openNoteUntracked = useCallback(async (path: string): Promise<boolean> => {
     const request = ++openRequestRef.current
+    // Renamed while the pen was still writing in the note that leaves: it opens under its new name, once the tabs have it. Deleted: nothing opens.
+    const turn = noteMoveTurn()
+    const moved = () => notePathNow(path, turn) !== path
+    const openMoved = async () => {
+      await noteAfterMove(path)
+      const now = notePathNow(path, turn)
+      return now !== null && request === openRequestRef.current ? openNoteRef.current(now) : false
+    }
     if (activePathRef.current && activePathRef.current !== path) {
       // Saving ends the stroke under the pen, so a stroke under way is finished first.
       // Another note was chosen meanwhile: that one opens.
@@ -3031,6 +3039,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // or the new main editor opens the copy from before those keystrokes.
       if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
       if (!await flushLayersNow()) return false
+      if (moved()) return openMoved()
     }
     if (isHtmlFilePath(path)) {
       // A web page opens read-only in its own tab; it is never read or saved as a note.
@@ -3139,6 +3148,7 @@ export default function App({ startupBootstrap }: AppProps) {
           if (!current()) return false
         }
         if (!await settleLeavingInk(path, () => sequence === openSequenceRef.current) || !current()) return false
+        if (moved()) return await openMoved()
         strokes ??= path === previousActive ? null : keepStrokesFor(path)
         revealOpenedNote(path, existing.content, swapIntoSplit ? previousActive : null)
         shown = true

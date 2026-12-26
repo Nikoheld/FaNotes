@@ -117,8 +117,10 @@ export type PausedInkPointer = {
   pointerType: string
   x: number
   y: number
-  /** Seen hovering since (button bit still set, no pressure): the tip has left the sheet. */
+  /** Seen hovering since (button bit still set, no pressure), or a finger did something meanwhile: the old stroke does not go on. */
   lifted: boolean
+  /** The last real contact. */
+  at: number
 }
 
 export const pausedInkPointer = (session: InkPointerSessionSnapshot): PausedInkPointer => ({
@@ -127,7 +129,16 @@ export const pausedInkPointer = (session: InkPointerSessionSnapshot): PausedInkP
   x: session.lastX ?? Number.NaN,
   y: session.lastY ?? Number.NaN,
   lifted: false,
+  at: session.lastContactAt,
 })
+
+/** A pen silent for longer than this has most likely left the sheet without a word: a finger works again. */
+const INK_PAUSE_PALM_MS = 6000
+
+/** A touch beside a pen that rests in silence: the hand that holds it, not a finger that writes or pans. */
+export const isPalmBesidePause = (paused: PausedInkPointer | null | undefined, incoming: { pointerType?: string }, now: number): boolean => (
+  paused?.pointerType === 'pen' && !paused.lifted && incoming.pointerType === 'touch' && now - paused.at < INK_PAUSE_PALM_MS
+)
 
 /**
  * The silence guard ended a stroke without seeing a lift. What the next sample of that pointer says about it:

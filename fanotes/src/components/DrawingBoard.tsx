@@ -285,15 +285,12 @@ import { drawingDocumentJson, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
 import { applyStrokeErase, applyToolErase, type EraserMode } from '../lib/toolErase'
 import { holdWasFreeze, inkSampleTime } from '../lib/shapeHold'
 import {
-  inkAfterPause,
   inkPointerSessionFromSample,
-  pausedInkPointer,
   resolveInkFinishSample,
   shouldAllowNewInkPointer,
   shouldHardEndInkPointerSession,
   touchInkPointerSession,
   type InkPointerSessionSnapshot,
-  type PausedInkPointer,
 } from '../lib/inkPointerSession'
 import {
   acceptUsableInkClient,
@@ -372,6 +369,7 @@ import { mapClientToSheet } from '../lib/paperCanvas'
 import { watchPointerLift } from '../lib/tapLift'
 import { autosaveDelayMs } from '../lib/inkAutosave'
 import { noteMoveTurn } from '../lib/noteMoves'
+import { inkAfterPause, isPalmBesidePause, pausedInkPointer, type PausedInkPointer } from '../lib/inkPointerSession'
 import {
   fingerPanReleaseVelocity,
   pushFingerPanSample,
@@ -7965,7 +7963,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // A pen-down on the body of a ruler or set square never inks: the body is a handle.
     if (toolBodyUnderPointerRef.current(event.nativeEvent)) return traceInkDrop('tool-body')
     // Palm rejection while the pen hovers in range: the hand lands before the tip does.
-    if (event.pointerType === 'touch' && isPenNearPalmWindow(lastPenNearRef.current, performance.now())) {
+    // The same beside a pen that rests in silence: its stroke is ended for now, but the tip is still on the sheet.
+    if (event.pointerType === 'touch' && (isPenNearPalmWindow(lastPenNearRef.current, performance.now())
+      || isPalmBesidePause(pausedInkRef.current?.pointer, event, performance.now()))) {
       if (event.cancelable) event.preventDefault()
       return
     }
@@ -8289,9 +8289,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** The tip moves on after the silence guard ended its stroke: that stroke goes on, or a new one starts here. Nothing is dropped. */
   const resumePausedInk = (event: ReactPointerEvent<HTMLElement>) => {
     const paused = pausedInkRef.current
-    if (!paused || activePointerRef.current !== null) return
+    // A finger that draws since then makes room: the pen has been on the sheet all along.
+    const finger = activePointerRef.current !== null && paused?.pointer.pointerType === 'pen' && inkSessionRef.current?.pointerType === 'touch'
+    if (!paused || (activePointerRef.current !== null && !finger)) return
     const next = inkAfterPause(paused.pointer, event.nativeEvent)
     if (next !== 'resume' && next !== 'fresh') return
+    if (finger) forceEndActivePointerRef.current('cross-device')
     pausedInkRef.current = null
     const { stroke } = paused
     // A dot still in its double-tap window is not on the page yet.
@@ -9558,8 +9561,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         scrub(event.pointerId)
       }
     }
+    /** Another contact while the pen may still rest on the sheet. A touch never ends that: what the pen writes next has to be there. */
+    const settlePausedInk = (event: PointerEvent) => {
+      const paused = pausedInkRef.current?.pointer
+      if (!paused) return
+      if (event.pointerType !== 'touch' || event.pointerId === paused.pointerId) pausedInkRef.current = null
+      // A finger on a button, or one that may write or pan: the pen starts a new stroke after it.
+      else if (!isInkSurfaceTarget(event.target) || hitTestChrome(event.clientX, event.clientY) || !isPalmBesidePause(paused, event, performance.now())) paused.lifted = true
+    }
     const onWindowPointerDown = (event: PointerEvent) => {
-      pausedInkRef.current = null
+      settlePausedInk(event)
       // A new touch stops a coast the way a tap stops keyboard-mode scrolling.
       // A mouse echo of the finger that just lifted must not stop it.
       if (!(event.pointerType === 'mouse' && performance.now() - lastFingerPanAtRef.current < 500)) cancelFingerPanFling()

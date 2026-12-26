@@ -14,6 +14,7 @@ const {
   inkPointerSessionFromSample,
   isInkTipDown,
   isInkTipUp,
+  isPalmBesidePause,
   pausedInkPointer,
   resolveInkFinishSample,
   shouldAllowNewInkPointer,
@@ -162,6 +163,12 @@ try {
   assert.equal(inkAfterPause({ ...rested, lifted: true }, later({})), 'fresh', 'after a hover the old stroke never goes on')
   assert.equal(inkAfterPause(rested, later({ buttons: 0, pressure: 0 })), 'gone')
   assert.equal(inkAfterPause(rested, later({ pointerId: 9 })), 'other')
+  const palm = { pointerId: 9, pointerType: 'touch' }
+  assert.equal(isPalmBesidePause(rested, palm, now + INK_POINTER_IDLE_MS + 900), true, 'a touch beside a pen that rests in silence is the palm')
+  assert.equal(isPalmBesidePause(rested, palm, now + 20_000), false, 'a pen that left without a word does not keep the finger out for good')
+  assert.equal(isPalmBesidePause({ ...rested, lifted: true }, palm, now + INK_POINTER_IDLE_MS + 900), false, 'nor one seen in the air')
+  assert.equal(isPalmBesidePause({ ...rested, pointerType: 'mouse' }, palm, now + INK_POINTER_IDLE_MS + 900), false, 'a hand beside a mouse is no palm')
+  assert.equal(isPalmBesidePause(null, palm, now), false)
 
   const { holdWasFreeze, inkSampleTime } = await server.ssrLoadModule('/src/lib/shapeHold.ts')
   const hold = { lastMoveAt: 1000, dwellMs: 700 }
