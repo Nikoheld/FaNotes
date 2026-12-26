@@ -71,17 +71,22 @@ try {
   await page.locator('.cm-line', { hasText: 'Der alte Text.' }).first().click()
   await page.keyboard.press('Control+End')
   const next = await noteOf('Text', '# Text\n\nDie ganz andere Notiz.\n', NEW)
-  let typed = ''
+  // What the editor of the old note really gets: a key that comes while the tab changes over meets no editor and is nobody's text.
+  await page.evaluate(() => {
+    window.__typed = ''
+    window.addEventListener('keydown', (event) => {
+      const editor = event.target.closest?.('.cm-editor')
+      if (/^[a-z]$/u.test(event.key) && editor && !editor.textContent.includes('Die ganz andere Notiz.')) window.__typed += event.key
+    }, true)
+  })
   const letters = 'abcdefghijklmnopqrstuvwxyz'
   for (let index = 0; index < 400 && !await toast().count(); index += 1) {
     if (index === 30) await replace('Text', next)
-    // Keys that reach the editor of the old note, whether it is locked at that moment or not.
-    if (await page.evaluate(() => Boolean(document.activeElement?.closest('.cm-editor')) && !document.querySelector('.cm-content')?.textContent.includes('Die ganz andere Notiz.'))) {
-      await page.keyboard.type(letters[index % 26])
-      typed += letters[index % 26]
-    }
+    // Locked or not; never into the new one.
+    if (await page.evaluate(() => Boolean(document.activeElement?.closest('.cm-editor')) && !document.querySelector('.cm-content')?.textContent.includes('Die ganz andere Notiz.'))) await page.keyboard.type(letters[index % 26])
     await sleep(25)
   }
+  const typed = await page.evaluate(() => window.__typed)
   ok('the window says that another note has the name now', await toast().count() === 1)
   ok('both windows show the new note', await shows(page, 'Die ganz andere Notiz.') && await shows(popout, 'Die ganz andere Notiz.') && !(await shown(page)).includes('Der alte Text.') && !(await shown(popout)).includes('Der alte Text.'))
   await sleep(2500)
@@ -110,6 +115,9 @@ try {
   }
   await penReady()
   const cdp = await page.context().newCDPSession(page)
+  // Every press the pen layer gets, and why it took one for no stroke (DrawingBoard, traceInkDrop).
+  await page.evaluate(() => { window.__inkDropTrace = [] })
+  const reached = () => page.evaluate(() => window.__inkDropTrace.splice(0).join(' '))
   const draw = async (yFraction, midway = async () => undefined) => {
     const box = await page.evaluate(() => { const r = document.querySelector('.paper-view .lw-tablet-canvas-committed').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
     const at = (k) => ({ x: box.x + box.w * (0.1 + 0.5 * k / 23), y: box.y + box.h * yFraction })
@@ -118,17 +126,20 @@ try {
     for (let k = 1; k < 24; k += 1) { if (k === 12) await midway(); await event('mouseMoved', k, 1); await sleep(16) }
     await event('mouseReleased', 23, 0)
   }
-  await draw(0.12)
+  // Below the toolbar, which covers the top of the sheet.
+  await draw(0.22)
+  ok('the first stroke reaches the page', await reached() === 'down')
   await sleep(200)
   const other = await noteOf('Skizze', '# Skizze\n\nAndere Seite.\n', NEW, [line('n1', 0.3), line('n2', 0.35), line('n3', 0.4)])
-  await draw(0.16, async () => { await replace('Skizze', other); await sleep(600) })
+  await draw(0.26, async () => { await replace('Skizze', other); await sleep(600) })
+  ok('and the second, which goes on while the file is replaced', await reached() === 'down')
   ok('drawing: the new page is shown', await shows(page, 'Andere Seite.'))
   await sleep(2500)
   const drawn = copiesOf('Skizze')
   ok('both strokes are in one copy of the old page', drawn.length === 1 && (await read(drawn[0])).strokes === 3, `${drawn.length} copies, ${drawn.length ? (await read(drawn[0])).strokes : 0} strokes`)
   ok('and none in the new one', (await read(inVault('Skizze'))).strokes === 3 && !(await read(inVault('Skizze'))).text.includes('Alte Seite.'), (await read(inVault('Skizze'))).strokes)
   await penReady()
-  await draw(0.2)
+  await draw(0.24)
   ok('drawing goes on in the new page', await until(async () => (await read(inVault('Skizze'))).strokes === 4, 'the stroke is saved', 15_000).then(() => true, () => false))
   ok('and the copy stays as it is', copiesOf('Skizze').length === 1 && (await read(copiesOf('Skizze')[0])).strokes === 3)
 

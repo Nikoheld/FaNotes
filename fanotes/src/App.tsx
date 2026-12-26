@@ -6370,7 +6370,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       told.delete(path)
-      if (result.result === 'current') return
+      if (result.result !== 'shown') return
       const { copyPath } = result
       if (copyPath) toast(uiFormat('Eine andere Notiz heisst jetzt „{p1}“. Deine bisherige mit deinen Änderungen heisst „{p2}“.', 'Another note is now called “{p1}”. Your previous one with your changes is called “{p2}”.', { p1: name, p2: stripExtension(fileName(copyPath)) }), 'info', { label: uiText('Öffnen', 'Open'), run: () => { void openNote(copyPath) } }, 'notice')
     } finally {
