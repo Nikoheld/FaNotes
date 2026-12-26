@@ -904,6 +904,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 // PDF panels (outline, pages, search) belong to their PDF: another note starts without them.
                 if (open.value?.path != path && editorMenu.value?.startsWith("pdf-") == true) editorMenu.value = null
                 session.replace(note.document)
+                // Here, not after the loading below: a text box the user opens meanwhile stays open.
+                noteTextFieldFocus.value = null
                 open.value = noteOpened(note)
                 unloaded.value = null
                 keptAway = null
@@ -928,7 +930,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (fromHistory == null) noteTrail.value = visitNote(noteTrail.value, path)
                 rememberLastOpen(path)
                 revealFolders(path)
-                noteTextFieldFocus.value = null
                 if (generation == openGeneration && editRevision == shownRevision) {
                     dirty = false
                     unsaved.value = false
@@ -2511,7 +2512,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             if (next != path) {
-                graph.engine.markDeleted(path)
                 moveReferences(path, next)
             }
             loadTree()
@@ -2613,7 +2613,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
         if (next != path) {
-            graph.engine.markDeleted(path)
             moveReferences(path, next)
         }
         loadTree()
@@ -2694,7 +2693,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { loadTree() }
                 return false
             }
-            graph.engine.markDeleted(path)
             detachTrashed(path)
             if (ch.fasrv.fanotes.desk.dropFolderColors(folderColors.value, path) != folderColors.value) {
                 changeFolderColors { ch.fasrv.fanotes.desk.dropFolderColors(it, path) }
@@ -7952,7 +7950,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         ch.fasrv.fanotes.vault.clearListName(path, look = { withContext(Dispatchers.IO) { ch.fasrv.fanotes.vault.noteInPlaceOfList(graph.vault, path) } }) { asked, name ->
             val (from, to) = relocating(asked) { graph.store.rename(it, name) }
             if (from != to) {
-                graph.engine.markDeleted(from)
                 moveReferences(from, to)
             }
         }

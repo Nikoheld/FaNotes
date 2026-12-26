@@ -661,6 +661,30 @@ class ViewModelStartupTest {
         }
     }
 
+    /** The note is on screen while its worksheet still loads: a text box opened then must not be closed by the end of the load. */
+    @Test
+    fun aTextBoxOpenedWhileTheWorksheetLoadsStaysOpen() {
+        write("A.md", "# A\n")
+        write("N.md", ch.fasrv.fanotes.famd.attachWorksheet("# N\n", "blatt-1"))
+        write(".fanotes/worksheets/blatt-1.json", """{"id":"blatt-1","title":"Blatt","kind":"image","sourceRelativePath":"Blatt.png"}""")
+        write("Blatt.png", "kein Bild")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.focusNoteTextField("alt")
+        val gated = gate()
+        gated.holdRead = "Blatt.png"
+        model.openPath("N.md")
+        awaitHeld(gated)
+        assertEquals("N.md", model.open.value?.path)
+        assertEquals("the box of the note before is closed", null, model.noteTextFieldFocus.value)
+        assertTrue("the note is still loading", model.openJob?.isCompleted == false)
+        model.focusNoteTextField("a")
+        gated.release.countDown()
+        awaitReleased(gated)
+        settle("note opened") { model.openJob?.isCompleted != false }
+        assertEquals("a", model.noteTextFieldFocus.value)
+    }
+
     @Test
     fun theCalendarExportWritesTheFileOffTheMainThread() {
         write("A.md", "# A\n")
