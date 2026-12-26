@@ -916,7 +916,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     /** Whether what the lists hold now may be noted as the connected school's: not while they are another school's. */
     private fun mayNote(school: String, account: String): Boolean {
         val noted = listsMemory.school ?: return true
-        return listsMemory.account != account || sameSchool(noted, school) && listsMemory.asking == null
+        return listsMemory.account != account || sameSchool(noted, school) && listsMemory.asking == null && !listsMemory.elsewhere
     }
 
     internal fun seenNow(): SeenLists? = synchronized(schoolFilesLock) {
@@ -2668,8 +2668,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (slot != PRIMARY_SLOT) return
             try {
                 val seen = seenNow() ?: return
-                if (seen.account.isNotEmpty() && seen.entries.isNotEmpty() && onOtherSchool(withContext(Dispatchers.IO) { client.status(schoolAuth()) })) return
-                noteSeen(seen)
+                if (seen.account.isNotEmpty() && seen.entries.isNotEmpty() && onOtherSchool(withContext(Dispatchers.IO) { client.status(schoolAuth()) })) listsMemory.noteElsewhere()
+                else noteSeen(seen)
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -2881,7 +2881,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                     .putBoolean(KEEPS_HISTORY_PREF, remote.keepsGradeHistory).apply()
                 noteServerSchool(remote)
             }
-            if (seen != null && (seen.account.isEmpty() || statusOk && !onOtherSchool(remote))) noteSeen(seen)
+            if (seen != null) {
+                if (seen.account.isEmpty() || statusOk && !onOtherSchool(remote)) noteSeen(seen)
+                else if (statusOk) listsMemory.noteElsewhere()
+            }
             link.value = remote.copy(needsReauth = false)
             if (remote.linked) syncShared(session, remote)
             if (usesWebsiteSession(baseUrl())) {

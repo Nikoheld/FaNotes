@@ -190,6 +190,13 @@ internal class ListsMemory(private val prefs: SharedPreferences) {
     val school: String? get() = prefs.getString(SCHOOL, null)
     val account: String get() = prefs.getString(ACCOUNT, "").orEmpty()
 
+    /** The account's link named another school than this phone's: what arrives since may be that school's. */
+    val elsewhere: Boolean get() = prefs.getBoolean(ELSEWHERE, false)
+
+    fun noteElsewhere() {
+        prefs.edit().putBoolean(ELSEWHERE, true).commit()
+    }
+
     /** The school connected since, about which the user has not said yet. */
     val asking: String? get() = prefs.getString(ASKING, null)
 
@@ -203,7 +210,7 @@ internal class ListsMemory(private val prefs: SharedPreferences) {
     fun belongTo(school: String, account: String, seen: Map<String, String>) {
         val value = JsonValue.Obj()
         seen.forEach { (ref, hash) -> value.put(ref, JsonValue.Str(hash)) }
-        prefs.edit().putString(SCHOOL, school).putString(ACCOUNT, account).putString(SEEN, value.stringify()).remove(ASKING).commit()
+        prefs.edit().putString(SCHOOL, school).putString(ACCOUNT, account).putString(SEEN, value.stringify()).remove(ASKING).remove(ELSEWHERE).commit()
     }
 
     /**
@@ -214,7 +221,8 @@ internal class ListsMemory(private val prefs: SharedPreferences) {
         val old = school
         when {
             old == null || this.account != account -> belongTo(address, account, emptyMap())
-            sameSchool(old, address) -> prefs.edit().remove(ASKING).commit()
+            // Signed in here at the lists' school: noting goes on.
+            sameSchool(old, address) -> prefs.edit().remove(ASKING).remove(ELSEWHERE).commit()
             else -> prefs.edit().putString(ASKING, address).commit()
         }
     }
@@ -237,6 +245,7 @@ internal class ListsMemory(private val prefs: SharedPreferences) {
         const val ACCOUNT = "lists-account"
         const val SEEN = "lists-seen"
         const val ASKING = "lists-asking"
+        const val ELSEWHERE = "lists-elsewhere"
         const val KEPT = "lists-kept-slot:"
     }
 }

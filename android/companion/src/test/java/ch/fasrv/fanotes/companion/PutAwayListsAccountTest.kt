@@ -209,6 +209,9 @@ class PutAwayListsAccountTest {
             """{"version":1,"grades":[{"id":"g1","courseId":"D","title":"Test","mark":5,"weight":1},{"id":"of-b","courseId":"D","title":"B","mark":4,"weight":1}]}""")
         sync(graph)
         phone.await { graph.current().noteListsSeen() }
+        // Then the other phone's connection ends: the account names no school any more. Noting stays stopped.
+        phone.serverSchool = null
+        phone.await { graph.current().noteListsSeen() }
 
         phone.signInAtSchool(graph, SCHOOL_B)
         assertEquals(SCHOOL_A to SCHOOL_B, graph.question())
