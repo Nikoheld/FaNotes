@@ -724,5 +724,5 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     runJobRef.current({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map() }).catch(() => undefined)
   ), [])
 
-  return { busyPath, checkPath, settlePath, treeShown, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }
+  return { busyPath, writeConflictCopy, checkPath, settlePath, treeShown, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }
 }
