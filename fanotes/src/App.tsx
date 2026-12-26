@@ -6410,11 +6410,16 @@ export default function App({ startupBootstrap }: AppProps) {
         saveTimers.current.delete(timerPath)
       }
     })
-    setTabs((current) => current.map((tab) => {
+    const follow = (tab: NoteTab): NoteTab => {
       if (tab.path !== path && !tab.path.startsWith(`${path}/`)) return tab
       const renamedPath = tab.path === path ? nextPath : `${nextPath}${tab.path.slice(path.length)}`
       return { ...tab, path: renamedPath, title: stripExtension(fileName(renamedPath)) }
-    }))
+    }
+    // The refs are behind the state until React has rendered; whatever runs next (the heading, the editor's text) must already see the new path.
+    tabsRef.current = tabsRef.current.map(follow)
+    if (activePathRef.current) activePathRef.current = remapPath(activePathRef.current, path, nextPath) ?? activePathRef.current
+    if (splitPathRef.current) splitPathRef.current = remapPath(splitPathRef.current, path, nextPath) ?? splitPathRef.current
+    setTabs((current) => current.map(follow))
     const pending = [...pendingWrites.current.entries()]
     const renamedPending: [string, string][] = []
     pending.forEach(([pendingPath, content]) => {
