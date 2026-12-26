@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { endWithCheck } from './end-with-check.mjs'
+import { connectApp } from './connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const require = createRequire(import.meta.url)
@@ -69,7 +70,7 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
     app.child.stderr.on('data', (chunk) => { app.output += chunk })
     app.browser = null
     for (let tries = 0; tries < 240 && !app.browser; tries += 1) {
-      try { app.browser = await playwright.chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(250) }
+      try { app.browser = await connectApp(playwright.chromium, port) } catch { await sleep(250) }
       if (app.child.exitCode !== null) throw new Error(`Electron exited (${app.child.exitCode}): ${app.output.slice(-600)}`)
     }
     assert.ok(app.browser, 'Electron did not open a debugging port')

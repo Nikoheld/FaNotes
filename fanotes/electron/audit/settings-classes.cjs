@@ -14,7 +14,7 @@ const { SETTINGS_SCHEMA } = require('../settings-sanitize.cjs')
 const PLAIN = [
   'uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'editorFontSize',
   'previewFontSize', 'lineHeight', 'readableLineLength', 'contentWidth', 'showLineNumbers', 'spellcheck', 'autocorrect',
-  'vimMode', 'autosaveDelay', 'sidebarWidth', 'rightPanelWidth', 'compactMode', 'glassEffects', 'reduceMotion',
+  'autosaveDelay', 'sidebarWidth', 'rightPanelWidth', 'compactMode', 'glassEffects', 'reduceMotion',
   'viewZoomSpeed', 'viewZoomMax', 'viewZoomMaxMigrated', 'addonsAutoUpdate', 'syncAutomatic', 'syncVaultEnabled',
   'mcpEnabled', 'mcpWriteAccess', 'mcpHttpEnabled', 'osSearchEnabled', 'syncHandwritingModel', 'syncNoteHistory',
   'schoolNotify', 'schoolNotifyGrades', 'schoolNotifyTimetable', 'schoolNotifyExams', 'schoolNotifyShowGrade',
@@ -22,7 +22,7 @@ const PLAIN = [
   'showFormattingMarks', 'pdfFormFields', 'toolbarPosition', 'showOutline', 'paperStyle', 'paperSquareMm',
   'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'tabletButtons', 'penBindings', 'smoothing',
   'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees',
-  'recognitionMode', 'lastRecognitionMode', 'recognitionLanguage', 'autoOpenConversion', 'keepDrawingAfterInsert',
+  'recognitionMode', 'lastRecognitionMode', 'recognitionLanguage', 'keepDrawingAfterInsert',
   'autoCheckUpdates', 'autoDownloadUpdates', 'installUpdatesOnQuit', 'backgroundUpdates', 'updateChannel',
   'channelAutoStableDoneAt', 'memoryBudgetMb', 'ocrThreadLimit', 'desktopOcrModel', 'enhancedMathRecognition',
   'enhancedMathLicenseAccepted', 'qwenVisionRecognition', 'qwenVisionLicenseAccepted', 'experimentalHandwritingToText',
@@ -35,7 +35,7 @@ const PLAIN = [
 
 const NAME = [
   'addonSource', 'syncDeviceName', 'syncExcludedFolders', 'mcpExcludedFolders', 'deviceUsername',
-  'profileUsername', 'defaultFolder', 'dateFormat', 'lastOpenNotePath', 'dashboardLayout', 'lmStudioBaseUrl', 'lmStudioModel',
+  'profileUsername', 'defaultFolder', 'dateFormat', 'lastOpenNotePath', 'lmStudioBaseUrl', 'lmStudioModel',
   'ollamaBaseUrl', 'ollamaModel', 'openAiModel', 'geminiModel', 'anthropicModel', 'grokModel', 'openCodeBaseUrl',
   'openCodeModel', 'openCodeUsername', 'customCss', 'uiFont', 'editorFont',
 ]

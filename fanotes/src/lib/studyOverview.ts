@@ -92,3 +92,43 @@ export const formatStudyDuration = (ms: number) => {
   const rest = minutes % 60
   return rest ? `${hours} h ${rest} min` : `${hours} h`
 }
+
+/** So many notes are read at once: quicker than one by one, without filling the app's file queue. */
+const READS_AT_ONCE = 8
+/** The numbers so far are shown this often while the rest is read. */
+const SHOW_EVERY_MS = 250
+
+/**
+ * Reads every note, several at once, and hands on what is there so far. A note that cannot be read is counted, not hidden.
+ */
+export const readStudyNotes = async <T>(
+  notes: T[],
+  readNote: (note: T) => Promise<StudyNoteInput>,
+  onProgress: (soFar: StudyNoteInput[], done: number, unread: number) => void,
+  stopped: () => boolean = () => false,
+): Promise<{ notes: StudyNoteInput[]; unread: number }> => {
+  const found: StudyNoteInput[] = []
+  let next = 0
+  let done = 0
+  let unread = 0
+  let shownAt = 0
+  const worker = async () => {
+    while (next < notes.length && !stopped()) {
+      const note = notes[next]
+      next += 1
+      try {
+        found.push(await readNote(note))
+      } catch {
+        unread += 1
+      }
+      done += 1
+      if (Date.now() - shownAt >= SHOW_EVERY_MS || done === notes.length) {
+        shownAt = Date.now()
+        onProgress(found, done, unread)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, notes.length) }, worker))
+  if (!notes.length) onProgress(found, 0, 0)
+  return { notes: found, unread }
+}

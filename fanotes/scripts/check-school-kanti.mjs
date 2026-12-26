@@ -9,6 +9,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import { createServer } from 'vite'
+import { connectApp } from './lib/connect-app.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const lesson = (id, day, from, to, subject, extra = {}) => ({ id, start: `${day}T${from}:00`, end: `${day}T${to}:00`, text: subject, comment: '', room: 'B101', teachers: ['MUE'], courseId: subject, courseName: subject, status: '', eventType: '0_stp', timetableText: subject, marker: '', substitute: '', ...extra })
@@ -389,7 +390,7 @@ const logged = () => (fs.existsSync(notifyLog) ? fs.readFileSync(notifyLog, 'utf
 try {
   const deadline = Date.now() + 60_000
   while (!browser && Date.now() < deadline) {
-    try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await pause(250) }
+    try { browser = await connectApp(chromium, port) } catch { await pause(250) }
     if (child.exitCode !== null) throw new Error(`Electron exited: ${output.slice(-400)}`)
   }
   assert.ok(browser, 'no debugging port')
