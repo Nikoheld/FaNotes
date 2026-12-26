@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { snapStrokeToShape, shapeSnapProfile, AXIS_SNAP_MAX_DEG, snapLineToAxis } = await server.ssrLoadModule('/src/lib/shapeSnap.ts')
-const { startLineFollow, followLineSample, lineFollowPoints } = await server.ssrLoadModule('/src/lib/lineFollow.ts')
+const { startLineFollow, followLineSample, keepFollowOnLine, lineFollowPoints } = await server.ssrLoadModule('/src/lib/lineFollow.ts')
 
 const W = 1000
 const H = 1400
@@ -120,6 +120,12 @@ assert.equal(worst, 0)
   assert.equal(r.end.y, 500, 'back on the axis it locks again')
   const pts = lineFollowPoints(state, { x: 0, y: 0, t: 0, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' }, W, H)
   assert.ok(pts.every((p) => p.y === norm.y) && pts[0].x === norm.x)
+  // The page doubles its height while the line follows: its points were moved with that, and it goes on from there.
+  const g = startLineFollow({ x: 300, y: 500 }, { x: 0.3, y: 0.5 }, { x: 700, y: 500 })
+  const points = [{ x: 0.3, y: 0.25 }, { x: 0.7, y: 0.25 }]
+  keepFollowOnLine(g, points, 1000, 2000)
+  followLineSample(g, { x: 760, y: 502 }, axis, dead)
+  assert.deepEqual(lineFollowPoints(g, { x: 0.3, y: 0.25, t: 0, pressure: 0.5 }, 1000, 2000).map(({ y }) => y).filter((y) => y !== 0.25), [], 'the line stays where it was drawn when the page grows')
   const v = startLineFollow(anchor, norm, { x: 300, y: 900 })
   assert.equal(followLineSample(v, { x: 308, y: 1000 }, axis, dead).end.x, 300, 'vertical keeps the pen-down x')
 }

@@ -1153,15 +1153,20 @@ class TabletPanelsTest {
         settle("the text to type in") { focusedView() is EditText }
         val editor = pageEditor(model.markdown.value)
         val before = content(graph.defaultRoot)
+        lateinit var held: GatedVault
         beforeThePageHears(model.open, { it == null }, { model.usePrivateVault() }) {
             editor.text.insert(editor.length(), "sp")
             assertEquals("typed before the page heard of it", null, model.open.value)
+            // The new folder's note is read only when this lets it: a fast disk opened it within the frames below.
+            graph.vault = GatedVault(graph.vault).also { it.holdRead = "Eins.md"; held = it }
+            graph.store = ch.fasrv.fanotes.vault.NoteStore(graph.vault, graph::noteSaved)
         }
         // The page has heard of it, but it is still there until the next frame: what is typed belongs to the note it shows.
         repeat(8) { shadowOf(Looper.getMainLooper()).idle() }
         assertEquals("no note of the new folder is open yet", null, model.open.value)
         assertTrue("the page is still there", editor.isAttachedToWindow)
         editor.text.insert(editor.length(), "ät")
+        held.release.countDown()
         settle("the text in its own folder: ${File(other, "Eins.md").readText()}") { "# Einsspät" in File(other, "Eins.md").readText().lines() }
         rest()
         assertEquals("the folder that is open now", before, content(graph.defaultRoot))
