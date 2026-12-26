@@ -309,6 +309,7 @@
     "check:trackpad-after-pen": "node scripts/check-trackpad-after-pen.mjs",
     "check:hand-gestures": "node scripts/check-hand-gestures.mjs",
     "check:touch": "node scripts/check-touch-everywhere.mjs",
+    "check:touch-hold-time": "node scripts/check-touch-hold-time.mjs",
     "check:wacom-buttons": "node scripts/check-wacom-buttons.mjs",
     "check:pen-eraser-hold": "node scripts/check-pen-eraser-hold.mjs",
     "check:pen-quick-menu": "node scripts/check-pen-quick-menu.mjs",
