@@ -654,6 +654,7 @@
     "check:list-arrival-electron": "node scripts/check-list-arrival-electron.mjs",
     "check:replaced-note": "node --test scripts/check-replaced-note.mjs && node scripts/check-replaced-note-electron.mjs && node scripts/check-replaced-note-picture-electron.mjs",
     "check:start-keeps-page-electron": "node scripts/check-start-keeps-page-electron.mjs",
+    "check:first-run-electron": "node scripts/check-first-run-electron.mjs",
     "check:first-ink": "node scripts/check-first-ink.mjs",
     "check:managed-notes": "node scripts/check-managed-notes.mjs",
     "check:sync-item-merge": "node scripts/check-sync-item-merge.mjs",
