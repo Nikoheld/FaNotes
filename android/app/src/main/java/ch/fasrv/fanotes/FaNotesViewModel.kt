@@ -6604,9 +6604,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun conflictFileBytes(path: String): ByteArray? = withContext(Dispatchers.IO) { runCatching { graph.vault.read(path) }.getOrNull() }
 
     fun openHomeworkNote() {
+        val home = graph.vaultId
         viewModelScope.launch {
             // Under the lock: no other folder is opened between the look and the write.
             managedNoteMutex.withLock {
+                if (graph.vaultId != home) return@launch
                 val existing = withContext(Dispatchers.IO) {
                     managedText(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
                 }
@@ -6623,6 +6625,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE)
                 }
             }
+            if (graph.vaultId != home) return@launch
             openPath(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
             showDestination("notes")
         }
