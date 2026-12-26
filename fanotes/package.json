@@ -689,6 +689,7 @@
     "check:site-viewer": "node scripts/check-site-viewer.mjs",
     "check:addon-ink-web": "node scripts/check-addon-ink-web.mjs",
     "check:site-viewer-pictures": "node scripts/check-site-viewer-pictures.mjs",
+    "check:web-two-tabs": "node scripts/check-web-two-tabs.mjs",
     "check:web-vault-fixes": "node scripts/check-web-vault-fixes.mjs",
     "check:local-mcp": "node scripts/check-local-mcp.mjs",
     "check:spelling-suggest": "node scripts/check-spelling-suggest.mjs",
