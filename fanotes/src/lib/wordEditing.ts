@@ -23,6 +23,8 @@ import {
   type TransactionSpec,
 } from '@codemirror/state'
 import type { Command, EditorView } from '@codemirror/view'
+import { findTableBlocks, splitTableRow } from './markdownTable'
+import { fenceIsOpen, isFenceLine, liveMathPairs } from './noteEveryday'
 import {
   EDIT_STYLES,
   analyzeLine,
@@ -30,6 +32,8 @@ import {
   expandRegion,
   formatsAt,
   hiddenClusters,
+  linkAddressAt,
+  linkEndingAt,
   rewriteRegion,
   sameFmt,
   serializeUnits,
@@ -159,6 +163,8 @@ export function planEdit(
   const pending = options.pending && insertion && from === options.pending.pos && text && !hasBreak ? options.pending : null
   if (!pending && !options.wordMode) return null
   if (info1.raw || info2.raw) return null
+  // The address of a link is shown while the caret is in it: plain text, edited as it stands.
+  if (!pending && info1 === info2 && !hasBreak && linkAddressAt(info1, from, to)) return null
 
   let raw = false
   if (insertion) {
@@ -171,8 +177,8 @@ export function planEdit(
         raw = true
       } else if (/^\s+$/u.test(text)) {
         const atEdge = info1.spans.some((span) => !span.loose && ((DELIMITED.includes(span.kind) && (from === span.closeFrom || from === span.openTo)) || from === span.from || from === span.to))
-        if (!atEdge) return null
-      } else if (!info1.spans.some((span) => !span.loose && (from === span.from || from === span.to))) return null
+        if (!atEdge && !linkEndingAt(info1, from)) return null
+      } else if (!info1.spans.some((span) => !span.loose && (from === span.from || from === span.to)) && !linkEndingAt(info1, from)) return null
     }
   } else {
     // Merging two lines takes the second line's prefix (bullet, heading marks) along.
@@ -280,6 +286,10 @@ export function planEdit(
       nextPending = { pos: caret, fmt, wsFrom: Math.min(wsFrom, caret) }
     }
   }
+  // The text of a link that is being written or corrected goes on in the link; it ends once the caret has been elsewhere.
+  if (!nextPending && !raw && insertedEnd > 0 && fmt.link !== undefined && result.units[insertedEnd - 1]?.fmt.link !== undefined && result.units[insertedEnd]?.fmt.link === undefined) {
+    nextPending = { pos: caret, fmt, wsFrom: null }
+  }
   return {
     changes: { from: result.from, to: result.to, insert: result.insert },
     selection: EditorSelection.cursor(caret),
@@ -348,6 +358,10 @@ function canonicalSelection(transaction: Transaction, wordMode: boolean) {
     if (!range.empty) return range
     const line = state.doc.lineAt(range.head)
     const info = analyzeLine(state, line)
+    // The address of a link that is open for editing: the caret moves in it as in any text.
+    const here = linkAddressAt(info, range.head)
+    const before = state.selection.main.head
+    if (here && before > here.link.closeFrom && before < here.link.to) return range
     const target = canonicalPosition(info, range.head, hiddenClusters(info))
     if (target === range.head) return range
     changed = true
@@ -365,7 +379,8 @@ export const wordEditingState = (): Extension => [pendingFormatField, editFilter
 const clustersAt = (state: EditorState, position: number) => {
   const line = state.doc.lineAt(position)
   const info = analyzeLine(state, line)
-  return { line, info, clusters: hiddenClusters(info) }
+  // Markers that are open around the caret (the address of a link) are text to it.
+  return { line, info, clusters: hiddenClusters(info, linkAddressAt(info, position) ? [position] : []) }
 }
 
 /** The next caret position one visible character away, skipping hidden markers in one step. */
@@ -473,6 +488,10 @@ export const wordBackspace: StateCommand = ({ state, dispatch }) => {
     }
     if (p > line.from) return false
     if (line.number <= 1) return true
+    // Joined to a table, a code block or a formula, the text would become part of it or break it: like in Word, nothing happens.
+    const above = blockEdge(state, line.number - 1, 'last')
+    if (above === 'table' || (above && line.text.trim())) return true
+    if (line.text.trim() && !state.doc.line(line.number - 1).text.trim() && blockEdge(state, line.number - 2, 'last') === 'table') return true
     const previous = clustersAt(state, line.from - 1)
     const caret = canonicalPosition(previous.info, previous.line.to, previous.clusters)
     dispatch(state.update({ changes: { from: line.from - 1, to: line.from }, selection: EditorSelection.cursor(caret), userEvent: 'delete.backward', scrollIntoView: true }))
@@ -481,6 +500,33 @@ export const wordBackspace: StateCommand = ({ state, dispatch }) => {
   const start = findClusterBreak(line.text, p - line.from, false) + line.from
   dispatch(state.update({ changes: { from: start, to: p }, selection: EditorSelection.cursor(start), userEvent: 'delete.backward', scrollIntoView: true }))
   return true
+}
+
+/** Enter in the address of a link: the address is done, the caret goes behind the link. */
+export const wordLinkEnter: StateCommand = ({ state, dispatch }) => {
+  const range = state.selection.main
+  if (!isWordMode(state) || state.selection.ranges.length > 1) return false
+  const address = linkAddressAt(analyzeLine(state, state.doc.lineAt(range.head)), range.from, range.to)
+  if (!address) return false
+  dispatch(state.update({ selection: EditorSelection.cursor(address.link.to), scrollIntoView: true }))
+  return true
+}
+
+/** The table, code block or formula a line belongs to as its first or last line, or null. */
+const blockEdge = (state: EditorState, number: number, edge: 'first' | 'last'): 'table' | 'code' | 'math' | null => {
+  const { doc } = state
+  if (number < 1 || number > doc.lines) return null
+  const text = doc.line(number).text
+  if (splitTableRow(text)) {
+    const { from, to } = doc.line(number)
+    const tables = findTableBlocks(doc.lines, (at) => doc.line(at))
+    return tables.some((table) => (edge === 'first' ? table.from === from : table.to === to)) ? 'table' : null
+  }
+  const fence = isFenceLine(text)
+  if (!fence && !/^\s*\$\$\s*$/u.test(text)) return null
+  const lines = doc.toString().split('\n')
+  if (fence) return fenceIsOpen(lines.slice(0, number - 1)) === (edge === 'last') ? 'code' : null
+  return liveMathPairs(lines).some(([first, last]) => (edge === 'first' ? first : last) === number - 1) ? 'math' : null
 }
 
 /** Delete: removes the visible character after the caret; at the end of a line it joins the next line (without its prefix). */
@@ -493,6 +539,7 @@ export const wordDelete: StateCommand = ({ state, dispatch }) => {
   for (const [a, b] of clusters) if (p >= a && p < b) p = b
   if (p >= line.to) {
     if (line.number >= state.doc.lines) return true
+    if (line.text.trim() && blockEdge(state, line.number + 1, 'first')) return true
     dispatch(state.update({ changes: { from: line.to, to: line.to + 1 }, selection: EditorSelection.cursor(range.head), userEvent: 'delete.forward', scrollIntoView: true }))
     return true
   }
