@@ -34,6 +34,7 @@ private fun templated(raw: String): String? {
         val id = if (match.groupValues[1].contains("änderung") || match.groupValues[1].contains("change")) R.string.changed_mark_in_tap else R.string.new_mark_in_tap
         return t(id, shownText(match.groupValues[2], fragments = false))
     }
+    if (raw == ch.fasrv.fanotes.vault.FANOTE_OTHER_NOTE_MESSAGE) return t(R.string.note_name_taken_by_another)
     if (raw == ch.fasrv.fanotes.vault.CALENDAR_NAME_TAKEN) return t(R.string.list_name_taken, "Kalender")
     if (raw == ch.fasrv.fanotes.vault.TASKS_NAME_TAKEN) return t(R.string.list_name_taken, "Hausaufgaben")
     // Under the sync status: the names of the files that wait, then the reason.
