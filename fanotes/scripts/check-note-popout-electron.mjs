@@ -32,6 +32,8 @@ fs.mkdirSync(inVault('Ordner'))
 fs.writeFileSync(inVault('Skript.pdf'), await plainPdf())
 for (let number = 1; number <= 20; number += 1) fs.writeFileSync(inVault(`Viele ${String(number).padStart(2, '0')}.md`), `# Viele ${number}\n\nText.\n`)
 
+// The stub can hand over late what a note keeps beside its text (see electron-test-stub.cjs).
+process.env.FANOTES_TEST_INK_WRITES = '1'
 let app
 let browser
 let page
@@ -299,6 +301,13 @@ try {
     assert.equal((await popouts()).size, 0)
     await page.evaluate(() => window.dragSeen.splice(0))
     drag([1200, 500])
+    // Now and then the X server loses the moves: the page saw the button go down and no drag at all. Then once more, only then.
+    await sleep(900)
+    const seen = await page.evaluate(() => window.dragSeen.splice(0))
+    if (seen.length && seen.every((entry) => entry.startsWith('mousedown')) && !(await popouts()).size) {
+      console.log(`  the mouse moves did not reach the page (seen: ${JSON.stringify(seen)}): the drag is done once more`)
+      drag([1200, 500])
+    } else await page.evaluate((entries) => window.dragSeen.unshift(...entries), seen)
     await popout('Dritte.md').catch(async (error) => {
       throw new Error(`${error.message}; seen: ${JSON.stringify(await page.evaluate(() => window.dragSeen))}; drop point ${JSON.stringify(await page.evaluate(() => window.fanotes.notePopout.dropPoint()))}; windows ${JSON.stringify(await windows())}`)
     })
@@ -444,6 +453,62 @@ try {
     await page.locator('.toast button', { hasText: /Rückgängig/u }).first().click()
     await until(() => fs.existsSync(inVault('Ordner/Gelesen.md')), 'undo')
     assert.match(read('Ordner/Gelesen.md'), /Vom anderen Gerät/u)
+  })
+
+  await check('a note opened while a tab is closing stays on the screen, and what is typed goes into it', async () => {
+    const active = () => page.evaluate(() => document.querySelector('.note-tab.active')?.textContent ?? '')
+    const slow = path.join(profile.configHome, 'ink-writes.json')
+    for (const [round, combination] of ['Control+W', 'Control+Shift+O'].entries()) {
+      let met = false
+      for (let attempt = 0; attempt < 6 && !met; attempt += 1) {
+        await closeAll()
+        for (let left = 0; left < 12 && (await tabs()).length; left += 1) { await keys(page, 'Control+W'); await sleep(300) }
+        // The third tab closes, the second one would take over, and the first one is what the user clicks.
+        for (const name of ['Zweite', 'Viele 01', 'Skript']) await openTab(name)
+        await until(async () => (await active()).includes('Skript'), 'Skript is active')
+        await sleep(400)
+        const third = read('Viele 01.md')
+        const word = `Runde${round}${attempt}abcdefghijklmnopqrstuvwxyz`
+        // The neighbour is slow to get ready, as on a busy computer: the app waits for it before the closed tab goes.
+        fs.writeFileSync(slow, JSON.stringify({ companion: 3000, of: 'Viele 01' }))
+        await keys(page, combination)
+        met = await page.evaluate((wait) => new Promise((done) => {
+          const names = () => [...document.querySelectorAll('.note-tab')].map((tab) => tab.textContent)
+          setTimeout(() => {
+            ;[...document.querySelectorAll('.note-tab-main')].find((tab) => tab.textContent.includes('Zweite')).click()
+            const end = performance.now() + 1500
+            const look = setInterval(() => {
+              const there = document.querySelector('.note-tab.active')?.textContent.includes('Zweite')
+              // Zweite is on the screen, and the tab being closed is still there: the moment this check is about.
+              if (there || performance.now() > end) { clearInterval(look); done(Boolean(there) && names().some((name) => name.includes('Skript'))) }
+            }, 5)
+          }, wait)
+        }), 40 + attempt * 50)
+        const line = page.locator('.cm-line', { hasText: 'Inhalt der zweiten Notiz' })
+        await line.click({ timeout: 5000 })
+        await keys(page, 'End')
+        await page.keyboard.type(word, { delay: 25 })
+        await until(async () => !(await tabs()).includes('Skript'), 'the closed tab goes')
+        assert.match(await active(), /Zweite/u, `${combination}: the opened note is still on the screen`)
+        await until(() => read('Zweite.md').includes(word), `${combination}: all that was typed is in the opened note`)
+        assert.equal(read('Viele 01.md'), third, `${combination}: nothing of it is in the other note`)
+        fs.rmSync(slow)
+      }
+      assert.ok(met, `${combination}: the note was opened while the tab was closing`)
+    }
+    // The neighbour itself is closed while the app waits for it: the next one takes over, with its text.
+    for (let left = 0; left < 12 && (await tabs()).length; left += 1) { await keys(page, 'Control+W'); await sleep(300) }
+    for (const name of ['Zweite', 'Viele 01', 'Skript']) await openTab(name)
+    await until(async () => (await active()).includes('Skript'), 'Skript is active')
+    await sleep(400)
+    fs.writeFileSync(slow, JSON.stringify({ companion: 3000, of: 'Viele 01' }))
+    await keys(page, 'Control+W')
+    await page.evaluate(() => [...document.querySelectorAll('.note-tab')].find((tab) => tab.textContent.includes('Viele 01')).querySelector('.tab-close').click())
+    await until(async () => (await tabs()).join() === 'Zweite', 'both tabs are closed')
+    await until(async () => /Zweite/u.test(await active()) && /Inhalt der zweiten Notiz/u.test(await editorText(page)), 'the note that is left is on the screen', 5000)
+    fs.rmSync(slow)
+    await closeAll()
+    noConflictCopies()
   })
 
   await check('* after a restart the windows are back; closing the main window first loses nothing', async () => {
