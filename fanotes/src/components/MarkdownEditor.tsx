@@ -11,6 +11,7 @@ import {
   defaultKeymap,
   history,
   historyKeymap,
+  isolateHistory,
   redo,
   redoDepth,
   undo,
@@ -110,6 +111,7 @@ import { announcePaperCameraMoved } from '../lib/paperViewMemory'
 import { fenceIsOpen, isFenceLine, liveMathPairs, toggleTaskLine } from '../lib/noteEveryday'
 import { clientYFromTextAnchor, registerPaperTextAnchorProvider, textAnchorFromView } from '../lib/paperTextAnchor'
 import { editorLineEndings, outsideUpdate, withOpenEnd } from '../lib/outsideText'
+import { caretAfterLineFormat, formatLines, type LineFormat } from '../lib/lineFormat'
 import { minimalReplacement } from '../lib/textReplacement'
 import { inkMarkerBypass, inkMarkerExtension, repairInkMarkers, snapOutOfInkMarkers } from '../lib/inkMarkers'
 import { uiText } from '../i18n'
@@ -132,6 +134,7 @@ import {
   wordCharLeft,
   wordCharRight,
   wordDelete,
+  wordEditAnnotation,
   wordEditingState,
   wordGroupLeft,
   wordGroupRight,
@@ -407,17 +410,40 @@ function insertTemplate(view: EditorView, template: string, placeholder: string)
   )
 }
 
-function transformSelectedLines(
-  view: EditorView,
-  transform: (line: string, index: number) => string,
-) {
-  const { from, to } = view.state.selection.main
-  const startLine = view.state.doc.lineAt(from)
-  const effectiveEnd = to > from && to === view.state.doc.lineAt(to).from ? to - 1 : to
-  const endLine = view.state.doc.lineAt(Math.max(from, effectiveEnd))
-  const original = view.state.sliceDoc(startLine.from, endLine.to)
-  const next = original.split('\n').map(transform).join('\n')
-  return commitEditorChange(view, startLine.from, endLine.to, next, startLine.from, startLine.from + next.length)
+/** A block button of the formatting bar on the lines of the selection (lib/lineFormat.ts). The caret stays at its letter,
+ *  and the press is one undo step of its own. */
+function formatSelectedLines(view: EditorView, action: LineFormat) {
+  const { state } = view
+  const { anchor, head, from, to } = state.selection.main
+  const first = state.doc.lineAt(from).number
+  const end = state.doc.lineAt(to)
+  const last = to > from && to === end.from ? end.number - 1 : end.number
+  const before: string[] = []
+  for (let number = 1; number < first; number += 1) before.push(state.doc.line(number).text)
+  const lines: string[] = []
+  for (let number = first; number <= last; number += 1) lines.push(state.doc.line(number).text)
+  const next = formatLines(lines, action, fenceIsOpen(before))
+  const changes: Array<{ from: number; to: number; insert: string }> = []
+  const starts: number[] = []
+  let delta = 0
+  next.forEach((text, index) => {
+    const line = state.doc.line(first + index)
+    starts.push(line.from + delta)
+    // Only the start of a line changes: what stands behind it (and its place in a shared note) is not written again.
+    let kept = 0
+    while (kept < text.length && kept < line.length && text[text.length - 1 - kept] === line.text[line.length - 1 - kept]) kept += 1
+    if (text !== line.text) changes.push({ from: line.from, to: line.to - kept, insert: text.slice(0, text.length - kept) })
+    delta += text.length - line.length
+  })
+  const place = (position: number) => {
+    const line = state.doc.lineAt(position)
+    const index = line.number - first
+    return index < next.length ? starts[index] + caretAfterLineFormat(line.text, next[index], position - line.from) : position + delta
+  }
+  if (changes.length) view.dispatch({ changes, selection: EditorSelection.single(place(anchor), place(head)), userEvent: 'format', annotations: [wordEditAnnotation.of(true), isolateHistory.of('full')], scrollIntoView: true })
+  view.focus()
+  editorFormatStore.publish(activeActions(view.state))
+  return true
 }
 
 function toggleTasksInView(view: EditorView) {
@@ -451,10 +477,6 @@ function toggleTasksInView(view: EditorView) {
   return true
 }
 
-function stripBlockPrefix(line: string) {
-  return line.replace(/^(\s*)(?:#{1,6}\s+|>\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/u, '$1')
-}
-
 /** Inserts an empty pipe table at the selection, with a blank line on both sides, and moves into its first cell. */
 export function insertTable(view: EditorView, rows: number, columns: number) {
   const { state } = view
@@ -486,12 +508,16 @@ export function applyMarkdownFormat(view: EditorView, action: MarkdownFormatActi
   if (sized) return insertTable(view, Number(sized[1]), Number(sized[2]))
   if (view.state.readOnly) return false
   switch (action) {
-    case 'heading1': return transformSelectedLines(view, (line) => `# ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading2': return transformSelectedLines(view, (line) => `## ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading3': return transformSelectedLines(view, (line) => `### ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading4': return transformSelectedLines(view, (line) => `#### ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading5': return transformSelectedLines(view, (line) => `##### ${stripBlockPrefix(line).trimStart()}`)
-    case 'heading6': return transformSelectedLines(view, (line) => `###### ${stripBlockPrefix(line).trimStart()}`)
+    case 'heading1':
+    case 'heading2':
+    case 'heading3':
+    case 'heading4':
+    case 'heading5':
+    case 'heading6':
+    case 'quote':
+    case 'bulletList':
+    case 'numberedList':
+    case 'checklist': return formatSelectedLines(view, action)
     case 'bold': return runInlineToggle(view, 'strong')
     case 'italic': return runInlineToggle(view, 'emphasis')
     case 'strike': return runInlineToggle(view, 'strike')
@@ -512,10 +538,6 @@ export function applyMarkdownFormat(view: EditorView, action: MarkdownFormatActi
       const insert = `[${label}](${url})`
       return commitEditorChange(view, from, to, insert, from + insert.length - url.length - 1, from + insert.length - 1)
     }
-    case 'quote': return transformSelectedLines(view, (line) => `> ${stripBlockPrefix(line).trimStart()}`)
-    case 'bulletList': return transformSelectedLines(view, (line) => `- ${stripBlockPrefix(line).trimStart()}`)
-    case 'numberedList': return transformSelectedLines(view, (line, index) => `${index + 1}. ${stripBlockPrefix(line).trimStart()}`)
-    case 'checklist': return transformSelectedLines(view, (line) => `- [ ] ${stripBlockPrefix(line).trimStart()}`)
     case 'codeBlock': return insertTemplate(view, '\n```\n{{selection}}\n```\n', 'Code')
     case 'table': return insertTable(view, 3, 3)
     case 'mathBlock': return insertTemplate(view, '\n$$\n{{selection}}\n$$\n', 'f(x) = x^2')
