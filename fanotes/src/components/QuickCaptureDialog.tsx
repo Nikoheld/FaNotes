@@ -37,6 +37,7 @@ export function QuickCaptureDialog({ onSave, onClose }: { onSave: (text: string)
       <textarea
         className="quick-capture__text"
         autoFocus
+        data-autofocus=""
         value={text}
         placeholder={uiText('Was fällt dir ein? Aufgabe, Idee, Frage …', 'What came to mind? Task, idea, question …')}
         aria-label={uiText('Notiz für den Posteingang', 'Note for the Inbox')}
