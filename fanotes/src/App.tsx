@@ -538,6 +538,10 @@ const switchWaitsForInk = () => !(window as unknown as { __inkSwitchWithoutWait?
 const LEAVING_SAVE_TRIES = 5
 /** So long another note waits for the board of the one it replaces although nothing was drawn for that board. */
 const KEPT_STROKES_WAIT_MS = 10_000
+/** So long a save waits for strokes whose board is not there yet. */
+const KEPT_STROKES_FLUSH_MS = 8_000
+/** Shorter than this, a pen in the air is between two strokes. */
+const PEN_PAUSE_MS = 600
 /**
  * Opening a document keeps the previous one on screen while the next one's
  * PDF and handwriting load, at most this long. Then the switch is one commit:
@@ -2603,7 +2607,18 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [toast])
 
+  /** Strokes kept for the board of a note (`keepStrokesFor`). `waits`: another note may not take its place yet; `off`: they are on no board yet. */
+  const keptStrokesRef = useRef(new Set<{ path: string; waits: () => boolean; off: () => boolean; end: () => void }>())
   const flushDrawing = useCallback(async () => {
+    // Strokes of the open note that still wait for its board are unsaved ink: whoever leaves it or closes the app waits for them.
+    const waiting = () => [...keptStrokesRef.current].some((kept) => kept.path === activePathRef.current && kept.off())
+    for (const until = performance.now() + KEPT_STROKES_FLUSH_MS; waiting();) {
+      if (performance.now() > until) {
+        toast('Handschrift konnte nicht gespeichert werden.', 'error')
+        return false
+      }
+      await new Promise((resolve) => { window.setTimeout(resolve, 50) })
+    }
     if (!drawingDirtyRef.current) return true
     try {
       // A board that gives way to a page the app wrote meanwhile leaves what is unsaved to the next one.
@@ -3006,7 +3021,6 @@ export default function App({ startupBootstrap }: AppProps) {
     return true
   }, [flushLayersNow, penUp, sayNoteStays])
   /** Pen strokes made when the screen shows the next note already (its picture, or its sheet or PDF pages without a board) go onto that note. */
-  const keptStrokesRef = useRef(new Set<{ path: string; waits: () => boolean; end: () => void }>())
   const keepStrokesFor = useCallback((path: string) => {
     // Locked, because another note takes its place: nothing may be written for it any more.
     if (!inputModeOfNote(path) || tabHoldsRef.current[path]?.kind === 'resolving') return null
@@ -3022,7 +3036,8 @@ export default function App({ startupBootstrap }: AppProps) {
      * part of the old note then and go into its copy. A board that does not come holds nothing up as long as nothing was drawn.
      */
     const since = performance.now()
-    const kept = { path, waits: () => gestures.length > 0 || performance.now() - since < KEPT_STROKES_WAIT_MS, end: () => { stop(); keptStrokesRef.current.delete(kept) } }
+    let delivered = false
+    const kept = { path, waits: () => gestures.length > 0 || performance.now() - since < KEPT_STROKES_WAIT_MS, off: () => gestures.length > 0 && !delivered, end: () => { stop(); keptStrokesRef.current.delete(kept) } }
     keptStrokesRef.current.add(kept)
     /**
      * A board is there before the pen reaches it: it stays hidden while the pages of a PDF get their size, and lets everything
@@ -3048,16 +3063,22 @@ export default function App({ startupBootstrap }: AppProps) {
           if (board && takesPen()) {
             stop()
             board.replay(gestures)
+            delivered = true
             // On the board, but not in the file yet; without one of its own strokes there is nothing to wait for.
             const saved = () => {
-              if (gestures.length && drawingBoardRef.current === board && activePathRef.current === path && (drawingDirtyRef.current || board.penDown())) window.setTimeout(saved, 50)
+              if (gestures.length && drawingBoardRef.current === board && activePathRef.current === path && (drawingDirtyRef.current || board.penDown() || board.penRests())) window.setTimeout(saved, 50)
               else keptStrokesRef.current.delete(kept)
             }
             saved()
-          } else if (activePathRef.current === path) window.requestAnimationFrame(look)
+          } else if (activePathRef.current === path) soon()
           else drop()
         }
-        window.requestAnimationFrame(look)
+        // A hidden window gives no frames; the strokes are waited for there, too (`flushDrawing`).
+        const soon = () => {
+          const timer = window.setTimeout(() => { window.cancelAnimationFrame(frame); look() }, 200)
+          const frame = window.requestAnimationFrame(() => { window.clearTimeout(timer); look() })
+        }
+        soon()
       },
     }
   }, [tabHoldsRef, toast])
@@ -6705,20 +6726,40 @@ export default function App({ startupBootstrap }: AppProps) {
     if (wasActive && !activePathRef.current) await openNote(fresh.path).catch(() => undefined)
     if (wasSplit && !splitPathRef.current && activePathRef.current !== fresh.path) { splitPathRef.current = fresh.path; setSplitPath(fresh.path) }
   }, [forgetPageStats, openNote, readNoteTab, refreshTree, setTabHold, showTabsNow])
+  /**
+   * Strokes made on the picture of the old note, or before it had its board, go onto its page first, and a pen that writes there
+   * finishes: the copy of the old note has all of it then. Meanwhile the note is saved as ever, into its working copy; the main
+   * process keeps that until this window takes the new note, and writes nothing to the file. A lost pen (cancelled, window left,
+   * no more samples) ends the wait. False: something is not saved. It stays on the page, and the main process asks again.
+   */
+  const oldNoteSaved = useCallback(async (path: string): Promise<boolean> => {
+    const keptFor = () => [...keptStrokesRef.current].filter((kept) => kept.path === path)
+    const strokesWait = () => keptFor().some((kept) => kept.waits())
+    const writing = () => strokesWait() || (activePathRef.current === path && Boolean(drawingBoardRef.current?.penDown() || drawingBoardRef.current?.penRests()))
+    const until = performance.now() + LEAVING_PEN_LIMIT_MS
+    let writingAt = writing() ? performance.now() : -Infinity
+    while (performance.now() - writingAt < PEN_PAUSE_MS && performance.now() < until) {
+      await new Promise((resolve) => { window.setTimeout(resolve, 50) })
+      if (writing()) writingAt = performance.now()
+    }
+    if (strokesWait() || (activePathRef.current === path && !await flushLayersNow())) return false
+    for (const kept of keptFor()) kept.end()
+    return true
+  }, [flushLayersNow])
   const noteReplaced = useCallback(async ({ archivePath, notePath: path }: { archivePath: string; notePath: string }) => {
     const { busy, taking, told, progress } = replacedNotesRef.current
     const api = window.fanotes
     if (busy.has(path) || !api.takeReplacedNote || !api.showsReplacedNote) return
     if (!progress.has(path) && !tabsRef.current.some((tab) => tab.path === path)) return
     busy.add(path)
-    // Strokes made on the picture of the old note, or before it had its board, go onto its page first: its copy has them then.
-    // Meanwhile it opens and is saved as ever; the main process keeps it until this window takes the new one.
-    const keptFor = () => [...keptStrokesRef.current].filter((kept) => kept.path === path)
-    while (keptFor().some((kept) => kept.waits())) await new Promise((resolve) => { window.setTimeout(resolve, 50) })
-    for (const kept of keptFor()) kept.end()
-    taking.add(path)
     const done: ReplacedNoteProgress = progress.get(path) ?? {}
+    const tellKept = () => {
+      if (!told.has(path)) toast(uiFormat('Eine andere Notiz heisst jetzt „{p1}“. Deine Änderungen an der bisherigen liessen sich noch nicht als Kopie sichern. Sie bleiben hier offen.', 'Another note is now called “{p1}”. Your changes to the previous one could not be saved as a copy yet. They stay open here.', { p1: stripExtension(fileName(path)) }), 'error')
+      told.add(path)
+    }
     try {
+      if (!done.taken && !await oldNoteSaved(path)) { tellKept(); return }
+      taking.add(path)
       // The deleted file that this tab waited for is another note now: what the tab has belongs into the old one's copy.
       if (!done.taken && tabHoldsRef.current[path]?.kind === 'deleted') setTabHold(path, null)
       const result = await takeReplacedNote({
@@ -6735,8 +6776,9 @@ export default function App({ startupBootstrap }: AppProps) {
       const { taken } = done
       if (result.result === 'locked' && tabsRef.current.some((tab) => tab.path === path || tab.path === taken?.notePath)) progress.set(path, done)
       else progress.delete(path)
-      if (result.result === 'kept' || result.result === 'locked') {
-        if (!told.has(path)) toast(result.result === 'locked' ? uiFormat('Eine andere Notiz heisst jetzt „{p1}“, liess sich aber noch nicht laden. Solange ist sie gesperrt. FaNotes versucht es weiter.', 'Another note is now called “{p1}”, but it could not be loaded yet. It is locked until then. FaNotes keeps trying.', { p1: name }) : uiFormat('Eine andere Notiz heisst jetzt „{p1}“. Deine Änderungen an der bisherigen liessen sich noch nicht als Kopie sichern. Sie bleiben hier offen.', 'Another note is now called “{p1}”. Your changes to the previous one could not be saved as a copy yet. They stay open here.', { p1: name }), 'error')
+      if (result.result === 'kept') { tellKept(); return }
+      if (result.result === 'locked') {
+        if (!told.has(path)) toast(uiFormat('Eine andere Notiz heisst jetzt „{p1}“, liess sich aber noch nicht laden. Solange ist sie gesperrt. FaNotes versucht es weiter.', 'Another note is now called “{p1}”, but it could not be loaded yet. It is locked until then. FaNotes keeps trying.', { p1: name }), 'error')
         told.add(path)
         return
       }
@@ -6748,7 +6790,7 @@ export default function App({ startupBootstrap }: AppProps) {
       busy.delete(path)
       taking.delete(path)
     }
-  }, [conflictBusyReason, loadReplacedNote, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
+  }, [conflictBusyReason, loadReplacedNote, oldNoteSaved, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
   const noteReplacedRef = useRef(noteReplaced)
   noteReplacedRef.current = noteReplaced
   useEffect(() => window.fanotes.onNoteReplaced?.((note) => { void noteReplacedRef.current(note) }), [])

@@ -135,9 +135,14 @@ export const pausedInkPointer = (session: InkPointerSessionSnapshot): PausedInkP
 /** A pen silent for longer than this has most likely left the sheet without a word: a finger works again. */
 const INK_PAUSE_PALM_MS = 6000
 
+/** The pen most likely still stands where its stroke was ended for silence. */
+export const penRestsOn = (paused: PausedInkPointer | null | undefined, now: number): boolean => (
+  paused?.pointerType === 'pen' && !paused.lifted && now - paused.at < INK_PAUSE_PALM_MS
+)
+
 /** A touch beside a pen that rests in silence: the hand that holds it, not a finger that writes or pans. */
 export const isPalmBesidePause = (paused: PausedInkPointer | null | undefined, incoming: { pointerType?: string }, now: number): boolean => (
-  paused?.pointerType === 'pen' && !paused.lifted && incoming.pointerType === 'touch' && now - paused.at < INK_PAUSE_PALM_MS
+  incoming.pointerType === 'touch' && penRestsOn(paused, now)
 )
 
 /**

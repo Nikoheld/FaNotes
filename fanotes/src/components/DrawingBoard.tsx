@@ -370,7 +370,7 @@ import { mapClientToSheet } from '../lib/paperCanvas'
 import { watchPointerLift } from '../lib/tapLift'
 import { autosaveDelayMs } from '../lib/inkAutosave'
 import { noteMoveTurn } from '../lib/noteMoves'
-import { inkAfterPause, isPalmBesidePause, pausedInkPointer, type PausedInkPointer } from '../lib/inkPointerSession'
+import { inkAfterPause, isPalmBesidePause, pausedInkPointer, penRestsOn, type PausedInkPointer } from '../lib/inkPointerSession'
 import {
   fingerPanReleaseVelocity,
   pushFingerPanSample,
@@ -1180,6 +1180,8 @@ export type DrawingBoardHandle = {
   atWork: (butPen?: boolean) => boolean
   /** Right now a stroke, an erasure or a move is under the pen. A page that only loads or is exported does not count. */
   penDown: () => boolean
+  /** The tip has rested on the sheet for so long that its stroke was ended for now; it can go on any moment. */
+  penRests: () => boolean
   /** Escape from outside the board: closes the panel or puts away the tool on top. False: there was none. */
   closeTopPanel: () => boolean
   release: () => void
@@ -10686,6 +10688,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       flushPendingInkRef.current()
     },
     penDown: () => handAtWork(),
+    penRests: () => penRestsOn(pausedInkRef.current?.pointer, performance.now()),
     closeTopPanel: () => closeTopPanelRef.current(),
     atWork: (butPen) => Boolean(handAtWork(butPen) || exportingCanvasRef.current || restoringCanvasRef.current),
     flush: async () => {

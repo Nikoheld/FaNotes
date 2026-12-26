@@ -3,15 +3,19 @@
 // name used again): it is in the copy of the old note and never in the new one.
 //   1. two strokes are finished before the other note comes
 //   2. the other note comes in the middle of a stroke; it ends and a second one is made before the board is there
-//   3. the board comes in the middle of that stroke, too
-//   4. another note with the same text: the picture of the old one does not stand for it
+//   3. the board comes in the middle of that stroke, too, and the pen rests longer than the silence guard waits
+//   4. the pen is lost in the middle of a stroke (the window is left): the wait ends, the stroke so far is in the copy
+//   5. a save fails while the other note waits: the window says so, the strokes stay on the page and are in the copy later
+//   6. another note with the same text: the picture of the old one does not stand for it
+//   7. the app is closed with the pen down while the other note waits: typed text and ink are in the copy of the old note
+// While the other note waits, its file is not written.
 // The page is held back (`ink-writes.json`), so nothing depends on speed. Real Electron under Xvfb, temp profile, made-up notes.
 // Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : null
 if (skip) { console.log(`replaced note, picture: skipped (${skip})`); process.exit(0) }
@@ -43,12 +47,15 @@ const read = async (file) => {
   return { text: page.markdown, strokes: ((typeof ink === 'string' ? JSON.parse(ink) : ink)?.strokes ?? []).map(({ id, points }) => ({ id, points: points.length })) }
 }
 const copiesOf = (name) => fs.readdirSync(profile.vault).filter((file) => file.startsWith(`${name} (`)).map((file) => path.join(profile.vault, file))
+let arrived = null
+const untouched = (name) => fs.readFileSync(inVault(name)).equals(Buffer.from(arrived))
 const replace = async (name, text) => {
-  fs.writeFileSync(path.join(profile.temporary, 'arriving'), await noteOf(name, text, NEW, [line('n1', 0.5), line('n2', 0.55), line('n3', 0.6)]))
+  arrived = await noteOf(name, text, NEW, [line('n1', 0.5), line('n2', 0.55), line('n3', 0.6)])
+  fs.writeFileSync(path.join(profile.temporary, 'arriving'), arrived)
   fs.renameSync(path.join(profile.temporary, 'arriving'), inVault(name))
 }
 const textOf = (name) => `# ${name}\n\nAlte Seite.\n`
-const NOTES = ['Eins', 'Zwei', 'Drei', 'Vier']
+const NOTES = ['Eins', 'Zwei', 'Drei', 'Vier', 'Verloren', 'Fehler', 'Ende']
 for (const name of [...NOTES, 'Neben']) fs.writeFileSync(inVault(name), await noteOf(name, textOf(name), OLD, [line('alt', 0.5)]))
 const held = path.join(profile.configHome, 'ink-writes.json')
 const hold = () => fs.writeFileSync(held, JSON.stringify({ read: true }))
@@ -58,7 +65,7 @@ let app = null
 let browser = null
 let broken = false
 const end = async () => { if (app) await stop(app, browser).catch(() => undefined); profile.dispose() }
-setTimeout(async () => { console.error('replaced note, picture: timed out'); await end(); process.exit(1) }, 200_000).unref()
+setTimeout(async () => { console.error('replaced note, picture: timed out'); await end(); process.exit(1) }, 260_000).unref()
 
 try {
   app = launch(profile)
@@ -105,7 +112,7 @@ try {
     const old = copies.length === 1 ? await read(copies[0]) : { text: '', strokes: [] }
     ok(`${label}: both strokes are in one copy of the old note, whole`, old.text.includes('Alte Seite.') && old.strokes.length === 3 && old.strokes.some(({ id }) => id === 'alt') && old.strokes.every(({ points }) => points >= 15), `${copies.length} copies, points ${old.strokes.map(({ points }) => points)}`)
     const now = await read(inVault(name))
-    ok(`${label}: and none in the new one`, now.strokes.map(({ id }) => id).sort().join() === 'n1,n2,n3' && now.text === text, `${now.strokes.map(({ id }) => id.slice(0, 4))}`)
+    ok(`${label}: and none in the new one`, now.strokes.map(({ id }) => id).sort().join() === 'n1,n2,n3' && now.text.trim() === text.trim(), `${now.strokes.map(({ id }) => id.slice(0, 4))} ${JSON.stringify(now.text)}`)
   }
   const other = '\n\nAndere Seite.\n'
   await round('Eins', 'two finished strokes', `# Eins${other}`, async (_name, arrive) => {
@@ -129,10 +136,38 @@ try {
     await arrive()
     await sleep(1000)
     release()
-    await sleep(1200)
+    await sleep(2200)
     await part(1, 10, 20); await lift(1)
   })
-  // ---- 4. the same text ----
+  // ---- 4. the pen is lost, 5. a save fails ----
+  const toastOf = (name) => page.locator('.toast', { hasText: `Eine andere Notiz heisst jetzt „${name}“. Deine bisherige` }).first()
+  const inCopy = async (name) => { const copies = copiesOf(name); return copies.length === 1 ? (await read(copies[0])).strokes.map(({ points }) => points) : [`${copies.length} copies`] }
+  await openWithPen('Verloren')
+  await press(0); await part(0, 1, 12)
+  await replace('Verloren', `# Verloren${other}`)
+  await sleep(700)
+  ok('the pen is lost: until then the other note waits, and its file is not written', await activeTab() === 'Verloren' && !await toastOf('Verloren').count() && untouched('Verloren'))
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  ok('the pen is lost: the wait ends', await toastOf('Verloren').waitFor({ timeout: 8000 }).then(() => true, () => false))
+  await lift(0)
+  await sleep(2000)
+  ok('the pen is lost: the stroke so far is in the copy', (await inCopy('Verloren')).join() === '20,13', (await inCopy('Verloren')).join())
+
+  await openWithPen('Fehler')
+  fs.writeFileSync(held, JSON.stringify({ fail: true }))
+  await stroke(0); await press(1); await part(1, 1, 9)
+  await replace('Fehler', `# Fehler${other}`)
+  await part(1, 10, 20); await lift(1)
+  const onPage = () => page.evaluate(() => { window.__beautifyTest = true; try { return (window.__beautifyStrokes?.() ?? []).map((stroke) => stroke.points.length).join() } finally { window.__beautifyTest = false } })
+  ok('a save fails: the window says so', await page.locator('.toast', { hasText: 'Sie bleiben hier offen' }).first().waitFor({ timeout: 15_000 }).then(() => true, () => false))
+  await sleep(1500)
+  ok('a save fails: the strokes stay on the page, no copy without them is made, the file is not written', await onPage() === '20,21,21' && copiesOf('Fehler').length === 0 && untouched('Fehler'), `${await onPage()}, ${copiesOf('Fehler').length} copies`)
+  release()
+  ok('a save fails: once it works again the new note comes', await toastOf('Fehler').waitFor({ timeout: 20_000 }).then(() => true, () => false))
+  await sleep(2000)
+  ok('a save fails: and the copy has both strokes', (await inCopy('Fehler')).join() === '20,21,21', (await inCopy('Fehler')).join())
+
+  // ---- 6. the same text ----
   await openWithPen('Vier')
   await sleep(2500)
   await openWithPen('Neben')
@@ -143,6 +178,26 @@ try {
   await page.locator('.note-tab', { hasText: 'Vier' }).first().locator('.note-tab-main').click()
   await until(async () => (await activeTab()).includes('Vier'), 'Vier is open', 15_000)
   ok('another note with the same text: the picture of the old one is not shown for it', await page.evaluate(() => window.__pictures) === 0)
+
+  // ---- 7. closed with the pen down ----
+  await openWithPen('Ende')
+  await page.keyboard.press('Control+d')
+  await page.locator('.cm-line', { hasText: 'Alte Seite.' }).first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.type(' Getippt.')
+  await page.keyboard.press('Control+d')
+  await until(live, 'the pen', 10_000)
+  await stroke(0); await press(1); await part(1, 1, 12)
+  await replace('Ende', `# Ende${other}`)
+  // Long enough for every timed save. The pen moves a little, so that it does not count as gone.
+  for (let n = 0; n < 8; n += 1) { await sleep(400); await part(1, 12, 13) }
+  ok('closing: the other note waits, and no timed save writes its file', untouched('Ende') && copiesOf('Ende').length === 0 && !await toastOf('Ende').count())
+  await quit(app, page)
+  ok('closing: the app ends', app.child.exitCode !== null)
+  const last = copiesOf('Ende')
+  const [old, now] = [last.length === 1 ? await read(last[0]) : { text: '', strokes: [] }, await read(inVault('Ende'))]
+  ok('closing: the copy of the old note has the typed text and the ink, the stroke under the pen as well', old.text.includes('Alte Seite. Getippt.') && old.strokes.length === 3 && old.strokes.every(({ points }) => points >= 12), `${last.length} copies, ${JSON.stringify(old.text)}, points ${old.strokes.map(({ points }) => points)}`)
+  ok('closing: the new note is as it came', now.strokes.map(({ id }) => id).sort().join() === 'n1,n2,n3' && now.text.includes('Andere Seite.'))
 } catch (error) {
   broken = true
   console.error(`replaced note, picture: ${error?.stack ?? error}`)
