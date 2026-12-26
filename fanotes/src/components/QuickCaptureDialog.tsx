@@ -24,6 +24,7 @@ export function QuickCaptureDialog({ onSave, onClose }: { onSave: (text: string)
       titleId={titleId}
       onClose={onClose}
       locked={busy}
+      typed={Boolean(text.trim())}
       size="sm"
       className="quick-capture"
       footer={<>

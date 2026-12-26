@@ -16,6 +16,8 @@ export type DialogFrameProps = {
   closeLabel?: string
   /** Blocks the close button, Escape and the backdrop (while a job runs that must not be interrupted). */
   locked?: boolean
+  /** Something was typed and not saved: Escape and a click beside the dialog do not close it, only its buttons do. */
+  typed?: boolean
   size?: 'sm' | 'md' | 'lg' | 'xl'
   className?: string
   /** Row between header and body that stays put while the body scrolls (tabs). */
@@ -37,18 +39,18 @@ export type DialogFrameProps = {
  * classes, so every dialog built on this frame matches them.
  */
 export function DialogFrame({
-  icon, eyebrow, title, dynamicTitle = false, titleId, onClose, closeLabel = 'Schließen', locked = false, size = 'md', className = '', subheader, footer,
+  icon, eyebrow, title, dynamicTitle = false, titleId, onClose, closeLabel = 'Schließen', locked = false, typed = false, size = 'md', className = '', subheader, footer,
   dialogRef, backdropStyle, dialogProps, children,
 }: DialogFrameProps) {
   const ownRef = useRef<HTMLElement>(null)
   const ref = dialogRef ?? ownRef
-  useModalFocus(ref, { onEscape: locked ? undefined : onClose })
+  useModalFocus(ref, { onEscape: locked ? undefined : typed ? () => undefined : onClose })
   return (
     <div
       className="modal-backdrop confirm-backdrop"
       role="presentation"
       style={backdropStyle}
-      onPointerDown={(event) => { if (event.target === event.currentTarget && !locked) onClose() }}
+      onPointerDown={(event) => { if (event.target === event.currentTarget && !locked && !typed) onClose() }}
     >
       <section
         {...dialogProps}

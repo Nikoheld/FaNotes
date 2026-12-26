@@ -651,6 +651,7 @@
     "check:conflict-busy-flush-app": "node scripts/check-conflict-busy-flush-app.mjs",
     "check:loose-list": "node scripts/check-loose-list-electron.mjs",
     "check:sync-nothing-dropped": "node scripts/check-sync-nothing-dropped.mjs",
+    "check:typed-text-kept": "node scripts/check-typed-text-kept-electron.mjs",
     "check:two-apps-tasks": "node scripts/check-two-apps-tasks-electron.mjs",
     "check:list-arrival-electron": "node scripts/check-list-arrival-electron.mjs",
     "check:late-note-writes": "node scripts/check-late-note-writes-electron.mjs && node scripts/check-late-note-writes-electron.mjs --fanote",
