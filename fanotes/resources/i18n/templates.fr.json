@@ -285,5 +285,7 @@
   "{n1} Notizen im neuen Format warten": "{n1} notes au nouveau format en attente",
   "{n1} Änderungen von anderen Geräten warten · {c1}": "{n1} modifications d’autres appareils en attente · {c1}",
   "1 Änderung von einem anderen Gerät wartet · {c1}": "1 modification d’un autre appareil en attente · {c1}",
-  "Eine andere Notiz heißt „{p1}“. Benenne sie um, dann lässt sich der Eintrag speichern.": "Une autre note s’appelle « {p1} ». Renommez-la pour pouvoir enregistrer l’entrée."
+  "Eine andere Notiz heißt „{p1}“. Benenne sie um, dann lässt sich der Eintrag speichern.": "Une autre note s’appelle « {p1} ». Renommez-la pour pouvoir enregistrer l’entrée.",
+  "Das Bild ist in „{p1}“ eingefügt.": "L’image a été insérée dans « {p1} ».",
+  "Das Bild liegt in der neuen Notiz „{p1}“, weil es nicht in seine Notiz geschrieben werden konnte.": "L’image se trouve dans la nouvelle note « {p1} », car elle n’a pas pu être écrite dans sa propre note."
 }

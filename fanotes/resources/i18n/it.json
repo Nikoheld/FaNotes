@@ -1528,6 +1528,8 @@
   "Das Formelbild ist ungültig.": "L’immagine della formula non è valida.",
   "Das Formelmodell konnte nicht installiert werden.": "Non è stato possibile installare il modello di formule.",
   "Das Formelmodell lieferte keine sichere LaTeX-Struktur.": "Il modello di formule non ha restituito una struttura LaTeX sicura.",
+  "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz.": "La foto non può essere scattata. Libera prima dello spazio di archiviazione.",
+  "Das Foto konnte nicht gespeichert werden. Es wird beim nächsten Start noch einmal versucht.": "La foto non è stata salvata. Verrà fatto un nuovo tentativo al prossimo avvio.",
   "Das französische Wörterbuch ist nicht verfügbar.": "Il dizionario francese non è disponibile.",
   "das gehärtete AppImage verwendet startfreundliche Gzip- statt XZ-Kompression; im reproduzierbaren FUSE-losen Start mit 2.000 Notizen sinken Editorzeit von 13,90 auf 2,11 Sekunden und CPU-Arbeit von 13,89 auf 2,26 Sekunden, während die native Installation im Mittel nach 0,325 Sekunden editierbar ist": "l’AppImage protetta usa la compressione Gzip, più rapida all’avvio, invece di XZ; nell’avvio riproducibile senza FUSE con 2.000 note, il tempo dell’editor scende da 13,90 a 2,11 secondi e il lavoro della CPU da 13,89 a 2,26 secondi, mentre l’installazione nativa è modificabile in media dopo 0,325 secondi",
   "Das Gelernte konnte nicht geladen werden.": "Impossibile caricare quanto appreso.",

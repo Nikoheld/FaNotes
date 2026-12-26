@@ -3217,7 +3217,7 @@ internal fun SplitPane(
     val path = model.splitPath.collectAsStateWithLifecycle().value
     val markdown = model.splitMarkdown.collectAsStateWithLifecycle().value
     val folded = model.splitFolded.collectAsStateWithLifecycle().value
-    val visible = ch.fasrv.fanotes.desk.markdownWithFolds(markdown, folded)
+    val composed = ch.fasrv.fanotes.desk.markdownWithFolds(markdown, folded)
     val splitUnsaved = model.splitUnsaved.collectAsStateWithLifecycle().value
     val spellingEpoch by model.spellingEpoch.collectAsStateWithLifecycle()
     val spellOn = model.deskSettings.collectAsStateWithLifecycle().value["spellcheck"] != "off"
@@ -3271,6 +3271,9 @@ internal fun SplitPane(
                 }
             },
             update = { view ->
+                val shownSplit = model.shownSplit
+                val path = freshest(path, model.splitPath.value)
+                val visible = splitVisible(model, markdown, folded, composed)
                 view.session = model.splitSession
                 view.readOnly = !editable
                 // The pane may have drawn itself before its note was read (a restored split): its picture of the page is old then.
@@ -3324,7 +3327,7 @@ internal fun SplitPane(
                 view.onTogglePaperTask = { line ->
                     val shown = view.markdown
                     val next = ch.fasrv.fanotes.desk.toggleTask(shown, line)
-                    if (next != shown && editable) model.updateSplitVisible(shown, next)
+                    if (next != shown && editable) model.updateSplitVisible(shown, next, shownSplit)
                 }
                 view.onFollowMarkdown = { target, web, anchor ->
                     openFollowedLink(view.context, model, target, web, anchor)
@@ -3378,8 +3381,12 @@ internal fun SplitPane(
                 },
                 update = { editorHost ->
                     val editor = editorHost.editor
+                    val shownSplit = model.shownSplit
+                    val visible = splitVisible(model, markdown, folded, composed)
+                    val markdown = model.splitMarkdown.value
+                    val folded = model.splitFolded.value
                     splitEditor = editor
-                    editor.onVisibleEdit = { previous, next -> model.updateSplitVisible(previous, next) }
+                    editor.onVisibleEdit = { previous, next -> model.updateSplitVisible(previous, next, shownSplit) }
                     editor.onFollowLink = { target, web, anchor -> openFollowedLink(editor.context, model, target, web, anchor) }
                     if (editor.paperImages !== splitImages) editor.paperImages = splitImages
                     editor.accent = android.graphics.Color.parseColor(
@@ -3416,6 +3423,17 @@ internal fun SplitPane(
         }
         }
     }
+}
+
+/** [now], for an AndroidView update. Naming [composed] there makes a change of it run the update again. */
+@Suppress("UNUSED_PARAMETER")
+private fun <T> freshest(composed: T, now: T): T = now
+
+/** The split note's text as the pane shows it now; [composed] when nothing changed since. */
+private fun splitVisible(model: FaNotesViewModel, markdown: String, folded: Set<Int>, composed: String): String {
+    val now = model.splitMarkdown.value
+    val folds = model.splitFolded.value
+    return if (now === markdown && folds === folded) composed else ch.fasrv.fanotes.desk.markdownWithFolds(now, folds)
 }
 
 @Composable
@@ -3830,35 +3848,30 @@ private fun PageSurface(
     val pdfMarks = remember(settledMarkdown) { ch.fasrv.fanotes.desk.readPdfMarks(settledMarkdown) }
     val studyItems by model.studyAnnotations.collectAsStateWithLifecycle()
     val studyHistory by model.studyHistory.collectAsStateWithLifecycle()
-    val studyPageRef = remember { arrayOfNulls<NotePageView>(1) }
     // Tool, selection, measure points, crop and open label editor of the Lernen menu survive a recreated activity.
     val studyState = androidx.compose.runtime.saveable.rememberSaveable(saver = StudyStateBox.Saver) { StudyStateBox() }
+    // The note and page a picture is being picked for; saved, because the app can be killed while the picker is in front.
+    var studyTarget by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val pickStudyImage = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val target = studyPageRef[0]
-        if (uri != null && target != null) model.importStudyImage(uri, target.ink.study.visiblePage())
+        val target = studyTarget
+        studyTarget = null
+        if (uri != null) StudyTarget.of(target)?.let { model.importStudyImage(uri, it) }
     }
     val appContext = androidx.compose.ui.platform.LocalContext.current
-    // "path|page" of a photo being taken; saved so a recreated activity can still import it.
+    // The file of a photo being taken; saved so a recreated activity can still import it. Its note is written beside it.
     var cameraTarget by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         // Drop photos left by an interrupted capture (the pending one is kept).
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val keep = cameraTarget.substringBeforeLast('|', "")
-            java.io.File(appContext.cacheDir, "study-camera").listFiles()?.forEach { if (it.path != keep) it.delete() }
+            model.studyPhotos.tidy(keep = cameraTarget)
         }
     }
     val takeStudyPhoto = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val target = cameraTarget
         cameraTarget = ""
-        val file = java.io.File(target.substringBeforeLast('|', ""))
-        val pageNumber = target.substringAfterLast('|', "").toIntOrNull() ?: return@rememberLauncherForActivityResult
-        if (file.path.isEmpty() || file.parentFile?.name != "study-camera") return@rememberLauncherForActivityResult
-        if (!saved) {
-            file.delete()
-            return@rememberLauncherForActivityResult
-        }
-        val uri = androidx.core.content.FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", file)
-        model.importStudyImage(uri, pageNumber, "Foto") { file.delete() }
+        if (target.isEmpty()) return@rememberLauncherForActivityResult
+        val file = java.io.File(target)
+        if (saved) model.importStudyPhoto(file) else model.studyPhotos.drop(file)
     }
     val pdfCamera by model.pdfCameraCommand.collectAsStateWithLifecycle()
     val studyTimer by model.studyTimer.collectAsStateWithLifecycle()
@@ -3905,6 +3918,16 @@ private fun PageSurface(
             }
         },
         update = { page ->
+            // The note as it is now, all of it from one moment. What the page sends from here on belongs to this opening of it:
+            // another note can be open by then, before the page has heard of it.
+            val shown = model.shownPage
+            val path = freshest(path, model.open.value?.path)
+            val markdown = freshest(markdown, model.markdown.value)
+            val foldedHeadings = freshest(foldedHeadings, model.foldedHeadings.value)
+            val studyItems = freshest(studyItems, model.studyAnnotations.value)
+            val noteFields = freshest(noteFields, model.noteTextFields.value)
+            val links = freshest(links, model.noteLinks.value)
+            val boxes = freshest(boxes, model.worksheetBoxes.value)
             page.attachSession(model.session)
             page.ink.onChanged = { model.noteChanged() }
             model.noteInsert.textHeight = page.ink::textHeightPx
@@ -3963,7 +3986,6 @@ private fun PageSurface(
                 model.recordBugTool(it.name)
             }
             page.onSync = onSync
-            page.onMarkdown = { model.updateMarkdown(it) }
             page.configureSpelling(
                 spellOn,
                 spellWave,
@@ -3999,7 +4021,7 @@ private fun PageSurface(
             page.onPasteImage = { name, bytes, mime -> model.importBytes(name, bytes, pdf = false, mime = mime) }
             page.onFollowLink = { target, web, anchor -> openFollowedLink(page.context, model, target, web, anchor) }
             page.onStudyBlock = { kind, from, hash -> model.openStudyBlock(kind, from, hash) }
-            page.onVisibleMarkdown = { previous, next -> model.updateVisibleMarkdown(previous, next) }
+            page.onVisibleMarkdown = { previous, next -> model.updateVisibleMarkdown(previous, next, shown) }
             val pendingStamp = model.stampRequest.value
             if (!pendingStamp.isNullOrEmpty()) {
                 model.consumeStamp()
@@ -4058,41 +4080,45 @@ private fun PageSurface(
                 page.ink.publishLinkChrome()
                 page.ink.invalidate()
             }
-            page.ink.onPlaceLink = { linkPage, x, y -> model.placeNoteLink(linkPage, x, y, page.ink.noteLinkStyle) }
-            studyPageRef[0] = page
+            page.ink.onPlaceLink = { linkPage, x, y -> if (model.shows(shown)) model.placeNoteLink(linkPage, x, y, page.ink.noteLinkStyle) }
             if (page.ink.study.items != studyItems) page.ink.study.items = studyItems
             if (page.ink.study.openDialog != null) page.resumeStudyDialog()
-            page.ink.study.onChange = { before, next -> model.commitStudy(before, next) }
+            page.ink.study.onChange = { before, next -> model.commitStudy(before, next, shown) }
             page.studyCanUndo = studyHistory.canUndo
             page.studyCanRedo = studyHistory.canRedo
-            page.onStudyUndo = { model.undoStudy() }
-            page.onStudyRedo = { model.redoStudy() }
+            page.onStudyUndo = { if (model.shows(shown)) model.undoStudy() }
+            page.onStudyRedo = { if (model.shows(shown)) model.redoStudy() }
             page.onStudyCamera = {
-                val dir = java.io.File(appContext.cacheDir, "study-camera").apply { mkdirs() }
-                val file = java.io.File(dir, "photo-${System.currentTimeMillis()}.jpg")
-                cameraTarget = "${file.path}|${page.ink.study.visiblePage()}"
-                try {
-                    takeStudyPhoto.launch(androidx.core.content.FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", file))
-                } catch (_: Exception) {
-                    cameraTarget = ""
-                    file.delete()
-                    model.message.value = "Keine Kamera-App gefunden."
+                val file = model.studyTargetHere(page.ink.study.visiblePage())?.let(model.studyPhotos::begin)
+                if (file == null) model.message.value = "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz."
+                else {
+                    cameraTarget = file.path
+                    try {
+                        takeStudyPhoto.launch(androidx.core.content.FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", file))
+                    } catch (_: Exception) {
+                        cameraTarget = ""
+                        model.studyPhotos.drop(file)
+                        model.message.value = "Keine Kamera-App gefunden."
+                    }
                 }
             }
-            page.onStudyCrop = { pageNumber, rect -> model.cropStudyPdfRegion(pageNumber, rect) }
+            page.onStudyCrop = { pageNumber, rect -> if (model.shows(shown)) model.cropStudyPdfRegion(pageNumber, rect) }
             page.syncCompare()
-            page.onStudyImage = { pickStudyImage.launch(arrayOf("image/png", "image/jpeg", "image/webp", "image/*")) }
+            page.onStudyImage = {
+                studyTarget = model.studyTargetHere(page.ink.study.visiblePage())?.text()
+                pickStudyImage.launch(arrayOf("image/png", "image/jpeg", "image/webp", "image/*"))
+            }
             page.ink.noteTextFields = noteFields
-            page.ink.onPlaceTextField = { model.storePlacedTextField(it) }
+            page.ink.onPlaceTextField = { if (model.shows(shown)) model.storePlacedTextField(it) }
             page.ink.onTextFieldMessage = { model.message.value = it }
             page.ink.onEditTextField = { model.focusNoteTextField(it) }
             page.syncNoteTextField(noteFieldFocus)
-            page.onNoteTextFieldText = { id, text -> model.updateNoteTextFieldText(id, text) }
-            page.onNoteTextFieldRemove = { model.removeNoteTextField(it) }
-            page.onNoteTextFieldMove = { id, point, sheetAspect -> model.moveNoteTextField(id, point, sheetAspect) }
-            page.onNoteTextFieldWidth = { id, width -> model.widenNoteTextField(id, width) }
+            page.onNoteTextFieldText = { id, text -> model.updateNoteTextFieldText(id, text, shown) }
+            page.onNoteTextFieldRemove = { if (model.shows(shown)) model.removeNoteTextField(it) }
+            page.onNoteTextFieldMove = { id, point, sheetAspect -> if (model.shows(shown)) model.moveNoteTextField(id, point, sheetAspect) }
+            page.onNoteTextFieldWidth = { id, width -> if (model.shows(shown)) model.widenNoteTextField(id, width) }
             page.onNoteTextFieldClosed = { model.focusNoteTextField(null) }
-            page.onNoteTextFieldStyle = { id, size, setColor, color, bold -> model.styleNoteTextField(id, size, setColor, color, bold) }
+            page.onNoteTextFieldStyle = { id, size, setColor, color, bold -> if (model.shows(shown)) model.styleNoteTextField(id, size, setColor, color, bold) }
             page.ink.onToggleNoteTextTask = { id, line -> model.toggleNoteTextFieldTask(id, line) }
             page.ink.onOpenNoteTextLink = { link -> openFollowedLink(page.context, model, link.target, link.web, link.anchor) }
             page.ink.onToggleNoteTextFold = { id, at -> model.toggleNoteTextFieldFold(id, at) }
@@ -4103,8 +4129,8 @@ private fun PageSurface(
             val markPrefs = page.context.getSharedPreferences("pdf-marks", android.content.Context.MODE_PRIVATE)
             page.ink.pdfText.markColor = ch.fasrv.fanotes.desk.cleanMarkColor(markPrefs.getString("color", null)) ?: ch.fasrv.fanotes.desk.PDF_MARK_COLORS[0]
             page.ink.pdfText.onColorChosen = { markPrefs.edit().putString("color", it).apply() }
-            page.ink.pdfText.onMark = { pageNumber, anchor, kind, color -> model.markPdfText(pageNumber, anchor, kind, color) }
-            page.ink.pdfText.onUnmark = { pageNumber, pageText, ranges -> model.unmarkPdfText(pageNumber, pageText, ranges) }
+            page.ink.pdfText.onMark = { pageNumber, anchor, kind, color -> if (model.shows(shown)) model.markPdfText(pageNumber, anchor, kind, color) }
+            page.ink.pdfText.onUnmark = { pageNumber, pageText, ranges -> if (model.shows(shown)) model.unmarkPdfText(pageNumber, pageText, ranges) }
             page.ink.pdfText.onNotice = { inkNotice = ch.fasrv.fanotes.ink.InkNotice("info", it) }
             page.ink.pdfText.onCopy = { copied ->
                 val clipboard = page.context.getSystemService(ClipboardManager::class.java)

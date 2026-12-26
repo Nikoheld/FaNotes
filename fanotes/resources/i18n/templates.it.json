@@ -285,5 +285,7 @@
   "{n1} Notizen im neuen Format warten": "{n1} note nel nuovo formato in attesa",
   "{n1} Änderungen von anderen Geräten warten · {c1}": "{n1} modifiche da altri dispositivi in attesa · {c1}",
   "1 Änderung von einem anderen Gerät wartet · {c1}": "1 modifica da un altro dispositivo in attesa · {c1}",
-  "Eine andere Notiz heißt „{p1}“. Benenne sie um, dann lässt sich der Eintrag speichern.": "Un’altra nota si chiama «{p1}». Rinominala per poter salvare la voce."
+  "Eine andere Notiz heißt „{p1}“. Benenne sie um, dann lässt sich der Eintrag speichern.": "Un’altra nota si chiama «{p1}». Rinominala per poter salvare la voce.",
+  "Das Bild ist in „{p1}“ eingefügt.": "L’immagine è stata inserita in «{p1}».",
+  "Das Bild liegt in der neuen Notiz „{p1}“, weil es nicht in seine Notiz geschrieben werden konnte.": "L’immagine si trova nella nuova nota «{p1}», perché non è stato possibile scriverla nella propria nota."
 }
