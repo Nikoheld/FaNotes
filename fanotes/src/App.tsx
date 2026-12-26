@@ -1068,7 +1068,7 @@ const SETTINGS_DEEP_LINKS: Array<{ label: string; detail: string; section: Setti
 /** Sections of the "Weitere Notizaktionen" menu (the toolbar registry gives every item its section). */
 const MAIN_SECTION: Record<string, string> = {
   outline: 'view', insertDate: 'write', insertDateTime: 'write', insertPdf: 'write', insertNote: 'write', toggleTask: 'write',
-  duplicate: 'file', wikiLink: 'file', export: 'file', history: 'file', split: 'file', reveal: 'file',
+  duplicate: 'file', wikiLink: 'file', export: 'file', history: 'file', split: 'file', popOut: 'file', reveal: 'file',
   linkPlace: 'tools', textField: 'tools', importSheet: 'tools', ai: 'tools', fullscreen: 'tools',
 }
 const MAIN_SECTION_LABEL: Record<string, string> = { view: 'Ansicht', write: 'Schreiben', file: 'Datei', tools: 'Werkzeuge' }
@@ -11331,7 +11331,6 @@ export default function App({ startupBootstrap }: AppProps) {
         <button type="button" title={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} aria-label={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} onClick={() => setSidebarVisible((value) => !value)}>{sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}</button>
         <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !studyOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
         <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg ⇧ F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
-        {!editorToolbarVisible && <button type="button" className={drawingOpen ? 'active' : ''} title={drawingOpen ? 'Zur Tastatureingabe wechseln' : 'Auf derselben Seite mit Stift schreiben'} data-tooltip={drawingOpen ? 'Zur Tastatur · Strg D' : 'Mit Stift schreiben · Strg D'} aria-label={drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben'} aria-pressed={drawingOpen} onClick={toggleDrawing}><PenLine size={14} /><span className="ribbon-label">Stift</span></button>}
         <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Hausaufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
         <button type="button" className={calendarOpen ? 'active' : ''} title="Kalender" data-tooltip="Kalender" aria-label="Kalender öffnen" onClick={openCalendar}><CalendarDays size={14} /><span className="ribbon-label">Kalender</span></button>
         {schoolState.linked && <button type="button" className={kantiOpen ? 'active' : ''} title="Kanti+" data-tooltip="Kanti+" aria-label="Kanti+ öffnen" onClick={() => openKanti()}><GraduationCap size={14} /><span className="ribbon-label">Kanti+</span></button>}
@@ -11367,7 +11366,7 @@ export default function App({ startupBootstrap }: AppProps) {
             const saveFailed = shownSaveState === 'error'
             return (
               <>
-                <button type="button" className={`save-status ${saveFailed ? 'save-pending is-alert' : 'save-ok is-calm'}`} title={shownSaveState === 'saved' ? (liveEnabled && live.connecting ? 'Die geteilte Notiz wird verbunden.' : isDesktopShell ? 'Gespeichert. Die Notizdatei im Ordner folgt nach wenigen Sekunden. Jetzt speichern (Strg+S)' : 'Gespeichert. Jetzt speichern (Strg+S)') : shownSaveState === 'saving' ? 'Speichert … Jetzt speichern (Strg+S)' : activeHeld ? 'Nicht gespeichert. Jetzt speichern (Strg+S)' : 'Speicherfehler. Jetzt speichern (Strg+S)'} onClick={() => void saveCurrentWork()}>{saveFailed ? <CircleAlert aria-hidden="true" size={12} /> : <CheckCircle2 aria-hidden="true" size={12} />}{saveFailed && <span>{saveText}</span>}</button>
+                <button type="button" className={`save-status ${saveFailed ? 'save-pending is-alert' : 'save-ok is-calm'}`} aria-label={saveText} data-tooltip={saveText} title={shownSaveState === 'saved' ? (liveEnabled && live.connecting ? 'Die geteilte Notiz wird verbunden.' : isDesktopShell ? 'Gespeichert. Die Notizdatei im Ordner folgt nach wenigen Sekunden. Jetzt speichern (Strg+S)' : 'Gespeichert. Jetzt speichern (Strg+S)') : shownSaveState === 'saving' ? 'Speichert … Jetzt speichern (Strg+S)' : activeHeld ? 'Nicht gespeichert. Jetzt speichern (Strg+S)' : 'Speicherfehler. Jetzt speichern (Strg+S)'} onClick={() => void saveCurrentWork()}>{saveFailed ? <CircleAlert aria-hidden="true" size={12} /> : <CheckCircle2 aria-hidden="true" size={12} />}{saveFailed && <span>{saveText}</span>}</button>
                 <span className="sr-only" role="status">{saveText}</span>
               </>
             )
@@ -11383,7 +11382,6 @@ export default function App({ startupBootstrap }: AppProps) {
               <button type="button" className="glyphenwerk-sidebar-brand" onClick={() => openGlyphenWerkView('teach')}>
                 <span aria-hidden="true">∫</span><div><small>In FaNotes integriert</small><strong>GlyphenWerk</strong></div>
               </button>
-              <div className="sidebar-actions"><button className="icon-button sidebar-collapse-button" type="button" title="Seitenleiste einklappen" aria-label="GlyphenWerk-Seitenleiste einklappen" onClick={() => setSidebarVisible(false)}><PanelLeftClose size={16} /></button></div>
             </div>
             <nav className="glyphenwerk-sidebar-nav" aria-label="GlyphenWerk Bereiche">
               <button type="button" className={glyphenWerkView === 'teach' ? 'active' : ''} aria-current={glyphenWerkView === 'teach' ? 'page' : undefined} onClick={() => openGlyphenWerkView('teach')}><PenLine size={16} /><span><strong>Handschrift lehren</strong><small>Zeilen abschreiben</small></span></button>
@@ -11407,7 +11405,6 @@ export default function App({ startupBootstrap }: AppProps) {
                 {window.fanotes.importFiles
                   ? <button className="icon-button pdf-import-button" type="button" title="Importieren" aria-label="Importieren" onClick={() => void importFiles()}><FileInput size={16} /></button>
                   : <button className="icon-button pdf-import-button" type="button" title="PDF importieren" aria-label="PDF importieren" onClick={() => void importPdfNote()}>PDF</button>}
-                <button className="icon-button sidebar-collapse-button" type="button" title="Seitenleiste einklappen" aria-label="Seitenleiste einklappen" onClick={() => setSidebarVisible(false)}><PanelLeftClose size={16} /></button>
               </div>
             </div>
             <div className="sidebar-search" role="search" title="Notizen und Handschrift durchsuchen">
@@ -11811,7 +11808,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     return action && !action.menuRow ? <ToolbarActionButton key={id} action={action} /> : null
                   })}
                   <div className="editor-more">
-                    <button type="button" className={`toolbar-button menu-trigger ${editorMenuOpen ? 'active' : ''}`} title="Weitere Notizaktionen" aria-label="Weitere Notizaktionen" aria-haspopup="menu" aria-expanded={editorMenuOpen} onClick={(event) => { event.stopPropagation(); setEditorMenuOpen((open) => !open) }}><MoreHorizontal size={16} /></button>
+                    <button type="button" className={`toolbar-button menu-trigger ${editorMenuOpen ? 'active' : ''}`} title="Weitere Notizaktionen" aria-label="Weitere Notizaktionen" aria-haspopup="menu" aria-expanded={editorMenuOpen} onClick={(event) => { event.stopPropagation(); if (!editorMenuOpen && window.matchMedia(NARROW_WINDOW).matches) setSidebarVisible(false); setEditorMenuOpen((open) => !open) }}><MoreHorizontal size={16} /></button>
                     {editorMenuOpen && <div ref={editorMenuRef} className="editor-more-menu" role="menu" aria-label="Weitere Notizaktionen" onKeyDown={onEditorMenuKeyDown} onPointerDown={(event) => event.stopPropagation()}>
                       {menuGroups.map((group, index) => (
                         <Fragment key={`${group.section}-${index}`}>
