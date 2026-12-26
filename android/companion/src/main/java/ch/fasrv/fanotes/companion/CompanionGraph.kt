@@ -213,6 +213,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 vaultChanges.tryEmit(Unit)
                 runCatching { engine.notifyLocalChange() }
             },
+            recovery = { noteRecovery },
             onProblem = { _, error -> android.util.Log.w("Kanti+", "fanote session: ${error.javaClass.simpleName}") },
         ),
     )
