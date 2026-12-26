@@ -254,7 +254,13 @@ const losesMuch = (before, after) => {
   return gone * 4 >= Math.max(lines.length, 8) || (drawn(before) > 1000 && drawn(after) * 2 < drawn(before))
 }
 
-/** `noteCreated`: of the `.fanote` at the path. `there`: false when no note is certainly there; then nothing is cleaned up. */
+/** The entries that are surely another note's than the one made at `noteCreated`: both dates readable and different. */
+const versionsOfAnother = (snapshots, noteCreated) => snapshots.filter((entry) => core.madeAtAnotherTime(entry.noteCreated, noteCreated))
+
+/**
+ * The versions of the note at the path. `noteCreated`: of its `.fanote`; those of another note are left out, they are listed
+ * with the versions without a note. `there`: false when no note is certainly there; then all are shown and none cleaned up.
+ */
 const listNoteHistory = (vaultRoot, relativePath, now = Date.now(), { noteCreated, there = true } = {}) => {
   const directory = snapshotDir(vaultRoot, relativePath)
   return exclusive(directory, () => listNoteHistoryNow(directory, now, noteOf(noteCreated), there))
@@ -267,7 +273,8 @@ const listNoteHistoryNow = async (directory, now, note, there) => {
   if (removed.length > 0 || indexesDiffer(index.snapshots, kept)) {
     await commitIndex(directory, index, kept, removed)
   }
-  return [...kept].reverse().map(({ id, createdAt, bytes }) => ({ id, createdAt, bytes }))
+  const another = there ? versionsOfAnother(kept, note.created) : []
+  return kept.filter((entry) => !another.includes(entry)).reverse().map(({ id, createdAt, bytes }) => ({ id, createdAt, bytes }))
 }
 
 const readNoteHistory = (vaultRoot, relativePath, snapshotId) => readNoteHistoryIn(vaultRoot, historyFolderName(relativePath), snapshotId)
@@ -302,7 +309,7 @@ const listAllNoteHistories = async (vaultRoot) => {
   const result = []
   for (const folder of names.filter((name) => /^[0-9a-f]{40}$/u.test(name))) {
     const index = await readIndex(path.join(historyRoot(vaultRoot), folder)).catch(() => null)
-    if (index?.snapshots.length) result.push({ folder, path: typeof index.path === 'string' ? toPosix(index.path) : '', snapshots: index.snapshots.map(({ id, createdAt, bytes }) => ({ id, createdAt, bytes })) })
+    if (index?.snapshots.length) result.push({ folder, path: typeof index.path === 'string' ? toPosix(index.path) : '', snapshots: index.snapshots.map(({ id, createdAt, bytes, noteCreated }) => ({ id, createdAt, bytes, noteCreated })) })
   }
   return result
 }
@@ -487,6 +494,7 @@ module.exports = {
   copyNoteHistory,
   setLaterApart,
   versionIdsOf,
+  versionsOfAnother,
   recordNoteHistorySnapshot,
   losesMuch,
   listAllNoteHistories,

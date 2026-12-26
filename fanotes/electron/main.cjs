@@ -3526,6 +3526,7 @@ const noteVersions = require('./note-versions.cjs').createNoteVersions({
   archives: async (root) => (await fanoteConverter.listArchives(root)).paths,
   absolute: (root, relative) => fanoteArchiveAbsolute(root, relative, { allowMissing: true }),
   isLoose: (relative) => resolveVaultPathPhysical(relative, { expected: 'file' }).then(() => true, (error) => { if (error?.code === 'ENOENT') return false; throw error }),
+  textNoteAt,
   mount: async (relative) => {
     const mounted = await fanoteVault().resolve(relative, resolveFanoteArchiveFile)
     return mounted && { ...mounted, entriesDir: path.dirname(mounted.target) }

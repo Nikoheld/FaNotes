@@ -162,7 +162,8 @@ for (const item of shared.cases) {
       await history.pruneVaultHistory(root, now, async (notePath) => ({ there: notePath === 'X.md' && item.note !== null, noteCreated: item.note?.created }))
       right('at the start')
       reset()
-      assert.equal((await history.listNoteHistory(root, 'X.md', now, { there: item.note !== null, noteCreated: item.note?.created })).length, item.kept.length)
+      const shown = await history.listNoteHistory(root, 'X.md', now, { there: item.note !== null, noteCreated: item.note?.created })
+      assert.deepEqual(shown.map(({ id }) => id).sort(), item.kept.filter((id) => !item.elsewhere?.includes(id)).sort(), 'in the history of the note')
       right('when it is listed')
       if (item.next === undefined) return
       await history.recordNoteHistorySnapshot(root, 'X.md', 'something new', { now, noteCreated: item.note.created })

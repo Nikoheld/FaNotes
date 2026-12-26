@@ -26,6 +26,7 @@ const isAttachment = (name) => name.startsWith(ENTRY.pictures) || name.startsWit
  * @param {(root: string) => Promise<string[]>} host.archives  every archive path of the vault; throws when a folder does not answer
  * @param {(root: string, relative: string) => Promise<string>} host.absolute
  * @param {(relative: string) => Promise<boolean>} host.isLoose  a file (no archive) is at this path
+ * @param {(root: string, relative: string) => Promise<{ there: boolean, noteCreated?: string }>} host.textNoteAt  the note whose text versions a path shows, the same answer as for listNoteHistory
  * @param {(relative: string) => Promise<object|null>} host.mount  the archive of a note's path, opened: { archivePath, archiveRelativePath, kind }
  */
 const createNoteVersions = (host) => {
@@ -130,8 +131,14 @@ const createNoteVersions = (host) => {
       // An unanswered question about the note leaves its versions out: it may well be there.
       // In a folder no path leads to: of a note that is gone, though another one has its name.
       const apart = item.path && noteHistory.historyFolderName(item.path) !== item.folder
-      if (item.path && !apart && await isThere(item.path).catch(() => true)) continue
-      add(item.folder, item.path, item.snapshots.map((entry) => ({ id: `text.${item.folder}.${entry.id}`, createdAt: entry.createdAt, bytes: entry.bytes })))
+      let { snapshots } = item
+      if (item.path && !apart && await isThere(item.path).catch(() => true)) {
+        // The note is there: only what its own history leaves out.
+        const note = await host.textNoteAt(root, item.path).catch(() => ({ there: false }))
+        snapshots = note.there ? noteHistory.versionsOfAnother(snapshots, note.noteCreated) : []
+        if (!snapshots.length) continue
+      }
+      add(item.folder, item.path, snapshots.map((entry) => ({ id: `text.${item.folder}.${entry.id}`, createdAt: entry.createdAt, bytes: entry.bytes })))
     }
     for (const row of rows.values()) row.versions.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     return [...rows.values()].sort((a, b) => Date.parse(b.versions[0].createdAt) - Date.parse(a.versions[0].createdAt))

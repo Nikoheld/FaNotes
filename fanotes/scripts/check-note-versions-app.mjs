@@ -151,7 +151,10 @@ try {
   // Deleted, the name taken by another note with a version of its own, that one deleted too, then the undo of the first.
   const first = await page.evaluate(() => window.fanotes.trashEntry('Fach/Kurz.md'))
   await put('Fach/Kurz.fanote', namesake, { 'note.md': 'Ganz andere Notiz\n' })
-  await page.evaluate(async () => { await window.fanotes.keepNoteHistoryPoint('Fach/Kurz.md'); await window.fanotes.trashEntry('Fach/Kurz.md') })
+  await page.evaluate(async () => { await window.fanotes.keepNoteHistoryPoint('Fach/Kurz.md') })
+  const shown = await page.evaluate(async () => ({ own: await Promise.all((await window.fanotes.listNoteHistory('Fach/Kurz.md')).map(async ({ id }) => (await window.fanotes.readNoteHistory('Fach/Kurz.md', id)).content)), without: (await window.fanotes.listOtherNoteHistories()).find((row) => row.path?.startsWith('Fach/Kurz.'))?.versions.filter(({ id }) => id.startsWith('text.')).length }))
+  ok('its history shows its own version only, those of the deleted note are listed without a note', shown.own.length === 1 && /andere Notiz/u.test(shown.own[0]) && shown.without === 3, JSON.stringify(shown))
+  await page.evaluate(() => window.fanotes.trashEntry('Fach/Kurz.md'))
   ok('the other note kept a version under the same name', kurzVersions().some(({ noteCreated }) => noteCreated === namesake), kurzVersions().length)
   await page.evaluate((value) => window.fanotes.restoreTrashed(value), first)
   ok('the undo gives the note its own text versions back, and only those', JSON.stringify(kurzVersions().map(({ id }) => id)) === JSON.stringify(written.map(({ id }) => id)), kurzVersions().length)

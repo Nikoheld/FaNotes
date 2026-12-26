@@ -60,6 +60,13 @@ const withVault = async (run) => {
     },
     absolute: async (_root, relative) => file(relative),
     isLoose: async (relative) => fsp.lstat(file(relative)).then(() => true, () => false),
+    textNoteAt: async (_root, relative) => {
+      for (const candidate of layout.archiveCandidates(relative)) {
+        const summary = await store.peekFanote(file(candidate.archive))
+        if (!summary.error && layout.candidateMatches(candidate, summary.kind, summary.legacyExtension)) return { there: true, noteCreated: summary.created }
+      }
+      return { there: await fsp.lstat(file(relative)).then(() => true, () => false) }
+    },
     mount: async (relative) => {
       for (const candidate of layout.archiveCandidates(relative)) {
         const summary = await store.peekFanote(file(candidate.archive))
@@ -219,4 +226,46 @@ test('a PDF is stored again when the snapshot said to hold it does not', () => w
   await v.keep('P.fanote', C(1), { 'document.pdf': '%PDF old', 'note.famd': 'v2' }, 'pdf')
   const [entry] = await v.versions.list('P.famd')
   assert.equal(text((await v.versions.contentsOf('P.famd', entry.id)).entries.get('document.pdf')), '%PDF old')
+}))
+
+test('a new note under the name of a gone one shows only its own versions; those of the gone one are listed without a note', () => withVault(async (v) => {
+  await v.put('A.fanote', C(9), { 'note.md': 'neue Notiz' })
+  await v.keep('A.fanote', C(1), { 'note.md': 'alte Notiz' })
+  await v.keep('A.fanote', C(9), { 'note.md': 'neue, vorhin' })
+  const now = Date.now()
+  await noteHistory.recordNoteHistorySnapshot(v.root, 'A.md', 'alter Text', { now: now - 4000, force: true, noteCreated: C(1) })
+  await noteHistory.recordNoteHistorySnapshot(v.root, 'A.md', 'Text ohne Datum', { now: now - 3000, force: true })
+  await noteHistory.recordNoteHistorySnapshot(v.root, 'A.md', 'neuer Text', { now: now - 2000, force: true, noteCreated: C(9).replace('Z', '+00:00') })
+  const texts = async (note) => Promise.all((await noteHistory.listNoteHistory(v.root, 'A.md', now, note)).map(async ({ id }) => (await noteHistory.readNoteHistory(v.root, 'A.md', id)).content))
+  const without = async () => {
+    const rows = await v.versions.others()
+    return [rows.map((row) => row.path.replace(/\.[a-z]+$/u, '')), (await Promise.all(rows.flatMap((row) => row.versions).map(async ({ id }) => (await v.versions.read('', id)).content))).sort()]
+  }
+  assert.deepEqual(await v.contents('A.md'), ['neue, vorhin'])
+  assert.deepEqual(await texts({ there: true, noteCreated: C(9) }), ['neuer Text', 'Text ohne Datum'])
+  assert.deepEqual(await without(), [['A'], ['alte Notiz', 'alter Text']])
+
+  // The note's own date says nothing: everything under its path is shown there, and only there.
+  await v.put('A.fanote', 'gestern', { 'note.md': 'neue Notiz' })
+  assert.equal((await v.contents('A.md')).length, 2)
+  assert.equal((await texts({ there: true, noteCreated: 'gestern' })).length, 3)
+  assert.deepEqual(await without(), [[], []])
+
+  // Not all notes can be read: shown under the path.
+  await v.put('A.fanote', C(9), { 'note.md': 'neue Notiz' })
+  v.unreachable = true
+  assert.equal((await v.contents('A.md')).length, 2)
+  assert.equal((await texts({ there: false })).length, 3)
+  v.unreachable = false
+
+  // Gone again: all of them without a note.
+  await fsp.rm(v.file('A.fanote'))
+  assert.equal((await without())[1].length, 5)
+}))
+
+test('a version under the path of a new note that belongs to a renamed one is shown with that one only', () => withVault(async (v) => {
+  await v.keep('A.fanote', C(1), { 'note.md': 'von der umbenannten' })
+  await v.put('Umbenannt.fanote', C(1), { 'note.md': 'x' })
+  await v.put('A.fanote', C(9), { 'note.md': 'y' })
+  assert.deepEqual([await v.contents('A.md'), await v.contents('Umbenannt.md'), await v.versions.others()], [[], ['von der umbenannten'], []])
 }))

@@ -1,5 +1,5 @@
 {
- "about": "Text versions of a note (.fanotes/history/<sha1(path)>/index.json): which entries the clean-up keeps, for the desktop (electron/note-history.test.cjs) and the tablet. note: the note at the path now, {} a loose one, created: of its .fanote; null: none, or not certain. kept: the ids that stay, in any order, each entry with every field it had (a missing tier may be filled in). next: the tier of a changed version saved now, null when none is due; missing where nothing is saved.",
+ "about": "Text versions of a note (.fanotes/history/<sha1(path)>/index.json): which entries the clean-up keeps, for the desktop (electron/note-history.test.cjs) and the tablet. note: the note at the path now, {} a loose one, created: of its .fanote; null: none, or not certain. kept: the ids that stay, in any order, each entry with every field it had (a missing tier may be filled in). next: the tier of a changed version saved now, null when none is due; missing where nothing is saved. elsewhere: of the kept ones, those the history of the note does not show, because they are surely another note's; they are listed as versions without a note. Missing: none.",
  "now": "2026-03-20T12:00:00.000Z",
  "cases": [
   {
@@ -135,7 +135,11 @@
     "a2",
     "b2"
    ],
-   "next": "week"
+   "next": "week",
+   "elsewhere": [
+    "a1",
+    "a2"
+   ]
   },
   {
    "name": "versions of another note do not count for when the next one is due",
@@ -154,7 +158,10 @@
    "kept": [
     "a1"
    ],
-   "next": "week"
+   "next": "week",
+   "elsewhere": [
+    "a1"
+   ]
   },
   {
    "name": "without the field: thinned by age for themselves, the newest of them stays, and so does the newest of the note",
@@ -479,7 +486,10 @@
     "w",
     "a1"
    ],
-   "next": "week"
+   "next": "week",
+   "elsewhere": [
+    "a1"
+   ]
   }
  ]
 }
