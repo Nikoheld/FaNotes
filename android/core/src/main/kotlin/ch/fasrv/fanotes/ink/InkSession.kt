@@ -86,6 +86,16 @@ class InkSession(document: InkDocument) {
     private var moveCheckpoint = false
     /** Where the previous [eraseSamples] call of this gesture ended; see [eraserSweep]. */
     private var eraseCarry: EraserCarry? = null
+    /** An eraser gesture is running ([beginErase]); a page read from the file waits for its end like for the end of a stroke. */
+    var erasing = false
+        private set
+    /** What the running erase took off the page, with its place and the page then, and the pieces it left; see [cancelErase]. */
+    private val rubbedOut = ArrayList<RubbedOut>()
+    private val rubbedPieces = HashSet<Long>()
+    private var eraseStep = 0L
+
+    private class RubbedOut(val index: Int, val stroke: InkStroke, val page: InkDocument)
+
     /**
      * Box [left, top, right, bottom] in page px that the ink changed by the latest [eraseSamples] call lies in,
      * for repainting the tiles under it. Only meaningful right after a call that returned true; null before the first.
@@ -137,8 +147,7 @@ class InkSession(document: InkDocument) {
         frameLog.clear()
         generation += 1
         lastDelta = null
-        eraseCheckpoint = false
-        eraseCarry = null
+        endErase()
         moving = false
         moveCheckpoint = false
     }
@@ -168,6 +177,8 @@ class InkSession(document: InkDocument) {
         lastDelta = deltaAt(before, next.strokes, IntArray(before.size) { it }, IntArray(next.strokes.size) { it })
         selection = emptySet()
         eraseCarry = null
+        // A running erase goes on as a step of its own.
+        eraseCheckpoint = false
     }
 
     /** Undo or redo of an [updateDocument] step: the page and its grow log trade places with the ones in the step. */
@@ -460,13 +471,41 @@ class InkSession(document: InkDocument) {
 
     /** Marks an eraser gesture so every sample shares one undo step. */
     fun beginErase() {
-        eraseCheckpoint = false
-        eraseCarry = null
+        endErase()
+        erasing = true
     }
 
     fun endErase() {
+        erasing = false
         eraseCheckpoint = false
         eraseCarry = null
+        rubbedOut.clear()
+        rubbedPieces.clear()
+        eraseStep = 0L
+    }
+
+    /**
+     * Ends an eraser gesture that was none (a palm): what it took comes back, and nothing else changes. Its own undo step is taken
+     * back while it is the latest one. When something else changed the page meanwhile, only the strokes it took are put back, as a
+     * step of their own. False when it took nothing: then undo would take back somebody's last work.
+     */
+    fun cancelErase(now: String): Boolean {
+        val lost = rubbedOut.toList()
+        val pieces = rubbedPieces.toSet()
+        val step = eraseStep
+        endErase()
+        if (lost.isEmpty()) return false
+        if (undoStamp == step) return undo()
+        val page = document
+        val strokes = page.strokes.filterTo(ArrayList(page.strokes.size + lost.size)) { it.key !in pieces }
+        val there = strokes.mapTo(HashSet()) { it.key }
+        for (one in lost.sortedBy { it.index }) if (one.stroke.key !in there) {
+            val then = one.page
+            val grow = FrameOp(then.sourceWidth, page.sourceWidth, page.originX - then.originX, then.sourceHeight, page.sourceHeight, page.originY - then.originY)
+            strokes.add(one.index.coerceAtMost(strokes.size), one.stroke.reframed(listOf(grow)))
+        }
+        updateDocument(page.copy(strokes = strokes, updatedAt = now))
+        return true
     }
 
     /** Object eraser: drops or splits strokes the nib passes through. */
@@ -523,6 +562,9 @@ class InkSession(document: InkDocument) {
                 continue
             }
             if (next == null) next = ArrayList<InkStroke>(strokes.size + pieces.size).also { it.addAll(strokes.subList(0, index)) }
+            // A piece this erase had left is no stroke of the page before it.
+            if (!rubbedPieces.remove(stroke.key)) rubbedOut += RubbedOut(index, stroke, document)
+            for (piece in pieces) rubbedPieces += piece.key
             widest = max(widest, maxRibbonHalfWidth(stroke))
             val mine = strokePaintBounds(stroke, width, height)
             if (mine != null) {
@@ -535,6 +577,7 @@ class InkSession(document: InkDocument) {
         if (!eraseCheckpoint) {
             pushUndo()
             eraseCheckpoint = true
+            if (eraseStep == 0L) eraseStep = undoStamp
         }
         selection = emptySet()
         document = document.copy(strokes = next, updatedAt = now)
