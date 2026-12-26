@@ -15,6 +15,7 @@
 // noted which file it knows.
 // `.hold-gone` and `.held-gone`: a rename, move or trash is through, but the window does not hear yet which files went.
 // `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
+// With FANOTES_TEST_BATTERY=<file> the computer runs on battery for as long as that file is there.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
@@ -61,6 +62,8 @@ if (process.env.FANOTES_TEST_READ_DELAY) {
     return text
   })
 }
+
+if (process.env.FANOTES_TEST_BATTERY) require('electron').powerMonitor.isOnBatteryPower = () => fs.existsSync(process.env.FANOTES_TEST_BATTERY)
 
 if (process.env.FANOTES_TEST_EXTERNAL) {
   shell.openExternal = async (url) => { fs.appendFileSync(process.env.FANOTES_TEST_EXTERNAL, `${url}\n`) }

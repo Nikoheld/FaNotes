@@ -367,7 +367,7 @@ import type { PdfNotePicture } from './lib/noteExport/pdfNote'
 import { PdfPictureMenu } from './components/PdfPictureMenu'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
-import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
+import { announcePaperCameraMoved, flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth, settlePaperViewMemory } from './lib/paperViewMemory'
 import { diagnosticLog } from './lib/bugReport'
 import { configureDiagnostics, recordFeature, recordShownError, setDiagnosticsVault } from './lib/diagnosticsClient'
 import { startStallMonitor, trackActivity } from './lib/stallMonitor'
@@ -427,6 +427,7 @@ import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
 import { useBackgroundReading } from './lib/useBackgroundReading'
+import { noteOcrDemand } from './lib/docSearch/ocrShared'
 import { useFanotePreviewRenderer } from './lib/useFanotePreviewRenderer'
 import { createPdfMarkEraseHost } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
@@ -2860,6 +2861,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const revealOpenedNote = useCallback((path: string, content: string, splitSwap: string | null) => {
     const previousPath = activePathRef.current
+    if (previousPath && previousPath !== path) settlePaperViewMemory()
     if (previousPath && previousPath !== path) flushPageStats(previousPath, Date.now(), false)
     if (pageStatsRef.current.has(path)) activatePageStats(path, content)
     activePathRef.current = path
@@ -4133,6 +4135,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** `atLast` is awaited right before the note goes off the screen, after everything that takes time. */
   const closeTabNow = useCallback(async (path: string, atLast?: () => Promise<void>) => {
+    if (activePathRef.current === path) settlePaperViewMemory()
     const session = pageStatsRef.current.get(path)
     let statsNeedWrite = false
     if (session) {
@@ -8116,6 +8119,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const requestId = ++searchRequestRef.current
     if (query.length < 2 || tagFilter) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
     setSearchLoading(true)
+    // On battery nothing is read for the search until somebody searches: handwriting nobody has read yet is read now.
+    noteOcrDemand()
     const timer = window.setTimeout(() => {
       // The main-process index answers in milliseconds; a newer keystroke replaces this request there.
       void window.fanotes.search(query, { supersede: 'sidebar' })
@@ -10702,7 +10707,10 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (homeworkOpen) setHomeworkOpen(false)
         else if (overviewOpen) setOverviewOpen(false)
         else if (glyphenWerkOpen) setGlyphenWerkOpen(false)
-        else if (drawingOpenRef.current) closeDrawing()
+        else if (drawingOpenRef.current) {
+          // A panel or tool of pen mode closes first; the board may have done that already.
+          if (!event.defaultPrevented && !drawingBoardRef.current?.closeTopPanel()) closeDrawing()
+        }
         else if (toolbarFullscreen) setToolbarFullscreenMode(false)
       }
     }
