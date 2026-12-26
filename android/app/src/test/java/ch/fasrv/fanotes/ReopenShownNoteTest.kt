@@ -138,6 +138,11 @@ class ReopenShownNoteTest {
         assertEquals(1, model.session.document.strokes.size)
     }
 
+    /** Every point as the file holds it: places on its grid of 1/65535 of the page, the rest exact. */
+    private fun onGrid(strokes: List<ch.fasrv.fanotes.ink.InkStroke>) = strokes.map { stroke ->
+        stroke.points.map { listOf(Math.floor(it.x * 65535 + 0.5), Math.floor(it.y * 65535 + 0.5), it.t, it.pressure) }
+    }
+
     /**
      * A finger or palm rubs, an autosave writes the half-rubbed page, then the system takes the touch back (or the view goes away):
      * the page is whole again, and so is the file. A pen's rubbing stays when the view goes away. Either way nothing waits any more.
@@ -167,14 +172,14 @@ class ReopenShownNoteTest {
             drag(); touch(android.view.MotionEvent.ACTION_UP, view.width * 0.54f)
             saved()
             val whole = model.session.document.strokes
-            assertEquals("$end: drawn", whole.map { it.points }, disk("A.md").document.strokes.map { it.points })
+            assertEquals("$end: drawn", onGrid(whole), onGrid(disk("A.md").document.strokes))
             view.inkTool = ch.fasrv.fanotes.ink.InkTool.ERASER
             touch(android.view.MotionEvent.ACTION_DOWN, view.width * 0.4f); touch(android.view.MotionEvent.ACTION_MOVE, view.width * 0.42f)
             val half = model.session.document.strokes
             assertTrue("$end: something is rubbed out", half != whole)
             assertTrue("$end: an erase runs", model.session.erasing)
             settle("$end: the autosave under the eraser") { !model.unsaved.value }
-            assertEquals("$end: the file has the half", half.map { it.points }, disk("A.md").document.strokes.map { it.points })
+            assertEquals("$end: the file has the half", onGrid(half), onGrid(disk("A.md").document.strokes))
             if (end == "cancel") touch(android.view.MotionEvent.ACTION_CANCEL, view.width * 0.42f) else (view.parent as android.view.ViewGroup).removeView(view)
             val wanted = if (tool == android.view.MotionEvent.TOOL_TYPE_FINGER) whole else half
             assertEquals("$end: the page", wanted, model.session.document.strokes)
@@ -183,7 +188,7 @@ class ReopenShownNoteTest {
             assertEquals("$end: to be saved", tool == android.view.MotionEvent.TOOL_TYPE_FINGER, model.unsaved.value)
             // Only the ordinary autosave, nobody asks for it.
             settle("$end: the autosave after it") { !model.unsaved.value }
-            assertEquals("$end: the file", wanted.map { it.points }, disk("A.md").document.strokes.map { it.points })
+            assertEquals("$end: the file", onGrid(wanted), onGrid(disk("A.md").document.strokes))
         }
         assertEquals("no second copy", listOf("A.md", "B.md"), notes())
     }
