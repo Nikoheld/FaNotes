@@ -32,6 +32,7 @@ on:
       - 'fanotes/scripts/check-rename-heading-electron.mjs'
       - 'fanotes/scripts/check-save-follows-rename-electron.mjs'
       - 'fanotes/scripts/check-two-apps-tasks-electron.mjs'
+      - 'fanotes/scripts/check-school-pages-electron.mjs'
       - 'fanotes/scripts/check-typed-text-kept-electron.mjs'
       - 'fanotes/scripts/check-list-arrival-electron.mjs'
       - 'fanotes/scripts/check-late-note-writes-electron.mjs'
