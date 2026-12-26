@@ -143,6 +143,9 @@ interface VaultIo {
     /** The histories of renamed folders that are still to be moved in this vault; null: they are moved with the folder. */
     val historyMoves: HistoryMoves? get() = null
 
+    /** For the working copy of a `.fanote`: the `created` of the note, which its versions in the history carry. */
+    val noteCreated: String? get() = null
+
     /** Bytes free for the vault, or -1 when unknown. Large history snapshots are only kept with room to spare. */
     fun freeBytes(): Long = -1L
 
@@ -356,6 +359,8 @@ data class OpenNote(
     val inkFromCopy: Boolean = false,
     /** Of a `.fanote`: when the note was made. It tells this note from another one that gets its name later ([FanoteWorkspace.saving]). */
     val created: String? = null,
+    /** Of a loose PDF note: which PDF it had when it was read. The handwriting is never written beside another one ([OpenedPdf]). */
+    val pdf: OpenedPdf? = null,
 )
 
 /** SHA-256 (hex) of a note's `.famd` sidecar and of its Markdown file; null when that file was missing. */
@@ -583,6 +588,8 @@ class NoteStore(
         }
         var tooLarge = false
         val title = titleOf(normalized)
+        // Before the handwriting: a PDF that comes between the two is then seen as another one.
+        val pdf = if (extension == ".pdf") OpenedPdf.at(io, normalized) else null
         // A sidecar over the read limit is never decoded: the phone could not hold the file and the parsed document.
         val famdSize = io.size(famdPath)
         var famdBytes = if (famdSize > allowedBytes(famdPath, famdSize, limit)) {
@@ -670,6 +677,7 @@ class NoteStore(
             inkTooLarge = tooLarge || copy === InkCopy.TooLarge,
             diskStamp = stamp,
             inkFromCopy = copy is InkCopy.Page,
+            pdf = pdf,
         )
     }
 
@@ -770,7 +778,9 @@ class NoteStore(
             val famdChanged = famdOnDiskSha != stamp.famd && !own(famdPath, famdOnDiskSha)
             val mdSha = sha256OrNull(mdOnDisk)
             val mdChanged = markdownNote && mdSha != stamp.markdown && !own(note.path, mdSha)
-            if (mdChanged || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
+            // The PDF alone can be another note's or gone, too: before the first stroke there is no handwriting that could differ.
+            val pdfReplaced = note.pdf?.isAnother(io, note.path, stamp.famd) == true
+            if (mdChanged || pdfReplaced || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
                 throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ink, now))
             }
             // Only boxes or statistics changed there: merge the boxes against the version this edit started from.
@@ -844,7 +854,7 @@ class NoteStore(
         }
         return workspaceFor().editing(path) { session ->
             val opened = session.store.readNote(session.mainTreePath, limit, exact)
-            opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN, created = session.meta.created)
+            opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN, created = session.meta.created, pdf = null)
         }
     }
 
@@ -940,21 +950,34 @@ class NoteStore(
      */
     private fun writeConflictCopy(note: OpenNote, withMarker: String, payload: JsonValue.Obj, ink: InkDocument, now: String): String {
         val at = runCatching { java.time.Instant.parse(now) }.getOrElse { java.time.Instant.now() }
-        val copyPath = freeConflictCopyPath(note.path, at)
+        // An editor whose note is gone saves again and again: its work goes on in the copy it has, unless somebody changed that one.
+        val had = note.pdf?.copy?.takeIf { io.exists(it.path) && sha256OrNull(io.read(companionPath(it.path, FAMD_EXTENSION))) == it.famd }
+        val copyPath = had?.path ?: freeConflictCopyPath(note.path, at)
         val copyFamd = if (copyPath.endsWith(FAMD_EXTENSION)) copyPath else companionPath(copyPath, FAMD_EXTENSION)
-        val body = withFreshInkId(withMarker, UUID.randomUUID().toString())
+        val inkId = had?.inkId ?: UUID.randomUUID().toString()
+        val body = withFreshInkId(withMarker, inkId)
         val famdBytes = writeFamdFile(body, payload, ink, "v2").bytes
         requireIntact(copyFamd, famdBytes)
-        if (note.kind == NoteKind.PDF) {
-            val pdf = io.read(note.path) ?: throw IllegalStateException("The PDF of this note is missing.")
+        if (note.kind == NoteKind.PDF && had == null) {
+            // Only the PDF this was drawn on. Without it nothing is written: the caller keeps the work in a recovery copy.
+            val pdf = (if (note.pdf != null) note.pdf.find(io, note) else io.read(note.path)) ?: throw IllegalStateException("The PDF of this note is missing.")
             io.write(copyPath, pdf)
         }
         io.write(copyFamd, famdBytes)
+        note.pdf?.copy = OpenedPdf.Copy(copyPath, inkId, sha256OrNull(famdBytes)!!)
         if (note.kind == NoteKind.MARKDOWN && !copyPath.endsWith(FAMD_EXTENSION)) {
             io.write(copyPath, markdownFileText(null, markdownFileBody(body)).encodeToByteArray())
         }
         onSaved(copyFamd)
         return copyPath
+    }
+
+    /** [text] as a conflict copy beside the task list or calendar [path], for an edit that cannot be merged. Returns its path. */
+    fun keepListCopy(path: String, text: String): String {
+        val copy = freeConflictCopyPath(path, java.time.Instant.now())
+        io.write(copy, text.encodeToByteArray())
+        onSaved(copy)
+        return copy
     }
 
     private fun freeConflictCopyPath(path: String, at: java.time.Instant): String {
@@ -1461,6 +1484,12 @@ class NoteStore(
      * For an archive that is the name the file has in its working copy, not the archive's own.
      */
     fun historyPath(note: OpenNote): String {
+        if (isFanotePath(note.path) && !io.exists(note.path)) {
+            // The note is gone and cannot be opened, but its versions are still there.
+            val stem = fanoteStem(note.path)
+            if (note.kind == NoteKind.PDF) return stem + FAMD_EXTENSION
+            return listOf(".md", ".markdown", FAMD_EXTENSION).map { stem + it }.firstOrNull { io.exists(historyDirectory(it)) } ?: "$stem.md"
+        }
         val main = if (isFanotePath(note.path)) fanote?.editing(normalize(note.path)) { it.mainTreePath } ?: (fanoteStem(note.path) + ".md") else note.path
         return if (note.kind == NoteKind.PDF) companionPath(main, FAMD_EXTENSION) else main
     }

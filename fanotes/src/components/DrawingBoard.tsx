@@ -147,7 +147,7 @@ import { carryStepEntries } from '../lib/inkStepCarry'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
 import { snapOrTidy } from '../lib/strokeTidy'
-import { followLineSample, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
+import { followLineSample, keepFollowOnLine, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
 import {
   PAPER_ZOOM_GESTURE_SETTLE_MS,
   VIEW_ROTATE_STEP,
@@ -284,6 +284,7 @@ import {
 } from '../lib/pdfInkSheet'
 import { drawingDocumentJson, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
 import { applyStrokeErase, applyToolErase, type EraserMode } from '../lib/toolErase'
+import { holdWasFreeze, inkSampleTime } from '../lib/shapeHold'
 import {
   inkPointerSessionFromSample,
   isPalmBesidePen,
@@ -370,6 +371,7 @@ import { mapClientToSheet } from '../lib/paperCanvas'
 import { watchPointerLift } from '../lib/tapLift'
 import { autosaveDelayMs } from '../lib/inkAutosave'
 import { noteMoveTurn } from '../lib/noteMoves'
+import { inkAfterPause, isPalmBesidePause, pausedInkPointer, penRestsOn, type PausedInkPointer } from '../lib/inkPointerSession'
 import {
   fingerPanReleaseVelocity,
   pushFingerPanSample,
@@ -491,6 +493,7 @@ import {
   INK_WIDTH_ANCHOR_CLASS,
   clearInkExtentStyles,
   inkExtentStyleValues,
+  inkWidthExtentFactor,
   inkOverlayPixelSize,
   INK_MAX_VIEW_QUALITY_ZOOM,
   INK_MIN_INLINE_QUALITY,
@@ -1177,6 +1180,10 @@ export type DrawingBoardHandle = {
   replay: (gestures: KeptGesture[]) => void
   /** Right now a stroke, an erasure or a move is under the pen, or the canvas is being exported. `butPen`: leaves pen strokes out. */
   atWork: (butPen?: boolean) => boolean
+  /** Right now a stroke, an erasure or a move is under the pen. A page that only loads or is exported does not count. */
+  penDown: () => boolean
+  /** The tip has rested on the sheet for so long that its stroke was ended for now; it can go on any moment. */
+  penRests: () => boolean
   /** Escape from outside the board: closes the panel or puts away the tool on top. False: there was none. */
   closeTopPanel: () => boolean
   release: () => void
@@ -1287,10 +1294,11 @@ export type DrawingBoardProps = {
   sectionsEnabled?: boolean
   /** Sheet-relative note links. Remapped with the ink when the write page grows. */
   noteLinks?: readonly NoteLinkRecord[]
-  onNoteLinksExtent?: (links: readonly NoteLinkRecord[], held?: HeldPlaces) => void
+  /** `page`: the page of ink they stand on now, when it grew. */
+  onNoteLinksExtent?: (links: readonly NoteLinkRecord[], held?: HeldPlaces, page?: { width: number; height: number }) => void
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
-  onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces) => void
+  onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces, page?: { width: number; height: number }) => void
   /** A page was loaded, or this board goes: held places (HeldPlaces) end. Hands back the boxes and links as the note's file has them. */
   onPlacesOfFile?: () => { fields: readonly NoteTextField[]; links: readonly NoteLinkRecord[] } | null
   /** The saved page box (size, origin pad) of the opened drawing is on the sheet now. */
@@ -2297,6 +2305,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const lineFollowRef = useRef<LineFollow | null>(null)
   // The freehand stroke a held-still tidy replaced: one undo brings it back.
   const tidiedRawRef = useRef<InkStroke | null>(null)
+  /** The freehand stroke a hold just replaced, until the next sample shows that the pen really rested. */
+  const heldRawRef = useRef<{ stroke: InkStroke; lastMoveAt: number } | null>(null)
+  /**
+   * The stroke the silence guard ended although no lift was seen. It is on the page like any other; if the same tip moves on
+   * without having left the sheet, the stroke goes on where it stopped. `stroke` is null for the eraser, which just starts anew.
+   */
+  const pausedInkRef = useRef<{
+    pointer: PausedInkPointer
+    stroke: InkStroke | null
+    undoTop: InkStroke[] | undefined
+    undoSteps: number
+    snapped: boolean
+    lineFollow: LineFollow | null
+    tidiedRaw: InkStroke | null
+    heldRaw: { stroke: InkStroke; lastMoveAt: number } | null
+    lastMoveAt: number
+    draftingLock: typeof draftingLockRef.current
+  } | null>(null)
+  /** The part of a resumed stroke that is on the page already; the whole stroke takes its place when the pen lifts. */
+  const resumedInkRef = useRef<InkStroke | null>(null)
   const mountedRef = useRef(true)
   const resourcesRef = useRef<RecognitionResources | null>(null)
   const recognitionRunRef = useRef(0)
@@ -2931,8 +2959,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (dirty && viewGrownRef.current) {
       // The first real change saves the grown page, so the boxes and links are saved as they stand on it too.
       viewGrownRef.current = false
-      onNoteLinksExtentRef.current?.(noteLinksRef.current)
-      onTextFieldsExtentRef.current?.(textFieldsRef.current)
+      onNoteLinksExtentRef.current?.(noteLinksRef.current, undefined, { width: sourceWidthRef.current, height: sourceHeightRef.current })
+      onTextFieldsExtentRef.current?.(textFieldsRef.current, undefined, { width: sourceWidthRef.current, height: sourceHeightRef.current })
     }
     if (!dirty) dirtySinceRef.current = null
     else dirtySinceRef.current ??= performance.now()
@@ -4991,6 +5019,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return moved
   }, [resolvePaperElement])
 
+  /** `next` takes the place of a stroke (a held figure, tidied handwriting), in a step of an inserted note as well: it stays where that stroke was drawn, too. */
+  const standForStepInk = useCallback((stroke: InkStroke, next: InkStroke) => {
+    const box = stepInkRef.current.get(stroke)
+    if (box) stepInkRef.current.set(next, { ...box })
+    if (insertStep.drawn.has(stroke)) insertStep.drawn.add(next)
+  }, [])
+
   /** A pen stroke joined the page while the app writes it: kept for the next board, where it stands now. */
   const carryStroke = useCallback((stroke: InkStroke) => {
     if (!heldRef.current) return
@@ -5181,6 +5216,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     for (const snapshot of undoRef.current) visitStrokes(snapshot)
     for (const snapshot of redoRef.current) visitStrokes(snapshot)
     visitStrokes(beforeGestureRef.current)
+    if (heldRawRef.current) visitStrokes([heldRawRef.current.stroke])
+    if (pausedInkRef.current?.heldRaw) visitStrokes([pausedInkRef.current.heldRaw.stroke])
     visitStrokes(recognitionStrokesRef.current)
     const tap = pendingSolverTapRef.current
     if (tap) {
@@ -5216,6 +5253,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     for (const snapshot of undoRef.current) visitStrokes(snapshot)
     for (const snapshot of redoRef.current) visitStrokes(snapshot)
     visitStrokes(beforeGestureRef.current)
+    if (heldRawRef.current) visitStrokes([heldRawRef.current.stroke])
+    if (pausedInkRef.current?.heldRaw) visitStrokes([pausedInkRef.current.heldRaw.stroke])
     visitStrokes(recognitionStrokesRef.current)
     const tap = pendingSolverTapRef.current
     if (tap) {
@@ -5697,18 +5736,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const applyInkExtentStyles = useCallback((height: number, width: number = sourceWidthRef.current) => {
     const paper = resolvePaperElement()
     if (!paper) return
+    // The width first: the height ratio read off the sheet of the old width was corrected one render later, and when that render
+    // ran in a resize observer, the sheet changed once more in the same frame ("ResizeObserver loop").
+    const widthExtent = inkWidthExtentFactor(Math.max(SOURCE_WIDTH, width))
+    paper.style.setProperty('--ink-width-extent', String(widthExtent))
+    paper.style.setProperty('--ink-page-width', `${Math.max(1, Math.round(width))}px`)
+    paper.classList.add(HAS_INK_EXTENT_CLASS)
+    paper.classList.toggle(INK_WIDTH_ANCHOR_CLASS, inkWidthNeedsAnchor(widthExtent))
     const styles = inkExtentStyleValues(height, Math.max(SOURCE_WIDTH, width), Math.max(1, paper.clientWidth))
     paper.style.setProperty('--ink-extent-ratio', String(styles.extentRatio))
-    paper.style.setProperty('--ink-width-extent', String(styles.widthExtent))
-    paper.style.setProperty('--ink-page-width', `${Math.max(1, Math.round(width))}px`)
     paper.style.setProperty('--ink-page-height', `${Math.max(1, Math.round(height))}px`)
     if (strokesRef.current.length || sectionsRef.current.length || activeStrokeRef.current) inkHeldRef.current = true
     holdInkSheet(paper, inkHeldRef.current ? height : null)
     const origin = textOriginCssPx(sourceOriginXRef.current, sourceOriginYRef.current)
     paper.style.setProperty('--text-origin-x', origin.x)
     paper.style.setProperty('--text-origin-y', origin.y)
-    paper.classList.add(HAS_INK_EXTENT_CLASS)
-    paper.classList.toggle(INK_WIDTH_ANCHOR_CLASS, inkWidthNeedsAnchor(styles.widthExtent))
     const plane = paper.closest('.paper-sheet-plane') as HTMLElement | null
     plane?.style.setProperty('--paper-scroll-room', `${SCROLL_ROOM}px`)
     plane?.style.setProperty('--text-origin-x', origin.x)
@@ -5906,12 +5948,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const remappedLinks = placedFollowInk ? noteLinksAfterOriginGrow(noteLinksRef.current, placedFrom, placedTo) : noteLinksRef.current
     if (remappedLinks !== noteLinksRef.current || held) {
       noteLinksRef.current = remappedLinks
-      onNoteLinksExtentRef.current?.(remappedLinks, held)
+      onNoteLinksExtentRef.current?.(remappedLinks, held, { width: sourceWidthRef.current, height: sourceHeightRef.current })
     }
     const remappedFields = placedFollowInk ? noteTextFieldsAfterOriginGrow(textFieldsRef.current, placedFrom, placedTo) : textFieldsRef.current
     if (remappedFields !== textFieldsRef.current || held) {
       textFieldsRef.current = remappedFields
-      onTextFieldsExtentRef.current?.(remappedFields, held)
+      onTextFieldsExtentRef.current?.(remappedFields, held, { width: sourceWidthRef.current, height: sourceHeightRef.current })
     }
     // Placed pictures (WorksheetLayer) keep their paper pixel the same way.
     if (placedFollowInk && paper) paper.dispatchEvent(new CustomEvent(SHEET_ORIGIN_GROW_EVENT, { detail: { padX: addX, padY: addY } }))
@@ -6060,17 +6102,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return false
   }, [resolvePaperElement, setPageExtent])
 
-  const fitPageToInk = useCallback(() => {
+  /** `written`: the strokes just drawn. On a PDF only they make room. */
+  const fitPageToInk = useCallback((written: readonly InkStroke[] = []) => {
     if (activeStrokeRef.current) return false
     const prevH = sourceHeightRef.current
     const prevW = sourceWidthRef.current
-    const box = inkAbsoluteBounds(strokesRef.current, prevW, prevH)
-    if (openingFitRef.current && resolvePaperElement()?.classList.contains('is-pdf-note')) {
-      // Ink beside or below a PDF's pages (written on the tablet) makes no room when the note is opened. The first change
-      // makes all of it at once: a capped edge let the sheet grow by one margin with every save.
-      box.maxX = Math.min(box.maxX, prevW)
-      box.maxY = Math.min(box.maxY, prevH)
-    }
+    const onPdf = Boolean(resolvePaperElement()?.classList.contains('is-pdf-note'))
+    // Ink beside or below a PDF's pages (written on the tablet) makes no room: the pages stand in the middle of the sheet,
+    // so they and that ink moved half of every growth to the side, and each save made the sheet wider again.
+    if (onPdf && !written.length) return false
+    const box = inkAbsoluteBounds(onPdf ? [...written] : strokesRef.current, prevW, prevH)
     if (openingFitRef.current && box.maxX <= prevW + 0.5 && box.maxY <= prevH + 0.5) return false
     const extent = writeExtentFromContent({ minX: 0, minY: 0, maxX: box.maxX, maxY: box.maxY })
     return setPageExtent(Math.max(prevH, extent.height), Math.max(prevW, extent.width))
@@ -6576,7 +6617,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return false
     if (strokeUsesDraftingTool(stroke.points)) return false
-    const snapped = snapOrTidy(stroke, sourceWidth, sourceHeight, settings.shapeSnapSensitivity ?? 50, penDownRef.current)
+    // The page as it is now: this can run from a timer set before the page grew.
+    const width = sourceWidthRef.current
+    const height = sourceHeightRef.current
+    const snapped = snapOrTidy(stroke, width, height, settings.shapeSnapSensitivity ?? 50, penDownRef.current)
     if (!snapped || snapped.confidence < profile.minConfidence) return false
     activeStrokeRef.current = {
       ...stroke,
@@ -6588,19 +6632,40 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     liveCanvasHasInkRef.current = true
     shapeSnappedRef.current = true
     tidiedRawRef.current = snapped.kind === 'figure' ? stroke : null
+    heldRawRef.current = { stroke, lastMoveAt: shapeLastMoveAtRef.current }
+    standForStepInk(stroke, activeStrokeRef.current)
     const lineEnd = snapped.kind === 'line' ? snapped.stroke.points.at(-1) : null
     const lineStart = snapped.kind === 'line' ? snapped.stroke.points[0] : null
     lineFollowRef.current = lineEnd && lineStart
       ? startLineFollow(
-        { x: lineStart.x * sourceWidth, y: lineStart.y * sourceHeight },
+        { x: lineStart.x * width, y: lineStart.y * height },
         { x: lineStart.x, y: lineStart.y },
-        { x: lineEnd.x * sourceWidth, y: lineEnd.y * sourceHeight },
+        { x: lineEnd.x * width, y: lineEnd.y * height },
       )
       : null
     gestureChangedRef.current = true
     scheduleRedraw()
     return true
-  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth, strokeUsesDraftingTool])
+  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, standForStepInk, strokeUsesDraftingTool])
+
+  /** The sample after a snap: gives the freehand stroke back when the pause was the app standing still, not the pen. */
+  const undoFrozenHold = useCallback((event: PointerEvent) => {
+    const held = heldRawRef.current
+    heldRawRef.current = null
+    if (!held || !shapeSnappedRef.current || !resolveInkFinishSample(event)) return
+    const first = event.getCoalescedEvents?.()[0] ?? event
+    const last = held.stroke.points.at(-1)
+    const point = pointFromEvent(first, true)
+    if (!last || !point) return
+    const leapPx = Math.hypot((point.x - last.x) * sourceWidthRef.current, (point.y - last.y) * sourceHeightRef.current)
+    if (!holdWasFreeze({ lastMoveAt: held.lastMoveAt, dwellMs: readShapeSnapProfile().dwellMs }, { at: inkSampleTime(first, performance.now()), leapPx })) return
+    activeStrokeRef.current = held.stroke
+    activeRenderedPointCountRef.current = 0
+    liveCanvasHasInkRef.current = true
+    shapeSnappedRef.current = false
+    lineFollowRef.current = null
+    tidiedRawRef.current = null
+  }, [pointFromEvent, readShapeSnapProfile])
 
   const onShapeDwellElapsed = useCallback(() => {
     shapeDwellTimerRef.current = null
@@ -6673,6 +6738,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!pen || !template) return
     const width = sourceWidthRef.current
     const height = sourceHeightRef.current
+    keepFollowOnLine(follow, stroke.points, width, height)
     const dead = (2.5 * width) / 210
     const next = followLineSample(follow, { x: pen.x * width, y: pen.y * height }, readShapeSnapProfile().axisSnapRad, dead)
     if (!next.changed) return
@@ -6689,6 +6755,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     keepStepInk()
     // The clean figure is final until this pen lifts. Lift jitter and a
     // continued drag must not add a dot or start freehand on the same contact.
+    if (shapeSnappedRef.current) undoFrozenHold(event)
     if (!shapeSnapAllowsLiveSample(shapeSnappedRef.current)) {
       followSnappedLine(event)
       return
@@ -6750,7 +6817,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       keepStepInk()
     }
     point = { ...point, x: continued.current.x, y: continued.current.y }
-    if (existingCount === 0) penDownRef.current = { x: point.x, y: point.y }
+    // The point itself, not a copy: it moves with the stroke when the page grows, or a held line starts beside the pen.
+    if (existingCount === 0) penDownRef.current = point
     const jump = continued.action
     const scroller = originEl?.closest('.unified-note-view') as HTMLElement | null
     const diagnosticNow = performance.now()
@@ -6806,10 +6874,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         armShapeDwell()
         return
       }
-      shapeLastMoveAtRef.current = performance.now()
+      shapeLastMoveAtRef.current = inkSampleTime(event, performance.now())
       clearShapeDwellTimer()
     } else {
-      shapeLastMoveAtRef.current = performance.now()
+      shapeLastMoveAtRef.current = inkSampleTime(event, performance.now())
     }
     const compass = compassPoseRef.current
     if (previous && compass && draftingLockRef.current?.kind === 'compass') {
@@ -6849,7 +6917,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       livePenHintRef.current = penOnSheet
       syncInkWindow()
     }
-  }, [armShapeDwell, clearShapeDwellTimer, eraseAt, followSnappedLine, inline, keepStepInk, paintActiveStrokeNow, pointFromEvent, readOriginSurface, scheduleRedraw, setPageExtent, sourceHeight, sourceWidth, syncInkWindow, tool])
+  }, [armShapeDwell, clearShapeDwellTimer, eraseAt, followSnappedLine, inline, keepStepInk, paintActiveStrokeNow, pointFromEvent, readOriginSurface, scheduleRedraw, setPageExtent, sourceHeight, sourceWidth, syncInkWindow, tool, undoFrozenHold])
 
   const commitPendingSolverTap = useCallback(() => {
     const pending = pendingSolverTapRef.current
@@ -8015,7 +8083,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // A pen-down on the body of a ruler or set square never inks: the body is a handle.
     if (toolBodyUnderPointerRef.current(event.nativeEvent)) return traceInkDrop('tool-body')
     // Palm rejection while the pen hovers in range: the hand lands before the tip does.
-    if (event.pointerType === 'touch' && isPenNearPalmWindow(lastPenNearRef.current, performance.now())) {
+    // The same beside a pen that rests in silence: its stroke is ended for now, but the tip is still on the sheet.
+    if (event.pointerType === 'touch' && (isPenNearPalmWindow(lastPenNearRef.current, performance.now())
+      || isPalmBesidePause(pausedInkRef.current?.pointer, event, performance.now()))) {
       if (event.cancelable) event.preventDefault()
       return
     }
@@ -8288,6 +8358,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     penDownRef.current = null
     tidiedRawRef.current = null
     shapeLastMoveAtRef.current = performance.now()
+    heldRawRef.current = null
+    resumedInkRef.current = null
     beforeGestureRef.current = snapshotStrokes(strokesRef.current)
     gestureChangedRef.current = false
     eraserAnchorRef.current = null
@@ -8334,6 +8406,73 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
   }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
 
+  /** The tip moves on after the silence guard ended its stroke: that stroke goes on, or a new one starts here. Nothing is dropped. */
+  const resumePausedInk = (event: ReactPointerEvent<HTMLElement>) => {
+    const paused = pausedInkRef.current
+    // A finger that draws since then makes room: the pen has been on the sheet all along.
+    const finger = activePointerRef.current !== null && paused?.pointer.pointerType === 'pen' && inkSessionRef.current?.pointerType === 'touch'
+    if (!paused || (activePointerRef.current !== null && !finger)) return
+    const next = inkAfterPause(paused.pointer, event.nativeEvent)
+    if (next !== 'resume' && next !== 'fresh') return
+    if (finger) forceEndActivePointerRef.current('cross-device')
+    pausedInkRef.current = null
+    const { stroke } = paused
+    // A dot still in its double-tap window is not on the page yet.
+    const tap = pendingSolverTapRef.current && pendingSolverTapRef.current.stroke === stroke ? pendingSolverTapRef.current : null
+    const untouched = stroke !== null && (tap !== null || (strokesRef.current.at(-1) === stroke && undoRef.current.at(-1) === paused.undoTop))
+    if (next === 'fresh' || !untouched || heldRef.current || insertStep.running || insertStep.unmeasured) {
+      const down = new Proxy(event.nativeEvent, {
+        get: (native, key) => {
+          if (key === 'type') return 'pointerdown'
+          if (key === 'button') return 0
+          const value = Reflect.get(native, key, native) as unknown
+          return typeof value === 'function' ? value.bind(native) : value
+        },
+      })
+      const target = event.currentTarget
+      handlePointerDown(new Proxy(event, {
+        get: (source, key) => {
+          if (key === 'nativeEvent') return down
+          if (key === 'currentTarget') return target
+          if (key === 'type' || key === 'button') return Reflect.get(down, key) as unknown
+          const value = Reflect.get(source, key, source) as unknown
+          return typeof value === 'function' ? value.bind(source) : value
+        },
+      }))
+      return
+    }
+    const now = performance.now()
+    if (tap) {
+      window.clearTimeout(tap.timer)
+      pendingSolverTapRef.current = null
+      beforeGestureRef.current = tap.snapshot
+    } else {
+      beforeGestureRef.current = snapshotStrokes(strokesRef.current).slice(0, -1)
+      undoRef.current.length -= paused.undoSteps
+      resumedInkRef.current = stroke
+    }
+    activeStrokeRef.current = { ...stroke, points: stroke.points.map((point) => ({ ...point })) }
+    activeRenderedPointCountRef.current = 0
+    gestureToolRef.current = 'pen'
+    buttonEraserGestureRef.current = false
+    gestureChangedRef.current = true
+    shapeSnappedRef.current = paused.snapped
+    lineFollowRef.current = paused.lineFollow
+    tidiedRawRef.current = paused.tidiedRaw
+    heldRawRef.current = paused.heldRaw
+    shapeLastMoveAtRef.current = paused.lastMoveAt
+    draftingLockRef.current = paused.draftingLock
+    inkSessionRef.current = inkPointerSessionFromSample(event.nativeEvent, now)
+    lastPointerTypeRef.current = event.pointerType || 'mouse'
+    activePointerTargetRef.current = event.currentTarget
+    activePointerRef.current = event.pointerId
+    const box = event.currentTarget.getBoundingClientRect()
+    pointerBoundsRef.current = { left: box.left, top: box.top, width: box.width, height: box.height }
+    syncInkWindow()
+  }
+  const resumePausedInkRef = useRef(resumePausedInk)
+  resumePausedInkRef.current = resumePausedInk
+
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // Only the buffered pen or mouse is held back: a finger (pan, palm) or another pointer keeps working.
     if (pendingInkPointerRef.current.some((gesture) => gesture.pointerId === event.pointerId)) return
@@ -8358,6 +8497,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return
     }
     if (midpointARef.current) midpointHoverRef.current(event.nativeEvent)
+    if (pausedInkRef.current) resumePausedInkRef.current(event)
     if (activePointerRef.current !== event.pointerId) return
     const now = performance.now()
     const heldEraser = buttonEraserGestureRef.current && penEraserHeldFor(penEraserHoldRef.current, event.pointerId)
@@ -8476,7 +8616,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const replacement = new Map<InkStroke, InkStroke>()
     list.forEach((stroke, index) => {
       const points = result.points[index]
-      if (points) replacement.set(stroke, { ...stroke, points })
+      if (!points) return
+      const next = { ...stroke, points }
+      replacement.set(stroke, next)
+      standForStepInk(stroke, next)
     })
     const before = snapshotStrokes(strokesRef.current)
     const final = before.map((stroke) => replacement.get(stroke) ?? stroke)
@@ -8519,7 +8662,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       beautifyAnimRef.current = window.requestAnimationFrame(step)
     }
     beautifyAnimRef.current = window.requestAnimationFrame(step)
-  }, [bumpInkRevision, inkMode, scheduleRedraw, setDirty])
+  }, [bumpInkRevision, inkMode, scheduleRedraw, setDirty, standForStepInk])
   const flushBeautifyRef = useRef(flushBeautify)
   flushBeautifyRef.current = flushBeautify
 
@@ -8709,8 +8852,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       scheduleRedraw()
       return
     }
-    const heldLongEnough = performance.now() - shapeLastMoveAtRef.current >= readShapeSnapProfile().dwellMs
+    // By the time of the lift itself: one that was only delivered late is no hold.
+    const heldLongEnough = inkSampleTime(native, performance.now()) - shapeLastMoveAtRef.current >= readShapeSnapProfile().dwellMs
     clearShapeDwellTimer()
+    if (shapeSnappedRef.current) undoFrozenHold(native)
+    const resumed = resumedInkRef.current
+    resumedInkRef.current = null
+    // The whole stroke takes the place of the part that went on the page when the pen paused.
+    if (resumed && activeStrokeRef.current) strokesRef.current = strokesRef.current.filter((stroke) => stroke !== resumed)
     if (heldLongEnough && !shapeSnappedRef.current) trySnapActiveShape()
     // Capture after the snap so pen-up commits the clean figure. The lift
     // sample is applied only when the stroke is still freehand — a snapped
@@ -8812,8 +8961,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       bumpInkRevision({
         // The drag already punched the bitmap. Marking it dirty here clears
         // the whole overlay once more when the pen lifts.
-        redrawCommitted: gestureToolRef.current === 'eraser' ? false : scribbleDeleted > 0,
-        appendOnly: scribbleDeleted === 0 && gestureToolRef.current === 'pen',
+        redrawCommitted: gestureToolRef.current === 'eraser' ? false : scribbleDeleted > 0 || resumed !== null,
+        appendOnly: scribbleDeleted === 0 && !resumed && gestureToolRef.current === 'pen',
         updateTranscript: gestureToolRef.current !== 'pen' || activeStroke?.purpose !== 'art',
       })
       setDirty(true)
@@ -8823,10 +8972,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const roomGrown = activeStroke && gestureToolRef.current === 'pen' && !scribbleDeleted && strokesRef.current.includes(activeStroke)
         ? ensureSectionRoom(activeStroke)
         : false
-      if (!roomGrown) fitPageToInk()
+      if (!roomGrown) fitPageToInk(activeStroke && strokesRef.current.includes(activeStroke) ? [activeStroke] : [])
     }
     scheduleRedraw()
-  }, [analyzeMathCorrectionSelection, appendPointerEvent, bumpInkRevision, carryStroke, clearShapeDwellTimer, commitPendingSolverTap, commitStrokeToCanvas, ensureSectionRoom, fitPageToInk, inkExtentOf, flushPaintedLayoutGrow, inkMode, keepStepInk, mathSolverEnabled, mode, openMathSolverAtPoint, pointFromEvent, readShapeSnapProfile, planInkWindowNow, redraw, releaseTabletPan, scheduleRedraw, selectionPurpose, setDirty, settings.scribbleEraseSensitivity, sourceHeight, sourceWidth, trySnapActiveShape, queueBeautify, updateHistoryState, wipeLiveInk])
+  }, [analyzeMathCorrectionSelection, appendPointerEvent, bumpInkRevision, carryStroke, clearShapeDwellTimer, commitPendingSolverTap, commitStrokeToCanvas, ensureSectionRoom, fitPageToInk, inkExtentOf, flushPaintedLayoutGrow, inkMode, keepStepInk, mathSolverEnabled, mode, openMathSolverAtPoint, pointFromEvent, readShapeSnapProfile, planInkWindowNow, redraw, releaseTabletPan, scheduleRedraw, selectionPurpose, setDirty, settings.scribbleEraseSensitivity, sourceHeight, sourceWidth, trySnapActiveShape, undoFrozenHold, queueBeautify, updateHistoryState, wipeLiveInk])
   replayPointerRef.current = { down: handlePointerDown, move: handlePointerMove, up: finishPointer }
 
   const readDraftingDisplay = useCallback((): DraftingDisplay => {
@@ -8939,7 +9088,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: ready.some((stroke) => stroke.purpose !== 'art') })
       setDirty(true)
       updateHistoryState()
-      fitPageToInk()
+      fitPageToInk(ready)
       scheduleRedraw()
     }
 
@@ -9405,6 +9554,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionRect(null)
     shapeSnappedRef.current = false
     lineFollowRef.current = null
+    resumedInkRef.current = null
     clearShapeDwellTimer()
     const pointerId = activePointerRef.current ?? lastCapturedPointerIdRef.current
     releaseInkPointerCaptures(
@@ -9438,6 +9588,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   useEffect(() => {
     if (inputActive) return
+    pausedInkRef.current = null
     forceEndActivePointer('watchdog')
   }, [forceEndActivePointer, inputActive])
 
@@ -9464,6 +9615,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     const onWindowPointerMove = (event: PointerEvent) => {
       if (dragSheetWithPointerRef.current(event.pointerId, event.clientX, event.clientY, event.buttons)) return
+      if (pausedInkRef.current) {
+        const seen = inkAfterPause(pausedInkRef.current.pointer, event)
+        if (seen === 'gone') pausedInkRef.current = null
+        else if (seen === 'hover') pausedInkRef.current.pointer.lifted = true
+      }
       if (!inputActive || activePointerRef.current !== event.pointerId) return
       const now = performance.now()
       const heldEraser = buttonEraserGestureRef.current && penEraserHeldFor(penEraserHoldRef.current, event.pointerId)
@@ -9515,6 +9671,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     const onWindowPointerEnd = (event: PointerEvent) => {
+      if (event.type !== 'lostpointercapture' && pausedInkRef.current?.pointer.pointerId === event.pointerId) pausedInkRef.current = null
       if (activePointerRef.current === event.pointerId) finishPointer(event)
       else {
         // Finger pan does not take the ink pointer, so a lift off the sheet
@@ -9525,7 +9682,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         scrub(event.pointerId)
       }
     }
+    /** Another contact while the pen may still rest on the sheet. A touch never ends that: what the pen writes next has to be there. */
+    const settlePausedInk = (event: PointerEvent) => {
+      const paused = pausedInkRef.current?.pointer
+      if (!paused) return
+      if (event.pointerType !== 'touch' || event.pointerId === paused.pointerId) pausedInkRef.current = null
+      // A finger on a button, or one that may write or pan: the pen starts a new stroke after it.
+      else if (!isInkSurfaceTarget(event.target) || hitTestChrome(event.clientX, event.clientY) || !isPalmBesidePause(paused, event, performance.now())) paused.lifted = true
+    }
     const onWindowPointerDown = (event: PointerEvent) => {
+      settlePausedInk(event)
       // A new touch stops a coast the way a tap stops keyboard-mode scrolling.
       // A mouse echo of the finger that just lifted must not stop it.
       if (!(event.pointerType === 'mouse' && performance.now() - lastFingerPanAtRef.current < 500)) cancelFingerPanFling()
@@ -9566,6 +9732,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     const onWheel = () => {
+      pausedInkRef.current = null
       cancelFingerPanFling()
       if (activePointerRef.current !== null || lastCapturedPointerIdRef.current !== null || inkSessionRef.current) {
         forceEndActivePointer('view-gesture')
@@ -9577,6 +9744,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     const onWindowBlur = () => {
+      pausedInkRef.current = null
       forceEndActivePointer('blur')
       letGoOfPageRef.current()
     }
@@ -9585,6 +9753,39 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       forceEndActivePointer('blur')
       letGoOfPageRef.current()
     }
+    /** Ends the silent pointer like a lift and keeps what is needed if it turns out to have rested on the sheet. */
+    const endSilentPointer = () => {
+      const session = inkSessionRef.current
+      const erasing = gestureToolRef.current === 'eraser' && !activeStrokeRef.current
+      const drawing = gestureToolRef.current === 'pen' && Boolean(activeStrokeRef.current?.points.length)
+      if (!session || activePointerRef.current !== session.pointerId || selectionStartRef.current || selectionLoopRef.current || !(erasing || drawing)) {
+        forceEndActivePointer('watchdog')
+        return
+      }
+      if (drawing && !shapeSnappedRef.current && performance.now() - shapeLastMoveAtRef.current >= readShapeSnapProfile().dwellMs) trySnapActiveShape()
+      const paused = {
+        pointer: pausedInkPointer(session),
+        snapped: shapeSnappedRef.current,
+        lineFollow: lineFollowRef.current,
+        tidiedRaw: tidiedRawRef.current,
+        heldRaw: heldRawRef.current,
+        lastMoveAt: shapeLastMoveAtRef.current,
+        draftingLock: draftingLockRef.current,
+      }
+      const drawn = activeStrokeRef.current
+      const before = beforeGestureRef.current
+      // The lift this stands for is a guess: it says nothing about the pause before it.
+      heldRawRef.current = null
+      forceEndActivePointer('watchdog')
+      const tap = pendingSolverTapRef.current?.stroke === drawn ? pendingSolverTapRef.current : null
+      const onPage = drawing && strokesRef.current.at(-1) === drawn
+      pausedInkRef.current = {
+        ...paused,
+        stroke: drawn && (tap || onPage) ? drawn : null,
+        undoTop: tap ? tap.snapshot : undoRef.current.at(-1),
+        undoSteps: tap ? 1 : undoRef.current.length - Math.max(0, undoRef.current.lastIndexOf(before)),
+      }
+    }
     const onWatchdog = () => {
       const now = performance.now()
       // A pen hovering still with the eraser button held sends no samples.
@@ -9592,7 +9793,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         && activePointerRef.current !== null
         && penEraserHeldFor(penEraserHoldRef.current, activePointerRef.current)
       if (!heldEraser && shouldHardEndInkPointerSession(inkSessionRef.current, now)) {
-        forceEndActivePointer('watchdog')
+        endSilentPointer()
         return
       }
       const capturedId = lastCapturedPointerIdRef.current
@@ -9628,7 +9829,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       releaseInkPointerCaptures(captureTargets(), activePointerRef.current)
       clearInkCursor()
     }
-  }, [appendPointerEvent, cancelFingerPanFling, eraseAt, ensureWriteRoom, finishPointer, forceEndActivePointer, inline, inputActive, paintActiveStrokeNow, pointFromEvent, releaseTabletPan, scheduleRedraw])
+  }, [appendPointerEvent, cancelFingerPanFling, eraseAt, ensureWriteRoom, finishPointer, forceEndActivePointer, inline, inputActive, paintActiveStrokeNow, pointFromEvent, readShapeSnapProfile, releaseTabletPan, scheduleRedraw, trySnapActiveShape])
 
   const handleWheel = useCallback((event: React.WheelEvent) => {
     const policy = applyWheelInkPolicy({
@@ -10545,6 +10746,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         await waitForCanvasExport()
         commitPendingSolverTap()
         await saveTextFirst()
+        // Saved where they were drawn, also when the sheet changed its height since the last sample (keepStepInk).
+        if (keepStepInk()) {
+          bumpInkRevision()
+          setDirty(true)
+        }
         // Every stroke so far is in the page written now, or already in the file.
         held.carried = []
         if (inkLoadBlocksSave() || !dirtyRef.current || !inkPagePersists(strokesRef.current.length, inkRecordExists())) return
@@ -10597,6 +10803,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // Not ready yet: when its page is (`markInkReadyRef`).
       flushPendingInkRef.current()
     },
+    penDown: () => handAtWork(),
+    penRests: () => penRestsOn(pausedInkRef.current?.pointer, performance.now()),
     closeTopPanel: () => closeTopPanelRef.current(),
     atWork: (butPen) => Boolean(handAtWork(butPen) || exportingCanvasRef.current || restoringCanvasRef.current),
     flush: async () => {

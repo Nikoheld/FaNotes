@@ -79,7 +79,9 @@ export const shareWith = async (owner, name, mayEdit) => {
   await sleep(1800)
   if (mayEdit) await page.locator('.share-user-permission label', { hasText: 'Bearbeiten' }).click()
   await page.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
-  await sleep(2500); await page.keyboard.press('Escape')
+  await sleep(2500)
+  // By its button: the Escape key would reach the board as well and put the pen away.
+  await page.locator('.share-user-dialog button', { hasText: 'Schließen' }).click()
 }
 export const shareToEdit = (owner, name) => shareWith(owner, name, true)
 export const acceptShare = async (friend) => {

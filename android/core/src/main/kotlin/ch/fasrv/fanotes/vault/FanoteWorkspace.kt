@@ -129,6 +129,8 @@ class FanoteWorkspaceOptions(
     val maxArchiveBytes: () -> Long = { Long.MAX_VALUE },
     /** A note's archive was written (or a conflict copy beside it): sync and indexes are told as after a save. */
     val onPacked: (String) -> Unit = {},
+    /** Where the work of a working copy goes whose session.json cannot be read any more ([FanoteWorkspace.recover]). */
+    val recovery: () -> NoteRecovery? = { null },
     /** Diagnostics: a session that could not be recovered or packed is kept and reported, never deleted. */
     val onProblem: (String, Throwable) -> Unit = { _, _ -> },
     /** Test seam: runs after the new archive was written to its temp file, before it is checked. */
@@ -173,7 +175,7 @@ class FanoteSession internal constructor(
     internal val edits = java.util.concurrent.atomic.AtomicLong()
 
     /** The working copy as a vault: history snapshots go to the real vault (keyed by the legacy path), the rest stays here. */
-    val treeIo: VaultIo = SessionTreeIo(treeVault, vault, ::touched, { onEdited(this) }) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
+    val treeIo: VaultIo = SessionTreeIo(treeVault, vault, ::touched, { onEdited(this) }, { meta.created }) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
     val kind: FanoteKind get() = FanoteKind.of(meta.kind) ?: FanoteKind.PDF
     val readOnly: Boolean get() = meta.readOnly
 
@@ -212,6 +214,7 @@ private class SessionTreeIo(
     private val vault: VaultIo,
     private val touched: (String) -> Unit,
     private val edited: () -> Unit,
+    private val created: () -> String?,
     private val open: () -> Unit,
 ) : VaultIo by tree {
     private fun history(path: String) = normalize(path).startsWith(".fanotes/history/")
@@ -239,6 +242,7 @@ private class SessionTreeIo(
     override fun readHead(path: String, maxBytes: Int) = if (history(path)) vault.readHead(path, maxBytes) else tree.readHead(path, maxBytes)
     override fun freeBytes(): Long = vault.freeBytes()
     override val historyMoves get() = vault.historyMoves
+    override val noteCreated get() = created()
 }
 
 /** No file has this time: the archive is compared by its content at the next look. */
@@ -253,6 +257,26 @@ private const val ARCHIVE_TIME_UNKNOWN = -1L
 private const val ARCHIVE_TIME_SETTLES_MS = 3_000L
 
 private class WrittenArchive(val contentHash: String, val size: Long, val sha256: String)
+
+/** The files of the working copy [dir] by the entry of the archive each belongs to. [tree] is its folder of that name. */
+internal fun workingCopyEntries(dir: File, tree: DirectoryVault, path: String, legacyExtension: String?): LinkedHashMap<String, File> {
+    val result = LinkedHashMap<String, File>()
+    val folder = folderOf(path)
+    val stem = fanoteStem(path).substringAfterLast('/')
+    for (name in listOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_DOCUMENT_PDF, ENTRY_SIDE_PAGES)) {
+        val file = tree.fileOf(legacyPathOf(name, folder, stem, legacyExtension)!!)
+        if (file.isFile) result[name] = file
+    }
+    for ((from, prefix) in listOf(WORKSHEETS_DIR to ch.fasrv.fanotes.fanote.DIR_PICTURES, INK_ASSETS_DIR to ch.fasrv.fanotes.fanote.DIR_ASSETS)) {
+        val files = File(dir, "tree/$from").listFiles()?.filter { it.isFile && !it.name.startsWith(".") }.orEmpty()
+        for (file in files.sortedBy { it.name }) result[prefix + file.name] = file
+    }
+    val extra = File(dir, "extra")
+    if (extra.isDirectory) {
+        extra.walkTopDown().filter { it.isFile }.forEach { file -> result[file.relativeTo(extra).invariantSeparatorsPath] = file }
+    }
+    return result
+}
 
 /** session.json: what the working copy was opened from. Written atomically after every change. */
 internal data class SessionMeta(
@@ -713,28 +737,7 @@ class FanoteWorkspace(
     }
 
     /** Entry name -> working-copy file of everything a pack writes (tree mapped back, plus `extra/`). */
-    private fun treeEntries(session: FanoteSession): LinkedHashMap<String, File> {
-        val result = LinkedHashMap<String, File>()
-        val folder = folderOf(session.path)
-        val stem = fanoteStem(session.path).substringAfterLast('/')
-        val legacyExt = session.meta.legacyExtension
-        val tree = session.treeRoot
-        for (name in listOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_DOCUMENT_PDF, ENTRY_SIDE_PAGES)) {
-            val file = session.treeVault.fileOf(legacyPathOf(name, folder, stem, legacyExt)!!)
-            if (file.isFile) result[name] = file
-        }
-        for ((dir, prefix) in listOf(WORKSHEETS_DIR to ch.fasrv.fanotes.fanote.DIR_PICTURES, INK_ASSETS_DIR to ch.fasrv.fanotes.fanote.DIR_ASSETS)) {
-            val files = File(tree, dir).listFiles()?.filter { it.isFile && !it.name.startsWith(".") }.orEmpty()
-            for (file in files.sortedBy { it.name }) result[prefix + file.name] = file
-        }
-        val extra = File(session.dir, "extra")
-        if (extra.isDirectory) {
-            extra.walkTopDown().filter { it.isFile }.forEach { file ->
-                result[file.relativeTo(extra).invariantSeparatorsPath] = file
-            }
-        }
-        return result
-    }
+    private fun treeEntries(session: FanoteSession): LinkedHashMap<String, File> = workingCopyEntries(session.dir, session.treeVault, session.path, session.meta.legacyExtension)
 
     /** SHA-256 of each working-copy entry, re-hashing only files whose size or time changed since the last pass. */
     private fun stampTree(session: FanoteSession): Pair<LinkedHashMap<String, String>, Map<String, String>> {
@@ -1181,7 +1184,7 @@ class FanoteWorkspace(
     /**
      * Crash recovery at start (7.5): every session directory left behind is packed when it holds edits (merged or
      * kept as a conflict copy when the archive changed meanwhile) and removed when clean. A directory that cannot be
-     * read is kept and reported, never deleted.
+     * read is kept and reported, never deleted; the work in it becomes a recovery copy ([keepWorkOf]).
      */
     fun recover(): Map<String, FanotePackResult> {
         val results = LinkedHashMap<String, FanotePackResult>()
@@ -1192,6 +1195,8 @@ class FanoteWorkspace(
                 SessionMeta.parse(metaFile.readText())
             } catch (error: Throwable) {
                 options.onProblem(dir.name, error)
+                // A file that did not answer says nothing: the next start looks again.
+                if (error !is java.io.IOException || !metaFile.exists()) keepWork(dir)
                 continue
             }
             if (sessions.containsKey(meta.path)) continue
@@ -1209,6 +1214,15 @@ class FanoteWorkspace(
             }
         }
         return results
+    }
+
+    private fun keepWork(dir: File) {
+        val recovery = options.recovery() ?: return
+        try {
+            if (sessions.values.none { it.dir == dir }) keepWorkOf(dir, io, recovery, noteReadLimit()) { sessionDir(it).name }
+        } catch (error: Throwable) {
+            options.onProblem(dir.name, error)
+        }
     }
 
     /**

@@ -129,10 +129,10 @@ async function reconcileChecks() {
   {
     const old = '# Plan\n\nold text\n'
     const pulled = '# Plan\n\nnewer text from the other device\n'
-    const facts = { content: old, savedContent: old, ownWrites: rememberOwnWrite([], old) }
+    const facts = { content: old, savedContent: old }
     assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: true, content: pulled } }), { action: 'skip' }, 'pulled text must survive')
     assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: true, content: old } }), { action: 'write' })
-    assert.deepEqual(decideUntypedSave({ ...facts, ownWrites: rememberOwnWrite([], 'earlier own save'), disk: { exists: true, content: 'earlier own save' } }), { action: 'write' })
+    assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: true, content: 'saved by the app itself meanwhile' } }), { action: 'skip' }, 'an own text that is not this one is newer')
     assert.deepEqual(decideUntypedSave({ ...facts, disk: { exists: false } }), { action: 'skip' }, 'a remote delete must not be undone by a stats save')
     assert.deepEqual(decideUntypedSave({ ...facts, content: `${old}typed`, disk: { exists: false } }), { action: 'write' }, 'typed text is never dropped')
     assert.deepEqual(decideUntypedSave({ ...facts, disk: null }), { action: 'write' })

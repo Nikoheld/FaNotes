@@ -2477,7 +2477,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 onChange = { editor = it },
                 onDismiss = { editor = null },
                 onSave = {
-                    model.saveCalendarOccurrence(if (current.creating) null else current.key, current.toEvent())
+                    model.saveCalendarOccurrence(if (current.creating) null else current.key, current.opened ?: current.toEvent(), current.toEvent())
                     editor = null
                 },
                 onDuplicate = {
@@ -3314,7 +3314,7 @@ private fun EventsOn(
     }
 }
 
-private data class CalendarDraft(
+internal data class CalendarDraft(
     val key: String,
     val id: String,
     val calendarId: String,
@@ -3334,9 +3334,11 @@ private data class CalendarDraft(
     val creating: Boolean = false,
     /** The stored event: what this form does not show (interval, weekdays, fields of a newer app) stays as it is. */
     val source: CalendarEvent? = null,
+    /** What [toEvent] gave when the form opened: the difference to it is what the user changed. */
+    val opened: CalendarEvent? = null,
 )
 
-private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
+internal fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
     val window = calendarOccurrenceWindow(event, day)
     val start = window.first
     val end = window.second
@@ -3360,7 +3362,7 @@ private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
         exceptionDates = event.exceptionDates,
         detaches = repeating && day.toString() != event.start.take(10),
         source = event,
-    )
+    ).let { it.copy(opened = it.toEvent()) }
 }
 
 private fun draftForCreate(
@@ -3420,7 +3422,7 @@ private fun coversSlice(
     }
 }
 
-private fun CalendarDraft.toEvent(): CalendarEvent {
+internal fun CalendarDraft.toEvent(): CalendarEvent {
     val cleanTitle = title.replace(Regex("""\s+"""), " ").trim().ifEmpty { "Neuer Termin" }
     return (source ?: CalendarEvent(id = id, calendarId = calendarId, title = cleanTitle, start = "", end = "")).copy(
         id = id,
@@ -4354,9 +4356,13 @@ fun BookPane(model: FaNotesViewModel, modifier: Modifier = Modifier, onOpen: (St
     }
 }
 
+/** Over the versions of a note that had the open one's name before. */
+private const val OTHER_NOTE_VERSIONS = "Von einer anderen Notiz mit diesem Namen"
+
 @Composable
 fun HistoryDialog(model: FaNotesViewModel, themeId: String) {
     val history by model.noteHistory.collectAsStateWithLifecycle()
+    val another by model.otherNoteHistory.collectAsStateWithLifecycle()
     val busy by model.historyBusy.collectAsStateWithLifecycle()
     val dismiss = { model.closeHistory() }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -4472,7 +4478,8 @@ fun HistoryDialog(model: FaNotesViewModel, themeId: String) {
                     ),
                     verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.vault.HISTORY_DIALOG_LIST_GAP_DP.dp),
                 ) {
-                    history.forEach { snapshot ->
+                    @Composable
+                    fun version(snapshot: ch.fasrv.fanotes.vault.HistorySnapshot, action: String, run: (String) -> Unit) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -4500,18 +4507,28 @@ fun HistoryDialog(model: FaNotesViewModel, themeId: String) {
                                     .clip(buttonShape)
                                     .background(ink.panelStrong)
                                     .border(1.dp, strong, buttonShape)
-                                    .clickable { model.restoreHistory(snapshot.id) }
+                                    .clickable { run(snapshot.id) }
                                     .padding(horizontal = ch.fasrv.fanotes.desk.BUG_REPORT_BUTTON_PAD_DP.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    ch.fasrv.fanotes.vault.HISTORY_RESTORE,
+                                    action,
                                     fontSize = ch.fasrv.fanotes.desk.BUG_REPORT_BUTTON_SP.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = ink.soft,
                                 )
                             }
                         }
+                    }
+                    history.forEach { version(it, ch.fasrv.fanotes.vault.HISTORY_RESTORE, model::restoreHistory) }
+                    if (another.isNotEmpty() && !busy) {
+                        Text(
+                            ui(OTHER_NOTE_VERSIONS),
+                            fontSize = ch.fasrv.fanotes.vault.HISTORY_DIALOG_META_SP.sp,
+                            color = ink.muted,
+                            modifier = Modifier.padding(top = ch.fasrv.fanotes.vault.HISTORY_DIALOG_EMPTY_PAD_TOP_DP.dp),
+                        )
+                        another.forEach { version(it, ui("Als neue Notiz öffnen"), model::openVersionAsNote) }
                     }
                 }
             }
@@ -4522,6 +4539,7 @@ fun HistoryDialog(model: FaNotesViewModel, themeId: String) {
 @Composable
 fun HistoryScreen(model: FaNotesViewModel) {
     val history by model.noteHistory.collectAsStateWithLifecycle()
+    val another by model.otherNoteHistory.collectAsStateWithLifecycle()
     val open by model.open.collectAsStateWithLifecycle()
     val comparison by model.historyComparison.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
@@ -4531,7 +4549,11 @@ fun HistoryScreen(model: FaNotesViewModel) {
         if (history.isEmpty()) {
             Text(ui("Für diese Notiz liegt noch keine ältere Fassung vor. Sie entsteht, sobald die Notiz erneut gespeichert wird."), modifier = Modifier.padding(top = 12.dp))
         }
-        NoteHistoryRows(model, history, comparison)
+        NoteHistoryRows(model, history, comparison, "Wiederherstellen", model::restoreHistory)
+        if (another.isNotEmpty()) {
+            Text(ui(OTHER_NOTE_VERSIONS), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 16.dp))
+            NoteHistoryRows(model, another, comparison, "Als neue Notiz öffnen", model::openVersionAsNote)
+        }
         val backupsOn = model.deskSettings.collectAsStateWithLifecycle().value["experimental-backup"] == "on"
         if (backupsOn && open != null) {
             val backups = ch.fasrv.fanotes.desk.parseNoteBackups(open?.payload?.array("noteBackups")).filter { it.notePath == open?.path }.asReversed()
@@ -9281,6 +9303,8 @@ private fun NoteHistoryRows(
     model: FaNotesViewModel,
     history: List<ch.fasrv.fanotes.vault.HistorySnapshot>,
     comparison: Pair<String, String>?,
+    action: String,
+    onAction: (String) -> Unit,
 ) {
     history.forEach { snapshot ->
         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
@@ -9290,7 +9314,7 @@ private fun NoteHistoryRows(
                     Text("${snapshot.bytes} Bytes", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 }
                 TextButton(onClick = { model.compareHistory(snapshot.id) }) { Text(ui("Vergleichen")) }
-                TextButton(onClick = { model.restoreHistory(snapshot.id) }) { Text(ui("Wiederherstellen")) }
+                TextButton(onClick = { onAction(snapshot.id) }) { Text(ui(action)) }
             }
             val shown = comparison
             if (shown != null && shown.first == snapshot.id) HistoryDiff(shown.second)
@@ -9331,6 +9355,7 @@ fun Inspector(model: FaNotesViewModel, onOpen: (String) -> Unit) {
     val settings by model.deskSettings.collectAsStateWithLifecycle()
     val path = model.open.collectAsStateWithLifecycle().value?.path
     val history by model.noteHistory.collectAsStateWithLifecycle()
+    val another by model.otherNoteHistory.collectAsStateWithLifecycle()
     val comparison by model.historyComparison.collectAsStateWithLifecycle()
     if (settings["outline"] == "off") return
     LaunchedEffect(path) { model.refreshNoteHistory() }
@@ -9420,7 +9445,8 @@ fun Inspector(model: FaNotesViewModel, onOpen: (String) -> Unit) {
             NoteRelations(model, onOpen)
             InspectorHeading("Versionen")
             TextButton(onClick = { model.openHistory() }) { Text(ui("Verlauf laden")) }
-            history.forEach { snapshot ->
+            @Composable
+            fun version(snapshot: ch.fasrv.fanotes.vault.HistorySnapshot, action: String, run: (String) -> Unit) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         ch.fasrv.fanotes.vault.historyStampLabel(snapshot.createdAt),
@@ -9428,8 +9454,13 @@ fun Inspector(model: FaNotesViewModel, onOpen: (String) -> Unit) {
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f).clickable { model.compareHistory(snapshot.id) }.padding(vertical = 4.dp),
                     )
-                    TextButton(onClick = { model.restoreHistory(snapshot.id) }) { Text(ui("Wiederherstellen")) }
+                    TextButton(onClick = { run(snapshot.id) }) { Text(ui(action)) }
                 }
+            }
+            history.forEach { version(it, "Wiederherstellen", model::restoreHistory) }
+            if (another.isNotEmpty()) {
+                Text(ui(OTHER_NOTE_VERSIONS), fontSize = 12.sp, color = muted, modifier = Modifier.padding(top = 6.dp))
+                another.forEach { version(it, "Als neue Notiz öffnen", model::openVersionAsNote) }
             }
             val shown = comparison
             if (shown != null) HistoryDiff(shown.second)
