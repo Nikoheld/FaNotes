@@ -319,7 +319,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val workRequestsOpen = MutableStateFlow(false)
     /** True only when the server says the signed-in sync account may send work requests. */
     val workRequestsAllowed = MutableStateFlow(false)
-    val workRequests = ch.fasrv.fanotes.desk.WorkRequestsClient(OkHttpWorkRequestsTransport(), { graph.engine.currentSession() })
+    val workRequests = ch.fasrv.fanotes.desk.WorkRequestsClient(OkHttpWorkRequestsTransport(ch.fasrv.fanotes.sync.OkHttpSyncTransport(defaultHeaders = graph::languageHeader)), { graph.engine.currentSession() })
 
     /** Toast lifetime lives here, not in the screen: the flow clears itself after a readable time. */
     private var messageSetAt = 0L
@@ -2135,6 +2135,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         if (ch.fasrv.fanotes.sync.noteIsBlank(text, document, ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields")))) {
                             ch.fasrv.fanotes.sync.clearedSyncPaths(note.path).forEach(graph.engine::markCleared)
                         }
+                        // Written by the user in this editor: also a note cut down to a few words is meant like that.
+                        else ch.fasrv.fanotes.sync.clearedSyncPaths(note.path).forEach(graph.engine::markEdited)
                         // guardDisk: a note whose files changed since this editor read them (sync, another app, the
                         // desktop over a shared folder, a delete) is never written over; the edit goes to a conflict copy.
                         val written = graph.store.save(note, document, text, textFieldBase = base, guardDisk = true)
@@ -7345,6 +7347,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 // Work done while the old version was read is saved too, before that version takes its place.
                 awaitPenUp(session, ::inkEdited)
                 saveNow()
+                // The ordinary history takes a version every 12 hours: the state replaced here must be in it.
+                open.value?.takeIf { it.path == note.path }?.let { current -> withContext(Dispatchers.IO) { graph.store.keepInHistory(current) } }
                 old
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
@@ -7442,7 +7446,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching {
                     keptCopy = ch.fasrv.fanotes.vault.resolveConflictKeepingPending(
                         graph.vault, conflict.path, conflict.copyPath, choice, pendingText, now, deviceName,
-                    )
+                    ) { copy -> kotlinx.coroutines.runBlocking { graph.engine.markDeleted(copy) } }
                     // The copy is the complete local version: the ink goes beside its text, in the note's own format.
                     val copy = keptCopy
                     if (copy != null && localDocument.strokes.isNotEmpty()) {
@@ -7485,8 +7489,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun historyPathFor(note: OpenNote): String =
-        if (note.kind == NoteKind.PDF) companionPath(note.path, ".famd") else note.path
+    private fun historyPathFor(note: OpenNote): String = graph.store.historyPath(note)
 
     fun openWikiTarget(target: String, anchor: String? = null) {
         val file = target.substringBefore('#').trim()
@@ -7941,14 +7944,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun persistSpecial(path: String, title: String, text: String) {
-        viewModelScope.launch { persistSpecialNow(path, title, text) }
-    }
-
     /** The text of a task or calendar note, from its `.fanote` once the vault is converted (see [readManagedNoteText]). */
     private fun managedText(legacyPath: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(graph.vault, legacyPath)
 
     private suspend fun persistSpecialNow(path: String, title: String, text: String) {
+        // A PDF or page called like the list gives the name back first, renamed as the user would. If it cannot, nothing is saved.
+        ch.fasrv.fanotes.vault.clearListName(path, look = { withContext(Dispatchers.IO) { ch.fasrv.fanotes.vault.noteInPlaceOfList(graph.vault, path) } }) { asked, name ->
+            val (from, to) = relocating(asked) { graph.store.rename(it, name) }
+            if (from != to) {
+                graph.engine.markDeleted(from)
+                moveReferences(from, to)
+            }
+        }
         withContext(Dispatchers.IO) { graph.noteGate.holding(path) {
             val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(path)
             if (graph.vault.exists(twin)) {

@@ -641,6 +641,26 @@ class ViewModelStartupTest {
         assertTrue("the copy has no ink of its own", java.io.File(copy!!.parentFile, copy.nameWithoutExtension + ".famd").takeIf { it.exists() }?.readText()?.contains("#a1b2c3") == true)
     }
 
+    /** The sync must learn that the copy was removed; one that is only missing comes back with the next cycle. */
+    @Test
+    fun everyChoiceInAConflictTellsTheSyncThatTheCopyIsGone() {
+        write("A.md", "# A\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        // The kept state of a session that expired: a delete is noted there without a server.
+        val state = ch.fasrv.fanotes.vault.syncStateFile(java.io.File(app.filesDir, "sync-state"), graph.vaultId)
+        state.parentFile?.mkdirs()
+        state.writeText("""{"version":1,"accountId":"test-account","cursor":0,"files":{},"conflicts":[],"pendingDeletes":[]}""")
+        val model = started(expectOpen = "A.md")
+        for (choice in listOf("remote", "local", "both")) {
+            val copy = "A (Konflikt $choice).md"
+            write(copy, "# A\n\n$choice\n")
+            model.message.value = null
+            model.resolveConflict(ch.fasrv.fanotes.sync.SyncConflict("A.md", copy, "2026-12-08T00:00:00Z"), choice)
+            settle("$choice resolved") { !file(copy).exists() && model.message.value == "Konflikt gelöst." }
+            assertTrue("$choice: the sync was not told", state.readText().substringAfter("\"pendingDeletes\"").substringBefore(']').contains(copy))
+        }
+    }
+
     @Test
     fun theCalendarExportWritesTheFileOffTheMainThread() {
         write("A.md", "# A\n")
