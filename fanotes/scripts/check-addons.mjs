@@ -496,6 +496,82 @@ try {
     const replies = await Promise.all(lines.map((line) => call(calWorker, 'notes.append', 'closed.md', line)))
     assert.ok(replies.every((r) => r.ok), 'concurrent appends succeed')
     assert.deepEqual(store.get('closed.md').split('\n').sort(), lines, 'no appended line is lost')
+
+    // The real bridge over a file: `before` runs right before the write reaches it, as the sync or an autosave may.
+    const file = { text: '# A\n', open: null, before: null }
+    const mark = (await server.ssrLoadModule('/src/lib/lateNoteWrite.ts')).noteTextFingerprint
+    const notes = appBridge.createAppAddonBridge({
+      language: () => 'de',
+      noteContent: () => file.open, openText: () => file.open,
+      updateOpenNote: (path, content) => { if (file.open === null) return false; file.open = content; return true },
+      readFile: async () => file.text,
+      writeFile: async (path, content, version) => {
+        if (file.before) { const run = file.before; if (!file.always) file.before = null; run() }
+        if (mark(file.text) !== version) throw new Error('NOTE_STALE: test')
+        file.text = content
+      },
+    }).notes
+    Object.assign(bridge.notes, { read: notes.read, write: notes.write })
+    await install('blind', ['notes:write'])
+    const blindWorker = workers.find((w) => w.name === 'fanotes-addon:blind')
+    // Changed since the add-on read it: refused, and nothing is written. After reading again it may write.
+    await ok(calWorker, 'notes.read', 'A.md')
+    file.text = '# A\nneu getippt\n'
+    await fails(calWorker, 'E_CHANGED', 'notes.write', 'A.md', '# A\nvom Add-on\n')
+    assert.equal(file.text, '# A\nneu getippt\n', 'the newer text stays')
+    await ok(calWorker, 'notes.read', 'A.md')
+    await ok(calWorker, 'notes.write', 'A.md', '# A\nvom Add-on\n')
+    await ok(calWorker, 'notes.write', 'A.md', '# A\nvom Add-on, noch einmal\n')
+    // The same for the open note, whose text nobody saved yet.
+    file.open = '# A\ngerade getippt'
+    await fails(calWorker, 'E_CHANGED', 'notes.write', 'A.md', 'x')
+    assert.equal(file.open, '# A\ngerade getippt')
+    file.open = null
+    // Changed while it is written: also for an add-on that never read the note; without that it may write as before.
+    file.before = () => { file.text += 'vom Sync\n' }
+    await fails(blindWorker, 'E_CHANGED', 'notes.write', 'A.md', 'x')
+    assert.match(file.text, /vom Sync/u)
+    await ok(blindWorker, 'notes.write', 'A.md', 'eins')
+    file.text = 'zwei'
+    await ok(blindWorker, 'notes.write', 'A.md', 'drei')
+    // An append is made again on the newer text, at most three times.
+    file.before = () => { file.text += '\nvom Sync' }
+    await ok(calWorker, 'notes.append', 'A.md', 'angehängt')
+    assert.equal(file.text, 'drei\nvom Sync\nangehängt')
+    let writes = 0
+    file.always = true
+    file.before = () => { writes += 1; file.text += '\nschon wieder' }
+    await fails(calWorker, 'E_CHANGED', 'notes.append', 'A.md', 'nie')
+    assert.equal(writes, 3, 'three tries')
+    assert.ok(!file.text.includes('nie'))
+
+    // Tasks and calendar: the add-on brings the whole list, so only over the one it read.
+    for (const name of ['calendar', 'homework']) {
+      let held = { entries: ['a'] }
+      bridge[name] = { read: async () => held, write: async (document, mayReplace) => { mayReplace(held); held = document; return held } }
+      await install(`lists-${name}`, [`${name}:read`, `${name}:write`])
+      const listWorker = workers.find((w) => w.name === `fanotes-addon:lists-${name}`)
+      await ok(listWorker, `${name}.read`)
+      held = { entries: ['a', 'vom Handy'] }
+      await fails(listWorker, 'E_CHANGED', `${name}.write`, { entries: ['a', 'vom Add-on'] })
+      assert.deepEqual(held, { entries: ['a', 'vom Handy'] }, `${name}: an entry made meanwhile stays`)
+      await ok(listWorker, `${name}.read`)
+      await ok(listWorker, `${name}.write`, { entries: ['a', 'vom Handy', 'vom Add-on'] })
+      await ok(listWorker, `${name}.write`, { entries: ['nur noch das'] })
+    }
+
+    // The app's own late writes (quick capture, heading after a rename, worksheets) go through the same place.
+    const { rewriteNoteText, NoteInUseError } = await server.ssrLoadModule('/src/lib/lateNoteWrite.ts')
+    const io = { read: notes.read, write: async (path, text, guard) => { if (file.before) file.before(); if (!guard.expect.includes(mark(file.text))) throw new Error('NOTE_STALE: test'); file.text = text }, inOpenNote: () => false }
+    file.text = 'a'
+    writes = 0
+    await assert.rejects(rewriteNoteText(io, 'A.md', (text) => `${text}!`), NoteInUseError)
+    assert.equal(writes, 3)
+    assert.ok(!file.text.includes('!'), 'the newer file stays')
+    let once = true
+    file.before = () => { if (once) { once = false; file.text = 'b' } }
+    await rewriteNoteText(io, 'A.md', (text) => `${text}!`)
+    assert.equal(file.text, 'b!')
     bridge.notes.read = origRead
     bridge.notes.write = origWrite
 

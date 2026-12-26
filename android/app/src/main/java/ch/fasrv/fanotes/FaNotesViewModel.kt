@@ -3419,10 +3419,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var swapped = false
             val shown = listOf(homeworkCopy, calendarCopy).filter { it.epoch > 0 }
+            var splitKept: OpenNote? = null
+            // The folder stays: work given up to its recovery copy is unsaved again.
+            fun stay() {
+                stayWithKept()
+                if (splitKept != null && splitNote === splitKept) scheduleSplitSave()
+            }
             for (attempt in 0 until 3) {
                 try {
-                    saveNow()
-                    flushSplitNow()
+                    // A note that cannot be saved any more (its PDF is gone) holds nobody in the folder: its work is in a copy.
+                    saveToLeave()
+                    val unsavedSplit = splitNote.takeIf { splitUnsaved.value }
+                    if (!leaveSplit()) return@launch stay()
+                    if (unsavedSplit != null && message.value == WORK_KEPT_NOTICE) splitKept = splitNote
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -3430,7 +3439,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         error,
                         "Der Vault wurde nicht gewechselt: die letzten Änderungen konnten nicht gespeichert werden.",
                     )
-                    return@launch
+                    return@launch stay()
                 }
                 // An edit of a list that is only on the screen is tried again first.
                 for (copy in listOf(homeworkCopy, calendarCopy)) if (copy.onlyOnScreen()) viewModelScope.launch { managedNoteMutex.withLock { saveWaiting(copy) } }
@@ -3453,6 +3462,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                                 splitGeneration += 1
                                 swap()
                                 adoptingFolder = true
+                                keptAway = null
                                 forgetLists()
                                 open.value = null
                                 unloaded.value = null
@@ -3467,14 +3477,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (done == null) {
                     message.value = "Der Vault wurde nicht gewechselt: die letzten Änderungen konnten nicht gespeichert werden."
-                    return@launch
+                    return@launch stay()
                 }
                 swapped = done
                 if (swapped) break
             }
             if (!swapped) {
                 message.value = "Der Vault wurde nicht gewechselt: die Notiz wird gerade bearbeitet."
-                return@launch
+                return@launch stay()
             }
             _vaultLabel.value = label
             vaultUnreachableNotice = null

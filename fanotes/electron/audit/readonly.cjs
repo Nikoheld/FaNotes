@@ -108,6 +108,8 @@ const wordOf = (error) => {
 }
 /** Whether an error is about this moment and not about the file. */
 const passing = (word) => PASSING.has(word)
+/** Something is there and it cannot be said what: never "there is none". A link is not followed, as in the app, and reported by itself. */
+const unknownNow = (word) => passing(word) && word !== 'gone' && word !== 'is-a-link'
 
 // ---------------------------------------------------------------- reading
 
@@ -153,9 +155,10 @@ const pause = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0
 /**
  * While a file is open, Windows refuses to put a new version in its place, and the app gives up on saving after about 2.3 s.
  * So a large file is read there in parts, closed in between for twice as long as it was open. `parts.apart` for tests.
- * `parts.swaps`: a file that is being replaced can be missing for a moment (readJson looks again).
+ * `parts.swaps`: a file that is being replaced can be missing for a moment (readJson looks again). `parts.late()`: the time of
+ * the call that runs is over, so nothing is waited for any more (reader.cjs).
  */
-const parts = { apart: process.platform === 'win32', swaps: process.platform === 'win32' }
+const parts = { apart: process.platform === 'win32', swaps: process.platform === 'win32', late: () => false }
 /**
  * Reads the pieces `[place in the file, length]` that `wanted(size)` names, all of one version, or null when the file changed. The
  * times alone do not say so: a rewrite of the same length within one step of the clock (up to 16 ms on Windows) leaves
@@ -224,21 +227,74 @@ const readEnds = (place, first, last) => {
 
 const readText = (place, max) => readBytes(place, max).bytes.toString('utf8')
 
+/** The looks after the first: together 620 ms, a third of the patience the app has when it replaces a file (fs-retry.cjs). */
+const LOOK_AGAIN_MS = [20, 40, 80, 160, 320]
+/** A file that stayed locked all that time is not waited for again so soon: a call has little time. */
+const LOCKED_MS = 5000
 const readBefore = new Set()
-/** `{ value }`, `{ missing: true }`, or `{ error: word }` for a file that is there and cannot be used. */
+const locked = new Map()
+/** A folder changed this recently can change once more without a new time. */
+const SETTLED_MS = 1000
+const listed = new Map()
+/**
+ * The names in the folder of a missing file. A record that never existed is asked for in every call, and on a slow disk a list
+ * each time would leave no time for the notes: so a list is used again for as long as the folder has not changed, which it does
+ * when a new version is put beside a file. A folder that is not there is not listed at all.
+ */
+const namesIn = (folder) => {
+  const info = statOf(folder)
+  if (!info?.isDirectory()) { listed.delete(folder.abs); return [] }
+  const id = identityOf(info)
+  const known = listed.get(folder.abs)
+  if (known?.id === id) return known.names
+  const settled = Math.abs(Date.now() - info.mtimeMs) > SETTLED_MS
+  let names
+  try { names = entriesIn(folder).map((item) => item.name) } catch { return [] }
+  listed.delete(folder.abs)
+  if (listed.size >= 50) listed.clear()
+  if (settled) listed.set(folder.abs, { id, names })
+  return names
+}
+/**
+ * Whether the folder shows that a file is only being replaced: its name is there, or a new version is waiting beside it
+ * (`<name>.….tmp`, or `.fanotes-….tmp`). One from long ago was left behind by a crash and says nothing.
+ */
+const beingReplaced = (place) => {
+  const name = place.parts.at(-1)
+  const folder = new Place(place.root, path.dirname(place.abs), place.parts.slice(0, -1))
+  return namesIn(folder).some((item) => {
+    if (item === name) return true
+    if (!item.endsWith('.tmp') || !(item.startsWith(`${name}.`) || item.startsWith('.fanotes-'))) return false
+    const info = statOf(folder.at(item))
+    return !info || Math.abs(Date.now() - info.mtimeMs) < 10_000
+  })
+}
+/**
+ * `{ value }`, `{ missing: true }`, or `{ error: word }` for a file that is there and cannot be used. `missing` is only said
+ * of a file that is certainly not there. While the app puts a new version in place, Windows has no file of that name for a
+ * moment, or refuses to open it: then it is looked for again, and what still cannot be read is `in-use`. A file that was
+ * never there costs no wait, and a look into its folder only after that has changed.
+ */
 const readJson = (place, max) => {
   let text
-  for (let look = 1; text === undefined; look += 1) {
+  let there = false
+  for (let look = 0; text === undefined; look += 1) {
     try {
       text = readText(place, max)
-      if (parts.swaps) readBefore.add(place.abs)
+      if (parts.swaps) { readBefore.add(place.abs); locked.delete(place.abs) }
     } catch (error) {
       const word = wordOf(error)
-      // While the app puts a new version in place, Windows has no file of that name for a moment, or refuses to open it.
-      // Only a file that was there before is waited for: most that are missing never existed, and a call has little time.
-      if (readBefore.has(place.abs) && look < TRIES && (word === 'gone' || word === 'in-use')) { pause(20); continue }
+      if (!parts.swaps || (word !== 'gone' && word !== 'in-use')) return word === 'gone' ? { missing: true } : { error: word }
+      if (word === 'in-use' || beingReplaced(place)) there = true
+      const known = readBefore.has(place.abs)
+      const waited = there && performance.now() - (locked.get(place.abs) ?? -Infinity) < LOCKED_MS
+      const late = parts.late()
+      if ((there || known) && !waited && !late && look < LOOK_AGAIN_MS.length) { pause(LOOK_AGAIN_MS[look]); continue }
+      if (there && !waited && !late) locked.set(place.abs, performance.now())
+      // No time was left for a calm look at one that was there before: that is not "missing" either.
+      if (there || (known && late)) return { error: 'in-use' }
       readBefore.delete(place.abs)
-      return word === 'gone' ? { missing: true } : { error: word }
+      return { missing: true }
     }
   }
   try { return { value: JSON.parse(text.replace(/^\uFEFF/u, '')) } } catch { return { error: 'damaged' } }
@@ -267,4 +323,4 @@ const sizeOf = (place, late = () => false, limit = { left: 100_000 }) => {
   return total
 }
 
-module.exports = { entriesIn, identityOf, isObject, listDir, openHandle, parts, passing, problem, readBytes, readEnds, readJson, readText, rootOf, sizeOf, statOf, versionOf, wordOf }
+module.exports = { entriesIn, identityOf, isObject, listDir, openHandle, parts, passing, problem, readBytes, readEnds, readJson, readText, rootOf, sizeOf, statOf, unknownNow, versionOf, wordOf }
