@@ -475,8 +475,8 @@ const run = async (format, size) => {
           const put = name === 'rest-undo' ? 0 : 2
           await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
           if (put) { await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await sleep(1200) }
-          // The step's page is written late: the line is straight long before the sheet changes.
-          inkWrites({ delay: 3500 })
+          // The step's page is written only once the pen has rested: the line is straight before the sheet changes.
+          inkWrites({ delay: true })
           await watchLines()
           const view = await page.locator('.unified-note-view').first().boundingBox()
           const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
@@ -487,6 +487,7 @@ const run = async (format, size) => {
           for (let step = 1; step <= 16; step += 1) await page.mouse.move(x + step * 10, y + step % 3)
           await sleep(900)
           const rested = await high()
+          inkWrites(null)
           // A resting pen goes on reporting where it is; one that fell silent would count as lifted.
           let under = rested
           // With something unsaved the step first waits up to 10 s for the pen to lift; then its page is written.
