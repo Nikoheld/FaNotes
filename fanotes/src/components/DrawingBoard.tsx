@@ -10821,6 +10821,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         for (let waited = 0; handAtWork(true) && waited < 10_000; waited += 20) await new Promise((resolve) => window.setTimeout(resolve, 20))
         await inkWriteRef.current
         await waitForCanvasExport()
+        // Strokes that waited for the sheet belong to the page that is saved here.
+        flushPendingInkRef.current()
         commitPendingSolverTap()
         await saveTextFirst()
         // Saved where they were drawn, also when the sheet changed its height since the last sample (keepStepInk).
