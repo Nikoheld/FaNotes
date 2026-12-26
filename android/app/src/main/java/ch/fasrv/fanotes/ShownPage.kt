@@ -29,7 +29,8 @@ internal class ShownPage {
 }
 
 internal data class LeftNote(
-    val vault: String,
+    /** The folder the note is in. It may be closed by now. */
+    val home: AppGraph.BoundVault,
     val note: OpenNote,
     val text: String,
     val folds: Set<Int>,
@@ -67,7 +68,8 @@ internal data class StudyTarget(val vault: String, val note: String, val page: I
 
 /**
  * The photos of the camera on their way into a note. Beside each lies what it is for, written before the camera starts, so a
- * photo that could not be stored (a full disk, the app was killed) is tried again at the next start.
+ * photo that could not be stored (a full disk, the app was killed) is tried again at the next start. It also waits here while
+ * another folder than its own is open.
  */
 internal class StudyPhotos(private val dir: File) {
     class Photo(val id: String, val file: File, val target: StudyTarget)

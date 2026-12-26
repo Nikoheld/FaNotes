@@ -200,6 +200,7 @@ private const val CALENDAR_UNREADABLE = "Kalender.md konnte nicht gelesen werden
 
 /** Shown when a save fails for a reason that has no friendlier text. */
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
+private const val PHOTO_WAITS_NOTICE = "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist."
 internal const val WORK_KEPT_NOTICE = "Die Notiz konnte nicht gespeichert werden. Deine Arbeit liegt in einer Sicherungskopie auf diesem Tablet: Befehl „Sicherungskopien“."
 internal const val RECOVERY_RESTORED_NOTICE = "Als neue Notiz geöffnet. Die Sicherungskopie bleibt, bis du sie löschst."
 internal const val RECOVERY_PARTIAL_NOTICE = "Nicht alles ließ sich wiederherstellen. Die neue Notiz enthält, was lesbar war. Die Sicherungskopie bleibt."
@@ -449,7 +450,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             refreshTagIndex()
             graph.engine.start()
             // Photos an earlier run could not store.
-            viewModelScope.launch { for (photo in withContext(Dispatchers.IO) { studyPhotos.waiting() }) storeStudyPhoto(photo) }
+            storeWaitingPhotos()
         }.invokeOnCompletion { startupFinished = true }
         viewModelScope.launch {
             // Only a changed note or a changed set of picture sources reloads the pictures: typing text decodes nothing (A-29).
@@ -2050,21 +2051,21 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** Before the main page shows something else. [keep] false: the note went to the trash, nothing is written for it. */
     private fun turnPage(keep: Boolean = true) {
         shownPage.left = open.value?.takeIf { keep }?.let {
-            LeftNote(graph.vaultId, it, markdown.value, foldedHeadings.value, session.document, noteTextFieldBase?.takeIf { base -> base.first == it.path }?.second)
+            LeftNote(graph.boundVault(), it, markdown.value, foldedHeadings.value, session.document, noteTextFieldBase?.takeIf { base -> base.first == it.path }?.second)
         }
         shownPage = ShownPage()
     }
 
     private fun turnSplit(keep: Boolean = true) {
         shownSplit.left = splitNote?.takeIf { keep }?.let {
-            LeftNote(graph.vaultId, it, splitMarkdown.value, splitFolded.value, splitSession.document, splitTextFieldBase?.takeIf { base -> base.first == it.path }?.second)
+            LeftNote(graph.boundVault(), it, splitMarkdown.value, splitFolded.value, splitSession.document, splitTextFieldBase?.takeIf { base -> base.first == it.path }?.second)
         }
         shownSplit = ShownPage()
     }
 
     /** The note was only read again, and its text is the one the page still shows. */
     private fun stillTheSame(page: ShownPage) = page.left?.let {
-        it.vault == graph.vaultId && it.note.path == open.value?.path && it.text == markdown.value && it.folds == foldedHeadings.value
+        it.home.id == graph.vaultId && it.note.path == open.value?.path && it.text == markdown.value && it.folds == foldedHeadings.value
     } == true
 
     /** A [change] made in a page whose note was left meanwhile goes into that note's file. */
@@ -2088,20 +2089,25 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val left = page.left ?: return
             val seen = page.changes
             val path = left.note.path
+            // The folder may be another one by now: the change still goes into the file it was made in.
+            val now = graph.boundVault()
+            val home = if (now.id == left.home.id) now else left.home
             val hold = graph.noteGate.hold(editorFiles(path))
             try {
                 withContext(Dispatchers.IO) { hold.take() }
                 val saved = saveMutex.withLock {
                     splitSaveMutex.withLock {
-                        check(left.vault == graph.vaultId) { "another folder is open" }
-                        withContext(Dispatchers.IO) { graph.store.save(left.note, left.document, left.text, textFieldBase = left.fields, guardDisk = true) }
+                        withContext(Dispatchers.IO) {
+                            home.store.save(left.note, left.document, left.text, textFieldBase = left.fields, guardDisk = true)
+                                .also { if (home.id != graph.vaultId) home.pack() }
+                        }
                     }
                 }
                 page.left = page.left?.let { it.copy(note = it.note.copy(diskStamp = saved.diskStamp)) }
                 graph.engine.notifyLocalChange()
                 if (seen != page.changes) continue
                 // Shown again, or in the other pane: with this change.
-                remoteFilesApplied(listOf(path), emptyList())
+                if (home.id == graph.vaultId) remoteFilesApplied(listOf(path), emptyList())
             } catch (error: ch.fasrv.fanotes.vault.NoteChangedOnDiskException) {
                 graph.engine.notifyLocalChange()
                 refreshTree()
@@ -3413,6 +3419,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             loadTree()
             adoptWorkspace()
             refreshTagIndex()
+            storeWaitingPhotos()
         }
     }
 
@@ -5746,14 +5753,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Stores a picture (already downscaled to a data URL) in the note it was made for, open or not. Only when that note is gone
      * or cannot be written does it become a note of its own. [lasting]: nobody else has this picture (a photo), so a full note
-     * counts like that too. True when the picture is in a file or in the open note.
+     * counts like that too. While another folder is open than the note's, nothing is written anywhere: that folder may belong
+     * to another account. True when the picture is in a file or in the open note.
      */
     private suspend fun storeStudyImage(target: StudyTarget, payload: StudyImagePayload, title: String, at: ch.fasrv.fanotes.study.CropPlacement? = null, id: String? = null, lasting: Boolean = false): Boolean {
         val image = ch.fasrv.fanotes.study.StudyImage(
             id ?: ch.fasrv.fanotes.study.newAnnotationId(), target.page, at?.x ?: 0.06, at?.y ?: 0.06, at?.w ?: 0.4, payload.aspect, 1.0, false, payload.dataUrl, title.take(80),
         )
+        val home = graph.boundVault()
+        if (target.vault != home.id) {
+            message.value = if (lasting) PHOTO_WAITS_NOTICE else "Das Bild wurde nicht eingefügt, weil inzwischen ein anderer Ordner geöffnet ist."
+            return false
+        }
         try {
-            check(target.vault == graph.vaultId) { "another folder is open" }
             if (addToShownNote(target.note, image)) {
                 message.value = "Bild eingefügt. Zum Nachzeichnen die Deckkraft senken und sperren."
                 return true
@@ -5762,13 +5774,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val path = try {
                 withContext(Dispatchers.IO) {
                     hold.take()
-                    val path = graph.noteGate.placeOf(graph.vault, target.note) ?: throw ch.fasrv.fanotes.vault.ShownEntryGone()
-                    val note = graph.store.readNote(path)
+                    val path = graph.noteGate.placeOf(home.io, target.note) ?: throw ch.fasrv.fanotes.vault.ShownEntryGone()
+                    val note = home.store.readNote(path)
                     val before = ch.fasrv.fanotes.study.readStudyAnnotations(note.payload)
                     studyImageRefusal(before, image)?.let { throw StudyImageRefused(it) }
                     if (before.none { it.id == image.id }) {
                         val payloadWith = ch.fasrv.fanotes.study.writeStudyAnnotations(note.payload, ch.fasrv.fanotes.study.addItem(before, image))
-                        graph.store.save(note.copy(payload = payloadWith), note.document, note.markdown, guardDisk = true)
+                        home.store.save(note.copy(payload = payloadWith), note.document, note.markdown, guardDisk = true)
+                        if (home.id != graph.vaultId) home.pack()
                     }
                     path
                 }
@@ -5777,7 +5790,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             graph.engine.notifyLocalChange()
             message.value = "Das Bild ist in „${ch.fasrv.fanotes.vault.titleOf(path)}“ eingefügt."
-            remoteFilesApplied(listOf(path), emptyList())
+            if (home.id == graph.vaultId) remoteFilesApplied(listOf(path), emptyList())
             return true
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
@@ -5790,14 +5803,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             // The note is gone, or it cannot be read or written.
         }
         val bytes = android.util.Base64.decode(payload.dataUrl.substringAfter(','), android.util.Base64.DEFAULT)
-        return pictureAsNote(title, bytes, if (payload.dataUrl.startsWith("data:image/png")) "image/png" else "image/jpeg", lasting)
+        return pictureAsNote(home, title, bytes, if (payload.dataUrl.startsWith("data:image/png")) "image/png" else "image/jpeg", lasting)
     }
 
-    private suspend fun pictureAsNote(title: String, bytes: ByteArray, mime: String, lasting: Boolean): Boolean {
+    private suspend fun pictureAsNote(home: AppGraph.BoundVault, title: String, bytes: ByteArray, mime: String, lasting: Boolean): Boolean {
         return try {
             val name = title.ifBlank { "Bild" } + if (mime == "image/png") ".png" else ".jpg"
-            val folder = defaultCreateFolder()
-            val path = withContext(Dispatchers.IO) { graph.store.importUniqueImageWorksheet(folder, name, bytes, mime) }
+            val folder = if (home.id == graph.vaultId) defaultCreateFolder() else ""
+            val path = withContext(Dispatchers.IO) {
+                home.store.importUniqueImageWorksheet(folder, name, bytes, mime).also { if (home.id != graph.vaultId) home.pack() }
+            }
             refreshTree()
             graph.engine.notifyLocalChange()
             message.value = "Das Bild liegt in der neuen Notiz „${ch.fasrv.fanotes.vault.titleOf(path)}“, weil es nicht in seine Notiz geschrieben werden konnte."
@@ -5860,7 +5875,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The camera wrote [file]. It stays until the photo is in a note's file: only this app has it. */
     internal fun importStudyPhoto(file: File) {
-        viewModelScope.launch { storeStudyPhoto(withContext(Dispatchers.IO) { studyPhotos.taken(file) }) }
+        viewModelScope.launch { photoMutex.withLock { storeStudyPhoto(withContext(Dispatchers.IO) { studyPhotos.taken(file) }) } }
+    }
+
+    /** One at a time: after an ended app the start and the camera's answer can both have the same photo. */
+    private val photoMutex = Mutex()
+
+    /** Photos that could not be stored earlier, those of the open folder only. The others wait for theirs. */
+    internal fun storeWaitingPhotos() {
+        viewModelScope.launch {
+            photoMutex.withLock {
+                for (photo in withContext(Dispatchers.IO) { studyPhotos.waiting() }) if (photo.target.vault == graph.vaultId) storeStudyPhoto(photo)
+            }
+        }
     }
 
     private suspend fun storeStudyPhoto(photo: StudyPhotos.Photo?) {
@@ -5868,11 +5895,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             message.value = "Das Bild konnte nicht gelesen werden. Wähle eine andere Bilddatei."
             return
         }
+        val home = graph.boundVault()
+        if (photo.target.vault != home.id) {
+            message.value = PHOTO_WAITS_NOTICE
+            return
+        }
         val payload = readStudyImage(Uri.fromFile(photo.file))
         if (payload == null) {
             // Too large for a note's page, or no picture this app can read: the file itself becomes the note.
             val bytes = withContext(Dispatchers.IO) { runCatching { photo.file.readBytes() }.getOrNull() } ?: return
-            if (bytes.isEmpty() || pictureAsNote("Foto", bytes, "image/jpeg", lasting = true)) withContext(Dispatchers.IO) { studyPhotos.drop(photo.file) }
+            if (bytes.isEmpty() || pictureAsNote(home, "Foto", bytes, "image/jpeg", lasting = true)) withContext(Dispatchers.IO) { studyPhotos.drop(photo.file) }
             return
         }
         if (!storeStudyImage(photo.target, payload, "Foto", id = photo.id, lasting = true)) return

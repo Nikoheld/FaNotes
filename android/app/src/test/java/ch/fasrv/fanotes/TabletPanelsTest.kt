@@ -1026,4 +1026,123 @@ class TabletPanelsTest {
         settle("the photo in its note") { pictures("Eins.md").size == 1 && photosKept().isEmpty() }
         assertEquals(0, pictures("Zwei.md").size)
     }
+
+    /** Another folder with a note of the same name, open before the app starts. */
+    private fun anotherFolder(): File {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        val other = java.nio.file.Files.createTempDirectory("other-folder").toFile()
+        for (name in listOf("Eins.md", "Eins.famd")) file(name).copyTo(File(other, name))
+        graph.useDirectory(other)
+        return other
+    }
+
+    private fun content(root: File) = root.walkTopDown().filter { it.isFile && !it.relativeTo(root).path.startsWith(".") }.associate { it.relativeTo(root).path to it.readText() }
+
+    private fun backToTheFirstFolder() {
+        model.usePrivateVault()
+        settle("the other folder") { graph.vault.exists("Zwei.md") && model.open.value?.path?.let { graph.vault.exists(it) } != false }
+    }
+
+    @Test
+    fun aPickedPictureNeverGoesIntoAnotherFolder() {
+        val other = anotherFolder()
+        start("Eins.md")
+        val asked = ask(camera = false)
+        backToTheFirstFolder()
+        val before = content(other) to content(graph.defaultRoot)
+        answer(asked, camera = false)
+        settle("said that it is not inserted; message: ${model.message.value}") { model.message.value == "Das Bild wurde nicht eingefügt, weil inzwischen ein anderer Ordner geöffnet ist." }
+        rest()
+        assertEquals(before, content(other) to content(graph.defaultRoot))
+    }
+
+    @Test
+    fun aPhotoWaitsUntilItsOwnFolderIsOpenAgain() {
+        val other = anotherFolder()
+        graph.useDirectory(graph.defaultRoot)
+        start("Eins.md")
+        val asked = ask(camera = true)
+        idle(300)
+        val state = android.os.Bundle()
+        window.pause().stop().saveInstanceState(state).destroy()
+        idle()
+        graph.useDirectory(other)
+        start("Eins.md", after = state)
+        val before = content(other)
+        answer(asked, camera = true)
+        settle("said that it waits; message: ${model.message.value}") { model.message.value == "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist." }
+        rest()
+        assertEquals("the folder that is open now", before, content(other))
+        assertEquals(1, photosKept().size)
+        // The next start with that folder leaves it alone, without a word.
+        window.pause().stop().destroy()
+        idle()
+        start("Eins.md")
+        model.message.value = null
+        rest()
+        assertEquals(null, model.message.value)
+        assertEquals(before, content(other))
+        assertEquals(1, photosKept().size)
+        backToTheFirstFolder()
+        settle("the photo in its note; message: ${model.message.value}") { pictures("Eins.md").size == 1 && photosKept().isEmpty() }
+        assertEquals(before, content(other))
+    }
+
+    /** Reads of a note take a while, so two that overlap both see it as it was. */
+    private class SlowReads(inner: ch.fasrv.fanotes.vault.VaultIo) : ch.fasrv.fanotes.vault.VaultIo by inner {
+        private val from = inner
+        @Volatile var ms = 0L
+        override fun read(path: String): ByteArray? = from.read(path).also { if (path.startsWith("Eins.")) Thread.sleep(ms) }
+    }
+
+    @Test
+    fun aPhotoFoundByTheStartAndByTheCameraIsStoredOnce() {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        val slow = SlowReads(ch.fasrv.fanotes.vault.DirectoryVault(graph.defaultRoot.toPath()))
+        graph.useSaf(slow, "content://test/tree/slow")
+        start("Zwei.md")
+        val before = content(graph.defaultRoot).keys
+        val photo = model.studyPhotos.begin(StudyTarget(graph.vaultId, "Eins.md", 1))!!
+        photo.writeBytes(picture())
+        val said = mutableListOf<String>()
+        slow.ms = 400
+        model.importStudyPhoto(photo)
+        // The start looks for photos right after the camera's answer gave this one its lasting name.
+        settle("the photo is kept") { photosKept().any { it.name.startsWith("taken-") } }
+        model.storeWaitingPhotos()
+        var end = System.currentTimeMillis() + 15_000
+        var gone = false
+        while (System.currentTimeMillis() < end) {
+            idle(10)
+            model.message.value?.let { if (it != said.lastOrNull()) said += it }
+            // Then time enough for a second one that is still under way.
+            if (!gone && photosKept().isEmpty()) { gone = true; end = System.currentTimeMillis() + 2_500 }
+            Thread.sleep(5)
+        }
+        slow.ms = 0
+        assertEquals("once in its note", 1, pictures("Eins.md").size)
+        assertEquals("no copy and no note beside it; said: $said", before, content(graph.defaultRoot).keys)
+        assertEquals(emptyList<File>(), photosKept())
+        assertEquals(listOf("Das Bild ist in „Eins“ eingefügt."), said)
+    }
+
+    @Test
+    fun aLetterTypedWhileAnotherFolderOpensStaysInItsOwnFolder() {
+        val other = anotherFolder()
+        start("Eins.md")
+        model.showText.value = true
+        settle("the text to type in") { focusedView() is EditText }
+        val editor = pageEditor(model.markdown.value)
+        val before = content(graph.defaultRoot)
+        model.usePrivateVault()
+        val end = System.currentTimeMillis() + 10_000
+        while (graph.vault.exists("Zwei.md").not() && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
+        editor.text.insert(editor.length(), "spät")
+        settle("the text in its own folder: ${File(other, "Eins.md").readText()}") { File(other, "Eins.md").readText().trimEnd().endsWith("spät") }
+        rest()
+        assertEquals("the folder that is open now", before, content(graph.defaultRoot))
+        assertEquals("no copy was needed", emptyList<Any>(), graph.noteRecovery.list())
+    }
 }
