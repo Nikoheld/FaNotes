@@ -98,7 +98,7 @@ class FolderChangeOpeningTest {
      * [open] is under way when the folder changes, and its read ends while the new folder's list is still being read (a slow
      * folder). Whatever is on the page then is typed and drawn on.
      */
-    private fun changeDuring(name: String, inNew: Map<String, String>, split: Boolean = false, held: String = "Nur.md", open: () -> Unit): Outcome {
+    private fun changeDuring(name: String, inNew: Map<String, String>, split: Boolean = false, held: String = "Nur.md", waits: Boolean = false, open: () -> Unit): Outcome {
         val gated = oldFolder(inNew)
         val before = files(old)
         val tree = HeldDispatcher()
@@ -107,6 +107,11 @@ class FolderChangeOpeningTest {
         settle("the read is held") { gated.entered.count == 0L }
         FaNotesViewModel.vaultIo = tree
         model.usePrivateVault()
+        if (waits) {
+            rest(1_000)
+            assertTrue("$name: the folder changes only after the look at the list", graph.vault === gated)
+            gated.release.countDown()
+        }
         settle("the folder has changed") { graph.vault !== gated && tree.waiting > 0 }
         watching = true
         gated.release.countDown()
@@ -131,8 +136,8 @@ class FolderChangeOpeningTest {
     private val sameName = mapOf("Nur.md" to "# Nur\n\nneuer Ordner, Nur\n")
     private val otherNames = mapOf("Eins.md" to "# Eins\n\nneuer Ordner, Eins\n")
 
-    private fun nothingOfTheOldFolder(name: String, inNew: Map<String, String>, split: Boolean = false, held: String = "Nur.md", open: () -> Unit) {
-        val end = changeDuring(name, inNew, split, held, open)
+    private fun nothingOfTheOldFolder(name: String, inNew: Map<String, String>, split: Boolean = false, held: String = "Nur.md", waits: Boolean = false, open: () -> Unit) {
+        val end = changeDuring(name, inNew, split, held, waits, open)
         assertEquals("$name: shown in the new folder", emptyList<String>(), end.shown.filter { "alter Ordner" in it })
         assertEquals("$name: the new folder", inNew.toSortedMap(), end.newFiles.filterKeys { it.endsWith(".md") })
     }
@@ -150,8 +155,8 @@ class FolderChangeOpeningTest {
         model.openPath("Alt.md", force = true, replacesChangedFile = true)
     }
 
-    /** The task list opened from the calendar. */
-    @Test fun theTaskNote() = nothingOfTheOldFolder("tasks", sameName, held = "Hausaufgaben.md") { model.openHomeworkNote() }
+    /** The task list opened from the calendar. The change of folder waits for that look, as for every save of a list. */
+    @Test fun theTaskNote() = nothingOfTheOldFolder("tasks", sameName, held = "Hausaufgaben.md", waits = true) { model.openHomeworkNote() }
 
     /** What the new folder had open last comes back, whatever still ran in the old one. */
     @Test
