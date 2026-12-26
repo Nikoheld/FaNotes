@@ -55,6 +55,7 @@ const pdfNote = (stroke) => ({ 'document.pdf': paper, 'note.famd': famd.serializ
 const sheet = '2026-11-04T08:00:00.000Z'
 await keep('Fach/Blatt.fanote', sheet, pdfNote('old-pdf-stroke'))
 await put('Fach/Blatt.fanote', sheet, pdfNote('new-pdf-stroke'))
+const [{ id: sheetVersion }] = JSON.parse(fs.readFileSync(path.join(historyOf('Fach/Blatt.fanote'), 'fanote-index.json'), 'utf8')).snapshots
 // A note with a weekly and a 12-hour text version; writing in it adds the next one.
 const [short, namesake] = ['2026-11-05T08:00:00.000Z', '2026-11-06T08:00:00.000Z']
 const HOUR = 60 * 60 * 1000
@@ -63,6 +64,9 @@ await textHistory.recordNoteHistorySnapshot(profile.vault, 'Fach/Kurz.md', 'Stan
 await textHistory.recordNoteHistorySnapshot(profile.vault, 'Fach/Kurz.md', 'Stand vom Dienstag\n', { now: Date.now() - 15 * HOUR, noteCreated: short })
 const kurzIndex = path.join(historyOf('Fach/Kurz.md'), 'index.json')
 const kurzVersions = () => { try { return JSON.parse(fs.readFileSync(kurzIndex, 'utf8')).snapshots } catch { return [] } }
+
+/** A version in the list by its id: right after another note was chosen, the list still shows the one before for a moment. */
+const entryOf = (inside, id) => inside.locator(`.bb-entry[data-entry-key*="${id}"]`)
 
 let app
 let browser
@@ -123,8 +127,7 @@ try {
   await page.keyboard.press('Control+p')
   await page.locator('.command-palette input').first().fill('Versionsverlauf')
   await page.locator('.palette-results button', { hasText: 'Versionsverlauf' }).first().click()
-  await dialog.locator('.bb-entry').first().waitFor({ state: 'visible', timeout: 20_000 })
-  await dialog.locator('.bb-entry').last().click()
+  await entryOf(dialog, sheetVersion).click({ timeout: 20_000 })
   await until(async () => await dialog.locator('.bb-ink').count() === 1, 'the preview of the PDF version', 20_000)
   await dialog.getByText('Wiederherstellen…').click()
   await dialog.getByText('Ja, wiederherstellen').click()
@@ -183,12 +186,8 @@ try {
   await gone.first().waitFor({ state: 'visible', timeout: 20_000 }).catch(() => undefined)
   ok('after a restart every text version of the deleted note is there', kurzVersions().length === 3 && await gone.count() === 1, `${kurzVersions().length} ${await again.locator('.bb-others').innerText().catch(() => '')}`)
   await gone.click()
-  let found = false
-  for (const item of await again.locator('.bb-entry').all()) {
-    await item.click()
-    found = await until(async () => /vom Dienstag/u.test(await again.locator('.bb-text').innerText().catch(() => '')), 'the 12-hour version', 3_000).then(() => true, () => false)
-    if (found) break
-  }
+  await entryOf(again, written[1].id).click({ timeout: 20_000 })
+  const found = await until(async () => /vom Dienstag/u.test(await again.locator('.bb-text').innerText().catch(() => '')), 'the 12-hour version', 20_000).then(() => true, () => false)
   ok('its 12-hour version is shown', found)
   if (shots) await page.screenshot({ path: path.join(shots, 'text-versions.png') })
   await again.getByText('Als neue Notiz', { exact: true }).click()
