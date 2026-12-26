@@ -126,7 +126,8 @@ await check('every way to a new archive says what the note is, so the two names 
     }
     visit(source)
   }
-  assert.ok(calls >= 6, `${calls} calls found`)
+  // New notes, imports and copies share one place that makes an archive (two calls); rename and move are the others.
+  assert.ok(calls >= 4, `${calls} calls found`)
   assert.deepEqual(wrong, [], 'freeFanoteName without folder, kind and legacyExtension')
 })
 fs.rmSync(scratch, { recursive: true, force: true })
