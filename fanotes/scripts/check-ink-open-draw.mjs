@@ -116,7 +116,7 @@ try {
   await page.waitForFunction(() => Boolean(window.fanotes && document.querySelector('.file-tree__row')), null, { timeout: 90_000 })
   await sleep(1500)
 
-  // Pen mode on (Ctrl+D) with the plain note open, so it is still on when the heavy note opens.
+  // Pen mode on (Ctrl+D) in the plain note as well: leaving the heavy one goes back to a page with the pen out.
   await page.keyboard.press('Control+KeyD')
   await sleep(500)
   // The renderer runs slower than the driver, as on a busy machine: the restore and the first paint take longer.
@@ -137,6 +137,11 @@ try {
   const point = await page.evaluate(() => {
     const rect = (document.querySelector('.paper-view .unified-paper') ?? document.querySelector('.paper-view')).getBoundingClientRect()
     return { x: rect.left + Math.min(rect.width * 0.5, 400), y: Math.max(rect.top + 400, 450) }
+  })
+  // The heavy note was left in pen mode the last time: a note has a mode of its own, the one in use here is not carried over.
+  await page.evaluate(() => {
+    const key = 'fanotes.docInputMode.v1'
+    localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? '{}'), 'Dicht.famd': true }))
   })
   await page.locator('.file-tree__entry-button[data-path="Dicht.famd"]').first().click()
   // Hands on the paper a moment after the click, as a user starts writing: sent without asking the page anything.

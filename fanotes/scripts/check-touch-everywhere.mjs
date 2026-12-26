@@ -165,8 +165,11 @@ try {
   await T.tapOn('.file-tree__entry-button:has-text("Welcome")')
   await page.locator('.note-tab-main:has-text("Welcome")').first().waitFor({ timeout: 15_000 })
   assert.deepEqual((await settledNames(tabNames)).filter((name) => name === 'Welcome'), ['Welcome'], 'one tap opens the note once')
-  await expand('Mathematics', 'Analysis'); await T.tapOn('.file-tree__entry-button:has-text("Analysis")'); await settle(500)
-  await expand('German', 'Literature'); await T.tapOn('.file-tree__entry-button:has-text("Literature")'); await settle(500)
+  // A second tap at once (double tap) keeps the tab; a single one is a preview that the next note replaces.
+  const keepOpen = async (name) => { await T.tapOn(`.file-tree__entry-button:has-text("${name}")`); await T.tapOn(`.file-tree__entry-button:has-text("${name}")`) }
+  await keepOpen('Welcome'); await settle(500)
+  await expand('Mathematics', 'Analysis'); await keepOpen('Analysis'); await settle(500)
+  await expand('German', 'Literature'); await keepOpen('Literature'); await settle(500)
   assert.deepEqual((await tabNames()).sort(), ['Analysis', 'Literature', 'Welcome'])
 
   // Hit areas: the small controls are at least 32 px in the touch layout.
