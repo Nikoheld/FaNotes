@@ -187,9 +187,9 @@ function validateLmStudioTransformPayload(payload) {
   if (typeof payload.markdown !== 'string' || Buffer.byteLength(payload.markdown, 'utf8') > 1_500_000) {
     throw new Error('Die Notiz ist für einen einzelnen LM-Studio-Auftrag zu groß.')
   }
-  if (!Array.isArray(payload.actions)) throw new Error('Wähle mindestens eine KI-Aktion.')
+  if (!Array.isArray(payload.actions)) throw new Error('Wähle mindestens eine AI-Aktion.')
   const actions = [...new Set(payload.actions.filter((action) => LM_STUDIO_ACTIONS.has(action)))]
-  if (!actions.length || actions.length !== payload.actions.length) throw new Error('Die ausgewählten KI-Aktionen sind ungültig.')
+  if (!actions.length || actions.length !== payload.actions.length) throw new Error('Die ausgewählten AI-Aktionen sind ungültig.')
   if (actions.includes('markImportant') && actions.length !== 1) throw new Error('Wichtiges markieren läuft ohne weitere Aktionen.')
   const instruction = typeof payload.instruction === 'string' ? payload.instruction.trim().slice(0, 12_000) : ''
   if (actions.includes('instruction') && !instruction) throw new Error('Schreibe zuerst den freien Auftrag für LM Studio.')

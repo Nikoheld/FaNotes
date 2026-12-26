@@ -262,12 +262,22 @@ The server still has the old note under that path. Nobody may take the new note 
 1. The user's own rename, move or trash marks the path and the files the app really took along (`markGone`; the desktop's
    main process lists them, `electron/gone-files.cjs`). A companion that is missing for another reason is not in that list and is
    put back. Marks of a conversion or an import do not count for the rules below.
+   The files go one after the other, and the list is only known at the end. So the path and the names that can go along are noted
+   *before* the first one moves (`beginLeaving`, `leaving` in the sync state) and withdrawn when the change ended, also when it
+   failed. While one is noted, a sync puts no missing file back, and it looks once more right before it writes one that it had
+   already downloaded. When the app ended in the middle, the next push settles the note: what is gone gets the user's mark, what
+   still lies there is not deleted, and what cannot be reached waits (`settleLeaving`).
 2. A file at or under a marked path whose size or time is not that of the synced version is remembered as *replaced*
    (`replaced` in the sync state) until it was uploaded or is gone: the mark ends with one cycle, the upload may not.
 3. A replaced file goes up as it is, however much smaller, also while it is still empty. One that cannot be read waits: it is
    neither sent nor overwritten. The task list and the calendar keep their own rule. A replaced `.fanote` counts as unchanged
    only when its bytes are the same, not when only its text is (an untouched template), and a delete from elsewhere, meant
    for the old note, does not take it.
+   When the delete of the old note is already on the server, there is no common version left to compare with, and the server
+   guards the deleted note against a much shorter one. This device therefore remembers the names it freed with the revision of
+   that delete (`freed`, the last 500; also for a rename outside the app that it recognised) and sends the clear flag when the
+   server still has exactly that delete. A name freed on *another* device is not covered: a short note there is listed as not
+   uploaded until it has grown.
 4. When the other device edited the old note meanwhile, the new note keeps the name and the edited old one becomes a conflict
    copy. The device with the new note knows that from 2. The other device knows it from the archive: with a common version, and
    when the `created` of one side is **later** than the `created` of the common version (compared as times), the two are not

@@ -17,19 +17,22 @@
 //   user-shares/<shareId>/share.json   -> record (status, wraps, parties)
 //   user-shares/<shareId>/files.json   -> file table { rev, entries }
 //   user-shares/<shareId>/blobs/<id>[.v<revision>]   -> ciphertext (the row's `blob` names the live one)
+//   user-shares/<shareId>.ended-<8 hex>/   -> an ended share that is being removed; what is left of it goes at the next start
 //   user-share-prefs/<accountId>.json  -> { trusted: [accountId], blocked: [accountId] }
 import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { fanoteState } from './fanote-migration.mjs'
 import { join, resolve } from 'node:path'
 import { diskHasRoom, reserveSpool } from './disk-guard.mjs'
-import { forgetLiveShare, getLive, getLiveRoom, listLiveRooms, postLive, putLiveRoom, resetLiveForTests, sweepLiveRoom, withdrawDoubtfulRooms } from './live-relay.mjs'
+import { forgetLiveShare, getLive, getLiveRoom, listLiveRooms, postLive, putLiveRoom, resetLiveForTests, shareLiveLock, sweepLiveRoom, withdrawDoubtfulRooms } from './live-relay.mjs'
 
 const root = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
 const sharesDir = () => join(root(), 'user-shares')
 const prefsDir = () => join(root(), 'user-share-prefs')
 
 const SHARE_ID = /^[a-f0-9]{32}$/u
+// The folder of a share that has ended, until it is removed: never read as a share.
+const ENDED_SHARE = /^[a-f0-9]{32}\.ended-[a-f0-9]{8}$/u
 const FILE_ID = /^[a-f0-9]{64}$/u
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u
 // One shared file, like one synced file: a `.fanote` of a large PDF must fit. The share and account totals below stay.
@@ -109,6 +112,10 @@ const readJson = async (target) => {
   }
 }
 
+/** What an ended share leaves behind. It is out of use already: a failure is noted, and the next start tries again. */
+const removeFolder = (directory) => fs.rm(directory, { recursive: true, force: true })
+  .catch((error) => console.warn('Shares: the files of an ended share could not be removed yet:', error?.code ?? 'unknown'))
+
 /** `load` runs once at a time: a second one would replace records the first request has already changed. */
 let loadingState = null
 
@@ -126,6 +133,7 @@ const readAll = async (entry) => {
   const fresh = { root: entry.root, shares: new Map(), tables: new Map(), prefs: new Map() }
   const names = await fs.readdir(sharesDir()).catch(() => [])
   for (const name of names) {
+    if (ENDED_SHARE.test(name)) await removeFolder(join(sharesDir(), name))
     if (!SHARE_ID.test(name)) continue
     const record = await readJson(join(sharesDir(), name, 'share.json'))
     if (record?.id === name) fresh.shares.set(name, record)
@@ -541,12 +549,33 @@ const notifyBoth = (share, change, skip = '') => {
   if (share.recipientId !== skip) pushToAccount(share.recipientId, 'shares', data)
 }
 
+/**
+ * Ends a share for good. Caller holds the 'index' lock. From the first line on every request for it is refused; what was
+ * let in before (a file, a live message) is finished first: those hold the share's own locks and never wait for 'index'.
+ * One rename then takes the folder out of use, so a removal that fails or is cut off cannot bring the share back at the
+ * next start. If not even the rename works, the share has not ended: it stays as it was and the caller gets the error.
+ */
 const destroyShare = async (share) => {
   const current = await load()
+  const directory = join(sharesDir(), share.id)
+  const ended = `${directory}.ended-${hex(4)}`
   current.shares.delete(share.id)
-  current.tables.delete(share.id)
-  forgetLiveShare(share.id)
-  await fs.rm(join(sharesDir(), share.id), { recursive: true, force: true })
+  await withLock(`share:${share.id}`, () => withLock(shareLiveLock(share.id), async () => {
+    try {
+      await fs.rename(directory, ended)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        current.shares.set(share.id, share)
+        throw error
+      }
+    }
+    await syncDirectory(sharesDir())
+    current.tables.delete(share.id)
+    await forgetLiveShare(share.id)
+    await removeFolder(ended)
+    // A buffer write that began before the rename may have made the folder again.
+    await removeFolder(directory)
+  }))
   for (const mapping of Object.values(share.liveRooms ?? {})) await sweepLiveRoom(liveHost, mapping.room)
 }
 
@@ -859,6 +888,10 @@ const putFile = async ({ auth, deps, id, fileId, request }) => {
     release()
     releaseSpool()
     await fs.rm(temporary, { force: true }).catch(() => {})
+    // The share ended before the upload made its folder: the empty folders go again (rmdir takes nothing else).
+    if (!(await load()).shares.has(known.id)) {
+      for (const directory of [blobs, join(blobs, '..')]) await fs.rmdir(directory).catch(() => {})
+    }
   }
   if (result.conflict) {
     deps.sendJson(409, { error: 'Die Datei wurde inzwischen geändert.', entry: result.conflict })
@@ -964,30 +997,42 @@ export const handleUserShareRoute = async (context) => {
   return deps.fail(404, 'Diesen Freigabe-Endpunkt gibt es nicht.')
 }
 
-/** Account deletion: owned shares are revoked, shares the account received are left. */
+/**
+ * Account deletion: owned shares are revoked, shares the account received are left. One share that fails does not keep the
+ * others: they are all done, then the error is thrown and the deletion can be repeated.
+ */
 export const removeAccountShares = async (accountId) => {
+  let failed = null
   const touched = await withLock('index', async () => {
     const current = await load()
     const events = []
     for (const share of [...current.shares.values()]) {
-      if (share.ownerId === accountId) {
-        await destroyShare(share)
-        events.push([share.recipientId, share, 'revoked'])
-      } else if (share.recipientId === accountId) {
-        // The owner's list keeps the share as left, without the deleted account's name or id.
-        share.status = 'left'
-        share.recipientName = DELETED_ACCOUNT_NAME
-        delete share.recipientId
-        touch(share)
-        await saveShare(share)
-        events.push([share.ownerId, share, 'left'])
+      const before = { ...share }
+      try {
+        if (share.ownerId === accountId) {
+          await destroyShare(share)
+          events.push([share.recipientId, share, 'revoked'])
+        } else if (share.recipientId === accountId) {
+          // The owner's list keeps the share as left, without the deleted account's name or id.
+          share.status = 'left'
+          share.recipientName = DELETED_ACCOUNT_NAME
+          delete share.recipientId
+          touch(share)
+          await saveShare(share)
+          events.push([share.ownerId, share, 'left'])
+        }
+      } catch (error) {
+        Object.assign(share, before)
+        failed ??= error
       }
     }
+    if (failed) return events
     current.prefs.delete(accountId)
     await fs.rm(join(prefsDir(), `${accountId}.json`), { force: true })
     return events
   })
   for (const [target, share, change] of touched) pushToAccount(target, 'shares', { id: share.id, change, status: share.status })
+  if (failed) throw failed
   for (const stream of [...(streams.get(accountId) ?? [])]) closeStream(stream)
 }
 

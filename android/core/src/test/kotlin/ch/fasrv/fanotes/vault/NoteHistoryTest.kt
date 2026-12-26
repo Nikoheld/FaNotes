@@ -15,6 +15,25 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class NoteHistoryTest {
+    /** The history holds a note's text and ink. An archive whose picture the merge would drop is not kept whole by it. */
+    @Test
+    fun anArchiveIsKeptOnlyWhenTheMergeHoldsItsOtherEntries() {
+        val folder = java.nio.file.Files.createTempDirectory("fanotes-keep")
+        try {
+            val io = DirectoryVault(folder)
+            val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("Test", "1", "android")
+            val now = "2026-12-01T08:00:00.000Z"
+            val plain = newMarkdownFanote("N", "text\n".encodeToByteArray(), generator, now)
+            val pictured = replaceFanoteEntries(plain, mapOf("assets/one.png" to byteArrayOf(1, 2, 3)), generator, now)!!
+            kotlin.test.assertFalse(keepVersionBeforeMerge(io, "N.fanote", pictured, plain))
+            kotlin.test.assertEquals(0, listNoteHistory(io, "N.md").size)
+            kotlin.test.assertTrue(keepVersionBeforeMerge(io, "N.fanote", plain, pictured))
+            kotlin.test.assertEquals(1, listNoteHistory(io, "N.md").size)
+        } finally {
+            folder.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun snapshotsUseTheDesktopSha1FolderAndTheTwelveHourCadence() {
         val vault = DirectoryVault(Files.createTempDirectory("fanotes-history"))
