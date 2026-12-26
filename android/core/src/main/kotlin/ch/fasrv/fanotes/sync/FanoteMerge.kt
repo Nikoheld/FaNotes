@@ -66,6 +66,26 @@ fun isOlderOtherKind(other: ByteArray, list: ByteArray): Boolean = try {
     false
 }
 
+/**
+ * Whether a note made at [created] is another one than the note made at [common]: a note keeps its date for life, so a later
+ * one was written in its place. False when either is no date.
+ */
+fun isLaterNote(created: String?, common: String?): Boolean = try {
+    java.time.OffsetDateTime.parse(created!!).toInstant() > java.time.OffsetDateTime.parse(common!!).toInstant()
+} catch (_: Exception) {
+    false
+}
+
+/** Whether two notes of one name were made at different times. Dates that cannot be read differ when their text does. */
+fun differentDates(one: String?, other: String?): Boolean = one != other && try {
+    java.time.OffsetDateTime.parse(one!!).toInstant() != java.time.OffsetDateTime.parse(other!!).toInstant()
+} catch (_: Exception) {
+    true
+}
+
+/** The date in the manifest of [archive], or null when it does not open. */
+fun fanoteCreated(archive: ByteArray): String? = try { openFanote(archive).manifest.created } catch (_: Exception) { null }
+
 /** The merge base of one archive: the manifest facts and the small text entries, never `document.pdf` or the preview. */
 class FanoteBase(
     val archiveSha256: String,
@@ -263,7 +283,7 @@ sealed class FanoteMergeOutcome {
 }
 
 /** Null: something cannot be merged losslessly (an entry changed differently on both sides, a deletion against an edit,
- * another kind, an archive this build cannot edit, an archive too large to hold here or to sync): keep both archives. */
+ * another kind, another note of the same name ([isLaterNote]), an archive this build cannot edit, an archive too large to hold here or to sync): keep both archives. */
 fun mergeFanote(base: FanoteBase, local: ByteArray, remote: ByteArray, generator: FanoteGenerator, nowIso: String, maxBytes: Long = syncMaxFileBytes): FanoteMergeOutcome? = try {
     mergeFanoteOrThrow(base, local, remote, generator, nowIso, maxBytes)
 } catch (error: kotlinx.coroutines.CancellationException) {
@@ -278,6 +298,7 @@ private fun mergeFanoteOrThrow(base: FanoteBase, local: ByteArray, remote: ByteA
     val right = openFanote(remote)
     val leftKind = left.kind
     if (left.readOnly || right.readOnly || leftKind == null || leftKind != right.kind || leftKind.id != base.kind) return null
+    if (isLaterNote(left.manifest.created, base.created) || isLaterNote(right.manifest.created, base.created)) return null
     val leftPrints = fingerprintsOf(left)
     val rightPrints = fingerprintsOf(right)
     val names = sortedSetOf<String>().apply { addAll(base.fingerprints.keys); addAll(leftPrints.keys); addAll(rightPrints.keys) }
