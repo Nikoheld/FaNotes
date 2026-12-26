@@ -15,6 +15,7 @@ export type ImportDialogProps = {
   onClose: () => void
 }
 
+const amount = (value: number, one: [string, string], many: [string, string]) => L(`${value} ${value === 1 ? one[0] : many[0]}`, `${value} ${value === 1 ? one[1] : many[1]}`)
 const count = (nodes: BinderNode[], kind: BinderNode['kind']): number => nodes.reduce((sum, node) => sum + (node.kind === kind ? 1 : 0) + count(node.children ?? [], kind), 0)
 
 export function ImportDialog(props: ImportDialogProps) {
@@ -70,7 +71,7 @@ export function ImportDialog(props: ImportDialogProps) {
       <form id="wm-import-form" className="wm-export-form" onSubmit={(event) => { event.preventDefault(); if (!busy) void confirm() }}>
         <label className={`wm-import-drop${over ? ' is-over' : ''}`} onDragOver={(event) => { event.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)} onDrop={(event) => { event.preventDefault(); setOver(false); void read(event.dataTransfer.files[0]) }}>
           <input type="file" accept={IMPORT_ACCEPT} disabled={busy} onChange={(event) => void read(event.target.files?.[0])} />
-          <strong>{story ? story.fileName : L('Datei wählen oder hierher ziehen', 'Choose a file or drop it here')}</strong>
+          <strong data-i18n-ignore="">{story ? story.fileName : L('Datei wählen oder hierher ziehen', 'Choose a file or drop it here')}</strong>
           <span>{L('Word (.docx), Markdown (.md) oder Text (.txt)', 'Word (.docx), Markdown (.md) or text (.txt)')}</span>
         </label>
         <p className="wm-export-hint">{L('Überschriften werden zu Kapiteln und Szenen, «* * *» zu Szenenwechseln. Fussnoten, Kommentare und Hervorhebungen bleiben erhalten.', 'Headings become chapters and scenes, “* * *” becomes a scene break. Footnotes, comments and emphasis are kept.')}</p>
@@ -78,8 +79,8 @@ export function ImportDialog(props: ImportDialogProps) {
         {story && (
           <p className="wm-import-summary" data-i18n-ignore>
             <strong>{story.value.manifest.title}</strong>{story.value.manifest.author ? ` · ${story.value.manifest.author}` : ''}<br />
-            {count(story.value.manifest.binder, 'part') ? `${count(story.value.manifest.binder, 'part')} ${L('Teile', 'parts')}, ` : ''}
-            {count(story.value.manifest.binder, 'chapter')} {L('Kapitel', 'chapters')}, {count(story.value.manifest.binder, 'scene')} {L('Szenen', 'scenes')}, {formatNumber(words)} {L('Wörter', 'words')} · {story.value.manifest.language}
+            {count(story.value.manifest.binder, 'part') ? `${amount(count(story.value.manifest.binder, 'part'), ['Teil', 'part'], ['Teile', 'parts'])}, ` : ''}
+            {amount(count(story.value.manifest.binder, 'chapter'), ['Kapitel', 'chapter'], ['Kapitel', 'chapters'])}, {amount(count(story.value.manifest.binder, 'scene'), ['Szene', 'scene'], ['Szenen', 'scenes'])}, {formatNumber(words)} {L('Wörter', 'words')} · {story.value.manifest.language}
           </p>
         )}
         {error && <p className="dialog-frame__error" role="alert">{error}</p>}
