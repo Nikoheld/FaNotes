@@ -101,6 +101,21 @@ class ReopenShownNoteTest {
         assertEquals(listOf("Feld"), parseNoteTextFields(note.payload.array("textFields")).map { it.text })
     }
 
+    /** The changed file waits for the eraser as it waits for the pen: until it lifts, nobody knows whether it was a palm. */
+    @Test
+    fun aChangedFileWaitsForTheEndOfAnErase() {
+        started("md")
+        write(0.2); saved()
+        model.session.beginErase()
+        File(graph.defaultRoot, "A.md").let { it.writeText(it.readText().replace("# A", "# A\n\nvon anderswo")) }
+        model.openPath("A.md", force = true)
+        repeat(50) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20)); Thread.sleep(5) }
+        assertTrue("the page stays under the eraser", "von anderswo" !in model.markdown.value)
+        model.session.cancelErase("2026-12-26T10:00:00.000Z")
+        settle("the changed file") { "von anderswo" in model.markdown.value && opened() }
+        assertEquals(1, model.session.document.strokes.size)
+    }
+
     @Test fun workDoneWhileTheOpenNoteIsReadAgainStaysMd() = again("md")
     @Test fun workDoneWhileTheOpenNoteIsReadAgainStaysFanote() = again("fanote")
 

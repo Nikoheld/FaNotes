@@ -604,8 +604,6 @@ class InkSurfaceView @JvmOverloads constructor(
     /** The contact that owns [inkPointer] is a pen: its stroke survives a cancel or a detach, a finger's does not (A-25). */
     private var inkIsPen = false
     private var inkIsFinger = false
-    /** The strokes before the running erase; an erase by a finger that turns out to be a palm goes back to them. */
-    private var strokesBeforeErase: List<InkStroke>? = null
     private var erasing = false
     private var tabletPanId = MotionEvent.INVALID_POINTER_ID
     private var tabletPanX = 0f
@@ -1857,7 +1855,6 @@ class InkSurfaceView @JvmOverloads constructor(
             }
             eraser -> {
                 erasing = true
-                strokesBeforeErase = current.document.strokes
                 current.beginErase()
                 if (current.eraseSamples(listOf(point(event, index, x, y)), eraserRadius(), nowIso())) current.erasedBounds?.let { dropTilesIn(it) }
                 erasePdfMarks(event.getX(index), event.getY(index))
@@ -2015,14 +2012,13 @@ class InkSurfaceView @JvmOverloads constructor(
                 erasing = false
                 pdfText.endErase()
                 val before = current.document.strokes.size
-                current.endErase()
-                val untouched = strokesBeforeErase
-                strokesBeforeErase = null
-                // Rubbed out by a palm: what was there comes back.
-                if (cancel && untouched != null && current.document.strokes !== untouched && current.undo()) {
-                    invalidateTiles()
-                    edited()
-                }
+                // Rubbed out by a palm: what it took comes back.
+                if (cancel) {
+                    if (current.cancelErase(nowIso())) {
+                        invalidateTiles()
+                        edited()
+                    }
+                } else current.endErase()
                 val removed = before - current.document.strokes.size
                 if (removed > 0) onErased(removed)
             }
