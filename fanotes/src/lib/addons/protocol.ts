@@ -154,3 +154,6 @@ export class AddonApiError extends Error {
     this.code = code
   }
 }
+
+/** The note, calendar or task list was changed since the add-on read it: it has to read it again. */
+export const addonNoteChanged = () => new AddonApiError('E_CHANGED', 'Die Notiz wird gerade bearbeitet. Versuche es gleich noch einmal. Es wurde nichts überschrieben.')
