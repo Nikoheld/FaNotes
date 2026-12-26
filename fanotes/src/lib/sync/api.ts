@@ -473,7 +473,7 @@ export class SyncApi {
     return this.json<void>(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE', session })
   }
 
-  changePassword(session: SyncSession, body: { authKey: string; newAuthKey: string; kdf: SyncKdf; vaultKeyWrap: SyncKeyWrap }) {
+  changePassword(session: SyncSession, body: { authKey: string; newAuthKey: string; kdf: SyncKdf; vaultKeyWrap: SyncKeyWrap; /** The same password with a new derivation: the server leaves the other devices signed in. Older servers ignore it. */ keepSessions?: true }) {
     return this.json<void>('/password', this.post('/password', body, session))
   }
 
@@ -589,6 +589,16 @@ export class SyncApi {
       headers: { 'If-Match': String(baseRevision), 'X-FaNotes-Delete': '1' },
     })
     return result.revision
+  }
+
+  /** Deleted files whose earlier versions still take account space. An older server answers 404. */
+  deletedFiles(session: SyncSession) {
+    return this.json<{ deleted: Array<{ id: string; revision: number; deletedAt: string; meta: string | null; bytes: number }>; bytes: number }>('/deleted', { session })
+  }
+
+  /** Deletes the versions of a deleted file for good. 409 when it is not deleted any more. */
+  purgeDeleted(session: SyncSession, fileId: string, revision: number) {
+    return this.json<{ freedBytes: number }>(`/files/${fileId}/revisions`, { method: 'DELETE', session, headers: { 'If-Match': String(revision), 'X-FaNotes-Delete': '1' } })
   }
 
   // ── .fanote migration steps (self-contained block) ──────────────────────────────────────────────────────────

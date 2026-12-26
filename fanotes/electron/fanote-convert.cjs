@@ -18,6 +18,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
 const { fileMark } = require('./share-source.cjs')
@@ -28,6 +29,7 @@ const {
   abs, arrivedFile, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, folderIdOf, giveUpUndo, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
   listDirFiles, markerIds, missingWhat, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
   sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessMissing, vaultsInUse, waitsForPdf, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  listCopiesOf,
 } = require('./fanote-import.cjs')
 
 const { core } = store
@@ -182,12 +184,13 @@ const buildItem = async (root, note, indexes, migrationId, loc) => {
   }
   const all = [...times.births, ...times.mtimes]
   const mtimes = times.mtimes.length ? times.mtimes : [0]
+  const target = layout.archivePathForStem(dir, layout.isListNameOfOther(dir, stem, note.kind, legacyExtension) ? `${stem}${layout.kindSuffix(note.kind)}` : stem)
   return {
     migrationId,
     kind: note.kind,
     mainPath: note.main.path,
-    desired: layout.archivePathForStem(dir, stem),
-    target: layout.archivePathForStem(dir, stem),
+    desired: target,
+    target,
     naming: 'numbered',
     legacy,
     sizes,
@@ -345,7 +348,7 @@ const createConverter = (config = {}) => {
       renamed = true
     }
     const kind = (how) => (renamed ? `renamed-${how}` : how)
-    await fsp.mkdir(path.dirname(destination), { recursive: true })
+    await makeFolders(path.dirname(destination))
     try {
       await fsp.link(source, destination)
       return kind('link')
@@ -374,7 +377,7 @@ const createConverter = (config = {}) => {
 
   const writeBackupInfo = async (root, id, patch) => {
     const file = path.join(backupDirOf(root, id), BACKUP_INFO)
-    await fsp.mkdir(path.dirname(file), { recursive: true })
+    await makeFolders(path.dirname(file))
     const previous = await readJson(file) || {}
     await writeJsonAtomic(file, { ...previous, id, ...patch })
   }
@@ -449,6 +452,7 @@ const createConverter = (config = {}) => {
         const isWhole = ({ files = {} }) => Object.keys(files).length === hashes.length && hashes.every(([relative, hash]) => files[relative] === hash)
         item.created = undone.findLast((other) => other.undone.mark === mark && isWhole(other.undone))?.undone.created ?? item.created
       }
+      if (await listWaits(root, item, options.listCopies)) { skipped.push({ path: note.main.path, reason: 'list-waits' }); continue }
       // Two families of one stem (X.md and X.pdf): the first keeps X.fanote, the others get a numbered name now.
       // A name that exists on disk is decided at write time (equal content is accepted, anything else is renamed).
       const planned = items.some((other) => fold(other.target) === fold(item.target))
@@ -458,6 +462,17 @@ const createConverter = (config = {}) => {
       items.push(item)
     }
     return { items, skipped }
+  }
+
+  /**
+   * The task list or the calendar as an old file beside an archive of its name: the renderer puts its entries into the
+   * archive (looseLists.ts), a copy of its own is a list nobody opens. It becomes one only when the renderer found that
+   * exactly these bytes cannot be united: `listCopies`, path -> SHA-256. The archive with the same bytes is no copy.
+   */
+  const listWaits = async (root, item, listCopies) => {
+    if (!layout.isListFile(item.mainPath) || listCopies?.[item.mainPath] === item.legacy[item.mainPath]) return false
+    const archive = await at(root, layout.archivePathForStem('', layout.stemOf(item.mainPath)))
+    return await exists(archive) && !await entriesMatch(archive, item)
   }
 
   const freeNumberedName = (desired, taken, planned) => {
@@ -504,7 +519,7 @@ const createConverter = (config = {}) => {
 
   const hardLinksWork = async (root) => {
     const dir = abs(root, `${BACKUP_ROOT}`)
-    await fsp.mkdir(dir, { recursive: true })
+    await makeFolders(dir)
     const probe = path.join(dir, `.probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
     try {
       await fsp.writeFile(probe, 'x')
@@ -522,7 +537,7 @@ const createConverter = (config = {}) => {
    * Opens the journal for a run: resumes an unfinished migration, or plans a new one when legacy notes exist.
    * `stragglers` forces the Konflikt naming for notes whose archive already exists (11.4).
    */
-  const prepare = async (root, { stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
+  const prepare = async (root, { stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false, listCopies = {} } = {}) => {
     const journal = await loadJournal(root)
     if (explicit && journal && giveUpUndo(journal.data, cfg.now())) await journal.flush()
     const prefixes = normalizePrefixes(exclude)
@@ -543,7 +558,7 @@ const createConverter = (config = {}) => {
     const afterFinished = Boolean(journal) && !journal.migration.revertedAt
     const naming = stragglers || afterFinished ? 'konflikt' : 'numbered'
     const migrationId = newMigrationId()
-    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(journal?.held), { exclude, maxArchiveBytes, explicit })
+    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(journal?.held), { exclude, maxArchiveBytes, explicit, listCopies })
     if (!items.length) return { journal, resumed: false, skipped, created: false, empty: true }
     // Only notes of linked folders are left to plan while the vault is away: they would lose their side pages in it.
     for (const folder of new Set(await Promise.all(items.map(async (item) => path.dirname(await at(root, item.mainPath)))))) await vaultIsThere(root, folder)
@@ -608,7 +623,7 @@ const createConverter = (config = {}) => {
       const target = await at(root, relative, item.mainPath)
       const backup = backupPathOf(root, item, relative)
       if (await exists(target) || !await exists(backup) || await hashFileStreaming(backup) !== item.legacy[relative]) continue
-      await fsp.mkdir(path.dirname(target), { recursive: true })
+      await makeFolders(path.dirname(target))
       const temporary = temporaryBeside(target)
       try {
         // A copy, never a link: what is written into the file later must not reach the backup.
@@ -902,7 +917,7 @@ const createConverter = (config = {}) => {
         })
         // Next to the legacy files: in the linked folder's location when the note lives there.
         const archivePath = await at(root, item.target, item.mainPath)
-        await fsp.mkdir(path.dirname(archivePath), { recursive: true })
+        await makeFolders(path.dirname(archivePath))
         try {
           const hash = sha256(archiveBytes)
           await logWritten(root, item, { sha256: hash })
@@ -1161,9 +1176,9 @@ const createConverter = (config = {}) => {
    * the renderer calls it once per batch of 50 and syncs in between. Returns the progress summary plus
    * `{ converted, deferred, stopped, empty, skipped, removedPaths }`. `removedPaths` lists the vault paths this call
    * removed (legacy files, archives moved into the backup); the renderer marks them deleted for sync.
-   * Options: `exclude` (shared roots), `maxArchiveBytes`, `explicit` (see planItems), `stragglers`.
+   * Options: `exclude` (shared roots), `maxArchiveBytes`, `explicit` (see planItems), `stragglers`, `listCopies` (see listWaits).
    */
-  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
+  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false, listCopies = {} } = {}) => {
     if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     running.add(root)
     removedNow = new Set()
@@ -1172,7 +1187,7 @@ const createConverter = (config = {}) => {
     try {
       vaultFolders.set(root, await folderIdOf(root))
       await repairQuietly(root)
-      const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
+      const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit, listCopies })
       if (prepared.journal) {
         prepared.journal.neverAnew = true
         await catchUpAliases(root, prepared.journal)
@@ -1232,13 +1247,13 @@ const createConverter = (config = {}) => {
           await sleepTick()
         }
         if (stopped || converted >= limit) {
-          if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit })
+          if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit, listCopies })
           break
         }
-        if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit })
+        if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit, listCopies })
         else {
           // New legacy notes that appeared during the run join the migration.
-          const added = await replanItems(root, journal, [], { exclude, maxArchiveBytes, explicit })
+          const added = await replanItems(root, journal, [], { exclude, maxArchiveBytes, explicit, listCopies })
           if (!added && !retried) break
         }
       }
@@ -1355,7 +1370,7 @@ const createConverter = (config = {}) => {
    * of a share that went away would be made anew on the disk underneath, and the note written there.
    */
   const writeExclusive = async (target, data, rightsOf = null, below = null) => {
-    if (below === null) await fsp.mkdir(path.dirname(target), { recursive: true })
+    if (below === null) await makeFolders(path.dirname(target))
     else {
       if (!await exists(below)) throw errorOf('ENOENT', `${below} is not there now`)
       let directory = below
@@ -1395,7 +1410,7 @@ const createConverter = (config = {}) => {
     for (let number = 2; (await Promise.all(mainPaths(stem).map((relative) => exists(abs(targetDir, relative))))).some(Boolean); number += 1) {
       stem = `${base.slice(0, -layout.FANOTE_EXTENSION.length)} (${number})`
     }
-    await fsp.mkdir(targetDir, { recursive: true })
+    await makeFolders(targetDir)
     const written = []
     const skipped = []
     for (const { entry, legacyPath, sharedAsset } of plan(stem)) {
@@ -1486,7 +1501,7 @@ const createConverter = (config = {}) => {
   const asidePathOf = (root, id, relative) => path.join(backupDirOf(root, id), 'edited-archives', ...relative.split('/'))
   const moveAside = async (root, id, relative) => {
     const destination = asidePathOf(root, id, relative)
-    await fsp.mkdir(path.dirname(destination), { recursive: true })
+    await makeFolders(path.dirname(destination))
     let final = destination
     for (let number = 2; await exists(final); number += 1) final = `${destination}.${number}`
     const source = await at(root, relative)
@@ -2029,7 +2044,26 @@ const createConverter = (config = {}) => {
     return repairQuietly(root)
   }
 
-  return { beforeImport, physicalPath, repairLinkedLeftovers, listArchives, runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion }
+  /**
+   * An old task list or calendar beside its archive, whose entries the renderer put into the archive and read back
+   * (looseLists.ts): into the backup folder, never deleted. False when it changed since, or its archive is not there.
+   */
+  const setAsideList = async (root, relative, expected) => {
+    if (!layout.isListFile(relative)) throw errorOf('bad-path', 'Ungültiger Notizpfad.')
+    return cfg.withNoteLock([relative], async () => {
+      const source = await at(root, relative)
+      const { kind } = await store.peekFanote(await at(root, relative.replace(/\.md$/u, layout.FANOTE_EXTENSION)))
+      if (!kind || !await exists(source) || await hashFileStreaming(source) !== expected) return false
+      const item = { mainPath: relative, migrationId: newMigrationId() }
+      await writeBackupInfo(root, item.migrationId, { createdAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, notes: 1, kind: 'united-list' })
+      await backupFile(root, item, relative, expected)
+      if (await hashFileStreaming(backupPathOf(root, item, relative)) !== expected || await hashFileStreaming(source) !== expected) return false
+      await fsp.unlink(source)
+      return true
+    })
+  }
+
+  return { beforeImport, physicalPath, repairLinkedLeftovers, listArchives, runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion, setAsideList }
 }
 
 // ── IPC ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2044,6 +2078,7 @@ const CONVERT_CHANNELS = Object.freeze({
   exportLegacy: 'fanotes:fanote-convert-export',
   preflight: 'fanotes:fanote-convert-preflight',
   removed: 'fanotes:fanote-convert-removed',
+  setAsideList: 'fanotes:fanote-convert-set-aside-list',
   archives: 'fanotes:fanote-convert-archives',
   policy: 'fanotes:fanote-new-note-policy',
 })
@@ -2084,6 +2119,7 @@ const runOptions = (options) => ({
   exclude: Array.isArray(options?.exclude) ? options.exclude.filter((value) => typeof value === 'string' && value.length <= 1024).slice(0, 10_000) : [],
   maxArchiveBytes: Number.isFinite(Number(options?.maxArchiveBytes)) && Number(options.maxArchiveBytes) > 0 ? Math.floor(Number(options.maxArchiveBytes)) : 0,
   explicit: options?.explicit === true,
+  listCopies: listCopiesOf(options),
 })
 
 /** IPC errors lose their `code`; the renderer gets `{ error: { code, message, ... } }` instead of a rejection. */
@@ -2126,6 +2162,10 @@ function registerFanoteConversionIpc({ handle, host }) {
   }))
   handle(CONVERT_CHANNELS.removed, (_event, paths) => wrapIpc(async () => ({ paths: await converter.removedByConversion(await root(), Array.isArray(paths) ? paths.slice(0, 10_000) : []) })))
   handle(CONVERT_CHANNELS.revert, (_event, migrationId, options) => wrapIpc(async () => converter.revertVault(await root(), typeof migrationId === 'string' && migrationId ? migrationId : null, { allArchives: options?.allArchives === true })))
+  handle(CONVERT_CHANNELS.setAsideList, (_event, relative, expected) => wrapIpc(async () => {
+    if (!enabled()) throw errorOf('disabled', 'Das neue Notizformat ist ausgeschaltet.')
+    return { moved: await converter.setAsideList(await root(), relative, expected) }
+  }))
   handle(CONVERT_CHANNELS.archives, () => wrapIpc(async () => converter.listArchives(await root())))
   handle(CONVERT_CHANNELS.policy, (_event, policy) => wrapIpc(async () => {
     // "unknown": the renderer could not ask the server (offline, signed out). The last known policy stays.

@@ -3,6 +3,7 @@ import {
   enqueuePdfRender,
   pdfPaintBoxIsFullPage,
   planPdfPagePaint,
+  renderLivePdfPage,
   type PdfPaintBox,
   type PdfPaintJob,
 } from './pdfDocument'
@@ -229,7 +230,7 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
         }
       }
       if (disposed || token !== layer.token || page !== livePage) return
-      const task = livePage.render({
+      const task = renderLivePdfPage(livePage, {
         canvas: back,
         canvasContext: context,
         viewport,
@@ -366,7 +367,7 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
       return canvas
     }
     if (page !== livePage) return null
-    await livePage.render({ canvas, canvasContext: context, viewport, intent: 'display', transform: [1, 0, 0, 1, -window.left * viewport.width, -window.top * viewport.height] }).promise
+    await renderLivePdfPage(livePage, { canvas, canvasContext: context, viewport, intent: 'display', transform: [1, 0, 0, 1, -window.left * viewport.width, -window.top * viewport.height] }).promise
     return canvas
   }
   const unregister = [

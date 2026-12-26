@@ -493,6 +493,334 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * A short note is mostly its rendered preview. An edit made with only the placeholder, on top of a version whose preview
+     * was rendered elsewhere, must not look like a note that was wiped.
+     */
+    @Test
+    fun anEditStaysWhenAnotherDeviceRenderedThePreviewOfAShortNote() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val path = "Bio/Zelle.fanote"
+        val text = "# Zelle\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        val picture = "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(1).nextBytes(20_000)
+        fun archive(note: String, preview: ByteArray, source: String) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z", generator = generator,
+                entries = mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to note.encodeToByteArray(), ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source(source),
+            ),
+        ).bytes
+        val own = ch.fasrv.fanotes.vault.placeholderPreviewPdf()
+        val placeholders = listOf(own to ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE, own to "0".repeat(64))
+        // The other device only rendered the preview, or it also changed a line of its own.
+        for ((placeholder, mark) in placeholders) for (alsoEdited in listOf(false, true)) {
+            val server = MemorySyncServer()
+            server.fanoteFormat = "converted"
+            val hostA = MemoryHost("vault-a")
+            val hostB = MemoryHost("vault-b")
+            val a = engine(SyncApi(server), hostA, "Tablet")
+            val b = engine(SyncApi(server), hostB, "Computer")
+            try {
+                a.registerAndSettle("ada@example.com", "correct horse")
+                hostA.put(path, archive(text, placeholder, mark), 1_000)
+                a.syncNow()
+                b.loginAndSettle("ada@example.com", "correct horse")
+                b.syncNow()
+                val there = if (alsoEdited) text.replace("six", "SIX") else text
+                // A new preview alone is not uploaded by this app (the desktop does): another text in between brings it there.
+                if (!alsoEdited) { hostB.put(path, archive("$text\nmore\n", picture, "a".repeat(64)), 1_500); b.syncNow() }
+                hostB.put(path, archive(there, picture, "a".repeat(64)), 2_000)
+                b.syncNow()
+                hostA.put(path, archive(text.replace("two", "TWO"), placeholder, mark), 3_000)
+                repeat(3) { a.syncNow(); b.syncNow() }
+                for (host in listOf(hostA, hostB)) {
+                    assertEquals(setOf(path), host.files.keys.toSet(), "no conflict copy (edited there: $alsoEdited)")
+                    val opened = ch.fasrv.fanotes.fanote.openFanote(host.read(path))
+                    assertEquals(there.replace("two", "TWO"), opened.readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD))
+                    assertContentEquals(picture, opened.read(ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF))
+                    assertEquals("a".repeat(64), opened.manifest.preview!!.source, "it stays old and is rendered again")
+                }
+                assertTrue(a.state.value.conflicts.isEmpty() && b.state.value.conflicts.isEmpty())
+            } finally {
+                a.close()
+                b.close()
+            }
+        }
+    }
+
+    /** What the merge by entries refuses at the place of the calendar or the task list ends in a conflict copy, never in a line merge. */
+    @Test
+    fun aRefusedCalendarOrTaskListIsKeptTwiceAndNeverMergedByLine() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val plain = "# Mine\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        for (name in listOf("Kalender", "Hausaufgaben", "Notiz")) for (fanote in listOf(false, true)) {
+            val path = name + if (fanote) ".fanote" else ".md"
+            val server = MemorySyncServer()
+            if (fanote) server.fanoteFormat = "converted"
+            val hostA = MemoryHost("vault-a")
+            val hostB = MemoryHost("vault-b")
+            val a = engine(SyncApi(server), hostA, "Tablet")
+            val b = engine(SyncApi(server), hostB, "Kanti+")
+            val first = if (fanote) ch.fasrv.fanotes.vault.newMarkdownFanote(name, plain.encodeToByteArray(), generator, "2026-12-01T00:00:00.000Z") else plain.encodeToByteArray()
+            fun file(text: String) = if (fanote) ch.fasrv.fanotes.vault.replaceFanoteEntries(first, mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to text.encodeToByteArray()), generator, "2026-12-02T00:00:00.000Z")!! else text.encodeToByteArray()
+            suspend fun text(host: MemoryHost, at: String) = if (fanote) ch.fasrv.fanotes.fanote.openFanote(host.read(at)).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD) else host.read(at).decodeToString()
+            try {
+                a.registerAndSettle("ada@example.com", "correct horse")
+                hostA.put(path, first, 1_000)
+                a.syncNow()
+                b.loginAndSettle("ada@example.com", "correct horse")
+                b.syncNow()
+                hostA.put(path, file(plain.replace("two", "TWO")), 2_000)
+                hostB.put(path, file(plain.replace("six", "SIX")), 3_000)
+                repeat(2) { a.syncNow(); b.syncNow() }
+                val texts = hostB.files.keys.map { text(hostB, it) }.toSet()
+                if (name == "Notiz") assertEquals(setOf(plain.replace("two", "TWO").replace("six", "SIX")), texts, "$path: an ordinary note is merged by line")
+                else assertEquals(setOf(plain.replace("two", "TWO"), plain.replace("six", "SIX")), texts, "$path: both versions are there, unmixed")
+            } finally {
+                a.close()
+                b.close()
+            }
+        }
+    }
+
+    @Test
+    fun aNoteWhosePreviewHasToGoForTheSizeLimitIsNotTakenForAWipedOne() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val path = "Bio/Zelle.fanote"
+        val text = "# Zelle\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        val picture = "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(1).nextBytes(20_000)
+        val longer = text.replace("two", "TWO " + kotlin.random.Random(2).nextBytes(1_000).joinToString("") { "%02x".format(it) })
+        fun archive(note: String, preview: ByteArray, source: String) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z", generator = generator,
+                entries = mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to note.encodeToByteArray(), ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source(source),
+            ),
+        ).bytes
+        val own = ch.fasrv.fanotes.vault.placeholderPreviewPdf()
+        val mark = ch.fasrv.fanotes.vault.UNRENDERED_PREVIEW_SOURCE
+        for (alsoEdited in listOf(false, true)) {
+            val server = MemorySyncServer()
+            server.fanoteFormat = "converted"
+            val hostA = MemoryHost("vault-a")
+            val hostB = MemoryHost("vault-b")
+            val a = engine(SyncApi(server), hostA, "Tablet")
+            val b = engine(SyncApi(server), hostB, "Computer")
+            try {
+                a.registerAndSettle("ada@example.com", "correct horse")
+                hostA.put(path, archive(text, own, mark), 1_000)
+                a.syncNow()
+                b.loginAndSettle("ada@example.com", "correct horse")
+                b.syncNow()
+                val there = if (alsoEdited) text.replace("six", "SIX") else text
+                val rendered = archive(there, picture, "a".repeat(64))
+                // A new preview alone is not uploaded by this app (the desktop does): another text in between brings it there.
+                if (!alsoEdited) { hostB.put(path, archive("$text\nmore\n", picture, "a".repeat(64)), 1_500); b.syncNow() }
+                hostB.put(path, rendered, 2_000)
+                b.syncNow()
+                // The other device's archive just fits, the longer text with that preview does not.
+                adoptServerFileLimit(rendered.size + 300 + SYNC_ENCRYPTION_OVERHEAD_BYTES)
+                hostA.put(path, archive(longer, own, mark), 3_000)
+                repeat(3) { a.syncNow(); b.syncNow() }
+                for (host in listOf(hostA, hostB)) {
+                    assertEquals(setOf(path), host.files.keys.toSet(), "no conflict copy (edited there: $alsoEdited)")
+                    val opened = ch.fasrv.fanotes.fanote.openFanote(host.read(path))
+                    assertEquals(if (alsoEdited) longer.replace("six", "SIX") else longer, opened.readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD))
+                    assertContentEquals(own, opened.read(ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF))
+                }
+                assertTrue(a.state.value.conflicts.isEmpty() && b.state.value.conflicts.isEmpty())
+            } finally {
+                adoptServerFileLimit(MAX_FILE_BYTES + SYNC_ENCRYPTION_OVERHEAD_BYTES)
+                a.close()
+                b.close()
+            }
+        }
+    }
+
+    /** The server's size guard is passed only for a note that is shorter by its preview, never for one that lost its text. */
+    @Test
+    fun aShorterPreviewIsUploadedButALostTextKeepsBoth() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val path = "Bio/Zelle.fanote"
+        val text = "# Zelle\n\n" + "Every cell has a membrane.\n".repeat(20)
+        val picture = "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(1).nextBytes(20_000)
+        fun archive(note: String, preview: ByteArray) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z", generator = generator,
+                entries = mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to note.encodeToByteArray(), ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source("a".repeat(64)),
+            ),
+        ).bytes
+        for ((next, kept) in listOf("$text\nMore.\n" to true, "# Zelle\n" to false)) for (withBase in listOf(true, false)) {
+            val server = MemorySyncServer()
+            server.fanoteFormat = "converted"
+            val host = MemoryHost("vault-a")
+            val engine = engine(SyncApi(server), host, "Tablet")
+            try {
+                engine.registerAndSettle("ada@example.com", "correct horse")
+                host.put(path, archive(text, picture), 1_000)
+                engine.syncNow()
+                if (!withBase) synchronized(host.mergeBases) { host.mergeBases.clear() }
+                val local = archive(next, ch.fasrv.fanotes.vault.placeholderPreviewPdf())
+                host.put(path, local, 2_000)
+                engine.syncNow()
+                val meant = kept && withBase
+                assertEquals(if (meant) 1 else 2, host.files.keys.size, "kept $kept, version at hand $withBase")
+                assertEquals(if (meant) 0 else 1, engine.state.value.conflicts.size)
+                // Nothing is lost either way: the short archive is there, and the server's too unless it was meant.
+                assertTrue(host.files.keys.any { host.read(it).contentEquals(local) })
+                assertEquals(!meant, host.files.keys.any { host.read(it).contentEquals(archive(text, picture)) })
+            } finally {
+                engine.close()
+            }
+        }
+    }
+
+    private val listGenerator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+    private fun pdfCalled(name: String, seed: Int, created: String = "2026-12-01T10:00:00.000Z") =
+        ch.fasrv.fanotes.vault.newPdfFanote(name, "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(seed).nextBytes(30_000), listGenerator, created)
+    private fun calendarOf(vararg ids: String, created: String = "2026-12-20T10:00:00.000Z") = ch.fasrv.fanotes.vault.newMarkdownFanote(
+        "Kalender",
+        ch.fasrv.fanotes.desk.serializeCalendarMarkdown(ch.fasrv.fanotes.desk.emptyCalendar().copy(events = ids.map { ch.fasrv.fanotes.desk.CalendarEvent(it, "school", it, "2026-05-04T10:00", "2026-05-04T11:00", allDay = false) })).encodeToByteArray(),
+        listGenerator, created,
+    )
+    private fun MemoryHost.eventIds() = ch.fasrv.fanotes.desk.parseCalendarMarkdown(ch.fasrv.fanotes.fanote.openFanote(files.getValue("Kalender.fanote").first).read("note.md").decodeToString()).events.map { it.id }.toSet()
+    private suspend fun Pair2.movePdfAside(host: MemoryHost, engine: SyncEngine, bytes: ByteArray) {
+        host.put("Kalender (PDF).fanote", bytes, 2_000)
+        host.remove("Kalender.fanote")
+        engine.markDeleted("Kalender.fanote")
+    }
+
+    /** A PDF had the calendar's name and moved aside: the calendar replaces it on the server, though it is much shorter. */
+    @Test
+    fun theCalendarTakesItsNameBackFromAPdfThatIsOnTheServer() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        val pdf = pdfCalled("Kalender", 1)
+        hostA.put("Kalender.fanote", pdf, 1_000)
+        a.syncNow()
+        b.syncNow()
+        movePdfAside(hostA, a, pdf)
+        hostA.put("Kalender.fanote", calendarOf("a"), 3_000)
+        a.syncNow()
+        b.syncNow()
+        for (host in listOf(hostA, hostB)) {
+            assertEquals(setOf("Kalender.fanote", "Kalender (PDF).fanote"), host.files.keys.toSet())
+            assertTrue(pdf.contentEquals(host.read("Kalender (PDF).fanote")))
+            assertEquals(setOf("a"), host.eventIds())
+        }
+        assertEquals(0, a.state.value.conflicts.size + b.state.value.conflicts.size)
+    }
+
+    /** While the PDF is not on the server under its new name, the calendar waits. When it is nowhere, the size guard acts as ever. */
+    @Test
+    fun theCalendarNeverReplacesAPdfThatIsNotKeptOnTheServer() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        val pdf = pdfCalled("Kalender", 1)
+        hostA.put("Kalender.fanote", pdf, 1_000)
+        a.syncNow()
+        movePdfAside(hostA, a, pdf)
+        hostA.put("Kalender.fanote", calendarOf("a"), 3_000)
+        hostA.reportedSizes["Kalender (PDF).fanote"] = Long.MAX_VALUE
+        a.syncNow()
+        b.syncNow()
+        assertTrue(pdf.contentEquals(hostB.read("Kalender.fanote")), "the server still has the PDF")
+        assertEquals(setOf("a"), hostA.eventIds())
+        assertEquals(0, a.state.value.conflicts.size)
+        // Gone here, and another PDF merely has such a name.
+        hostA.reportedSizes.clear()
+        hostA.put("Kalender (PDF).fanote", pdfCalled("Kalender", 2), 4_000)
+        a.syncNow()
+        assertTrue(pdf.contentEquals(hostA.read("Kalender.fanote")), "the PDF is back")
+        assertTrue(hostA.files.values.any { calendarOf("a").contentEquals(it.first) }, "and the calendar is kept beside it")
+    }
+
+    /** The move was synced before the calendar was there: the server knows only a deleted name. The other note must be older than the list. */
+    @Test
+    fun theCalendarComesBackOverADeletedNameOnlyWithProof() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        server.guardTombstones = true
+        val pdf = pdfCalled("Kalender", 1)
+        hostA.put("Kalender.fanote", pdf, 1_000)
+        a.syncNow()
+        movePdfAside(hostA, a, pdfCalled("Kalender", 2, created = "2026-12-24T10:00:00.000Z"))
+        a.syncNow()
+        hostA.put("Kalender.fanote", calendarOf("a"), 3_000)
+        a.syncNow()
+        b.syncNow()
+        assertEquals(setOf("Kalender (PDF).fanote"), hostB.files.keys.toSet(), "a younger PDF of such a name proves nothing")
+        assertEquals(setOf("a"), hostA.eventIds())
+        hostA.put("Kalender (PDF 2).fanote", pdf, 4_000)
+        hostA.put("Kalender.fanote", calendarOf("a", "b"), 5_000)
+        a.syncNow()
+        b.syncNow()
+        assertEquals(setOf("Kalender.fanote", "Kalender (PDF).fanote", "Kalender (PDF 2).fanote"), hostB.files.keys.toSet())
+        assertEquals(setOf("a", "b"), hostB.eventIds())
+    }
+
+    /** Both devices moved the same PDF aside and made a calendar: one calendar with the events of both. */
+    @Test
+    fun twoCalendarsMadeAfterTheSamePdfMovedAsideBecomeOne() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        val pdf = pdfCalled("Kalender", 1)
+        hostA.put("Kalender.fanote", pdf, 1_000)
+        a.syncNow()
+        b.syncNow()
+        movePdfAside(hostA, a, pdf)
+        hostA.put("Kalender.fanote", calendarOf("a"), 3_000)
+        movePdfAside(hostB, b, pdf)
+        hostB.put("Kalender.fanote", calendarOf("b"), 3_500)
+        a.syncNow()
+        b.syncNow()
+        a.syncNow()
+        for (host in listOf(hostA, hostB)) {
+            assertEquals(setOf("Kalender.fanote", "Kalender (PDF).fanote"), host.files.keys.toSet())
+            assertEquals(setOf("a", "b"), host.eventIds())
+        }
+    }
+
+    /** A version that arrived while the note with the shorter preview was on its way is never replaced unseen. */
+    @Test
+    fun aShorterPreviewNeverReplacesAVersionThatCameMeanwhile() = runBlocking {
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val path = "Bio/Zelle.fanote"
+        val text = "# Zelle\n\none\ntwo\nthree\nfour\nfive\nsix\n"
+        val picture = "%PDF-1.4\n".encodeToByteArray() + kotlin.random.Random(1).nextBytes(20_000)
+        fun archive(note: String, preview: ByteArray) = ch.fasrv.fanotes.fanote.writeFanote(
+            ch.fasrv.fanotes.fanote.FanoteWriteInput(
+                kind = "markdown", title = "Zelle", created = "2026-12-01T00:00:00.000Z", modified = "2026-12-01T00:00:00.000Z", generator = generator,
+                entries = mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to note.encodeToByteArray(), ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF to preview),
+                preview = ch.fasrv.fanotes.fanote.FanotePreviewInput.Source("a".repeat(64)),
+            ),
+        ).bytes
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Computer")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put(path, archive(text, picture), 1_000)
+            a.syncNow()
+            b.loginAndSettle("ada@example.com", "correct horse")
+            b.syncNow()
+            hostB.put(path, archive(text.replace("six", "SIX"), picture), 2_000)
+            hostA.put(path, archive(text.replace("two", "TWO"), ch.fasrv.fanotes.vault.placeholderPreviewPdf()), 3_000)
+            val pending = java.util.concurrent.atomic.AtomicBoolean(true)
+            server.beforeRequestWith = { request -> if (request.method == "PUT" && pending.compareAndSet(true, false)) b.syncNow() }
+            a.syncNow()
+            assertFalse(pending.get(), "the other version came in between")
+            repeat(3) { a.syncNow(); b.syncNow() }
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(setOf(path), host.files.keys.toSet())
+                assertEquals(text.replace("two", "TWO").replace("six", "SIX"), ch.fasrv.fanotes.fanote.openFanote(host.read(path)).readText(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD))
+            }
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
     @Test
     fun aFanoteEditedOnTwoDevicesIsMergedEntryWise() = runBlocking {
         val server = MemorySyncServer()
@@ -589,6 +917,66 @@ class SyncEngineTest {
         } finally {
             engineA.close()
             engineB.close()
+        }
+    }
+
+    /** [inner], where the user saves something right between the sync's last look at a file and its change of it. */
+    private class SavedMeanwhile(private val inner: MemoryHost) : SyncHost by inner {
+        var save: (() -> Unit)? = null
+        var asked = 0
+        private fun saved() { save?.also { save = null; asked += 1 }?.invoke() }
+        override suspend fun removeIfUnchanged(path: String, expectedSha256: String): Boolean { saved(); return inner.removeIfUnchanged(path, expectedSha256) }
+        override suspend fun writeIfUnchanged(path: String, bytes: ByteArray, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? { saved(); return inner.writeIfUnchanged(path, bytes, mtimeMs, expectedSha256) }
+    }
+
+    @Test
+    fun aSaveRightBeforeTheSyncDeletesTheNoteKeepsIt() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val late = SavedMeanwhile(hostB)
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), late, "FaNotes")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Notiz.md", "# T\n\none\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            hostA.files.remove("Notiz.md")
+            engineA.markDeleted("Notiz.md")
+            engineA.syncNow()
+            late.save = { hostB.put("Notiz.md", "# T\n\none\ntwo\n".encodeToByteArray(), 5_000) }
+            engineB.syncNow()
+            assertEquals(1, late.asked)
+            engineB.syncNow()
+            assertEquals("# T\n\none\ntwo\n", hostB.read("Notiz.md").decodeToString())
+            engineA.syncNow()
+            assertEquals("# T\n\none\ntwo\n", hostA.read("Notiz.md").decodeToString())
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aNewNoteWrittenRightBeforeTheSyncRestoresTheMissingOneIsNotWrittenOver() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val late = SavedMeanwhile(host)
+        val engine = engine(SyncApi(server), late, "FaNotes")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Notiz.md", "# T\n\none\n".encodeToByteArray(), 1_000)
+            engine.syncNow()
+            host.files.remove("Notiz.md")
+            late.save = { host.put("Notiz.md", "# New\n\nnew text\n".encodeToByteArray(), 5_000) }
+            engine.syncNow()
+            assertEquals(1, late.asked)
+            engine.syncNow()
+            assertEquals("# New\n\nnew text\n", host.read("Notiz.md").decodeToString())
+        } finally {
+            engine.close()
         }
     }
 
@@ -3256,6 +3644,341 @@ class SyncEngineTest {
         }
     }
 
+    /** FN-17: more than 500 deletions made offline. The oldest marks were dropped and those notes came back everywhere. */
+    @Test
+    fun everyNoteDeletedOfflineStaysDeletedAfterARestart() = chunkedPair(limits = null) {
+        val paths = (0 until 620).map { "N/n%03d.md".format(it) }
+        for ((i, path) in paths.withIndex()) hostA.put(path, "# Notiz $i\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        b.syncNow()
+        server.failTransport = true
+        for (path in paths) {
+            hostA.remove(path)
+            a.markDeleted(path)
+        }
+        a.close()
+        // Edited on the other device meanwhile: that edit wins over the delete.
+        server.failTransport = false
+        hostB.put(paths[0], "# Notiz 0\n\nneuer Satz\n".encodeToByteArray(), 5_000)
+        b.syncNow()
+        val again = engine(SyncApi(server), hostA, "Tablet")
+        try {
+            again.start()
+            again.syncNow()
+            b.syncNow()
+        } finally {
+            again.close()
+        }
+        assertEquals(setOf(paths[0]), hostA.files.keys.toSet())
+        assertEquals(setOf(paths[0]), hostB.files.keys.toSet())
+        assertEquals("# Notiz 0\n\nneuer Satz\n", hostA.read(paths[0]).decodeToString())
+    }
+
+    /** The files of [host] as the apps' vault, for code that works on a vault. */
+    private fun vaultOf(host: MemoryHost, mtime: Long): ch.fasrv.fanotes.vault.VaultIo {
+        val unused = ch.fasrv.fanotes.vault.DirectoryVault(java.nio.file.Files.createTempDirectory("fanotes-host"))
+        return object : ch.fasrv.fanotes.vault.VaultIo by unused {
+            override fun read(path: String): ByteArray? = synchronized(host.files) { host.files[path]?.first }
+            override fun exists(path: String): Boolean = synchronized(host.files) { path in host.files }
+            override fun write(path: String, bytes: ByteArray) = host.put(path, bytes, mtime)
+            override fun delete(path: String) { synchronized(host.files) { host.files.remove(path) } }
+        }
+    }
+
+    /** One note edited on both devices with nothing in common: the note holds "Von A", the copy on both devices "Von B". */
+    private suspend fun Pair2.conflictOnBoth(): String {
+        hostA.put("N/Blatt.md", "Anfang\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        b.syncNow()
+        hostA.put("N/Blatt.md", "Von A\n".encodeToByteArray(), 2_000)
+        a.syncNow()
+        hostB.put("N/Blatt.md", "Von B\n".encodeToByteArray(), 3_000)
+        b.syncNow()
+        a.syncNow()
+        val copy = hostB.files.keys.single { it.startsWith("N/Blatt (Konflikt") }
+        assertEquals("Von A\n", hostB.read("N/Blatt.md").decodeToString())
+        assertEquals("Von B\n", hostA.read(copy).decodeToString())
+        return copy
+    }
+
+    /** A resolved conflict copy was only missing for the sync, not deleted: the next cycle fetched it again. */
+    @Test
+    fun aResolvedConflictCopyStaysGoneOnEveryDevice() {
+        for ((choice, text) in listOf("remote" to "Von A\n", "local" to "Von B\n", "both" to "Von A\n\nVon B\n")) chunkedPair(limits = null) {
+            val copy = conflictOnBoth()
+            ch.fasrv.fanotes.vault.resolveConflictFiles(vaultOf(hostB, 5_000), "N/Blatt.md", copy, choice) { runBlocking { b.markDeleted(it) } }
+            b.dismissConflict(copy)
+            repeat(3) { round ->
+                b.syncNow()
+                a.syncNow()
+                for (host in listOf(hostA, hostB)) {
+                    assertEquals(setOf("N/Blatt.md"), host.files.keys.toSet(), "$choice, round $round")
+                    assertEquals(text, host.read("N/Blatt.md").decodeToString(), "$choice, round $round")
+                }
+                assertTrue(b.state.value.conflicts.isEmpty(), "$choice, round $round")
+            }
+        }
+    }
+
+    /** The copy was written on in between: that version was not part of the choice and stays on both devices. */
+    @Test
+    fun aConflictCopyEditedElsewhereSurvivesTheChoice() {
+        for (choice in listOf("remote", "local", "both")) chunkedPair(limits = null) {
+            val copy = conflictOnBoth()
+            hostA.put(copy, "Von B\n\nneuer Satz\n".encodeToByteArray(), 4_000)
+            a.syncNow()
+            ch.fasrv.fanotes.vault.resolveConflictFiles(vaultOf(hostB, 5_000), "N/Blatt.md", copy, choice) { runBlocking { b.markDeleted(it) } }
+            b.dismissConflict(copy)
+            repeat(3) {
+                b.syncNow()
+                a.syncNow()
+            }
+            for (host in listOf(hostA, hostB)) assertEquals("Von B\n\nneuer Satz\n", host.read(copy).decodeToString(), choice)
+        }
+    }
+
+    /** FN-08: more than 200 files that could not be read once. The oldest were forgotten and never arrived. */
+    @Test
+    fun everyFileThatFailedOnceArrivesLater() = chunkedPair(limits = null) {
+        for (i in 0 until 260) hostA.put("N/n%03d.md".format(i), "# Notiz $i\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        server.damagedIds = server.callsSince(0).filter { it.method == "PUT" }.mapNotNull { it.fileId }.toSet()
+        b.syncNow()
+        assertEquals(0, hostB.files.size)
+        server.damagedIds = emptySet()
+        repeat(3) { b.syncNow() }
+        assertEquals(260, hostB.files.size)
+    }
+
+    /** More failures than the list holds: the cursor waits, so the server lists the rest again. */
+    @Test
+    fun aFullSkipListHoldsTheCursor() = chunkedPair(limits = null) {
+        for (i in 0 until 1_030) hostA.put("N/n%04d.md".format(i), "# $i\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        server.damagedIds = server.callsSince(0).filter { it.method == "PUT" }.mapNotNull { it.fileId }.toSet()
+        b.syncNow()
+        server.damagedIds = emptySet()
+        repeat(3) { b.syncNow() }
+        assertEquals(1_030, hostB.files.size)
+    }
+
+    /** FN-18: a long note cut down in the editor. The old text came back over it. */
+    @Test
+    fun aNoteTheUserCutDownInTheEditorIsUploaded() = chunkedPair(limits = null) {
+        val long = "# Lang\n\n" + (1..400).joinToString("\n") { "Zeile $it mit etwas Text" } + "\n"
+        val short = "# Lang\n\nNur noch das hier\n"
+        hostA.put("Lang.md", long.encodeToByteArray(), 1_000)
+        a.syncNow()
+        b.syncNow()
+        hostA.put("Lang.md", short.encodeToByteArray(), 2_000)
+        a.markEdited("Lang.md")
+        a.syncNow()
+        b.syncNow()
+        assertEquals(setOf("Lang.md"), hostA.files.keys.toSet())
+        assertEquals(short, hostA.read("Lang.md").decodeToString())
+        assertEquals(short, hostB.read("Lang.md").decodeToString())
+    }
+
+    /** The guard stays for a file no editor of this device wrote: the server's version comes back, the short one is kept. */
+    @Test
+    fun aNoteCutOffOutsideTheEditorIsStillNotUploaded() = chunkedPair(limits = null) {
+        val long = "# Lang\n\n" + (1..400).joinToString("\n") { "Zeile $it mit etwas Text" } + "\n"
+        hostA.put("Lang.md", long.encodeToByteArray(), 1_000)
+        // An edit that was uploaded leaves no mark behind for a later loss.
+        a.syncNow()
+        hostA.put("Lang.md", (long + "Ende\n").encodeToByteArray(), 1_500)
+        a.markEdited("Lang.md")
+        a.syncNow()
+        b.syncNow()
+        hostA.put("Lang.md", "# Lang\n".encodeToByteArray(), 2_000)
+        a.syncNow()
+        b.syncNow()
+        assertEquals(long + "Ende\n", hostB.read("Lang.md").decodeToString())
+        assertEquals(long + "Ende\n", hostA.read("Lang.md").decodeToString())
+    }
+
+    /** FN-19: the key store does not answer once after a restart of the tablet. The sync stayed off until the next start. */
+    @Test
+    fun aSignInThatCannotBeReadOnceIsReadAgain() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val first = engine(SyncApi(server), host, "Tablet")
+        first.registerAndSettle("ada@example.com", "correct horse")
+        first.close()
+        for (byTheTimer in listOf(true, false)) {
+            val reads = java.util.concurrent.atomic.AtomicInteger()
+            val locked = object : SyncHost by host {
+                override suspend fun readSecrets(): String? {
+                    if (reads.incrementAndGet() == 1) throw java.io.IOException("key store")
+                    return host.readSecrets()
+                }
+            }
+            val tablet = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, secretsRetryScale = if (byTheTimer) 0.02 else 1.0))
+            tablet.attach(locked)
+            try {
+                tablet.start()
+                assertEquals(SyncStatus.SIGNED_OUT, tablet.state.value.status)
+                assertEquals(1, tablet.state.value.log.count { it.text.contains("could not be read") })
+                // The user comes back to the app before the timer.
+                if (!byTheTimer) tablet.resumeAutomaticSync()
+                withTimeout(4_000) { while (tablet.completedCycles() == 0L) delay(20) }
+                assertNotNull(host.readSecrets(), "the stored sign-in stays")
+            } finally {
+                tablet.close()
+            }
+        }
+    }
+
+    /** FN-75: the automatic key upgrade signed every other device out. A password change still does. */
+    @Test
+    fun theKeyUpgradeKeepsTheOtherDevicesSignedInAndAPasswordChangeDoesNot() = runBlocking {
+        val server = MemorySyncServer()
+        val tablet = engine(SyncApi(server), MemoryHost("a"), "Tablet")
+        val laptop = engine(SyncApi(server), MemoryHost("b"), "Laptop")
+        try {
+            registerLegacy300k(server, "old@example.com")
+            server.failPassword = true
+            tablet.loginAndSettle("old@example.com", "correct horse")
+            server.failPassword = false
+            laptop.loginAndSettle("old@example.com", "correct horse")
+            assertEquals(600_000, SyncApi(server).prelogin("old@example.com").iterations)
+            tablet.syncNow()
+            assertEquals(SyncStatus.IDLE, tablet.state.value.status)
+            laptop.changePassword("correct horse", "brand new secret")
+            assertEquals(listOf(true, false), server.keptSessions)
+            runCatching { tablet.syncNow() }
+            assertNotEquals(SyncStatus.IDLE, tablet.state.value.status)
+        } finally {
+            tablet.close()
+            laptop.close()
+        }
+    }
+
+    private fun inkJson(y: Double, extra: String = "") =
+        """{"schemaVersion":1,"title":"Notiz","paperStyle":"dots","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-12-25T10:00:0${(y * 10).toInt()}.000Z","updatedAt":"2026-12-25T10:00:00.000Z","strokes":[{"points":[{"x":0.1,"y":$y,"t":0,"pressure":0.5},{"x":0.3,"y":$y,"t":9,"pressure":0.5}],"color":"#000000","baseWidth":2,"pressureEnabled":true}$extra]}"""
+
+    /** Drawn on both sides alike: it counts once. */
+    private val sameStroke = """,{"points":[{"x":0.5,"y":0.9,"t":0,"pressure":0.5},{"x":0.6,"y":0.9,"t":9,"pressure":0.5}],"color":"#000000","baseWidth":2,"pressureEnabled":true}"""
+
+    private fun drawnNote(id: String, y: Double, text: String, box: String? = null) =
+        ch.fasrv.fanotes.famd.serializeFamd("$text<!-- fanotes-ink:$id -->\n", emptyFamdPayload("2026-12-25T10:00:00.000Z").also { payload ->
+            payload.fields["ink"] = parseJson(inkJson(y, sameStroke))
+            if (box != null) payload.fields["textFields"] = parseJson("""[{"id":"$box","page":1,"x":0.1,"y":0.1,"w":0.3,"h":0.1,"text":"Feld $box","updatedAt":1000}]""")
+        })
+
+    private fun strokeRows(json: JsonValue.Obj?) = json?.array("strokes")?.items.orEmpty()
+        .map { ((it as JsonValue.Obj).array("points")!!.items.first() as JsonValue.Obj).double("y")!! }.map { Math.round(it * 10) / 10.0 }.sorted()
+
+    private fun packed(entries: Map<String, String>) = ch.fasrv.fanotes.fanote.writeFanote(
+        ch.fasrv.fanotes.fanote.FanoteWriteInput(
+            kind = "markdown", title = "Notiz", created = "2026-12-01T08:00:00.000Z", modified = "2026-12-01T08:00:00.000Z",
+            generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "1", "android"),
+            entries = LinkedHashMap(entries.mapValues { it.value.encodeToByteArray() }),
+        ),
+    ).bytes
+
+    /** FN-26: the first handwriting of a note on two devices became a conflict copy. From both directions. */
+    @Test
+    fun theFirstInkOfTwoDevicesIsUnitedInAnArchive() {
+        for (tabletFirst in listOf(true, false)) chunkedPair(limits = null) {
+            server.fanoteFormat = "converted"
+            val common = "# Notiz\n\nText\n\nEnde\n"
+            hostA.put("Notiz.fanote", packed(mapOf("note.md" to common)), 1_000)
+            a.syncNow()
+            b.syncNow()
+            fun put(host: MemoryHost, id: String, y: Double, text: String) = host.put(
+                "Notiz.fanote",
+                packed(mapOf("note.md" to "$text<!-- fanotes-ink:$id -->\n", "note.famd" to drawnNote(id, y, text, "box$id"), "assets/$id.json" to inkJson(y, sameStroke))),
+                2_000,
+            )
+            // Typed on both sides as well, in different places.
+            put(hostA, "aaaa", 0.2, "# Notiz\n\nText vom Tablet\n\nEnde\n")
+            put(hostB, "bbbb", 0.5, "# Notiz\n\nText\n\nEnde\n\nund mehr\n")
+            val (first, second) = if (tabletFirst) a to b else b to a
+            first.syncNow()
+            second.syncNow()
+            first.syncNow()
+            val writes = server.puts()
+            second.syncNow()
+            first.syncNow()
+            assertEquals(writes, server.puts(), "both devices are settled")
+            val id = if (tabletFirst) "aaaa" else "bbbb"
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(setOf("Notiz.fanote"), host.files.keys.toSet())
+                val archive = ch.fasrv.fanotes.fanote.openFanote(host.read("Notiz.fanote"))
+                assertEquals("# Notiz\n\nText vom Tablet\n\nEnde\n\nund mehr\n<!-- fanotes-ink:$id -->\n", archive.read("note.md").decodeToString())
+                val note = ch.fasrv.fanotes.famd.parseFamd(archive.read("note.famd").decodeToString())
+                assertEquals(id, ch.fasrv.fanotes.famd.noteInkId(note.markdown))
+                assertEquals(listOf(0.2, 0.5, 0.9), strokeRows(note.payload?.obj("ink")))
+                assertEquals(setOf("boxaaaa", "boxbbbb"), note.payload!!.array("textFields")!!.items.map { (it as JsonValue.Obj).string("id") }.toSet())
+                // The web app reads only the record.
+                assertEquals(listOf(0.2, 0.5, 0.9), strokeRows(parseJson(archive.read("assets/$id.json").decodeToString()) as JsonValue.Obj))
+            }
+        }
+    }
+
+    /** The same for a note as `.md`, `.famd` and record. */
+    @Test
+    fun theFirstInkOfTwoDevicesIsUnitedInSeparateFiles() {
+        for (tabletFirst in listOf(true, false)) chunkedPair(limits = null) {
+            hostA.put("Notiz.md", "# Notiz\n\nText\n\nEnde\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            b.syncNow()
+            fun put(host: MemoryHost, id: String, y: Double, text: String) {
+                host.put("Notiz.md", "$text<!-- fanotes-ink:$id -->\n".encodeToByteArray(), 2_000)
+                host.put("Notiz.famd", drawnNote(id, y, text).encodeToByteArray(), 2_000)
+                host.put(".fanotes/assets/$id.json", inkJson(y, sameStroke).encodeToByteArray(), 2_000)
+            }
+            put(hostA, "aaaa", 0.2, "# Notiz\n\nText vom Tablet\n\nEnde\n")
+            put(hostB, "bbbb", 0.5, "# Notiz\n\nText\n\nEnde\n\nund mehr\n")
+            val (first, second) = if (tabletFirst) a to b else b to a
+            first.syncNow()
+            second.syncNow()
+            first.syncNow()
+            val writes = server.puts()
+            second.syncNow()
+            first.syncNow()
+            assertEquals(writes, server.puts(), "both devices are settled")
+            val id = if (tabletFirst) "aaaa" else "bbbb"
+            for (host in listOf(hostA, hostB)) {
+                assertEquals(setOf("Notiz.md", "Notiz.famd", ".fanotes/assets/aaaa.json", ".fanotes/assets/bbbb.json"), host.files.keys.toSet())
+                val text = "# Notiz\n\nText vom Tablet\n\nEnde\n\nund mehr\n<!-- fanotes-ink:$id -->"
+                assertEquals(text + "\n", host.read("Notiz.md").decodeToString())
+                val note = ch.fasrv.fanotes.famd.parseFamd(host.read("Notiz.famd").decodeToString())
+                assertEquals(text, note.markdown.trimEnd())
+                assertEquals(listOf(0.2, 0.5, 0.9), strokeRows(note.payload?.obj("ink")))
+                assertEquals(listOf(0.2, 0.5, 0.9), strokeRows(parseJson(host.read(".fanotes/assets/$id.json").decodeToString()) as JsonValue.Obj))
+            }
+        }
+    }
+
+    /** The usual case: the computer's page has grown. One page, every stroke where it was on the paper. */
+    @Test
+    fun theFirstInkOnPagesOfDifferentSizesIsUnited() = chunkedPair(limits = null) {
+        server.fanoteFormat = "converted"
+        hostA.put("Notiz.fanote", packed(mapOf("note.md" to "# Notiz\n")), 1_000)
+        a.syncNow()
+        b.syncNow()
+        fun entries(id: String, famd: String) = packed(mapOf("note.md" to "# Notiz\n<!-- fanotes-ink:$id -->\n", "note.famd" to famd))
+        hostA.put("Notiz.fanote", entries("aaaa", drawnNote("aaaa", 0.2, "# Notiz\n")), 2_000)
+        hostB.put("Notiz.fanote", entries("bbbb", drawnNote("bbbb", 0.5, "# Notiz\n").replace("\"sourceHeight\":1273", "\"sourceHeight\":2546")), 2_000)
+        a.syncNow()
+        b.syncNow()
+        a.syncNow()
+        val writes = server.puts()
+        b.syncNow()
+        a.syncNow()
+        assertEquals(writes, server.puts())
+        for (host in listOf(hostA, hostB)) {
+            assertEquals(setOf("Notiz.fanote"), host.files.keys.toSet())
+            val ink = ch.fasrv.fanotes.famd.parseFamd(ch.fasrv.fanotes.fanote.openFanote(host.read("Notiz.fanote")).read("note.famd").decodeToString()).payload!!.obj("ink")!!
+            assertEquals(2546.0, ink.double("sourceHeight"))
+            val rows = ink.array("strokes")!!.items.map { ((it as JsonValue.Obj).array("points")!!.items.first() as JsonValue.Obj).double("y")!! }.sorted()
+            for ((want, got) in listOf(0.1, 0.45, 0.5, 0.9).zip(rows)) assertEquals(want, got, 1.0 / 65_535)
+            assertEquals(4, rows.size)
+        }
+    }
+
     @Test
     fun theStreamedGcmIsByteForByteTheCipherOfEncryptBytes() {
         val keys = deriveSyncKeys(ByteArray(32) { it.toByte() })
@@ -4809,6 +5532,11 @@ private class StagedHost(private val inner: MemoryHost, journal: java.io.File) :
         val stored = synchronized(inner.files) { inner.files.getValue(path) }
         return SyncScanEntry(path, stored.first.size.toLong(), stored.second)
     }
+
+    override suspend fun writeVerifiedIfUnchanged(path: String, open: () -> java.io.InputStream, size: Long, sha256: String, mtimeMs: Long, expectedSha256: String?): SyncScanEntry? {
+        val now = synchronized(inner.files) { inner.files[path]?.first }?.let { sha256Hex(it) }
+        return if (now == expectedSha256) writeVerified(path, open, size, sha256, mtimeMs) else null
+    }
 }
 
 /** A user-picked (SAF) folder: [MemoryHost] that refuses the names the shared storage would rename. */
@@ -4910,6 +5638,8 @@ private class MemorySyncServer : SyncTransport {
     /** Makes the password-change endpoint answer 503 (the key-derivation upgrade must then change nothing). */
     @Volatile var failPassword = false
     @Volatile var passwordRequests = 0
+    /** Per password change: did it ask to keep the other sessions? Without that they end, as on the real server. */
+    val keptSessions = mutableListOf<Boolean>()
 
     private val accounts = linkedMapOf<String, Account>()
     private val sessions = linkedMapOf<String, String>()
@@ -4920,6 +5650,9 @@ private class MemorySyncServer : SyncTransport {
 
     /** The size guard refuses every PUT over a live entry, as for a blank or collapsed body. */
     @Volatile var refuseOverwrites = false
+
+    /** As sync-api.mjs: a short body over a deleted name is judged against the version that was deleted, before the revision is. */
+    @Volatile var guardTombstones = false
 
     /** `/changes` leaves these files out but still moves `nextSince` past them, as for a lost entry. */
     @Volatile var hiddenIds: Set<String> = emptySet()
@@ -5193,6 +5926,12 @@ private class MemorySyncServer : SyncTransport {
         account.authKey = body.string("newAuthKey") ?: return json(400, """{"error":"auth"}""")
         account.kdf = SyncKdf(kdf.string("algorithm") ?: "", kdf.double("iterations")?.toInt() ?: 0, kdf.string("salt") ?: "")
         account.wrap = SyncKeyWrap(wrap.string("iv") ?: "", wrap.string("data") ?: "")
+        val keep = body.bool("keepSessions") == true
+        synchronized(keptSessions) { keptSessions += keep }
+        if (!keep) {
+            val own = header(request, "Authorization")?.removePrefix("Bearer ")?.trim()
+            sessions.entries.removeAll { it.value == account.id && it.key != own }
+        }
         return json(200, "{}")
     }
 
@@ -5255,6 +5994,10 @@ private class MemorySyncServer : SyncTransport {
         val base = header(request, "If-Match")?.trim('"')?.toLongOrNull() ?: return json(428, """{"error":"if-match"}""")
         val current = account.files[id]
         val currentRevision = current?.revision ?: 0L
+        if (guardTombstones && current?.deleted == true && current.archived >= 4096L && header(request, "X-FaNotes-Clear") != "1") {
+            val size = request.body?.size ?: 0
+            if (size <= 1024 || size * 4 < current.archived) return conflict(current, id, "guard")
+        }
         if (currentRevision != base) return conflict(current, id, "stale")
         val declared = header(request, "X-FaNotes-Sha256") ?: return json(400, """{"error":"sha"}""")
         val body = request.body ?: ByteArray(0)
@@ -5279,7 +6022,7 @@ private class MemorySyncServer : SyncTransport {
         val current = account.files[id]
         if ((current?.revision ?: 0L) != base) return conflict(current, id, "stale")
         account.revision += 1
-        account.files[id] = FileEntry(id, account.revision, true, 0, null, null, ByteArray(0))
+        account.files[id] = FileEntry(id, account.revision, true, 0, null, null, ByteArray(0), current?.size ?: 0L)
         return json(200, """{"revision":${account.revision}}""")
     }
 
@@ -5348,5 +6091,7 @@ private class MemorySyncServer : SyncTransport {
         val sha256: String?,
         val meta: String?,
         val blob: ByteArray,
+        /** Of a deleted one: how large the last version was. */
+        val archived: Long = 0L,
     )
 }

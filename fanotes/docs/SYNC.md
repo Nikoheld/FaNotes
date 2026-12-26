@@ -48,6 +48,10 @@ vault secret ──HKDF-SHA256──▶ data key   AES-256-GCM for file contents
 - **Password change** re-derives, re-wraps the same vault secret under the new wrapping key
   and revokes every other device: they must sign in again. File blobs are not re-encrypted
   because the vault secret does not change.
+- **Key renewal.** After a password sign-in to an account with an older iteration count the app renews the derivation with
+  the same password by itself. It sends `"keepSessions": true`: the server then keeps the other devices signed in. A server
+  that does not know the field signs them out; the app sees that in the device list and says so. A real password change
+  never sends the field.
 - **Forgotten password** cannot be reset: without the password no key exists that unwraps
   the vault secret. The UI says so before an account is created.
 - Every file blob is `12-byte IV ‖ AES-GCM(data key, plaintext, additional data = file id)`.
@@ -60,11 +64,17 @@ Electron `safeStorage` (OS keychain / DPAPI / libsecret) in the user-data direct
 build keeps them in the IndexedDB `meta` store of the vault database. Per-vault sync state
 (cursor, known files with revision and hash) is stored next to them.
 
+**A keyring that is locked** makes nothing look missing: only a file that is not there means "no sign-in" or "no device
+keys". At the start the app tries to read the sign-in again after 5, 15 and then every 60 seconds, and with "Erneut
+versuchen" in the settings. Device keys that cannot be read are never replaced or removed (no account without a password
+can be made meanwhile). A sign-in that cannot be read is copied to `account.secret.unreadable-<hash>` before a new one
+takes its place.
+
 ## What the server knows
 
 Per account: username (optional on accounts made before usernames) and e-mail address (optional; either one signs in), the published sharing public key and its vault-secret-wrapped private half, scrypt hash of the auth key, KDF salt and
 iteration count, the wrapped vault secret, device names and platforms, session token hashes
-with timestamps, and a file table of `{ id, revision, size, sha256(plaintext), encrypted meta,
+with timestamps, and a file table of `{ id, revision, size, sha256(ciphertext), encrypted meta,
 deleted, updatedAt, deviceId }`. Blobs live at `accounts/<id>/blobs/<fileId>`. File names,
 folder structure and contents are never visible to the server; sizes and change times are.
 
@@ -170,7 +180,10 @@ archives and clashes always go through the normal cycle. The cursor does not mov
 `.markdown`, `.famd`, PDFs, writing projects (`*.story`) and everything under `.fanotes/` (companions,
 `pdf-side` pages, metadata, the per-device account statistics in `.fanotes/stats/`, see STATISTICS.md). Images and other files are attachments. Every
 synced file type stands in the desktop's file tree (`electron/tree-files.cjs`), also one FaNotes cannot open. Turned on again, the
-setting lists everything from the start, because the skip list holds only 1,000 entries. Linked folders (folder locations)
+setting lists everything from the start, because the skip list holds only 1,000 entries. Entries that did not fit
+(a linked folder that is offline for long) are remembered as a mark in the state: once there is room again, or that folder is
+back, everything is listed from the start. Marks for deleted and renamed files have no limit. The desktop lists the vault in a
+worker thread (`electron/sync-scan.cjs`), so a big vault does not hold up the pen. Linked folders (folder locations)
 take part: the desktop host walks their real folders and maps files back to the logical path; a file that
 is new on this device is written to the folder's first location. Local-only: other dot folders, history,
 trash, caches, temp and lock files.
@@ -178,7 +191,8 @@ trash, caches, temp and lock files.
 **Failures are never silent.** A file that cannot upload (above 100 MB, unreadable or damaged, refused by
 the server, account storage full) is listed in `failed` with its reason: the status line reads "3 Dateien
 nicht hochgeladen", Settings → Konto & Sync lists each file with a retry button. One refused file does not stop the
-files after it; sign-in, network and server-wide errors still end the cycle.
+files after it. Changes that wait (an open note, notes in the new format before the account is converted) are named as such,
+never "synced". A note with two versions is announced once on every device. Sign-in, network and server-wide errors still end the cycle.
 
 **Reconciliation.** On start, after sign-in and after a connection came back (offline error or the `online`
 event) the cycle first compares the local manifest with the server's file table (`/changes?since=0`,
@@ -192,8 +206,13 @@ Skipped: the local history (`.fanotes/history`), the tablet trash (`.fanotes/tra
 other than `.fanotes/`, editor lock files (`.~lock.*`, `~$*`, `*.tmp`), `.DS_Store`,
 `Thumbs.db`, `desktop.ini`, and anything above 100 MB (reported in the log).
 
-Conflict copies are named `<name> (Konflikt <device> <YYYY-MM-DD HH-MM>).<ext>` next to the
-original and are listed in Settings → Konto & Sync until dismissed.
+**A note that became much shorter** (under a quarter, from 4 KB) is uploaded only when the user cut it in the open editor,
+which had loaded the whole file (`markEdited`; kept in the state until the upload). Otherwise it may be half a file: it
+becomes a conflict copy and the note comes back.
+
+Conflict copies are named `<name> (Konflikt <device> <YYYY-MM-DD HH-MM>).<ext>` in every interface language, because
+installed versions find them by that word. Read are also `Conflict`, `Conflit` and `Conflitto`, for a later version that
+writes them. They stand next to the original and are listed in Settings → Konto & Sync until dismissed.
 
 ## Conflicts
 
@@ -237,6 +256,43 @@ upload. Both take the same path (`applyRemote`), in this order:
    ("... wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.").
 3. **Conflict copy** as before, whenever 1 and 2 do not apply. Nothing is ever dropped.
 
+**A new note under a freed name.** A note was renamed, moved or trashed, and another one takes its name before the sync ran.
+The server still has the old note under that path. Nobody may take the new note for an edit of the old one:
+
+1. The user's own rename, move or trash marks the path and the files the app really took along (`markGone`; the desktop's
+   main process lists them, `electron/gone-files.cjs`). A companion that is missing for another reason is not in that list and is
+   put back. Marks of a conversion or an import do not count for the rules below.
+   The files go one after the other, and the list is only known at the end. So the path and the names that can go along are noted
+   *before* the first one moves (`beginLeaving`, `leaving` in the sync state) and withdrawn when the change ended, also when it
+   failed. While one is noted, a sync puts no missing file back, and it looks once more right before it writes one that it had
+   already downloaded. When the app ended in the middle, the next push settles the note: what is gone gets the user's mark, what
+   still lies there is not deleted, and what cannot be reached waits (`settleLeaving`).
+2. A file at or under a marked path whose size or time is not that of the synced version is remembered as *replaced*
+   (`replaced` in the sync state) until it was uploaded or is gone: the mark ends with one cycle, the upload may not.
+3. A replaced file goes up as it is, however much smaller, also while it is still empty. One that cannot be read waits: it is
+   neither sent nor overwritten. The task list and the calendar keep their own rule. A replaced `.fanote` counts as unchanged
+   only when its bytes are the same, not when only its text is (an untouched template), and a delete from elsewhere, meant
+   for the old note, does not take it.
+   When the delete of the old note is already on the server, there is no common version left to compare with, and the server
+   guards the deleted note against a much shorter one. This device therefore remembers the names it freed with the revision of
+   that delete (`freed`, the last 500; also for a rename outside the app that it recognised) and sends the clear flag when the
+   server still has exactly that delete. A name freed on *another* device is not covered: a short note there is listed as not
+   uploaded until it has grown.
+4. When the other device edited the old note meanwhile, the new note keeps the name and the edited old one becomes a conflict
+   copy. The device with the new note knows that from 2. The other device knows it from the archive: with a common version, and
+   when the `created` of one side is **later** than the `created` of the common version (compared as times), the two are not
+   merged, whatever the entries are (text, ink, pictures, side pages). The same date decides whether a remote version with the
+   text of the common one "differs only in its preview": a later one is another note. "Later", not "different", because a merge
+   may take the earlier date. With an earlier date the two merge, and this device's version goes whole into its history first.
+   A missing or unreadable date says nothing, and the lists are exempt. A merge writes the `created` of the common version,
+   so the date does not get later for the same note. (Exception: undo a conversion and convert again. The harm is a copy.)
+   Shared cases: `scripts/fixtures/fanote-another-note-cases.json`.
+
+Limits: an *older* note that was renamed to the freed name is merged like an edit on the other device. A loose `.md`/`.famd`
+has no such date: when the device with the new note syncs first and both notes share lines, the other device still merges its
+edit into the new note. Its own version goes whole into the note's history first when the merge takes a quarter of its lines
+or half of its ink away (`losesMuch` in `electron/note-history.cjs`), not only every 12 hours.
+
 The common version (the *merge base*) is kept per note by the desktop (`mergeBases`): the exact
 ciphertext the server holds for the revision this device last synced, encrypted with the vault's data
 key, in its own slot of the sync state store (`state-<sha256(account, vault, file id)>.json` in the sync
@@ -259,6 +315,22 @@ The board takes the strokes in at its next quiet moment (`arrivedInk`). Until th
 file. A version that is no longer known (after a restart, or many pages ago) counts as the file when the save began.
 The save only replaces the file it read, five attempts at most; on a drive that reports another time or inode at every look
 the bytes decide.
+
+### The first ink of a note, drawn on two devices
+
+Each device gives new ink its own id and its own page size, so two first drawings used to be two different pages and
+always ended as a conflict copy. When the common version has no ink and no ink link, they are merged
+(`src/lib/sync/firstInk.ts`, Kotlin twin `FirstInkMerge.kt`, shared cases in `scripts/fixtures/first-ink-cases.json`):
+
+- The remote id wins; this device's link in the text is changed to it and the text is merged as usual.
+- Both drawings go on one page: the larger origin, and from there the larger rest of either page, per axis. Points move by
+  the rule of a growing page, `new = (old * old size + added paper) / new size`. A side that is on that page already keeps
+  its points as they are. All strokes stay, equal ones once.
+- `title`, `paperStyle` and `createdAt` take this device's value when both differ. What only one side has is kept.
+- The drawing record of the winning id gets the merged ink when it is on this device; the other record stays.
+- Both notes are kept as before when there is no common version, one stroke id stands for two strokes, both sides have
+  different sections, or the page sizes differ and a side has text boxes, note links, annotations, sections or a stroke
+  without readable points.
 
 ### `.fanotes/` metadata
 

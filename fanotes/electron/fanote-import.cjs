@@ -22,6 +22,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
 const layout = require('./fanote-layout.cjs')
 const { ALIASES_PATH, UNREADABLE, assertReadable, claimAlias, dropAliases, isConflictCopy } = require('./fanote-aliases.cjs')
@@ -155,7 +156,7 @@ const underPrefix = (relative, prefixes) => prefixes.some((prefix) => {
 // ── Atomic JSON (journal, aliases) ───────────────────────────────────────────────────────────────────────────────
 
 const writeJsonAtomic = async (target, value, { makeFolder = true } = {}) => {
-  if (makeFolder) await fsp.mkdir(path.dirname(target), { recursive: true })
+  if (makeFolder) await makeFolders(path.dirname(target))
   const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
   const handle = await fsp.open(temporary, 'wx', 0o600)
   try {
@@ -541,7 +542,7 @@ const temporaryBeside = (target) => path.join(path.dirname(target), `.fanotes-${
  */
 const moveExclusive = async (source, destination, { forceCopy = false, copy = (from, to) => fsp.copyFile(from, to, fs.constants.COPYFILE_EXCL) } = {}) => {
   // Within one folder there is none to make: if it is not there, a share went away, and it would be made on the disk below.
-  if (path.dirname(source) !== path.dirname(destination)) await fsp.mkdir(path.dirname(destination), { recursive: true })
+  if (path.dirname(source) !== path.dirname(destination)) await makeFolders(path.dirname(destination))
   if (await exists(destination)) return 'exists'
   const unlinkSourceOrUndo = async () => {
     try {
@@ -690,9 +691,10 @@ const SETTLE_MS = 3_000
 const RECORD_TRIES = 4
 const PREVIEW_MS = 30_000
 const SPACE_RESERVE = 1.2
-/** The second note of one stem (`X.md` beside `X.pdf`): `X (PDF).fanote`, `X (PDF 2).fanote`, ... Part of the format. */
-const KIND_LABEL = Object.freeze({ markdown: 'Markdown', famd: 'Handschrift', pdf: 'PDF', story: 'Schreibprojekt' })
 const MAX_NAME_BYTES = 255
+
+/** `listCopies` from the renderer: old list files that cannot be united with their archive, path -> SHA-256. */
+const listCopiesOf = (options) => Object.fromEntries(Object.entries(options?.listCopies ?? {}).filter(([relative, sha]) => layout.isListFile(relative) && typeof sha === 'string'))
 
 /** `<stem><suffix>.fanote`, the stem shortened when the name would be too long for a file system. */
 const archiveName = (dir, stem, suffix = '') => {
@@ -774,7 +776,8 @@ const familiesOf = async (scan, loc) => {
     const identity = (item) => `${item.kind}${item.kind === 'markdown' ? item.main.extension.toLowerCase() : ''}`
     ordered.forEach((item, index) => families.push({
       // `waits`: handwriting on a PDF that is not here, beside a text: neither the text's nor a page of its own.
-      ...item, ...(problem ? { problem } : {}), dir: item.main.dir, stem: item.main.stem, plain: index === 0,
+      ...item, ...(problem ? { problem } : {}), dir: item.main.dir, stem: item.main.stem,
+      plain: index === 0 && !layout.isListNameOfOther(item.main.dir, item.main.stem, item.kind, item.main.extension),
       // `X.pdf` beside `X.PDF`: an X.fanote of this kind is the other one's, not an older version of this note.
       twin: ordered.slice(0, index).some((other) => identity(other) === identity(item)),
     }))
@@ -1388,14 +1391,14 @@ const createImporter = (config = {}) => {
     }
     const digest = sha256([...note].sort(([a], [b]) => (a < b ? -1 : 1)).map(([entry]) => `${entry}\0${files.find((file) => file.entry === entry).sha}\n`).join('')).slice(0, 8)
     // Written since the scan, by another program on the same share or by the sync: an archive to look into like the others.
-    for (const suffix of ['', ` (${KIND_LABEL[kind]})`]) {
+    for (const suffix of ['', layout.kindSuffix(kind)]) {
       const name = archiveName(dir, stem, suffix)
       const info = listed(name) ? null : await statIfThere(await physical(name))
       if (!info?.isFile() || !info.size) continue
       archives.set(fold(name), name)
       ctx.names.add(name)
     }
-    const labelled = (number) => archiveName(dir, stem, number === 1 ? ` (${KIND_LABEL[kind]})` : ` (${KIND_LABEL[kind]} ${number})`)
+    const labelled = (number) => archiveName(dir, stem, layout.kindSuffix(kind, number))
     const isConflictOf = (name) => {
       const base = fold(name.slice(0, -layout.FANOTE_EXTENSION.length))
       return [...archives.values()].filter((other) => fold(other).startsWith(`${base} (konflikt `) && !other.slice(name.length - layout.FANOTE_EXTENSION.length).includes('/'))
@@ -1422,6 +1425,9 @@ const createImporter = (config = {}) => {
       const opened = await open(name)
       if (opened && covers(opened)) return { covered: name, opened }
     }
+    // An old task list or calendar beside its archive: its entries go into that one (looseLists.ts). A copy of its own only
+    // when the renderer found that exactly these bytes cannot be united.
+    if (layout.isListFile(main.path) && listed(own[0]) && ctx.listCopies[main.path] !== files.find((file) => file.path === main.path).sha) return { problem: 'busy' }
     if (kind === 'famd') {
       const join = await joinFor(ctx, family, files)
       if (join) return join
@@ -1475,7 +1481,7 @@ const createImporter = (config = {}) => {
         keep()
         return { target, made: false }
       }
-      await fsp.mkdir(path.dirname(target), { recursive: true })
+      await makeFolders(path.dirname(target))
       try {
         await fsp.link(source, target)
       } catch (error) {
@@ -1555,7 +1561,7 @@ const createImporter = (config = {}) => {
     const setAside = async () => {
       for (const entry of todo) {
         try {
-          await fsp.mkdir(path.dirname(entry.aside), { recursive: true })
+          await makeFolders(path.dirname(entry.aside))
           await renameWithRetry(entry.source, entry.aside)
           moved.push(entry)
         } catch (error) {
@@ -2170,7 +2176,7 @@ const createImporter = (config = {}) => {
       await cfg.beforeRun(root)
       const limit = options.limit > 0 ? options.limit : Infinity
       const ctx = {
-        root, journal, explicit: options.explicit === true, maxArchiveBytes: options.maxArchiveBytes || 0, loc: await locatorOf(root),
+        root, journal, explicit: options.explicit === true, listCopies: options.listCopies ?? {}, maxArchiveBytes: options.maxArchiveBytes || 0, loc: await locatorOf(root),
         prefixes, id: null, info: null, removed: result.removedPaths, archives: new Map(), names: new Set(), worksheets: new Map(), assets: new Map(), aliases: {}, settled: () => true, picturesUnknown: false, aliasesUnknown: false, listFailures: 0,
         // Stems of notes an interrupted run left half done and that cannot be finished now (`waitWith`).
         waiting: new Set(),
@@ -2446,6 +2452,7 @@ function registerFanoteImportIpc({ handle, host }) {
     exclude: Array.isArray(value?.exclude) && value.exclude.every((item) => typeof item === 'string') ? value.exclude : null,
     synced: value?.synced === true,
     explicit: value?.explicit === true,
+    listCopies: listCopiesOf(value),
     maxArchiveBytes: Number(value?.maxArchiveBytes) > 0 ? Math.floor(Number(value.maxArchiveBytes)) : 0,
     limit: Math.max(1, Math.min(200, Math.floor(Number(value?.limit)) || 50)),
   })
@@ -2456,6 +2463,7 @@ function registerFanoteImportIpc({ handle, host }) {
 }
 
 module.exports = {
+  listCopiesOf,
   ALIASES_PATH,
   BACKUP_INFO,
   BACKUP_ROOT,

@@ -222,6 +222,7 @@
     <string name="eraser">Radierer</string>
     <string name="event">Termin</string>
     <string name="event_deleted">Termin gelöscht</string>
+    <string name="event_deleted_elsewhere">Dieser Termin wurde auf einem anderen Gerät gelöscht. Speichere noch einmal, um ihn wieder hinzuzufügen.</string>
     <string name="event_noun">Termin</string>
     <string name="event_title">Titel des Termins</string>
     <string name="events_messages">Termine und Mitteilungen</string>
@@ -714,6 +715,7 @@
     <string name="target_grade_calculator">Wunschnotenrechner</string>
     <string name="task">Aufgabe</string>
     <string name="task_deleted">Aufgabe gelöscht</string>
+    <string name="task_deleted_elsewhere">Diese Aufgabe wurde auf einem anderen Gerät gelöscht. Speichere noch einmal, um sie wieder hinzuzufügen.</string>
     <string name="task_details">Aufgabendetails</string>
     <string name="tasks">Aufgaben</string>
     <string name="tasks_2">Aufgaben · %1$s</string>
@@ -857,6 +859,7 @@
     <string name="could_not_save_again">Speichern fehlgeschlagen. Versuch es noch einmal.</string>
     <string name="could_not_save_draft">Speichern fehlgeschlagen. Dein Entwurf ist noch offen.</string>
     <string name="note_changed_elsewhere">Diese Notiz wurde inzwischen auf einem anderen Gerät geändert. Deine Fassung ist als «%1$s» erhalten, die Notiz zeigt jetzt die andere Fassung.</string>
+    <string name="note_name_taken_by_another">Unter diesem Namen liegt jetzt eine andere Notiz. Deine Änderungen sind noch nicht gespeichert.</string>
     <string name="note_too_large_to_save">Diese Notiz ist zu gross zum Speichern (über 32 MB). Nichts wurde überschrieben; deine Änderungen sind hier noch offen und auf diesem Handy gesichert. Mach etwas rückgängig oder radiere Handschrift weg, um wieder zu speichern.</string>
     <string name="could_not_save_event">Termin konnte nicht gespeichert werden</string>
     <string name="could_not_save_prefs">Deine Einstellungen konnten nicht gespeichert werden.</string>
@@ -919,6 +922,7 @@
     <string name="starts_at">Beginn</string>
     <string name="sync_failed_local">Sync fehlgeschlagen. Deine lokalen Daten sind verfügbar.</string>
     <string name="task_file_unreadable">Deine Aufgabendatei konnte nicht gelesen werden. Sie blieb unverändert.</string>
+    <string name="list_name_taken">Eine andere Notiz heisst „%1$s“. Benenne sie um, dann lässt sich der Eintrag speichern.</string>
     <string name="task_saved">Aufgabe gespeichert</string>
     <string name="test_notification_sent">Testbenachrichtigung gesendet.</string>
     <string name="time_label">Zeit</string>

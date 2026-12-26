@@ -429,7 +429,7 @@ read-only (their preview) and do not convert `.story` folders; the desktop owns 
 | `minReaderVersion` | lowest reader version that may **edit** the file. A reader whose `FANOTE_READER_VERSION` is lower opens it read-only (shows `preview.pdf`, offers "update FaNotes"), and never writes it |
 | `kind` | `markdown`, `famd`, `pdf` or `story` (3.1). An unknown kind also means read-only |
 | `title` | the note's title at the last content save, for viewers outside FaNotes. The file name stays the title in the app; a rename does **not** rewrite the archive (so a rename stays a cheap sync rename) |
-| `created`, `modified` | ISO-8601 UTC. `modified` changes only when `contentHash` changes |
+| `created`, `modified` | ISO-8601 UTC. `created` is the note's identity: every writer carries it over, and only a new note gets a later one (SYNC.md, "A new note under a freed name"). `modified` changes only when `contentHash` changes |
 | `generator` | app, version, platform of the last writer |
 | `main` | the defining entry of the kind (`note.md`, `note.famd`, `document.pdf`, `story.json`) |
 | `entries` | every entry except `mimetype` and `manifest.json`: SHA-256 (hex) and size of the uncompressed bytes |
@@ -559,6 +559,26 @@ with `source` = contentHash: it is accurate for what can be shown.
   The next desktop that has the note idle refreshes stale previews.
 - **Web:** never renders; read-only in v1.
 
+### 6.2a Which preview is a placeholder
+
+Only the bytes of `preview.pdf` tell, never `preview.source`. In existing notes a placeholder can carry the source of the
+rendered preview it replaced (6.3), and "never rendered" is written in two ways: 64 zeros, and
+`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. Readers must expect both. The two placeholder pages:
+
+| Written by | Bytes | CRC-32 | SHA-256 |
+| --- | --- | --- | --- |
+| Desktop (`electron/fanote-store.cjs`) | 820 | 2188686895 | `0822a61cc1c7cedb854b56719327ed47b8950b19a92205426d08318111122bbf` |
+| Tablet, Kanti+ (`FanoteWorkspace.kt`) | 615 | 2004421409 | `69a0ef702cc45fc559ea46f7618c36f27a8f574901290443b11b2e5f2c7614a7` |
+
+An archive without `preview.pdf` is treated like one with a placeholder. These pages must not change: an app that writes
+another one needs its hash added to this table and to every reader first.
+
+In a sync merge a rendered preview wins over a placeholder and keeps its old source, so it stays stale and is rendered
+again. Where that archive would pass the sync limit, it gets a placeholder. The size guard (a much smaller file does not
+replace a note) stays; an archive passes it with the clear flag only when, compared with the server's version of the
+revision it replaces: without both previews it would pass, every content entry is still there, and each `.md`, `.famd` and
+`.json` entry has at least a quarter of its size.
+
 ### 6.3 Preview-only writes never win
 
 A rewrite that only changed `preview.pdf` (same `contentHash` as the sync base) loses silently against any remote
@@ -620,7 +640,7 @@ appears only in archives from a platform that has never been able to render one.
   Working copies live in `noBackupFilesDir/fanote-work/<vault hash>/` on the tablet and in
   `noBackupFilesDir/fanote-work/` in Kanti+ (one store), never in the cache, which the system may purge.
 - Sync always reads the real files in the vault, never the overlay.
-- Packs happen (timings in 7.3, the same as the desktop):
+- Packs happen (timings in 7.3):
   - when leaving the note;
   - after the idle pause (10 s; 60 s for archives over 32 MiB) and at least every 2 min (10 min);
   - when the process goes to the background (`ProcessLifecycleOwner` `ON_STOP`, in a `NonCancellable` coroutine,
@@ -639,12 +659,12 @@ appears only in archives from a platform that has never been able to render one.
 
 ### 7.3 Timings
 
-Desktop and Android use the same values.
+Desktop and Android use the same values but for the first pause: a pack no longer blocks the desktop, so it follows sooner.
 
 | Event | Action |
 |---|---|
 | Each edit | written to the working copy (today's autosave cadence and debounce, unchanged) |
-| 10 s without edits | pack, keeping the old preview (stale). Archives whose stored data exceeds 32 MiB: 60 s |
+| 4 s without edits (Android: 10 s) | pack, keeping the old preview (stale). Archives whose stored data exceeds 32 MiB: 60 s |
 | Continuous editing | pack at least every 2 min (≤ 32 MiB stored data) or every 10 min (larger) |
 | Scan of a sync cycle (desktop) | pack copies of at most 32 MiB not edited for 2 s, or, unless text was saved in the last 10 s, with edits older than 10 s. Saved ink starts a cycle soon after the pen rests (SYNC.md). A save of the page statistics alone is no edit here |
 | Note closed, or another note takes its place | render the preview if stale (10 s budget), then pack |
@@ -662,6 +682,12 @@ re-uploads of large archives (risk 0.2).
   `main.cjs` as it is; Android `DirectoryVault` already does the same.
 - **Verify.** Before the rename, the new archive is read back (`openFanote` + CRC of every entry). A writer bug
   cannot replace a good note with a bad one.
+- **What did not change is copied** (desktop). When the archive on disk is still the one this session read or wrote last
+  (size, time and inode), stored entries from 1 MiB on whose file in the working copy is as it was unpacked are copied
+  from the old archive to the new one in pieces, with their CRC and SHA-256 checked on the way; the PDF of a note is
+  never in memory for a pen stroke. The file is read back whole and compared with what was sent, and its entry list,
+  manifest and every other entry are checked. The bytes are those `writeFanote` makes. An entry whose checksum is wrong
+  in the old archive is not copied: the pack starts again from the working copy.
 - **Another program wrote meanwhile** (desktop). The app's own writes and its sync share a queue per path; Syncthing, a
   cloud folder, the folder sync service or another computer on a network drive do not. Right before every attempt to
   rename, the archive is compared with the one the pack was made from (size, time and inode, then SHA-256). When it is a
@@ -693,7 +719,7 @@ At start, and before a session reopens, every session directory is checked:
 
 1. Clean and archive unchanged: delete the session.
 2. Dirty, and the archive on disk is still `archiveSha256` (nothing else wrote it): pack. This is the normal crash
-   case: nothing is lost, at most the last 10 s were not yet packed.
+   case: nothing is lost, at most the last few seconds were not yet packed.
 3. Dirty, and the archive changed meanwhile (sync pulled a newer version, or an external edit): run a three-way
    merge per entry against `base/`:
    - an entry changed on one side only: take that side;
@@ -768,6 +794,8 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
      8 MiB cap as today).
    - Both sides changed: the entry-wise three-way merge of 7.5. Otherwise a whole-archive conflict copy
      `X (Konflikt …).fanote` (one file, the family can no longer split).
+   - A side made later (`created`) than the merge base is another note that took the name: never merged, always the
+     conflict copy. The task list and the calendar are exempt.
    - Kotlin has no text merge today and keeps producing conflict copies, which is safe.
 5. **Preview-only changes** lose silently (6.3).
 6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes` of `GET /account`, or the public

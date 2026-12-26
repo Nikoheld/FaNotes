@@ -24,6 +24,8 @@ const vaultKey = (root, caseInsensitive = false) => crypto.createHash('sha1').up
 const WORKSHEET_FILE = /^pictures\/([a-zA-Z0-9_-]{1,96})\.json$/u
 const exists = (target) => fsp.lstat(target).then(() => true, () => false)
 
+const UNREADABLE_NOW = new Set(['EACCES', 'EPERM', 'EBUSY', 'EIO', 'ETIMEDOUT', 'ESTALE', 'EAGAIN', 'EMFILE', 'ENFILE'])
+
 const isInside = (parent, candidate) => {
   const relative = path.relative(parent, candidate)
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
@@ -285,7 +287,9 @@ class FanoteVault {
       let archive
       try {
         archive = await resolveArchive(candidate.archive)
-      } catch {
+      } catch (error) {
+        // An archive that is locked or cannot be read now is a note that exists. Saying "not there" would show the task list or the calendar as empty.
+        if (UNREADABLE_NOW.has(error?.code)) throw error
         continue
       }
       const summary = await store.peekFanote(archive.target)
@@ -316,6 +320,12 @@ class FanoteVault {
   /** `created` of the note whose working copy is open for this archive, or null: after a replacement on disk it is another one for a moment. */
   openIdentity(root, archivePath) {
     return this.byRoot.get(this.rootKey(root))?.get(archivePath)?.manifest?.created ?? null
+  }
+
+  /** The file of an entry in the working copy of an archive that is open right now, or null. Opens nothing. */
+  openEntry(root, archivePath, entry) {
+    const session = this.byRoot.get(this.rootKey(root))?.get(archivePath)
+    return session && !session.recovering ? path.join(session.entriesDir, ...entry.split('/')) : null
   }
 
   /** Like resolve(), but only finds the archive (for rename, move, trash, reveal): no session is opened. */

@@ -222,6 +222,7 @@
     <string name="eraser">Eraser</string>
     <string name="event">Event</string>
     <string name="event_deleted">Event deleted</string>
+    <string name="event_deleted_elsewhere">This event was deleted on another device. Save again to add it back.</string>
     <string name="event_noun">event</string>
     <string name="event_title">Event title</string>
     <string name="events_messages">Events &amp; messages</string>
@@ -714,6 +715,7 @@
     <string name="target_grade_calculator">Target-grade calculator</string>
     <string name="task">Task</string>
     <string name="task_deleted">Task deleted</string>
+    <string name="task_deleted_elsewhere">This task was deleted on another device. Save again to add it back.</string>
     <string name="task_details">Task details</string>
     <string name="tasks">Tasks</string>
     <string name="tasks_2">Tasks · %1$s</string>
@@ -857,6 +859,7 @@
     <string name="could_not_save_again">Could not save. Please try again.</string>
     <string name="could_not_save_draft">Could not save. Your draft is still open.</string>
     <string name="note_changed_elsewhere">This note was changed on another device meanwhile. Your version was kept as “%1$s”, and the note now shows the other version.</string>
+    <string name="note_name_taken_by_another">Another note has this name now. Your changes are not saved yet.</string>
     <string name="note_too_large_to_save">This note is too large to save (over 32 MB). Nothing was overwritten; your changes are still open here and kept on this phone. Undo or erase some handwriting to save again.</string>
     <string name="could_not_save_event">Could not save event</string>
     <string name="could_not_save_prefs">Could not save your preferences.</string>
@@ -919,6 +922,7 @@
     <string name="starts_at">Starts at</string>
     <string name="sync_failed_local">Sync failed. Your local data is available.</string>
     <string name="task_file_unreadable">Your task file could not be read. It has been kept unchanged.</string>
+    <string name="list_name_taken">Another note is called “%1$s”. Rename it, then the entry can be saved.</string>
     <string name="task_saved">Task saved</string>
     <string name="test_notification_sent">Test notification sent.</string>
     <string name="time_label">Time</string>

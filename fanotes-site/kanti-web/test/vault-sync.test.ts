@@ -10,9 +10,9 @@ const text = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(byt
 const enc = (value: string) => new TextEncoder().encode(value)
 
 let server: TestServer
-const signIn = async (store = createMemoryStore()) => {
-  const { authKey, wrappingKey } = await derive(server.origin, EMAIL, PASSWORD)
-  return VaultClient.login({ email: EMAIL, authKey, wrappingKey, deviceName: 'Kanti+ im Browser · Test' }, { origin: server.origin, store })
+const signIn = async (store = createMemoryStore(), email = EMAIL) => {
+  const { authKey, wrappingKey } = await derive(server.origin, email, PASSWORD)
+  return VaultClient.login({ email, authKey, wrappingKey, deviceName: 'Kanti+ im Browser · Test' }, { origin: server.origin, store })
 }
 
 describe('sign-in key split', () => {
@@ -112,5 +112,79 @@ describe('vault client against the real sync API', () => {
     await client.logout()
     expect(await store.load()).toBeNull()
     await expect(client.read('Hausaufgaben.md')).rejects.toMatchObject({ code: 'unauthorized' })
+  }, 60_000)
+
+  it('two reads of the list at once both see all of an account with more than one page of changes', async () => {
+    // An account of its own: this many files use up much of what one account may ask in a minute.
+    const email = 'vault-many@example.test'
+    await registerAccount(server.origin, email, PASSWORD)
+    const writer = await signIn(createMemoryStore(), email)
+    for (let at = 0; at < 510; at += 30) await Promise.all(Array.from({ length: 30 }, (_, i) => writer.create(`Viele/${at + i}.txt`, enc('x'))))
+    const page = await signIn(createMemoryStore(), email)
+    const [one, two] = await Promise.all([page.list(), page.list()])
+    const many = (entries: { path: string }[]) => entries.filter((entry) => entry.path.startsWith('Viele/')).length
+    expect([many(one), many(two)]).toEqual([510, 510])
+  }, 120_000)
+
+  it('an answer that arrives late puts no older entry back', async () => {
+    const other = await signIn()
+    const path = 'Spaet/Notiz.md'
+    await other.create(path, enc('eins'))
+    let hold: Promise<void> | null = null
+    let asked = 0
+    const slowly: typeof fetch = async (input, init) => {
+      const answer = await fetch(input, init)
+      if (String(input).includes('/changes') && hold && asked++ === 0) await hold
+      return answer
+    }
+    const { authKey, wrappingKey } = await derive(server.origin, EMAIL, PASSWORD)
+    const page = await VaultClient.login({ email: EMAIL, authKey, wrappingKey, deviceName: 'Test' }, { origin: server.origin, store: createMemoryStore(), fetchImpl: slowly })
+    await page.sync()
+    await other.remove(path)
+    let release = () => {}
+    hold = new Promise<void>((resolve) => { release = resolve })
+    // This answer (the note is deleted) is held back; meanwhile the note is there again and the page hears of it.
+    const slow = page.sync()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await other.create(path, enc('zwei'))
+    const later = page.sync()
+    // Give the newer answer the chance to overtake (it waits its turn when rounds run one after another).
+    await Promise.race([later, new Promise((resolve) => setTimeout(resolve, 500))])
+    release()
+    await Promise.all([slow, later])
+    expect(text((await page.read(path)).bytes)).toBe('zwei')
+  }, 60_000)
+
+  it.each([['a download that says "deleted"', 'GET'], ['its own removal', 'DELETE']])('a late answer to %s does not hide a file that was made again', async (_name, method) => {
+    const other = await signIn()
+    const path = `Spaet/Wieder-${method}.md`
+    await other.create(path, enc('eins'))
+    let armed = false
+    let release = () => {}
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let answered = () => {}
+    const there = new Promise<void>((resolve) => { answered = resolve })
+    const slowly: typeof fetch = async (input, init) => {
+      if (!armed || !String(input).includes('/files/') || (init?.method || 'GET') !== method) return fetch(input, init)
+      armed = false
+      // The file is gone when this request is answered, and the answer takes a while.
+      if (method === 'GET') await other.remove(path)
+      const answer = await fetch(input, init)
+      answered()
+      await held
+      return answer
+    }
+    const { authKey, wrappingKey } = await derive(server.origin, EMAIL, PASSWORD)
+    const page = await VaultClient.login({ email: EMAIL, authKey, wrappingKey, deviceName: 'Test' }, { origin: server.origin, store: createMemoryStore(), fetchImpl: slowly })
+    await page.sync()
+    armed = true
+    const slow = method === 'GET' ? page.read(path) : page.remove(path)
+    await there
+    await other.create(path, enc('zwei'))
+    await page.sync()
+    release()
+    await slow
+    expect(text((await page.read(path)).bytes)).toBe('zwei')
+    expect((await page.list()).map((entry) => entry.path)).toContain(path)
   }, 60_000)
 })

@@ -45,6 +45,8 @@ const fakeSpawn = ({ reply = '', stdinError = null, code = 0 } = {}) => () => {
   return child
 }
 
+const { readWorkerReply } = require('./qwen-vision-messages.cjs')
+
 test('a worker that exits before reading stdin is reported as a probe error, not an uncaught EPIPE', async (t) => {
   const { root, workerSourcePath } = makeFixture(t)
   const epipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
@@ -104,7 +106,8 @@ test('the Python worker answers a non-object request with a JSON error line', { 
     assert.ok(line, `no output for ${request}: ${run.stderr.slice(-200)}`)
     const reply = JSON.parse(line)
     assert.equal(reply.ok, false)
-    assert.match(reply.error, /Anfrage/u)
+    assert.equal(reply.error.code, 'request-invalid')
+    assert.match(readWorkerReply(reply).error, /Anfrage/u)
   }
 })
 

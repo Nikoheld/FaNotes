@@ -26,7 +26,15 @@ export class HeldTyping {
   /** A dead key (^ or ¨) was pressed: the next key's character comes with its keypress (ê), not with its keydown (e). */
   private dead = false
 
+  /** Something began to wait or was added to what waits (App hands it over in case this window hangs). */
+  onHeld: (() => void) | null = null
+
   get waiting() { return this.steps.length > 0 }
+
+  private push(step: (typeof this.steps)[number]) {
+    this.steps.push(step)
+    this.onHeld?.()
+  }
 
   readonly extension: Extension = [
     // Before every other key handler of the editor: they all do nothing in a locked note.
@@ -42,7 +50,7 @@ export class HeldTyping {
         if (!/^(?:Shift|AltGraph|CapsLock)$/u.test(event.key)) this.dead = false
         if (!plainText(event) && !historyKey(event) && !EDIT_KEYS.has(event.key) && !(this.waiting && LATER_KEYS.has(event.key) && !(event.key === 'Tab' && (event.ctrlKey || event.altKey || event.metaKey)))) return false
         if (plainText(event)) this.hold(view, event.key)
-        else { this.noteCaret(view); this.steps.push({ at: null, event }) }
+        else { this.noteCaret(view); this.push({ at: null, event }) }
         event.preventDefault()
         // The locked editor is no editable element, so shortcuts of the page would take the key for theirs.
         event.stopPropagation()
@@ -52,6 +60,14 @@ export class HeldTyping {
         if (!this.holding || !this.dead || event.key.length !== 1) return false
         this.dead = false
         this.hold(view, event.key)
+        event.stopPropagation()
+        return true
+      },
+      // Text without a key of its own: the emoji panel, dictation, an on-screen keyboard. Keys that wait never get here.
+      beforeinput: (event, view) => {
+        if (!this.holding || event.isComposing || event.inputType !== 'insertText' || !event.data) return false
+        this.hold(view, event.data)
+        event.preventDefault()
         event.stopPropagation()
         return true
       },
@@ -98,8 +114,8 @@ export class HeldTyping {
   hold(view: EditorView, text: string) {
     this.noteCaret(view)
     const last = this.steps[this.steps.length - 1]
-    if (last?.text !== undefined) last.text += text
-    else this.steps.push({ at: null, text })
+    if (last?.text !== undefined) { last.text += text; this.onHeld?.() }
+    else this.push({ at: null, text })
   }
 
   /** A caret that is not where the last waiting key left it is a step of its own. */
@@ -124,6 +140,19 @@ export class HeldTyping {
     const text = copy.state.doc.toString()
     copy.destroy()
     return text === before ? null : text
+  }
+
+  /** What `setAside` would give, and everything goes on waiting. */
+  peek(view: EditorView): string | null {
+    const { holding, steps, caret } = this
+    this.steps = steps.map((step) => ({ ...step }))
+    try {
+      return this.setAside(view)
+    } finally {
+      this.holding = holding
+      this.steps = steps
+      this.caret = caret
+    }
   }
 
   /** The note can be edited again: types what waited, once. */

@@ -222,6 +222,7 @@
     <string name="eraser">Gomma</string>
     <string name="event">Evento</string>
     <string name="event_deleted">Evento eliminato</string>
+    <string name="event_deleted_elsewhere">Questo appuntamento è stato eliminato su un altro dispositivo. Salva di nuovo per rimetterlo.</string>
     <string name="event_noun">evento</string>
     <string name="event_title">Titolo dell’evento</string>
     <string name="events_messages">Eventi e comunicazioni</string>
@@ -716,6 +717,7 @@
     <string name="target_grade_calculator">Calcolatore voto desiderato</string>
     <string name="task">Attività</string>
     <string name="task_deleted">Attività eliminata</string>
+    <string name="task_deleted_elsewhere">Questo compito è stato eliminato su un altro dispositivo. Salva di nuovo per rimetterlo.</string>
     <string name="task_details">Dettagli attività</string>
     <string name="tasks">Attività</string>
     <string name="tasks_2">Attività · %1$s</string>
@@ -859,6 +861,7 @@
     <string name="could_not_save_again">Salvataggio non riuscito. Riprova.</string>
     <string name="could_not_save_draft">Salvataggio non riuscito. La tua bozza è ancora aperta.</string>
     <string name="note_changed_elsewhere">Questa nota è stata modificata nel frattempo su un altro dispositivo. La tua versione è stata conservata come «%1$s», la nota ora mostra l’altra versione.</string>
+    <string name="note_name_taken_by_another">Ora un’altra nota ha questo nome. Le tue modifiche non sono ancora salvate.</string>
     <string name="note_too_large_to_save">Questa nota è troppo grande per essere salvata (oltre 32 MB). Non è stato sovrascritto nulla; le tue modifiche sono ancora aperte qui e salvate su questo telefono. Annulla qualcosa o cancella parte della scrittura a mano per poter salvare di nuovo.</string>
     <string name="could_not_save_event">Impossibile salvare l’appuntamento</string>
     <string name="could_not_save_prefs">Impossibile salvare le tue impostazioni.</string>
@@ -921,6 +924,7 @@
     <string name="starts_at">Inizio</string>
     <string name="sync_failed_local">Sincronizzazione non riuscita. I tuoi dati locali sono disponibili.</string>
     <string name="task_file_unreadable">Impossibile leggere il tuo file dei compiti. È rimasto invariato.</string>
+    <string name="list_name_taken">Un’altra nota si chiama «%1$s». Rinominala per poter salvare la voce.</string>
     <string name="task_saved">Compito salvato</string>
     <string name="test_notification_sent">Notifica di prova inviata.</string>
     <string name="time_label">Ora</string>

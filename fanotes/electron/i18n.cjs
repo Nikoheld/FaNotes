@@ -168,11 +168,7 @@ function applyEnglishUnits(source) {
   const generalOpen = /^Allgemein: (.+) öffnen$/u.exec(source)
   if (generalOpen) return `General: open ${generalOpen[1]}`
   const openNamed = /^(.+): (.+) öffnen$/u.exec(source)
-  if (openNamed) {
-    const translations = catalog()
-    const folder = translations[openNamed[1]] ?? openNamed[1]
-    return `${folder}: open ${openNamed[2]}`
-  }
+  if (openNamed) return `${openNamed[1]}: open ${openNamed[2]}`
   const updateMessage = translateUpdateDiagnosis(source)
   if (updateMessage) return updateMessage
   if (/^\d+ Striche$/u.test(source)) return source.replace('Striche', 'strokes')
@@ -228,8 +224,12 @@ function createCatalogState(translations) {
   return { translations, entries, expression: null }
 }
 
+// Same as src/i18n.ts: quotation marks hold a name of the user, and a folder path is no text at all.
+const QUOTED_NAME = /[„“”«»"]/u
+const FOLDER_PATH = /^(?:~?[\\/]|[A-Za-z]:[\\/])\S/u
+
 function replaceFragments(source, state) {
-  if (!COMPOSED_TEXT.test(source) || !state.entries.length) return source
+  if (!COMPOSED_TEXT.test(source) || QUOTED_NAME.test(source) || FOLDER_PATH.test(source) || !state.entries.length) return source
   state.expression ??= new RegExp(`(?<![\\p{L}\\p{N}])(?:${state.entries.map(([german]) => escapeRegExp(german)).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
   let result = ''
   let cursor = 0
@@ -262,7 +262,11 @@ function loadForeignCatalog(language) {
 
 function localizeForeign(source, language) {
   const state = loadForeignCatalog(language)
-  return state.translations[source] ?? replaceFragments(source, state)
+  if (state.translations[source] !== undefined) return state.translations[source]
+  // As in src/lib/uiTemplates.ts: the note and its folder are names.
+  const openNamed = /^(.+): (.+) öffnen$/u.exec(source)
+  if (openNamed) return language === 'fr' ? `${openNamed[1]} : ouvrir ${openNamed[2]}` : `${openNamed[1]}: apri ${openNamed[2]}`
+  return replaceFragments(source, state)
 }
 
 function englishState() {

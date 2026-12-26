@@ -25,6 +25,7 @@ on:
       - 'fanotes/src/writing/storage.ts'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/electron/sync.cjs'
+      - 'fanotes/electron/sync-scan*'
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/src/lib/famd.ts'
       - 'fanotes/scripts/cross-client-sync-driver.mjs'
@@ -45,6 +46,8 @@ on:
       - 'fanotes/scripts/fanote-electron-*.ts'
       - 'fanotes/electron/famd*'
       - 'fanotes/electron/bitmap-png*'
+      - 'fanotes/electron/note-tags*'
+      - 'fanotes/src/lib/noteTag*'
       - 'fanotes/scripts/check-ink-during-save-electron.mjs'
       - 'fanotes/scripts/lib/x-strokes.py'
       - '.github/workflows/fanote-desktop.yml'
@@ -75,16 +78,22 @@ jobs:
       - name: Bundled format core is up to date
         run: node scripts/build-fanote-core.mjs --check
       - name: The main process's zlib accepts and refuses what the JavaScript reader does; the archive worker
-        run: node --test electron/fanote-native-codec.test.cjs electron/fanote-zip-pool.test.cjs electron/bitmap-png.test.cjs
+        run: node --test electron/fanote-native-codec.test.cjs electron/fanote-zip-pool.test.cjs electron/bitmap-png.test.cjs electron/note-tags.test.cjs
+      - name: A note with a big PDF is packed by copying what did not change (same bytes, damage, another program, memory)
+        run: node --test electron/fanote-copy-pack.test.cjs
       # One retry: the runner itself can stand still for a moment.
       - name: Opening, saving and merging big handwriting does not block the main process
         run: npm run check:fanote-main-pauses || { echo "::warning::main pause check failed once; retrying"; npm run check:fanote-main-pauses; }
+      - name: The file list of the sync is made off the main thread, complete or not at all
+        run: node --test electron/sync-scan.test.cjs electron/sync.test.cjs electron/preload.test.cjs
       - name: Working copies
         run: node --expose-gc scripts/check-fanote-sessions.mjs --big
       - name: Working copies after a power cut
         run: node scripts/check-fanote-power-cut.mjs
       - name: A kill at every file operation of a normal sequence
         run: node scripts/check-fanote-kill.mjs
+      - name: The same with a big PDF that is copied from archive to archive
+        run: node scripts/check-fanote-kill.mjs --copy
       - name: Conversion, backup, journal, convert back
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)

@@ -14,6 +14,7 @@
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
 const zipPool = require('./fanote-zip-pool.cjs')
 const { exclusive, historyFolderName, historyRoot } = require('./note-history.cjs')
@@ -175,7 +176,7 @@ const documentHolder = async (directory, snapshots, documentSha) => {
 }
 
 /**
- * Keeps one version of an archive. `pace` (folder -> time of its newest snapshot) limits how often without `force`.
+ * Keeps one version of an archive: `bytes`, or an archive as `store.outlineOfKnown` gives it. `pace` (folder -> time of its newest snapshot) limits how often without `force`.
  * One at a time per folder: two that read the index together would lose one entry.
  */
 const recordSnapshot = async ({ root, relative, bytes, manifest, force = false, pace = new Map(), log }) => {
@@ -185,7 +186,7 @@ const recordSnapshot = async ({ root, relative, bytes, manifest, force = false, 
   if (paced()) return { paced: true }
   return exclusive(directory, async () => {
     if (paced()) return { paced: true }
-    await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    await makeFolders(directory, { mode: 0o700 })
     const { index, damaged, files } = await loadHistory(directory, relative)
     index.path = relative
     const newest = index.snapshots.at(-1)
@@ -194,7 +195,8 @@ const recordSnapshot = async ({ root, relative, bytes, manifest, force = false, 
     if (paced()) return { paced: true }
     const documentSha = manifest.entries[DOCUMENT]?.sha256 ?? null
     if (newest && files.has(newest.id) && newest.contentHash === manifest.contentHash && newest.documentSha256 === documentSha) return undefined
-    const archive = core.openFanote(bytes)
+    // An archive that was not read as a whole comes with its entries, read when they are asked for.
+    const archive = bytes instanceof Uint8Array ? core.openFanote(bytes) : bytes
     const holder = documentSha ? await documentHolder(directory, index.snapshots, documentSha) : null
     const zipEntries = [{ name: 'manifest.json', data: new TextEncoder().encode(core.canonicalJson(manifest)), method: core.METHOD_DEFLATED }]
     let documentIncluded = false

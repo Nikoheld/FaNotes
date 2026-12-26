@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { uiText, uiFormat } from '../i18n'
 import { reconcileHeldList } from '../lib/quickAccessList'
+import { sidebarDragIsOn, whenPointerLeavesSidebar } from '../lib/sidebarDrag'
 import { ChevronDown, ChevronRight, Clock, File, FileText, Pin, PinOff } from 'lucide-react'
 
 export type QuickAccessNote = { path: string; title: string }
@@ -53,12 +54,12 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
     const apply = () => setShown(latest.current)
     const applyOnFocusLeave = (event: Event) => {
       // Focus moving to the note while the pointer still rests on the sidebar must not reorder the list under it.
-      if (!sidebar.contains((event as FocusEvent).relatedTarget as Node | null) && !sidebar.matches(':hover')) apply()
+      if (!sidebarDragIsOn() && !sidebar.contains((event as FocusEvent).relatedTarget as Node | null) && !sidebar.matches(':hover')) apply()
     }
-    sidebar.addEventListener('pointerleave', apply, { once: true })
+    const stop = whenPointerLeavesSidebar(sidebar, apply)
     sidebar.addEventListener('focusout', applyOnFocusLeave)
     return () => {
-      sidebar.removeEventListener('pointerleave', apply)
+      stop()
       sidebar.removeEventListener('focusout', applyOnFocusLeave)
     }
   }, [pinnedKey, recentKey, shown])
@@ -93,13 +94,13 @@ export function SidebarQuickAccess({ pinned: pinnedNow, recent: recentNow, activ
               const deleted = !exists(note.path) && trashed(note.path)
               return (
               <li key={note.path} className={deleted ? 'is-deleted' : note.path === activePath ? 'is-active' : ''}>
-                <button type="button" className="quick-access__note" title={note.path} aria-disabled={deleted || undefined} onClick={() => open(note.path)}>
+                <button type="button" className="quick-access__note" data-i18n-ignore-attrs="title" title={note.path} aria-disabled={deleted || undefined} onClick={() => open(note.path)}>
                   {/\.pdf$/iu.test(note.path) ? <File size={13} aria-hidden="true" /> : <FileText size={13} aria-hidden="true" />}
-                  <span>{note.title}</span>
+                  <span data-i18n-ignore="">{note.title}</span>
                   {deleted && <span className="sr-only">{`, ${uiText('Diese Notiz wurde gelöscht', 'This note was deleted')}`}</span>}
                 </button>
                 {id === 'pinned' && !deleted && (
-                  <button type="button" className="quick-access__unpin" aria-label={uiFormat('{p1} lösen', 'Unpin {p1}', { p1: note.title })} title="Von der Leiste lösen" onClick={() => onUnpin(note.path)}>
+                  <button type="button" className="quick-access__unpin" data-i18n-ignore-attrs="aria-label" aria-label={uiFormat('{p1} lösen', 'Unpin {p1}', { p1: note.title })} title="Von der Leiste lösen" onClick={() => onUnpin(note.path)}>
                     <PinOff size={12} aria-hidden="true" />
                   </button>
                 )}

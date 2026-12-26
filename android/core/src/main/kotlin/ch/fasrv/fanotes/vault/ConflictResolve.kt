@@ -2,16 +2,27 @@ package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.desk.isMarkdownConflictPath
 import ch.fasrv.fanotes.desk.resolveMarkdownConflict
+import ch.fasrv.fanotes.sync.managedKindOf
+import ch.fasrv.fanotes.sync.managedKindOfPath
+import ch.fasrv.fanotes.sync.mergeManagedText
 
 /**
  * Applies the choice made in the conflict review. [path] is the note under its own name (the server copy), [copyPath]
  * the conflict copy that holds this device's version. The files are handled as bytes: a conflict can be a PDF or an
  * image, and a text round trip would damage those. Throws when the choice cannot be applied, so nothing is dropped
  * silently and the conflict stays listed.
+ *
+ * [copyRemoved] is told the copy's path once the chosen content is in the note and the copy is gone. The caller passes
+ * it to `SyncEngine.markDeleted`: for the sync a file that is merely missing is not a delete, so without the mark the
+ * next cycle fetched the copy again and the conflict was back.
  */
-fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: String) {
+fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: String, copyRemoved: (String) -> Unit) {
     when (choice) {
-        "remote" -> io.delete(copyPath)
+        "remote" -> {
+            // The copy would be the only version left, and its removal now goes to the other devices.
+            if (!io.exists(path)) throw IllegalStateException("Die Serverfassung fehlt.")
+            io.delete(copyPath)
+        }
         "local" -> {
             val local = io.read(copyPath) ?: throw IllegalStateException("Die lokale Fassung fehlt.")
             io.write(path, local)
@@ -21,11 +32,16 @@ fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: St
             if (!isMarkdownConflictPath(path)) throw IllegalArgumentException("Nur Markdown-Notizen lassen sich zusammenführen.")
             val remote = io.read(path)?.decodeToString() ?: throw IllegalStateException("Die Serverfassung fehlt.")
             val local = io.read(copyPath)?.decodeToString() ?: throw IllegalStateException("Die lokale Fassung fehlt.")
-            io.write(path, resolveMarkdownConflict(remote, local, "both").encodeToByteArray())
+            // The task list and the calendar are JSON: entry by entry, or not at all. Two blocks in one file cannot be read.
+            val managed = managedKindOf(remote, local) ?: managedKindOfPath(path)
+            val both = if (managed == null) resolveMarkdownConflict(remote, local, "both")
+            else mergeManagedText(managed, null, local, remote) ?: throw IllegalStateException("Die beiden Fassungen lassen sich nicht sicher vereinen.")
+            io.write(path, both.encodeToByteArray())
             io.delete(copyPath)
         }
         else -> throw IllegalArgumentException("Unbekannte Konfliktlösung.")
     }
+    if (!io.exists(copyPath)) copyRemoved(copyPath)
 }
 
 /**
@@ -41,6 +57,7 @@ fun resolveConflictKeepingPending(
     pendingText: String?,
     at: java.time.Instant,
     deviceName: String,
+    copyRemoved: (String) -> Unit,
 ): String? {
     var kept: String? = null
     if (pendingText != null && pendingText != io.read(path)?.decodeToString()) {
@@ -57,6 +74,6 @@ fun resolveConflictKeepingPending(
         io.write(target, pendingText.encodeToByteArray())
         kept = target
     }
-    resolveConflictFiles(io, path, copyPath, choice)
+    resolveConflictFiles(io, path, copyPath, choice, copyRemoved)
     return kept
 }

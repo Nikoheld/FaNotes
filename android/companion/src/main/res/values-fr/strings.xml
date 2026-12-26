@@ -222,6 +222,7 @@
     <string name="eraser">Gomme</string>
     <string name="event">Événement</string>
     <string name="event_deleted">Événement supprimé</string>
+    <string name="event_deleted_elsewhere">Ce rendez-vous a été supprimé sur un autre appareil. Enregistre à nouveau pour le remettre.</string>
     <string name="event_noun">événement</string>
     <string name="event_title">Titre de l\'événement</string>
     <string name="events_messages">Événements et messages</string>
@@ -716,6 +717,7 @@
     <string name="target_grade_calculator">Calculateur de note visée</string>
     <string name="task">Tâche</string>
     <string name="task_deleted">Tâche supprimée</string>
+    <string name="task_deleted_elsewhere">Cette tâche a été supprimée sur un autre appareil. Enregistre à nouveau pour la remettre.</string>
     <string name="task_details">Détails de la tâche</string>
     <string name="tasks">Tâches</string>
     <string name="tasks_2">Tâches · %1$s</string>
@@ -859,6 +861,7 @@
     <string name="could_not_save_again">Échec de l\'enregistrement. Réessaie.</string>
     <string name="could_not_save_draft">Échec de l\'enregistrement. Ton brouillon est toujours ouvert.</string>
     <string name="note_changed_elsewhere">Cette note a été modifiée entre-temps sur un autre appareil. Ta version a été conservée sous «%1$s», la note affiche maintenant l\'autre version.</string>
+    <string name="note_name_taken_by_another">Une autre note porte maintenant ce nom. Tes modifications ne sont pas encore enregistrées.</string>
     <string name="note_too_large_to_save">Cette note est trop volumineuse pour être enregistrée (plus de 32 MB). Rien n\'a été écrasé ; tes modifications sont toujours ouvertes ici et sauvegardées sur ce téléphone. Annule une action ou efface de l\'écriture manuscrite pour pouvoir enregistrer à nouveau.</string>
     <string name="could_not_save_event">Impossible d\'enregistrer le rendez-vous</string>
     <string name="could_not_save_prefs">Impossible d\'enregistrer tes paramètres.</string>
@@ -921,6 +924,7 @@
     <string name="starts_at">Début</string>
     <string name="sync_failed_local">Échec de la synchronisation. Tes données locales sont disponibles.</string>
     <string name="task_file_unreadable">Ton fichier de tâches n’a pas pu être lu. Il n’a pas été modifié.</string>
+    <string name="list_name_taken">Une autre note s’appelle « %1$s ». Renomme-la pour pouvoir enregistrer l’entrée.</string>
     <string name="task_saved">Tâche enregistrée</string>
     <string name="test_notification_sent">Notification de test envoyée.</string>
     <string name="time_label">Heure</string>

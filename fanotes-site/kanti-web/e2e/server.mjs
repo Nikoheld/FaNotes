@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createECDH, randomBytes } from 'node:crypto'
+import { forwardedSyncPaths, liveCsp, syncBodyLimit } from './nginx.mjs'
 
 const port = Number(process.env.E2E_PORT || 4783)
 const dist = resolve(fileURLToPath(new URL('../dist', import.meta.url)))
@@ -18,6 +19,7 @@ process.env.FANOTES_SYNC_DIR = join(root, 'sync')
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 
 const { handleSyncRequest } = await import(`${site}sync-api.mjs`)
+const forwarded = forwardedSyncPaths()
 const { createSchulnetzRuntime } = await import(`${site}schulnetz-api.mjs`)
 const { createKantiWebApi, createKantiWebAppRoutes, createKantiWebStore } = await import(`${site}kanti-web-api.mjs`)
 
@@ -49,9 +51,9 @@ const TYPES = {
   '.json': 'application/json', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.png': 'image/png', '.webp': 'image/webp', '.xml': 'application/xml', '.txt': 'text/plain', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
 }
 
-// The production CSP (deploy/schulnetz-fasrv.conf) so the e2e tests catch what it would block. Two additions the notes
-// need: blob: for audio and video playback (media-src); images use data: URLs and the PDF worker is a file of the site.
-const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self' blob:; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+// The live site's CSP and body limit, so that the e2e tests catch what they would block.
+const CSP = liveCsp()
+const bodyLimit = syncBodyLimit()
 
 const serveStatic = async (url, response) => {
   const relative = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/u, '')
@@ -73,9 +75,27 @@ const serveStatic = async (url, response) => {
   response.end(body)
 }
 
+let signIns = 0
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://localhost')
+    // The whole suite signs in more often than one address may in 15 minutes (20 times): after 10 sign-ins the browsers
+    // come from the next address, named the way nginx names one.
+    if (url.pathname === '/api/v1/kanti-web/login') signIns += 1
+    request.headers['x-real-ip'] = `192.0.2.${1 + Math.floor(signIns / 10) % 250}`
+    // Like nginx: a browser reaches only the forwarded paths of the sync API. The seeding calls of the tests play the
+    // apps, which have a server name of their own with the whole API.
+    if (url.pathname.startsWith('/api/v1/sync/') && /Mozilla/u.test(request.headers['user-agent'] || '') && !forwarded.test(url.pathname)) {
+      response.writeHead(404, { 'Content-Type': 'text/html' }).end('<h1>404 Not Found</h1>')
+      return
+    }
+    // Like nginx: a browser's body over the limit does not reach the sync API. The seeding calls of the tests play the
+    // apps, which have a server name of their own with a higher limit.
+    if (url.pathname.startsWith('/api/v1/sync/') && /Mozilla/u.test(request.headers['user-agent'] || '') && Number(request.headers['content-length'] || 0) > bodyLimit) {
+      request.resume()
+      response.writeHead(413, { 'Content-Type': 'text/html' }).end('<h1>413 Request Entity Too Large</h1>')
+      return
+    }
     if (url.pathname.startsWith('/api/')) {
       if (await handleSyncRequest(request, response, url)) return
       if (await schulnetz.handle(request, response, url)) return

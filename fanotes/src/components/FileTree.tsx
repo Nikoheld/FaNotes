@@ -65,9 +65,11 @@ import { bestContrastText } from '../lib/colorContrast'
 import { folderPathsIn, nextExpandedFolders } from '../lib/noteQoL'
 import { compareTreeEntries, entryRecency } from '../lib/treeRecency.mjs'
 import { keepRowsInPlace, markNoteOpenOrigin, revealRowInList, takeNoteOpenOrigin } from '../lib/sidebarCalm'
+import { useRowInView, useRowsInView, type RowsInView } from '../lib/rowsInView'
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 import { canPopOut } from '../lib/notePopout'
+import { whenPointerLeavesSidebar } from '../lib/sidebarDrag'
 import { windowTop } from '../lib/windowTop'
 
 type MaybePromise<T = void> = T | Promise<T>
@@ -106,6 +108,8 @@ export type FileTreeProps = {
   onEditFolderPath?: (relativePath: string) => MaybePromise
   /** Opens the toolbar profile choice of a folder (desktop). */
   onToolbarForFolder?: (relativePath: string) => void
+  /** Double click: the note stays open in a tab of its own (a single click shows it in the preview tab). */
+  onKeepOpen?: (relativePath: string) => void
   /** Resolves to the entry's new path when it was renamed. */
   onRename: (relativePath: string, nextName: string) => MaybePromise<string | void>
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
@@ -323,6 +327,7 @@ function parseDragSource(event: DragEvent): { path: string; kind: VaultEntry['ki
 
 type TreeRowApi = {
   click: (event: MouseEvent<HTMLButtonElement>, path: string) => void
+  doubleClick: (path: string) => void
   mouseDown: (event: MouseEvent<HTMLButtonElement>) => void
   dragStart: (event: DragEvent, path: string) => void
   dragEnd: () => void
@@ -346,6 +351,7 @@ type TreeRowProps = {
   multiSelect: boolean
   moveBusy: boolean
   api: TreeRowApi
+  view: RowsInView
 }
 
 /** The fields a row draws; children, sizes and times do not matter to it. */
@@ -358,8 +364,11 @@ const sameRowEntry = (left: VaultEntry, right: VaultEntry) => left === right || 
  * One row of the tree (button and inline actions). Memoised so that opening a folder, selecting or a sync
  * update re-renders only the rows whose own inputs changed instead of every visible row of a big vault.
  * Handlers come in through `api`, which is stable and always calls the latest closure of the tree.
+ * Out of view a row is only its button with the name (same element, same height); icons and actions come when it is near.
  */
-const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isSelected, ariaSelected, multiSelect, moveBusy, api }: TreeRowProps) {
+const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNew, isDropTarget, isSelected, ariaSelected, multiSelect, moveBusy, api, view }: TreeRowProps) {
+  const rowRef = useRef<HTMLDivElement>(null)
+  const drawn = useRowInView(view, rowRef)
   const isFolder = entry.kind === 'folder'
   const depthStyle = {
     '--tree-depth': depth,
@@ -368,7 +377,8 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
   } as CSSProperties
   return (
     <div
-      className={`file-tree__row ${isFolder && isDropTarget ? 'is-drop-target' : ''} ${isSelected ? 'is-selected' : ''}`.trim()}
+      ref={rowRef}
+      className={`file-tree__row ${drawn ? '' : 'is-far'} ${isFolder && isDropTarget ? 'is-drop-target' : ''} ${isSelected ? 'is-selected' : ''}`.trim()}
       aria-selected={ariaSelected}
       data-kind={entry.kind}
       data-new={isNew ? '' : undefined}
@@ -386,6 +396,7 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
             draggable={!moveBusy}
             onMouseDown={(event) => { if (isFolder) api.mouseDown(event) }}
             onClick={(event) => api.click(event, entry.relativePath)}
+            onDoubleClick={() => { if (!isFolder) api.doubleClick(entry.relativePath) }}
             onDragStart={(event) => api.dragStart(event, entry.relativePath)}
             onDragEnd={api.dragEnd}
             onKeyDown={(event) => api.keyDown(event, entry.relativePath)}
@@ -394,10 +405,10 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
               : `${entry.relativePath} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
             type="button"
           >
-            <span className="file-tree__chevron" aria-hidden="true">
+            {drawn && <span className="file-tree__chevron" aria-hidden="true">
               {isFolder && <ChevronRight size={14} strokeWidth={2.2} />}
-            </span>
-            <span className="file-tree__icon" aria-hidden="true">
+            </span>}
+            {drawn && <span className="file-tree__icon" aria-hidden="true">
               {isFolder ? (
                 isExpanded ? (
                   <FolderOpen size={16} />
@@ -421,15 +432,15 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
               ) : (
                 <FileText size={16} />
               )}
-            </span>
+            </span>}
             <span className="file-tree__name">{displayName(entry)}</span>
             {isNew && <span className="sr-only">{isFolder ? ', enthält neue Dateien' : ', neu'}</span>}
-            {isFolder && entry.locations && entry.locations.length > 0 && (
+            {drawn && isFolder && entry.locations && entry.locations.length > 0 && (
               <FolderInput className="file-tree__location-mark" aria-hidden="true" size={12} />
             )}
           </button>
 
-          <span className="file-tree__inline-actions">
+          {drawn && <span className="file-tree__inline-actions">
             {isFolder && (
               <>
                 <button
@@ -462,7 +473,7 @@ const TreeRow = memo(function TreeRow({ entry, depth, isExpanded, isActive, isNe
             >
               <MoreHorizontal aria-hidden="true" size={15} />
             </button>
-          </span>
+          </span>}
       </>
     </div>
   )
@@ -495,6 +506,7 @@ export const FileTree = memo(function FileTree({
   onSetFileColor,
   onEditFolderPath,
   onToolbarForFolder,
+  onKeepOpen,
   onRename,
   onMove,
   onMoveMany,
@@ -541,6 +553,9 @@ export const FileTree = memo(function FileTree({
   const [moveBusy, setMoveBusy] = useState(false)
   const renameInputRef = useRef<HTMLInputElement>(null)
   const treeRef = useRef<HTMLElement>(null)
+  /** The row the pointer is down on; forgotten when the press ends or its drag begins (`dragstart` comes before `pointercancel`). */
+  const pressedPathRef = useRef<string | null>(null)
+  const rowsInView = useRowsInView(() => treeRef.current?.closest('.file-tree-wrap') ?? null)
   const treeScrollTop = useRef<number | null>(null)
   const dragSourceRef = useRef<{ path: string; kind: VaultEntry['kind']; items?: Array<{ path: string; kind: VaultEntry['kind'] }> } | null>(null)
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
@@ -568,8 +583,7 @@ export const FileTree = memo(function FileTree({
     if (sortMode !== 'modified') return undefined
     const sidebar = treeRef.current?.closest('.sidebar')
     if (!sidebar) return undefined
-    sidebar.addEventListener('pointerleave', settleOrder)
-    return () => sidebar.removeEventListener('pointerleave', settleOrder)
+    return whenPointerLeavesSidebar(sidebar, settleOrder)
   }, [settleOrder, sortMode])
   const orderedEntries = useMemo(() => sortedEntries(entries, sortMode, treeOrder), [entries, sortMode, treeOrder])
   const toggleSortMode = () => {
@@ -684,17 +698,18 @@ export const FileTree = memo(function FileTree({
     const closeOnEscape = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') close()
     }
-    // A long menu scrolls itself; only scrolling the tree or page closes it.
-    const closeOnScroll = (event: Event) => {
+    // A long menu scrolls itself; only the person scrolling the tree or page closes it. Not every scroll event: a note
+    // that opens goes to its place, and the tree holds its rows still when files come and go, all without the person.
+    const closeOnWheel = (event: Event) => {
       if (event.target instanceof Node && contextMenuRef.current?.contains(event.target)) return
       close()
     }
     document.addEventListener('pointerdown', close)
-    document.addEventListener('scroll', closeOnScroll, true)
+    document.addEventListener('wheel', closeOnWheel, { capture: true, passive: true })
     document.addEventListener('keydown', closeOnEscape)
     return () => {
       document.removeEventListener('pointerdown', close)
-      document.removeEventListener('scroll', closeOnScroll, true)
+      document.removeEventListener('wheel', closeOnWheel, true)
       document.removeEventListener('keydown', closeOnEscape)
     }
   }, [contextMenu])
@@ -1235,8 +1250,19 @@ export const FileTree = memo(function FileTree({
       } else if ((event.shiftKey || event.altKey) && onOpenInSplit) void Promise.resolve(onOpenInSplit(path))
       else { markNoteOpenOrigin('sidebar', path); void Promise.resolve(onOpen(path)) }
     },
+    doubleClick: (path) => onKeepOpen?.(path),
     mouseDown: (event) => rememberTreeScroll(event),
-    dragStart: (event, path) => { const entry = entryOf(path); if (entry) beginDrag(entry, event) },
+    dragStart: (event, path) => {
+      // The browser drags the row that is under the pointer now. If the rows moved since the press (a list shorter than
+      // the window cannot hold them), the pressed note is still the one that goes along; if it is gone, nothing does.
+      const pressed = pressedPathRef.current ?? path
+      pressedPathRef.current = null
+      const entry = entryOf(pressed)
+      if (!entry) { event.preventDefault(); return }
+      beginDrag(entry, event)
+      const row = pressed === path ? null : treeRef.current?.querySelector(`[data-path="${CSS.escape(pressed)}"]`)
+      if (row) event.dataTransfer.setDragImage(row, 20, 14)
+    },
     dragEnd: () => endDrag(),
     keyDown: (event, path) => { const entry = entryOf(path); if (entry) handleRowKey(event, entry) },
     createIn: (path, kind, event) => { const entry = entryOf(path); if (entry) createInFolder(entry, kind, event) },
@@ -1259,6 +1285,7 @@ export const FileTree = memo(function FileTree({
   }
   const rowApi = useMemo<TreeRowApi>(() => ({
     click: (event, path) => latestRowApi.current.click(event, path),
+    doubleClick: (path) => latestRowApi.current.doubleClick(path),
     mouseDown: (event) => latestRowApi.current.mouseDown(event),
     dragStart: (event, path) => latestRowApi.current.dragStart(event, path),
     dragEnd: () => latestRowApi.current.dragEnd(),
@@ -1378,6 +1405,7 @@ export const FileTree = memo(function FileTree({
               multiSelect={multiSelect}
               moveBusy={moveBusy}
               api={rowApi}
+              view={rowsInView}
             />
         )}
 
@@ -1458,6 +1486,9 @@ export const FileTree = memo(function FileTree({
   return (
     <section
       ref={treeRef}
+      onPointerDownCapture={(event) => { pressedPathRef.current = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-path]')?.dataset.path ?? null : null }}
+      onPointerUpCapture={() => { pressedPathRef.current = null }}
+      onPointerCancelCapture={() => { pressedPathRef.current = null }}
       className={`file-tree ${className} ${dropFolder === '' ? 'is-drop-root' : ''}`.trim()}
       aria-label={rootLabel}
       onDragOver={(event) => handleDragOver(event, 'root')}

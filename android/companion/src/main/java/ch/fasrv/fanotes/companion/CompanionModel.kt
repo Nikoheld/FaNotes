@@ -1471,27 +1471,27 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         tasks = tasks.map { if (it.id == task.id) it.copy(done = !it.done) else it }
         perform { graph.setHomeworkDone(task.id, !task.done) }
     }
-    fun saveTask(task: HomeworkTask, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }) {
+    fun saveTask(task: HomeworkTask, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }, opened: HomeworkTask? = null, onGone: (String) -> Unit = onError) {
         viewModelScope.launch {
             try {
                 writes.lock()
-                try { withContext(Dispatchers.IO) { graph.saveHomeworkTask(task) } } finally { writes.unlock() }
+                try { withContext(Dispatchers.IO) { graph.saveHomeworkTask(task, opened) } } finally { writes.unlock() }
                 reload(); onSaved(); message = t(R.string.task_saved)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                onError(error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_save_task)) }
+                (if (error is PlannerEntryGone) onGone else onError)(error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_save_task)) }
         }
     }
     fun deleteTask(task: HomeworkTask) = perform(t(R.string.task_deleted)) { graph.deleteHomeworkTask(task.id) }
-    fun saveEvent(event: ch.fasrv.fanotes.desk.CalendarEvent, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }) {
+    fun saveEvent(event: ch.fasrv.fanotes.desk.CalendarEvent, onSaved: () -> Unit, onError: (String) -> Unit = { message = it }, opened: ch.fasrv.fanotes.desk.CalendarEvent? = null, onGone: (String) -> Unit = onError) {
         viewModelScope.launch {
             try {
                 writes.lock()
-                try { withContext(Dispatchers.IO) { graph.saveCalendarEvent(event) } } finally { writes.unlock() }
+                try { withContext(Dispatchers.IO) { graph.saveCalendarEvent(event, opened) } } finally { writes.unlock() }
                 reload(); onSaved(); message = t(R.string.event_saved)
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error
-                onError(error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_save_event)) }
+                (if (error is PlannerEntryGone) onGone else onError)(error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_save_event)) }
         }
     }
     fun deleteEvent(event: ch.fasrv.fanotes.desk.CalendarEvent) = perform(t(R.string.event_deleted)) { graph.deleteCalendarEvent(event.id) }
@@ -1659,12 +1659,12 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
 
     fun createFolder(title: String) = perform(t(R.string.folder_created)) { graph.store.createFolder(noteFolder, title); graph.engine.notifyLocalChange() }
     fun renameNote(node: VaultNode, title: String) = perform(t(R.string.renamed)) {
-        val next = changingNote(node.path) { graph.store.rename(node.path, title) }
-        if (next != node.path) graph.engine.markDeleted(node.path) else graph.engine.notifyLocalChange()
+        changingNote(node.path) { graph.store.rename(node.path, title) }
+        graph.engine.notifyLocalChange()
     }
     fun moveNote(node: VaultNode, folder: String) = perform(t(R.string.moved)) {
-        val next = changingNote(node.path) { graph.store.moveEntry(node.path, folder) }
-        if (next != node.path) graph.engine.markDeleted(node.path) else graph.engine.notifyLocalChange()
+        changingNote(node.path) { graph.store.moveEntry(node.path, folder) }
+        graph.engine.notifyLocalChange()
     }
     fun duplicateNote(node: VaultNode) = perform(t(R.string.note_duplicated)) {
         changingNote(node.path) { graph.store.duplicateNote(node.path) }
@@ -1672,7 +1672,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
     fun trashNote(node: VaultNode) = perform(t(R.string.moved_to_recently_deleted)) {
         changingNote(node.path) { graph.store.trashEntry(node.path, UUID.randomUUID().toString(), ch.fasrv.fanotes.famd.isoNow()) }
-        graph.engine.markDeleted(node.path)
+        graph.engine.notifyLocalChange()
     }
     /**
      * Runs [change] on the entry [shown] of the library with the conversion kept off it (see NoteGate), and only on that

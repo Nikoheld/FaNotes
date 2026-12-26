@@ -78,22 +78,56 @@ const LISTS = {
   calendar: { name: 'Kalender', entry: event, text: calendarText, ids: (text) => { const loaded = calendar.loadCalendarMarkdown(text); assert.ok(loaded.ok, 'the calendar reads'); return loaded.document.events.map((item) => item.id) } },
 }
 
+const GENERATOR = { app: 'FaNotes', version: '2026.12.2', platform: 'desktop' }
+const archive = async (title, text, modified = T0, { more = [], created = T0 } = {}) => (await fanote.writeFanote({ kind: 'markdown', title, created, modified, generator: GENERATOR, entries: new Map([['note.md', encoder.encode(text)], ...more]) })).bytes
+const textIn = (path, bytes) => (path.endsWith('.fanote') ? decoder.decode(fanote.extractZipEntry(bytes, fanote.openFanote(bytes).directory.byName.get('note.md'))) : decoder.decode(bytes))
+
 // ── The rule ────────────────────────────────────────────────────────────────
 /** Compared as the reader gives them, so a case need not write every default. */
 const plain = (value) => JSON.parse(JSON.stringify(value))
 const sorted = (value) => (Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value)
-const cases = JSON.parse(readFileSync(new URL('./fixtures/calendar-merge-cases.json', import.meta.url), 'utf8')).cases
-assert.ok(cases.length >= 15, 'the shared cases are there')
-for (const item of cases) {
-  await check(`rule ${item.id}: ${item.title}`, () => {
-    const merged = mergeManagedText('calendar', item.base, item.local, item.remote)
-    if (item.expected === 'refuse') { assert.equal(merged, null); return }
-    assert.notEqual(merged, null, 'merged')
-    const { document } = calendar.loadCalendarMarkdown(merged)
-    const wanted = calendar.sanitizeCalendarDocument({ version: 1, ...item.expected })
-    assert.deepEqual(sorted(plain({ events: document.events, calendars: document.calendars })), sorted(plain({ events: wanted.events, calendars: wanted.calendars })))
-  })
+const { cases, homeworkCases } = JSON.parse(readFileSync(new URL('./fixtures/calendar-merge-cases.json', import.meta.url), 'utf8'))
+assert.ok(cases.length >= 46 && homeworkCases.length >= 28, 'the shared cases are there')
+const { buildFanoteBase, mergeFanote, parseFanoteBase } = await load('/src/lib/sync/fanoteMerge.ts')
+const { locateEmbeddedJsonComment, stringifyForComment } = await load('/src/lib/embeddedJsonComment.ts')
+/** The same merge with the texts as `note.md` of archives. */
+const mergeAsArchives = async (kind, base, local, remote, entryAt) => {
+  const extra = ['assets/bild.png', new Uint8Array([1, 2, 3])]
+  const [b, l, r] = await Promise.all([[base], [local, 'local'], [remote, 'remote']].map(([text, side]) => (text === null ? null : archive(LISTS[kind].name, text, T0, side && side === entryAt ? { more: [extra] } : {}))))
+  const sha = 'a'.repeat(64)
+  const outcome = await mergeFanote({ base: b && parseFanoteBase(buildFanoteBase(b, sha), sha), local: l, remote: r, generator: GENERATOR, now: new Date(T0) })
+  if (!outcome) return null
+  const bytes = outcome.kind === 'remote' ? r : outcome.bytes
+  assert.equal(fanote.openFanote(bytes).has(extra[0]), Boolean(entryAt), 'the other entry stays')
+  return textIn('.fanote', bytes)
 }
+const readAs = {
+  calendar: { text: (text) => calendar.loadCalendarMarkdown(text).document, marker: calendar.CALENDAR_MARKER_START },
+  homework: { text: (text) => homework.loadHomeworkMarkdown(text).document, marker: homework.HOMEWORK_MARKER_START },
+}
+for (const [kind, list] of [['calendar', cases], ['homework', homeworkCases]]) for (const item of list) {
+  for (const [form, merge] of [['.md', mergeManagedText], ['.fanote', mergeAsArchives]]) {
+    await check(`rule ${item.id} (${form}): ${item.title}`, async () => {
+      const merged = await merge(kind, item.base, item.local, item.remote, item.entryAt)
+      if (item.expected === 'refuse') { assert.equal(merged, null); return }
+      assert.notEqual(merged, null, 'merged')
+      const read = readAs[kind]
+      assert.deepEqual(sorted(plain(read.text(merged))), sorted(plain(read.text(`${read.marker}\n${stringifyForComment({ version: 1, ...item.expected })}\n-->\n`))))
+      if (!item.around) return
+      const block = locateEmbeddedJsonComment(merged, read.marker)
+      assert.deepEqual({ before: merged.slice(0, block.start), after: merged.slice(block.end) }, item.around)
+    })
+  }
+}
+await check('rule: a list archive made anew still merges as the same list, any other note of that name does not', async () => {
+  const sha = 'a'.repeat(64)
+  const base = await archive('Hausaufgaben', tasksText([task('x')]))
+  const local = await archive('Hausaufgaben', tasksText([task('a'), task('x')]))
+  const anew = (await fanote.writeFanote({ kind: 'markdown', title: 'Hausaufgaben', created: at(1), modified: at(1), generator: GENERATOR, entries: new Map([['note.md', encoder.encode(tasksText([task('b'), task('x')]))]]) })).bytes
+  const merge = (managed) => mergeFanote({ base: parseFanoteBase(buildFanoteBase(base, sha), sha), managed, local, remote: anew, generator: GENERATOR, now: new Date(T0) })
+  assert.deepEqual(LISTS.homework.ids(textIn('.fanote', (await merge(true)).bytes)).sort(), ['a', 'b', 'x'])
+  assert.equal(await merge(false), null)
+})
 await check('rule: the task list keeps both new tasks, a deletion with its mark, and refuses what it cannot be sure of', () => {
   const base = tasksText([task('x'), task('y')])
   const merge = (l, r, b = base) => mergeManagedText('homework', b, l, r)
@@ -125,14 +159,19 @@ await check('rule: no line merge ever touches such a list, in a note of any name
 })
 
 // ── Two devices ─────────────────────────────────────────────────────────────
-const GENERATOR = { app: 'FaNotes', version: '2026.12.2', platform: 'desktop' }
-const archive = async (title, text, modified = T0) => (await fanote.writeFanote({ kind: 'markdown', title, created: T0, modified, generator: GENERATOR, entries: new Map([['note.md', encoder.encode(text)]]) })).bytes
-const textIn = (path, bytes) => (path.endsWith('.fanote') ? decoder.decode(fanote.extractZipEntry(bytes, fanote.openFanote(bytes).directory.byName.get('note.md'))) : decoder.decode(bytes))
 const makeDevice = (id, name) => {
   const files = new Map()
   const store = { state: new Map(), secrets: new Map() }
   let clock = 1_700_000_000_000
-  const engine = new SyncEngine(new SyncApi(ORIGIN))
+  /** `beforeUpload`: runs once, right before the next upload reaches the server. `refused`: uploads answered with 409. */
+  const wire = { beforeUpload: null, refused: 0 }
+  const engine = new SyncEngine(new SyncApi(ORIGIN, async (input, init = {}) => {
+    const hook = init.method === 'PUT' ? wire.beforeUpload : null
+    if (hook) { wire.beforeUpload = null; await hook() }
+    const response = await fetch(input, init)
+    if (init.method === 'PUT' && response.status === 409) wire.refused += 1
+    return response
+  }))
   engine.attach({
     async vaultId() { return `vault-managed-${id}` },
     async scan() { return [...files].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
@@ -145,7 +184,7 @@ const makeDevice = (id, name) => {
     async writeSecrets(json, slot = 'account') { if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json) },
   }, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases: true, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
   return {
-    engine, files, store,
+    engine, files, store, wire,
     put: async (path, text, title) => { clock += 1000; files.set(path, { bytes: path.endsWith('.fanote') ? await archive(title, text, new Date(clock).toISOString()) : encoder.encode(text), mtimeMs: clock }) },
     text: (path) => textIn(path, files.get(path).bytes),
     sync: async () => { await engine.syncNow('manual'); await engine.flushMergeBases(); assert.equal(engine.getState().status, 'idle', `${name}: ${engine.getState().error}`) },
@@ -185,6 +224,102 @@ for (const list of Object.values(LISTS)) {
       }
       assert.equal(a.text(path), b.text(path), 'both devices hold the same list')
     })
+    // The layout the desktop writes, one field per line: a merge by lines can put two such lists together so that the
+    // result still reads as JSON and an entry of one device is gone, without a copy.
+    const indented = (text) => assert.match(text, /\n {2}"(?:tasks|events)": \[(?:\]|\n {4}\{\n {6}"id": )/u, 'the layout the desktop writes')
+    const bothThere = (devices, ids) => {
+      for (const device of devices) {
+        assert.deepEqual([list.ids(device.text(path)).sort(), device.copies()], [ids, []])
+        for (const id of ids) assert.ok(device.text(path).includes(list.entry(id).title), 'and its title')
+      }
+      assert.equal(devices[0].text(path), devices[1].text(path), 'both devices hold the same list')
+    }
+    await check(`engine, desktop layout: both add to a list that is empty on both (${path})`, async () => {
+      const [a, b] = await pair()
+      for (const text of [doc(), doc('a')]) indented(text)
+      await a.put(path, doc(), list.name)
+      await settle(a, b)
+      await a.put(path, doc('a'), list.name)
+      await b.put(path, doc('b'), list.name)
+      await settle(a, b)
+      bothThere([a, b], ['a', 'b'])
+    })
+    await check(`engine, desktop layout: an empty list here, an entry there, never shared before (${path})`, async () => {
+      for (const [mine, theirs] of [[[], ['a']], [['a'], []]]) {
+        const [a, b] = await pair()
+        await a.put(path, doc(...mine), list.name)
+        await b.put(path, doc(...theirs), list.name)
+        await settle(a, b)
+        bothThere([a, b], ['a'])
+      }
+    })
+    for (const shared of [['x'], []]) await check(`engine, desktop layout: the other device is faster, the upload is refused (409) and tried again, ${shared.length ? 'one entry' : 'an empty list'} before (${path})`, async () => {
+      const [a, b] = await pair()
+      await a.put(path, doc(...shared), list.name)
+      await settle(a, b)
+      await b.put(path, doc(...shared, 'b'), list.name)
+      b.wire.beforeUpload = async () => {
+        await a.put(path, doc(...shared, 'a'), list.name)
+        await a.sync()
+      }
+      await b.sync()
+      assert.equal(b.wire.refused, 1, 'the server refused the first upload')
+      await settle(a, b)
+      bothThere([a, b], ['a', 'b', ...shared])
+    })
+    // In sync, then the stored common version is gone (or damaged) on both devices; both add, and one deletes. Nothing
+    // added is lost. A task stays deleted by its mark. An event has no mark: without the common version it comes back.
+    for (const [state, damage] of [['lost', () => null], ['damaged', (json) => json.slice(0, json.length / 2)]]) for (const deleter of [0, 1]) {
+      await check(`engine, desktop layout: the common version is ${state}, both add, the ${deleter ? 'second' : 'first'} deletes one (${path})`, async () => {
+        const devices = await pair()
+        const [a, b] = devices
+        await a.put(path, doc('x', 'y'), list.name)
+        await settle(a, b)
+        for (const device of devices) {
+          const slots = [...device.store.state.keys()].filter((key) => !key.startsWith('vault-'))
+          assert.ok(slots.length > 0, 'a common version was stored')
+          for (const slot of slots) { const left = damage(device.store.state.get(slot)); if (left === null) device.store.state.delete(slot); else device.store.state.set(slot, left) }
+        }
+        const ids = ['a', 'b']
+        for (const [index, device] of devices.entries()) {
+          const gone = index === deleter
+          const mine = ['x', ...(gone ? [] : ['y']), ids[index]]
+          await device.put(path, list.entry === task && gone ? tasksText(mine.map((id) => task(id)), { deletedTasks: [{ id: 'y', deletedAt: at(1) }] }) : doc(...mine), list.name)
+        }
+        await settle(a, b)
+        bothThere(devices, list.entry === task ? ['a', 'b', 'x'] : ['a', 'b', 'x', 'y'])
+      })
+    }
+    for (const writer of [0, 1]) await check(`engine, desktop layout: text beside the block, written by the ${writer ? 'second' : 'first'} device, is kept while both add (${path})`, async () => {
+      const devices = await pair()
+      const [a, b] = devices
+      await a.put(path, doc('x'), list.name)
+      await settle(a, b)
+      await a.put(path, `${doc('x', 'a')}${writer ? '' : 'Eine Zeile\n'}`, list.name)
+      await b.put(path, `${doc('x', 'b')}${writer ? 'Eine Zeile\n' : ''}`, list.name)
+      await settle(a, b)
+      bothThere(devices, ['a', 'b', 'x'])
+      assert.equal(a.text(path).split('Eine Zeile\n').length, 2, 'the line is there once')
+    })
+    /** Not certain: the list is the first device's, the second one's stands beside it, both as they were written. */
+    const bothKept = async (mine, theirs) => {
+      const [a, b] = await pair()
+      await a.put(path, doc('x'), list.name)
+      await settle(a, b)
+      await a.put(path, mine, list.name)
+      await b.put(path, theirs, list.name)
+      await settle(a, b)
+      for (const device of [a, b]) {
+        assert.equal(device.text(path), mine)
+        assert.deepEqual(device.copies().map((copy) => device.text(copy)), [theirs])
+      }
+    }
+    await check(`engine, desktop layout: other text beside the block on each side: both files stay whole (${path})`, () => bothKept(`${doc('x', 'a')}Zeile eins\n`, `${doc('x', 'b')}Zeile zwei\n`))
+    const nameless = (id) => { const text = doc('x', id).replace(`      "id": "${id}",\n`, ''); assert.ok(!text.includes(`"id": "${id}"`) && text.includes(list.entry(id).title)); return text }
+    await check(`engine, desktop layout: an entry without an id on either side: both files stay whole (${path})`, async () => {
+      await bothKept(doc('x', 'a'), nameless('b'))
+      await bothKept(nameless('a'), doc('x', 'b'))
+    })
     await check(`engine: an entry deleted here stays deleted while the other device adds one (${path})`, async () => {
       const [a, b] = await pair()
       const gone = tasksText([task('x')], { deletedTasks: [{ id: 'y', deletedAt: at(1) }] })
@@ -220,6 +355,172 @@ for (const list of Object.values(LISTS)) {
   }
 }
 
+// ── The two names ──────────────────────────────────────────────────────────
+// A PDF called Kalender (or Hausaufgaben) was converted to the name the list needs. The list gets it back, the PDF stays.
+const otherNote = async (kind, title, body = 'x', created = T0) => {
+  const pdf = encoder.encode(`%PDF-1.4\n${createHash('sha512').update(title).digest('hex').repeat(400)}\n%%EOF\n`)
+  const entries = kind === 'pdf' ? [['document.pdf', pdf], ['note.famd', encoder.encode(body)]] : [['note.famd', encoder.encode(`${body}\n${[...Array(400).keys()].map((n) => createHash('sha256').update(`${n}`).digest('hex')).join('\n')}`)]]
+  return (await fanote.writeFanote({ kind, title, created, modified: created, generator: GENERATOR, entries: new Map(entries) })).bytes
+}
+/** When a list of the user is made, and a moment after it. */
+const [MADE, LATER] = [1, 2].map((days) => new Date(Date.parse(T0) + days * 86_400_000).toISOString())
+const kindAt = (device, path) => (device.files.has(path) ? fanote.openFanote(device.files.get(path).bytes).kind : null)
+for (const list of Object.values(LISTS)) for (const [kind, label] of [['pdf', 'PDF'], ['famd', 'Handschrift']]) {
+  const [path, aside] = [`${list.name}.fanote`, `${list.name} (${label}).fanote`]
+  const doc = (...ids) => list.text(ids.map((id) => list.entry(id)))
+  const shared = async () => {
+    const [a, b] = await pair()
+    a.files.set(path, { bytes: await otherNote(kind, list.name), mtimeMs: 1_700_000_000_000 })
+    await settle(a, b)
+    assert.equal(kindAt(b, path), kind)
+    return [a, b]
+  }
+  const move = (device) => { device.files.set(aside, device.files.get(path)); device.files.delete(path); device.engine.markDeleted(path) }
+  const both = (devices, ids) => {
+    for (const device of devices) {
+      assert.deepEqual([...device.files.keys()].sort(), [aside, path].sort(), 'the list and the other note, no copy')
+      assert.deepEqual([kindAt(device, aside), kindAt(device, path)], [kind, 'markdown'])
+      assert.deepEqual(list.ids(device.text(path)).sort(), ids)
+    }
+  }
+  await check(`names: the other note moves aside, the list takes the name on both devices (${path}, ${kind})`, async () => {
+    const [a, b] = await shared()
+    const bytes = a.files.get(path).bytes
+    move(a)
+    await a.put(path, doc('a'), list.name)
+    await settle(a, b)
+    both([a, b], ['a'])
+    for (const device of [a, b]) assert.deepEqual(device.files.get(aside).bytes, bytes, 'byte for byte')
+  })
+  await check(`names: the same when the sync runs between the move and the new list, or while it is empty (${path}, ${kind})`, async () => {
+    for (const between of [null, `# ${list.name}\n\n`]) {
+      const [a, b] = await shared()
+      move(a)
+      if (between) await a.put(path, between, list.name)
+      await a.sync()
+      a.files.set(path, { bytes: await archive(list.name, doc('a'), MADE, { created: MADE }), mtimeMs: 1_700_000_900_000 })
+      await settle(a, b)
+      both([a, b], ['a'])
+    }
+  })
+  await check(`names: both devices do it before either synced: one list with both entries, one other note (${path}, ${kind})`, async () => {
+    const [a, b] = await shared()
+    for (const [device, id] of [[a, 'a'], [b, 'b']]) { move(device); await device.put(path, doc(id), list.name) }
+    await settle(a, b)
+    both([a, b], ['a', 'b'])
+  })
+  await check(`names: the name is a deleted one, and the other note is newer than the list: the list is not forced onto it (${path}, ${kind})`, async () => {
+    for (const [created, forced] of [[LATER, false], [T0, true]]) {
+      const [a, b] = await shared()
+      a.files.delete(path)
+      a.engine.markDeleted(path)
+      await a.sync()
+      a.files.set(aside, { bytes: await otherNote(kind, 'Anderes', 'other', created), mtimeMs: 1_700_000_500_000 })
+      a.files.set(path, { bytes: await archive(list.name, doc('a'), MADE, { created: MADE }), mtimeMs: 1_700_000_600_000 })
+      await settle(a, b)
+      assert.equal(kindAt(b, path), forced ? 'markdown' : null)
+      assert.deepEqual(list.ids(a.text(path)), ['a'], 'the list stays here either way')
+    }
+  })
+  await check(`names: the other note was edited after its move (${path}, ${kind})`, async () => {
+    const [a, b] = await shared()
+    move(a)
+    a.files.set(aside, { bytes: await otherNote(kind, list.name, 'edited'), mtimeMs: 1_700_000_500_000 })
+    await a.put(path, doc('a'), list.name)
+    await settle(a, b)
+    both([a, b], ['a'])
+  })
+  await check(`names: a list in the place of a note that is nowhere else never replaces it (${path}, ${kind})`, async () => {
+    const [a, b] = await shared()
+    const bytes = a.files.get(path).bytes
+    // Another note of that kind stands beside it: not the one that would be lost.
+    a.files.set(aside, { bytes: await otherNote(kind, 'Anderes', 'other', at(9)), mtimeMs: 1_700_000_500_000 })
+    await a.put(path, doc('a'), list.name)
+    await settle(a, b)
+    for (const device of [a, b]) assert.deepEqual(device.files.get(path).bytes, bytes)
+    assert.ok([...a.files.keys()].some((name) => name !== path && kindAt(a, name) === 'markdown' && list.ids(a.text(name)).includes('a')), 'the list is kept beside it')
+  })
+}
+
+for (const list of Object.values(LISTS)) {
+  await check(`names: the base of a note of another kind is no common version, also when its text is this side's (${list.name})`, async () => {
+    const { noteWork } = await load('/src/lib/sync/noteWork.ts')
+    const doc = (...ids) => list.text(ids.map((id) => list.entry(id)))
+    const [local, remote] = [await archive(list.name, doc('x', 'y')), await archive(list.name, doc('x'))]
+    const pdf = (await fanote.writeFanote({ kind: 'pdf', title: list.name, created: T0, modified: T0, generator: GENERATOR, entries: new Map([['document.pdf', encoder.encode('%PDF-1.4\n%%EOF\n')], ['note.md', encoder.encode(doc('x', 'y'))]]) })).bytes
+    const sha = 'a'.repeat(64)
+    const merged = async (base, l, r) => {
+      const { result } = await noteWork.mergeFanote({ base: buildFanoteBase(base, sha), baseSha256: sha, managed: true, local: l, remote: r, generator: GENERATOR, now: Date.parse(T0) })
+      return list.ids(textIn('.fanote', result.kind === 'remote' ? r : result.bytes)).sort()
+    }
+    // The list itself as the base: `y` was deleted on the other side.
+    assert.deepEqual(await merged(local, local, remote), ['x'])
+    assert.deepEqual(await merged(local, remote, local), ['x'])
+    assert.deepEqual(await merged(pdf, local, remote), ['x', 'y'])
+    assert.deepEqual(await merged(pdf, remote, local), ['x', 'y'])
+  })
+}
+
+// ── An old file beside its archive ──────────────────────────────────────────
+const looseLists = await load('/src/lib/fanote/looseLists.ts')
+for (const list of Object.values(LISTS)) {
+  const [loose, path] = [`${list.name}.md`, `${list.name}.fanote`]
+  const doc = (...ids) => list.text(ids.map((id) => list.entry(id)))
+  /** As the desktop's hosts: guarded writes, and the note API refuses a `.fanote` path. */
+  const unite = async (looseText, archiveBytes, beforeWrite = null) => {
+    const files = new Map([[loose, encoder.encode(looseText)], [path, archiveBytes]])
+    const aside = []
+    const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+    window.fanotes = { platform: 'linux', flushFanoteArchive: async () => ({ written: false }), readFile: async (name) => { throw new Error(`Nur Markdown-Dateien: ${name}`) } }
+    const result = await looseLists.uniteLooseLists({ setAsideList: async (name, expected) => {
+      if (sha(files.get(name)) !== expected) return { moved: false }
+      aside.push(decoder.decode(files.get(name)))
+      files.delete(name)
+      return { moved: true }
+    } }, {
+      vaultId: async () => 'v',
+      read: async (name) => { if (!files.has(name)) throw new Error('ENOENT'); return files.get(name) },
+      write: async (name, bytes, _mtime, vaultId, expect) => {
+        assert.equal(vaultId, 'v')
+        const other = beforeWrite
+        beforeWrite = null
+        if (other) files.set(name, await other())
+        if (expect.sha256 !== sha(files.get(name))) throw new Error('SYNC_STALE: changed')
+        files.set(name, bytes)
+      },
+    })
+    return { files, aside, result, ids: () => list.ids(textIn(path, files.get(path))).sort() }
+  }
+  await check(`old file: its new entries go into the list, and only then it leaves (${loose})`, async () => {
+    const { files, aside, result, ids } = await unite(doc('x', 'neu'), await archive(list.name, doc('x', 'y')))
+    assert.deepEqual([ids(), result.removed, result.copies, files.has(loose)], [['neu', 'x', 'y'], [loose], {}, false])
+    assert.deepEqual(aside, [doc('x', 'neu')], 'unchanged')
+  })
+  await check(`old file: a save of the list in between is kept (${loose})`, async () => {
+    const { ids, result } = await unite(doc('x', 'neu'), await archive(list.name, doc('x')), () => archive(list.name, doc('x', 'spaet')))
+    assert.deepEqual([ids(), result.removed], [['neu', 'spaet', 'x'], [loose]])
+  })
+  await check(`old file: byte for byte an earlier version of the list: that is no common version, nothing counts as deleted (${loose})`, async () => {
+    const earlier = doc('x', 'y')
+    const { ids, result, aside } = await unite(earlier, await archive(list.name, doc('x', 'neu')))
+    assert.deepEqual([ids(), result.removed, aside], [['neu', 'x', 'y'], [loose], [earlier]])
+  })
+  await check(`old file: with nothing new it leaves and the archive is not written (${loose})`, async () => {
+    const bytes = await archive(list.name, doc('x', 'y'))
+    const { files, result } = await unite(doc('x'), bytes)
+    assert.deepEqual([files.get(path) === bytes, result.removed], [true, [loose]])
+  })
+  await check(`old file: a damaged one changes nothing and may become a copy; beside a PDF it only waits (${loose})`, async () => {
+    const [bytes, damaged] = [await archive(list.name, doc('x')), doc('x', 'y').replace('"id"', '"id')]
+    const refused = await unite(damaged, bytes)
+    assert.ok(refused.files.get(path) === bytes && refused.files.has(loose))
+    assert.deepEqual(refused.result.copies, { [loose]: createHash('sha256').update(damaged).digest('hex') })
+    const pdf = await otherNote('pdf', list.name)
+    const waits = await unite(doc('x'), pdf)
+    assert.deepEqual([waits.files.get(path) === pdf, waits.files.has(loose), waits.result.copies], [true, true, {}])
+  })
+}
+
 // ── The open page ───────────────────────────────────────────────────────────
 /** A vault that refuses a save made from another version, as the desktop does. */
 const vault = (files) => {
@@ -237,7 +538,7 @@ const vault = (files) => {
       world.writes += 1
       return { modifiedAt: T0 }
     },
-    createNote: async (_parent, title) => { files.set(`${title}.md`, `# ${title}\n\n`); return { relativePath: `${title}.md` } },
+    createNote: async (_parent, title, options) => { if (world.taken) { if (options?.exact) throw new Error('EEXIST'); title = `${title} 2` } files.set(`${title}.md`, `# ${title}\n\n`); return { relativePath: `${title}.md` } },
   }
   return world
 }
@@ -312,6 +613,27 @@ for (const [kind, list] of Object.entries(LISTS)) {
     assert.deepEqual(list.ids(world.files.get(format.path)), ['erster'])
   })
 }
+await check('page: a note of another kind at the place of the list makes room; if it cannot, nothing is written', async () => {
+  const { notesInTheWay } = await load('/src/lib/managedNames.ts')
+  const entry = (name, archived = true) => ({ name, relativePath: name, kind: 'file', extension: name.split('.').pop(), ...(archived ? { archivePath: name.replace(/\.[^.]+$/u, '.fanote') } : {}) })
+  assert.deepEqual(notesInTheWay([entry('Kalender.pdf'), entry('Kalender (PDF).fanote'), entry('Notiz.md'), { ...entry('Kalender'), kind: 'folder' }], 'Kalender'), [{ path: 'Kalender.pdf', name: 'Kalender (PDF 2)' }])
+  assert.deepEqual(notesInTheWay([entry('Hausaufgaben.famd')], 'Hausaufgaben'), [{ path: 'Hausaufgaben.famd', name: 'Hausaufgaben (Handschrift)' }])
+  assert.deepEqual(notesInTheWay([entry('Kalender.md', false), entry('Kalender.famd', false)], 'Kalender'), [], 'the handwriting of the list itself stays')
+  assert.deepEqual(notesInTheWay([entry('Kalender.md')], 'Kalender'), [])
+  const format = FORMATS.calendar
+  const world = vault(new Map())
+  let state
+  const store = pages.createManagedNoteStore(format, (next) => { state = next })
+  await store.open()
+  world.taken = true
+  assert.equal(await store.edit(add('calendar', store.pending(), 'a')), false)
+  assert.ok(state.error instanceof pages.ManagedNameTakenError)
+  assert.deepEqual([...world.files.keys()], [], 'no "Kalender 2.md" nobody opens')
+  pages.setManagedNameClearer(async (title) => { assert.equal(title, 'Kalender'); world.taken = false })
+  assert.equal(await store.edit(add('calendar', store.pending(), 'a')), true)
+  assert.deepEqual([...world.files.keys()], ['Kalender.md'])
+  pages.setManagedNameClearer(async () => undefined)
+})
 await check('page: a deleted task leaves its mark, the undo takes it away, and both hold against another device', async () => {
   const world = vault(new Map([['Hausaufgaben.md', tasksText([task('x'), task('y')])]]))
   const store = pages.createManagedNoteStore(FORMATS.homework, () => undefined)

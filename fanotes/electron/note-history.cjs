@@ -3,6 +3,7 @@
 const crypto = require('node:crypto')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { makeFolders } = require('./folder-guard.cjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
 const {
   MAX_FORCED_SNAPSHOT_BYTES,
@@ -99,7 +100,7 @@ const readIndex = async (directory) => {
 }
 
 const writeIndex = async (directory, index) => {
-  await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+  await makeFolders(directory, { mode: 0o700 })
   const temporary = path.join(directory, `.index-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`)
   try {
     if (index[DAMAGED]) {
@@ -161,7 +162,7 @@ const recordNoteHistorySnapshotNow = async (vaultRoot, relativePath, content, op
   if (options.force && (bytes > limit || companionBytes > limit)) throw new Error('Diese Notiz ist zu groß für den Verlauf.')
   if (bytes > limit) return
   if (!exists && bytes <= 0 && companionBytes === 0) return
-  await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+  await makeFolders(directory, { mode: 0o700 })
   const index = await readIndex(directory)
   const { kept, removed } = await applyRetention(directory, index, nowMs)
   const ext = snapshotExtension(relativePath)
@@ -221,6 +222,19 @@ const recordNoteHistorySnapshot = (vaultRoot, relativePath, content, options = {
   snapshotDir(vaultRoot, relativePath),
   () => recordNoteHistorySnapshotNow(vaultRoot, relativePath, content, options),
 )
+
+/**
+ * Whether a version from the sync takes much of the text or ink away that is here: another note took the name, or the other
+ * device cut it down. That version is kept at once, not only every 12 hours. Counted: written lines, and the size of the ink.
+ */
+const losesMuch = (before, after) => {
+  const written = (text) => text.split(/\r?\n/u).filter((line) => line.trim() && !/^(?:\{|<!--)/u.test(line))
+  const drawn = (text) => text.length - written(text).reduce((sum, line) => sum + line.length, 0)
+  const left = new Set(written(after))
+  const lines = written(before)
+  const gone = lines.filter((line) => !left.has(line)).length
+  return gone * 4 >= Math.max(lines.length, 8) || (drawn(before) > 1000 && drawn(after) * 2 < drawn(before))
+}
 
 const listNoteHistory = (vaultRoot, relativePath, now = Date.now()) => {
   const directory = snapshotDir(vaultRoot, relativePath)
@@ -439,6 +453,7 @@ const removeNoteHistory = async (vaultRoot, relativePath, nested = false) => {
 }
 
 module.exports = {
+  MAX_SNAPSHOT_BYTES,
   exclusive,
   historyFolderName,
   historyRoot,
@@ -448,6 +463,7 @@ module.exports = {
   removeVersions,
   removeNoteHistory,
   recordNoteHistorySnapshot,
+  losesMuch,
   listAllNoteHistories,
   listNoteHistory,
   readNoteHistory,

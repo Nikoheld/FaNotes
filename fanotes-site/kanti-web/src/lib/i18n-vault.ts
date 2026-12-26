@@ -1,5 +1,40 @@
 // Strings of the own-data features (the signed-in account's vault). German first, wording taken from the
 // app (android/companion values-de); merged into the page strings by i18n.ts.
+import type { RepeatParts } from '../vault/calendar'
+
+/** Weekdays as the file numbers them (0 = Sunday), in the order a week is read: Monday first. */
+const fromMonday = (days: number[]) => [...days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7))
+const listed = (items: string[], and: string) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} ${and} ${items[items.length - 1]}`)
+
+const repeatDe = ({ kind, interval, days, monthDays, nth, unknown }: RepeatParts): string => {
+  if (unknown) return 'nach einer eigenen Regel'
+  const every = interval > 1 ? `alle ${interval} ${{ daily: 'Tage', weekly: 'Wochen', monthly: 'Monate', yearly: 'Jahre' }[kind]}` : { daily: 'jeden Tag', weekly: 'jede Woche', monthly: 'jeden Monat', yearly: 'jedes Jahr' }[kind]
+  if (days.length) return `${every} am ${listed(fromMonday(days).map((day) => ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][day]), 'und')}`
+  if (nth.length) {
+    const which = (n: number) => (n > 0 ? ['ersten', 'zweiten', 'dritten', 'vierten', 'fünften'] : ['letzten', 'vorletzten', 'drittletzten', 'viertletzten', 'fünftletzten'])[Math.abs(n) - 1]
+    const named = listed(nth.map((entry) => `${which(entry.n)} ${['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'][entry.weekday]}`), 'und')
+    return interval > 1 ? `${every} am ${named}` : `am ${named} des Monats`
+  }
+  if (monthDays.length) {
+    const named = listed(monthDays.map((day) => `${day}.`), 'und')
+    return interval > 1 ? `${every} am ${named} des Monats` : `am ${named} jedes Monats`
+  }
+  return every
+}
+
+const repeatEn = ({ kind, interval, days, monthDays, nth, unknown }: RepeatParts): string => {
+  if (unknown) return 'by its own rule'
+  const unit = { daily: 'day', weekly: 'week', monthly: 'month', yearly: 'year' }[kind]
+  const every = interval > 1 ? `every ${interval} ${unit}s` : `every ${unit}`
+  if (days.length) return `${every} on ${listed(fromMonday(days).map((day) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][day]), 'and')}`
+  const ordinal = (day: number) => `${day}${day % 10 === 1 && day !== 11 ? 'st' : day % 10 === 2 && day !== 12 ? 'nd' : day % 10 === 3 && day !== 13 ? 'rd' : 'th'}`
+  const which = (n: number) => (n > 0 ? ['first', 'second', 'third', 'fourth', 'fifth'] : ['last', 'second to last', 'third to last', 'fourth to last', 'fifth to last'])[Math.abs(n) - 1]
+  const named = nth.length
+    ? listed(nth.map((entry) => `${which(entry.n)} ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][entry.weekday]}`), 'and')
+    : listed(monthDays.map(ordinal), 'and')
+  if (!named) return every
+  return interval > 1 ? `${every} on the ${named}` : `on the ${named} of ${nth.length ? 'the' : 'every'} month`
+}
 
 export const vaultDe = {
   // the vault itself
@@ -15,6 +50,15 @@ export const vaultDe = {
   vaultRefusedTitle: 'Deine eigenen Daten lassen sich im Browser noch nicht öffnen.',
   vaultRefusedBody: 'Dieses FaNotes-Konto verwendet das neue Notizformat. Eigene Aufgaben, Termine, Notizen und Noten, ausgeblendete Lektionen und geplante Absenzen findest du in der Kanti+ App auf dem Handy. Die Daten der Schule siehst du hier wie gewohnt.',
   vaultRefusedSave: 'Nicht gespeichert: Die eigenen Daten dieses Kontos lassen sich im Browser noch nicht öffnen.',
+  vaultConvertingTitle: 'Deine Notizen werden gerade umgestellt.',
+  vaultConvertingBody: 'Ein anderes Gerät stellt dein FaNotes-Konto auf das neue Notizformat um oder zurück. Bis das fertig ist, sind deine eigenen Daten hier nicht zu sehen und nicht zu ändern. Bleibt es stehen, öffne FaNotes auf diesem Gerät.',
+  vaultConvertingSave: 'Nicht gespeichert: Deine Notizen werden gerade umgestellt. Versuche es danach noch einmal.',
+  vaultSavingOffTitle: 'Speichern ist gerade nicht möglich.',
+  vaultSavingOffBody: 'Der Stand deines Kontos lässt sich nicht prüfen. Du kannst deine Daten lesen; hier wird nichts geändert, bis das wieder geht.',
+  vaultSavingOffSave: 'Nicht gespeichert: Speichern ist gerade nicht möglich. Deine Eingabe bleibt stehen; versuche es später noch einmal.',
+  vaultTooLargeSave: 'Nicht gespeichert: Die Datei würde damit grösser als 16 MB, mehr kann der Browser nicht senden. Grössere Dateien bearbeitest du in der FaNotes-App.',
+  vaultEntryGone: 'Nicht gespeichert: Dieser Eintrag wurde inzwischen auf einem anderen Gerät gelöscht. Wenn du nochmals speicherst, wird er neu angelegt.',
+  vaultCalendarGone: 'Nicht gespeichert: Der gewählte Kalender wurde inzwischen gelöscht. Wähle einen anderen und speichere nochmals.',
   vaultMarksMissing: 'Eigene Noten und Anpassungen zählen hier im Schnitt und bei den Pluspunkten nicht mit.',
   vaultAbsencesMissing: 'Geplante Absenzen sind in den Absenzpunkten nicht mitgerechnet.',
   noSchoolEntries: 'Von der Schule ist nichts eingetragen.',
@@ -167,8 +211,12 @@ export const vaultDe = {
   repeatMonthly: 'Monatlich',
   repeatYearly: 'Jährlich',
   repeatUntil: 'Bis',
-  repeatNote: (repeats: string) => `Wiederholt sich ${repeats}. Änderungen gelten für die ganze Serie.`,
+  repeats: (rule: RepeatParts) => `Wiederholt sich ${repeatDe(rule)}.`,
+  repeatSeries: 'Änderungen gelten für die ganze Serie.',
   repeatDetach: 'Dieser Termin wird aus der Serie gelöst.',
+  repeatFollowing: 'Gilt für diesen und alle folgenden Termine.',
+  repeatEnds: 'Dieser Termin bleibt, die folgenden fallen weg.',
+  untilBeforeStart: 'Das Ende der Wiederholung liegt vor dem Beginn.',
   deleteOne: 'Nur diesen löschen',
   deleteSeries: 'Serie löschen',
   deleteEventTitle: 'Diesen Termin löschen?',
@@ -211,9 +259,9 @@ export const vaultDe = {
   uploadDrop: 'Dateien hierher ziehen, um sie in diesen Ordner hochzuladen.',
   uploadBusy: (done: number, total: number) => `Lade hoch … ${done} von ${total}`,
   uploadDone: (count: number) => (count === 1 ? '1 Datei hochgeladen' : `${count} Dateien hochgeladen`),
-  uploadLargeOne: (name: string) => `«${name}» ist grösser als 96 MB und wurde nicht hochgeladen.`,
+  uploadLargeOne: (name: string) => `«${name}» ist grösser als 16 MB und wurde nicht hochgeladen. Grössere Dateien kannst du in der FaNotes-App hinzufügen.`,
   uploadPartDone: (count: number) => `${count} hochgeladen`,
-  uploadPartLarge: (count: number, names: string) => `${count} zu gross (über 96 MB: ${names})`,
+  uploadPartLarge: (count: number, names: string) => `${count} zu gross (über 16 MB: ${names}; füge sie in der FaNotes-App hinzu)`,
   uploadPartFailed: (count: number) => (count === 1 ? '1 liess sich nicht hochladen' : `${count} liessen sich nicht hochladen`),
   downloadFile: 'Herunterladen',
   storyReadOnly: 'Geschichten lassen sich hier nur lesen.',
@@ -223,8 +271,22 @@ export const vaultDe = {
   editNote: 'Bearbeiten',
   readNote: 'Lesen',
   saveNote: 'Notiz speichern',
+  taskArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'Eine Datei namens „Hausaufgaben“ belegt den Platz deiner Aufgabenliste. Sie kann hier nicht geändert werden; du findest sie unter Notizen.' : problem === 'newer' ? 'Deine Aufgabenliste wurde mit einer neueren FaNotes-Version gespeichert. Sie wird hier weder angezeigt noch verändert; öffne sie in der App.'
+    : problem === 'too-large' ? 'Deine Aufgabenliste ist zu gross für den Browser. Sie wird hier nicht verändert; öffne sie in der App.' : 'Die Aufgabendatei ist beschädigt. Öffne sie in der App; hier wird sie nicht verändert.'),
+  taskSecondFile: 'Es gibt noch eine zweite Aufgabendatei. Beide sind da, es ist nichts verloren: Öffne beide in der FaNotes-App und vergleiche sie.',
+  calendarArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'Eine Datei namens „Kalender“ belegt den Platz deines Kalenders. Sie kann hier nicht geändert werden; du findest sie unter Notizen.' : problem === 'newer' ? 'Dein Kalender wurde mit einer neueren FaNotes-Version gespeichert. Er wird hier weder angezeigt noch verändert; öffne ihn in der App.'
+    : problem === 'too-large' ? 'Dein Kalender ist zu gross für den Browser. Er wird hier nicht verändert; öffne ihn in der App.' : 'Die Kalenderdatei ist beschädigt. Öffne sie in der App; hier wird sie nicht verändert.'),
+  calendarSecondFile: 'Es gibt noch eine zweite Kalenderdatei. Beide sind da, es ist nichts verloren: Öffne beide in der FaNotes-App und vergleiche sie.',
+  archiveNotSaved: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'Nicht gespeichert: Eine andere Datei belegt diesen Platz und kann hier nicht geändert werden.' : problem === 'newer' ? 'Nicht gespeichert: Die Datei stammt von einer neueren FaNotes-Version.'
+    : problem === 'too-large' ? 'Nicht gespeichert: Die Datei ist zu gross für den Browser.' : 'Nicht gespeichert: Die Datei ist beschädigt.'),
+  archiveNoteReadOnly: 'Diese Notiz lässt sich hier nur lesen. Bearbeite sie in FaNotes.',
+  archiveNoteNewer: 'Diese Notiz wurde mit einer neueren FaNotes-Version gespeichert. Hier siehst du höchstens ihre Vorschau.',
+  archiveNoteDamaged: 'Diese Notiz lässt sich nicht lesen. Sie wird hier nicht verändert.',
+  archiveNoteHasMore: 'Diese Notiz enthält mehr, als hier angezeigt wird.',
+  noteGone: 'Die Notiz wurde inzwischen gelöscht oder umgestellt. Es wurde nichts gespeichert. Kopiere deinen Text, bevor du neu lädst.',
   noteChangedElsewhere: 'Die Notiz wurde inzwischen woanders geändert. Es wurde nichts überschrieben. Lade sie neu und füge deine Änderung dort ein.',
   noteUnsaved: 'Ungespeicherte Änderungen',
+  noteGoneTextKept: 'Diese Notiz ist nicht mehr da (gelöscht oder umbenannt). Dein Text bleibt hier, bis du ihn kopierst oder abbrichst.',
   noteSaved: 'Gespeichert',
   noteReload: 'Neu laden',
   zoomIn: 'Vergrössern',
@@ -232,6 +294,7 @@ export const vaultDe = {
   zoomFit: 'Zoom zurücksetzen',
   pageCount: (count: number) => (count === 1 ? '1 Seite' : `${count} Seiten`),
   pdfFailed: 'Das PDF konnte nicht angezeigt werden.',
+  pdfPageIncomplete: 'Diese Seite konnte hier nicht vollständig gezeichnet werden. Lade das PDF herunter und öffne es in einer anderen App.',
   notesNeedAccount: 'Notizen brauchen die Anmeldung mit deinem FaNotes-Konto.',
   notesFolderUp: 'Eine Ebene höher',
   notesCount: (count: number) => (count === 1 ? '1 Eintrag' : `${count} Einträge`),
@@ -252,6 +315,15 @@ export const vaultEn: VaultStrings = {
   vaultRefusedTitle: 'Your own data cannot be opened in the browser yet.',
   vaultRefusedBody: 'This FaNotes account uses the new note format. The Kanti+ app on your phone has your own tasks, events, notes and marks, hidden lessons and planned absences. School data works here as usual.',
   vaultRefusedSave: 'Not saved: the own data of this account cannot be opened in the browser yet.',
+  vaultConvertingTitle: 'Your notes are being converted.',
+  vaultConvertingBody: 'Another device is moving your FaNotes account to the new note format, or back. Until that is done your own data cannot be seen or changed here. If it does not finish, open FaNotes on that device.',
+  vaultConvertingSave: 'Not saved: your notes are being converted. Try again afterwards.',
+  vaultSavingOffTitle: 'Saving is not possible right now.',
+  vaultSavingOffBody: 'The state of your account cannot be checked. You can read your data; nothing is changed here until that works again.',
+  vaultSavingOffSave: 'Not saved: saving is not possible right now. What you typed stays; try again later.',
+  vaultTooLargeSave: 'Not saved: this makes the file larger than 16 MB, more than the browser can send. Change larger files in the FaNotes app.',
+  vaultEntryGone: 'Not saved: this entry was deleted on another device meanwhile. Save again to add it back.',
+  vaultCalendarGone: 'Not saved: the chosen calendar was deleted meanwhile. Choose another one and save again.',
   vaultMarksMissing: 'Your own marks and adjustments are not counted here in the average or the promotion points.',
   vaultAbsencesMissing: 'Planned absences are not included in the absence points.',
   noSchoolEntries: 'Nothing listed by the school.',
@@ -399,8 +471,12 @@ export const vaultEn: VaultStrings = {
   repeatMonthly: 'Monthly',
   repeatYearly: 'Yearly',
   repeatUntil: 'Until',
-  repeatNote: (repeats: string) => `Repeats ${repeats}. Changes apply to the series.`,
+  repeats: (rule: RepeatParts) => `Repeats ${repeatEn(rule)}.`,
+  repeatSeries: 'Changes apply to the series.',
   repeatDetach: 'This event is detached from the series.',
+  repeatFollowing: 'Applies to this event and all following ones.',
+  repeatEnds: 'This event stays, the following ones are removed.',
+  untilBeforeStart: 'The repeat ends before it starts.',
   deleteOne: 'Delete only this one',
   deleteSeries: 'Delete series',
   deleteEventTitle: 'Delete this event?',
@@ -441,9 +517,9 @@ export const vaultEn: VaultStrings = {
   uploadDrop: 'Drop files here to upload them into this folder.',
   uploadBusy: (done: number, total: number) => `Uploading … ${done} of ${total}`,
   uploadDone: (count: number) => (count === 1 ? '1 file uploaded' : `${count} files uploaded`),
-  uploadLargeOne: (name: string) => `“${name}” is larger than 96 MB and was not uploaded.`,
+  uploadLargeOne: (name: string) => `“${name}” is larger than 16 MB and was not uploaded. You can add larger files in the FaNotes app.`,
   uploadPartDone: (count: number) => `${count} uploaded`,
-  uploadPartLarge: (count: number, names: string) => `${count} too large (over 96 MB: ${names})`,
+  uploadPartLarge: (count: number, names: string) => `${count} too large (over 16 MB: ${names}; add them in the FaNotes app)`,
   uploadPartFailed: (count: number) => (count === 1 ? '1 could not be uploaded' : `${count} could not be uploaded`),
   downloadFile: 'Download',
   storyReadOnly: 'Stories can only be read here.',
@@ -453,8 +529,22 @@ export const vaultEn: VaultStrings = {
   editNote: 'Edit',
   readNote: 'Read',
   saveNote: 'Save note',
+  taskArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'A file named “Hausaufgaben” takes the place of your task list. It cannot be changed here; you find it under Notes.' : problem === 'newer' ? 'Your task list was saved by a newer FaNotes. It is neither shown nor changed here; open it in the app.'
+    : problem === 'too-large' ? 'Your task list is too large for the browser. It is not changed here; open it in the app.' : 'The task file is damaged. Open it in the app; it is not changed here.'),
+  taskSecondFile: 'There is a second task file. Both are there and nothing is lost: open both in the FaNotes app and compare them.',
+  calendarArchiveProblem: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'A file named “Kalender” takes the place of your calendar. It cannot be changed here; you find it under Notes.' : problem === 'newer' ? 'Your calendar was saved by a newer FaNotes. It is neither shown nor changed here; open it in the app.'
+    : problem === 'too-large' ? 'Your calendar is too large for the browser. It is not changed here; open it in the app.' : 'The calendar file is damaged. Open it in the app; it is not changed here.'),
+  calendarSecondFile: 'There is a second calendar file. Both are there and nothing is lost: open both in the FaNotes app and compare them.',
+  archiveNotSaved: (problem: 'damaged' | 'too-large' | 'newer' | 'other'): string => (problem === 'other' ? 'Not saved: another file takes this place and cannot be changed here.' : problem === 'newer' ? 'Not saved: the file is from a newer FaNotes.'
+    : problem === 'too-large' ? 'Not saved: the file is too large for the browser.' : 'Not saved: the file is damaged.'),
+  archiveNoteReadOnly: 'This note can only be read here. Edit it in FaNotes.',
+  archiveNoteNewer: 'This note was saved by a newer FaNotes. At most its preview is shown here.',
+  archiveNoteDamaged: 'This note cannot be read. It is not changed here.',
+  archiveNoteHasMore: 'This note holds more than is shown here.',
+  noteGone: 'The note was deleted or converted in the meantime. Nothing was saved. Copy your text before you reload.',
   noteChangedElsewhere: 'The note was changed elsewhere in the meantime. Nothing was overwritten. Reload it and add your change there.',
   noteUnsaved: 'Unsaved changes',
+  noteGoneTextKept: 'This note is no longer there (deleted or renamed). Your text stays here until you copy it or cancel.',
   noteSaved: 'Saved',
   noteReload: 'Reload',
   zoomIn: 'Zoom in',
@@ -462,6 +552,7 @@ export const vaultEn: VaultStrings = {
   zoomFit: 'Reset zoom',
   pageCount: (count: number) => (count === 1 ? '1 page' : `${count} pages`),
   pdfFailed: 'The PDF could not be shown.',
+  pdfPageIncomplete: 'This page could not be drawn completely here. Download the PDF and open it in another app.',
   notesNeedAccount: 'Notes need the sign-in with your FaNotes account.',
   notesFolderUp: 'Up one level',
   notesCount: (count: number) => (count === 1 ? '1 item' : `${count} items`),

@@ -65,7 +65,7 @@ export function SharedWithMePanel({ onReveal, onOpen, toast }: Props) {
                 // A shared note opens in the editor; a folder is revealed and expanded in the tree.
                 const note = share.kind === 'note' ? userShares.firstNotePath(share.id) : null
                 if (note) { onReveal(share.localRoot); onOpen(note) } else onReveal(share.localRoot)
-              }} title={share.vault === 'other' ? 'Gehört zu einem anderen Tresor und ruht hier.' : share.vault === 'ask' ? 'Ruht, bis klar ist, zu welchem Tresor die Freigabe gehört. Mehr dazu in den Einstellungen unter „Konto & Sync“ → „Freigaben“.' : share.problem ?? undefined}>
+              }} title={share.vault === 'other' ? 'Gehört zu einem anderen Vault und ruht hier.' : share.vault === 'ask' ? 'Ruht, bis klar ist, zu welchem Vault die Freigabe gehört. Mehr dazu in den Einstellungen unter „Konto & Sync“ → „Freigaben“.' : share.problem ?? undefined}>
                 <FolderOpen size={14} />
                 <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')}</span>
                 <small data-i18n-ignore>{share.peer}{share.permission === 'edit' ? '' : uiText(' · nur lesen', ' · read only')}{share.vault === 'here' ? '' : uiText(' · ruht hier', ' · paused here')}</small>

@@ -40,6 +40,21 @@ const stemOf = (name) => {
   return dot > 0 ? name.slice(0, dot) : name
 }
 
+/** The second note of one stem (`X.md` beside `X.pdf`): `X (PDF).fanote`, `X (PDF 2).fanote`, ... Part of the format. */
+const KIND_LABEL = Object.freeze({ markdown: 'Markdown', famd: 'Handschrift', pdf: 'PDF', story: 'Schreibprojekt' })
+const kindSuffix = (kind, number = 1) => ` (${KIND_LABEL[kind]}${number === 1 ? '' : ` ${number}`})`
+
+const MANAGED_STEMS = new Set(['hausaufgaben', 'kalender'])
+/**
+ * `Hausaufgaben.fanote` and `Kalender.fanote` in the main folder belong to the task list and the calendar, so only a `.md`
+ * note may be stored there (docs/MANAGED_NOTES_MERGE.md, "The two names"). True for any other note of that name: its archive
+ * gets the label of its kind, `Kalender (PDF).fanote`.
+ */
+const isListNameOfOther = (dir, stem, kind, legacyExtension) => !dir && MANAGED_STEMS.has(stem.normalize('NFC').toLowerCase())
+  && !(kind === 'markdown' && String(legacyExtension || '.md').toLowerCase() === '.md')
+/** The task list or the calendar as an old file: `Hausaufgaben.md` or `Kalender.md` in the main folder. */
+const isListFile = (relative) => relative === 'Hausaufgaben.md' || relative === 'Kalender.md'
+
 const isFanotePath = (relativePath) => typeof relativePath === 'string' && relativePath.toLowerCase().endsWith(FANOTE_EXTENSION)
   && relativePath.length > FANOTE_EXTENSION.length && !relativePath.endsWith(`/${FANOTE_EXTENSION}`)
 
@@ -182,6 +197,7 @@ module.exports = {
   ENTRY,
   FANOTE_EXTENSION,
   KIND_EXTENSION,
+  KIND_LABEL,
   PDF_SIDE_PREFIX,
   WORKSHEETS_PREFIX,
   archiveCandidates,
@@ -189,8 +205,11 @@ module.exports = {
   candidateMatches,
   inkIdsIn,
   isFanotePath,
+  isListFile,
+  isListNameOfOther,
   isWholeNote,
   kindExtension,
+  kindSuffix,
   legacyPathsForArchive,
   logicalNotePath,
   logicalPathFor,

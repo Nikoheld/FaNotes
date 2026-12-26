@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Copy, FilePlus2, LoaderCircle, RotateCcw, RotateCw, Trash2, Undo2, X } from 'lucide-react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { enqueuePdfRender, loadVaultPdfBytes } from '../lib/pdfDocument'
+import { enqueuePdfRender, renderLivePdfPage, loadVaultPdfBytes } from '../lib/pdfDocument'
 import { buildPdfFromEntries, insertAfter, moveEntry, rotateEntry, type BlankPageStyle, type OrganizerEntry } from '../lib/pdfPageOrder'
 import { keyOf } from '../lib/shortcutGuards'
 import { useModalFocus } from '../lib/useModalFocus'
@@ -30,6 +30,7 @@ function PageTile({ pdf, number, rot, blank }: { pdf: PDFDocumentProxy; number: 
       return undefined
     }
     let alive = true
+    const closing = new AbortController()
     void enqueuePdfRender(async () => {
       if (!alive || !canvasRef.current) return
       const page = await pdf.getPage(number)
@@ -45,12 +46,12 @@ function PageTile({ pdf, number, rot, blank }: { pdf: PDFDocumentProxy; number: 
         if (!context) return
         context.fillStyle = '#fff'
         context.fillRect(0, 0, canvas.width, canvas.height)
-        await page.render({ canvas, canvasContext: context, viewport, intent: 'display' }).promise
+        await renderLivePdfPage(page, { canvas, canvasContext: context, viewport, intent: 'display' }, closing.signal).promise
       } finally {
         page.cleanup()
       }
-    }, 'thumbnail').catch(() => undefined)
-    return () => { alive = false }
+    }, 'thumbnail', { signal: closing.signal }).catch(() => undefined)
+    return () => { alive = false; closing.abort() }
   }, [near, number, pdf, rot])
   // The host keeps a page-shaped box while the bitmap is released, so the grid does not jump.
   if (number === 0) {
@@ -205,7 +206,7 @@ export function PdfPageOrganizer({
               <option value="grid">Kariert</option>
             </select>
           </label>
-          <span className="pdf-organizer__count">{entries.length} {entries.length === 1 ? 'Seite' : 'Seiten'}</span>
+          <span className="pdf-organizer__count">{`${entries.length} ${entries.length === 1 ? 'Seite' : 'Seiten'}`}</span>
           <button type="button" className="primary-button" disabled={busy || !changed} onClick={() => void save()}>
             {busy ? <LoaderCircle className="spin" size={14} /> : null} Als neue PDF-Notiz speichern
           </button>
