@@ -131,7 +131,7 @@ import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { htmlFileToMarkdown, isHtmlFilePath, type HtmlRemoteResult } from './lib/htmlFile'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
-import { decideUntypedSave, isStatisticsOnlySave, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
+import { decideUntypedSave, isStatisticsOnlySave, noteTextFingerprint, sameNoteText, savableVersions, type TabDiskState } from './lib/externalTabs.mjs'
 import { isStaleNoteError, saveAfterStale } from './lib/tabSaveFlow'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
@@ -291,6 +291,9 @@ import {
   patchNoteTextField,
   placeNoteTextField,
   takeNoteTextFieldPlaces,
+  grownPlaces,
+  rememberGrownPlaces,
+  samePlace,
   type HeldPlaces,
   type NoteTextField,
 } from './lib/noteTextField'
@@ -1490,6 +1493,19 @@ export default function App({ startupBootstrap }: AppProps) {
   const heldLinkPlacesRef = useRef<HeldPlaces | null>(null)
   /** The links as the file has them while `heldLinkPlacesRef` is set (the boxes: `textFieldBasesRef`). */
   const linksOfFileRef = useRef<readonly NoteLinkRecord[]>([])
+  /**
+   * Where the links and boxes were before the ink board grew the page here (id -> places), and that page. A version of another
+   * device that still has the page as it was can replace the file between the write of their new places and that of the ink:
+   * the ink is put together, the links stood at the old places on the grown page. `check`: the next save of the ink sets them
+   * right in the same write (GrownMarks).
+   */
+  const grownLinksRef = useRef<{ path: string; links: Map<string, { x: number; y: number }[]>; fields: Map<string, { x: number; y: number }[]>; page: { width: number; height: number }; check: boolean } | null>(null)
+  const grownMarksOf = (path: string, page: { width: number; height: number }) => {
+    const grown = grownLinksRef.current?.path === path ? grownLinksRef.current : { path, links: new Map(), fields: new Map(), page, check: true }
+    grownLinksRef.current = Object.assign(grown, { page, check: true })
+    return grown
+  }
+  const keepGrownLinksRef = useRef<(path: string, stored: readonly NoteLinkRecord[]) => boolean>(() => false)
   /** Writes of links under way: a list read meanwhile may be older. */
   const linkWritesRef = useRef(0)
   const applyPendingTextFieldPlacesRef = useRef<(path: string) => void>(() => undefined)
@@ -2198,6 +2214,7 @@ export default function App({ startupBootstrap }: AppProps) {
     pendingTextFieldPlacesRef.current = null
     heldFieldPlacesRef.current = null
     heldLinkPlacesRef.current = null
+    grownLinksRef.current = null
     noteTextFieldsRef.current = []
     setNoteTextFields([])
     textFieldDirtyRef.current = false
@@ -2543,20 +2560,11 @@ export default function App({ startupBootstrap }: AppProps) {
     updatePageStats(path, (session) => recordInkSnapshot(session, summary, Date.now()))
   }, [updatePageStats])
 
-  /**
-   * Queues a write for a note whose statistics moved on since the last save
-   * but whose text did not: the autosave path does not fire without typing.
-   * Returns true when a write was queued.
-   */
-  const queuePageStatsWrite = useCallback((path: string, minDwellDeltaMs = PAGE_STATS_MIN_DWELL_DELTA_MS) => {
+  /** Open notes whose statistics moved on since the last save but whose text did not: the autosave does not come without typing. */
+  const tabsWithNewStats = useCallback(() => tabsRef.current.filter(({ path }) => {
     const session = pageStatsRef.current.get(path)
-    if (!session || !pageStatsNeedPersist(session, minDwellDeltaMs)) return false
-    if (pendingWrites.current.has(path)) return true
-    const tab = tabsRef.current.find((candidate) => candidate.path === path)
-    if (!tab) return false
-    pendingWrites.current.set(path, tab.content)
-    return true
-  }, [])
+    return Boolean(session && pageStatsNeedPersist(session, PAGE_STATS_MIN_DWELL_DELTA_MS)) && !pendingWrites.current.has(path) && !tabHoldsRef.current[path]
+  }), [tabHoldsRef])
 
   const activatePageStats = useCallback((path: string, content: string, now = Date.now()) => {
     const previousPath = activePathRef.current
@@ -3830,10 +3838,15 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     // A save nobody typed (statistics only: the text is the one the tab loaded) must not put that text back over a
     // newer file: the sync may have replaced it while the watcher has not reported it yet. The tab is checked and reloads.
+    // Nor over a text the app itself wrote since (a save, an inserted note, its undo): this one is only written while the
+    // file and the tab still hold exactly it. Otherwise nothing is written, and the statistics go with the next save.
     const loaded = options?.untyped ? tabsRef.current.find((candidate) => candidate.path === path) : undefined
-    if (loaded && !isPdfNotePath(path) && sameNoteText(content, loaded.savedContent)) {
+    const nobodyTyped = Boolean(loaded && sameNoteText(content, loaded.savedContent))
+    const statistics = nobodyTyped && !pendingHistoryInkRef.current.has(path)
+    if (nobodyTyped && !isPdfNotePath(path)) {
       const disk: TabDiskState = await window.fanotes.readFile(path).then((text) => ({ exists: true as const, content: text }), (error: unknown) => (isMissingFileError(error) ? { exists: false as const } : null))
-      if (!noteAfterMove(path) && decideUntypedSave({ content, savedContent: loaded.savedContent, ownWrites: tabOwnWritesRef.current.get(path), disk }).action === 'skip') {
+      const now = tabsRef.current.find((candidate) => candidate.path === path)
+      if (!noteAfterMove(path) && ((now && !sameNoteText(content, now.savedContent)) || decideUntypedSave({ content, savedContent: content, disk }).action === 'skip')) {
         if (pendingWrites.current.get(path) === content) pendingWrites.current.delete(path)
         void checkTabPathRef.current?.(path)
         return true
@@ -3847,7 +3860,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The versions this text was made from. The file may hold one of them, nothing else: a version written meanwhile
     // (the sync merged another device's edit into it) is refused, merged into the tab and saved with it.
     const basedOn = tabsRef.current.find((candidate) => candidate.path === path)
-    const expect = basedOn && !outside && !isPdfNotePath(path) ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
+    const expect = statistics && !outside ? [noteTextFingerprint(content)] : basedOn && !outside && !isPdfNotePath(path) ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
     if (outside && options?.untyped) return true
     // A statistics-only write (no typing happened) must not flash "Speichern…".
     if (!options?.quiet) setSaveState('saving')
@@ -3873,7 +3886,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const statisticsOnly = isStatisticsOnlySave({ untyped: options?.untyped, quiet: options?.quiet, historyInk: Boolean(historyInk), pdf: isPdfNotePath(path), content, savedContent: loaded?.savedContent })
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
-      noteOwnWrite(path, visibleContent)
+      if (!statistics) noteOwnWrite(path, visibleContent)
       const written = await writingNote(path, window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent, expect || statisticsOnly ? { ...(expect ? { expect } : {}), ...(statisticsOnly ? { statisticsOnly } : {}) } : undefined))
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt && !outside) {
@@ -3915,7 +3928,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // in trailing whitespace (stripFamdPayload trims it), and pushing that
       // trimmed body back replaced the document after every autosave — a new
       // empty line was dropped and the cursor snapped to the last line with text.
-      const settled = (tab: NoteTab): NoteTab => (tab.path === path ? { ...tab, savedContent: tab.content === content ? content : visibleContent } : tab)
+      // Statistics alone change no text: whatever the tab holds by now (another save, an undone insertion) is newer.
+      const settled = (tab: NoteTab): NoteTab => (tab.path === path && (tab.content === content || !statistics) ? { ...tab, savedContent: tab.content === content ? content : visibleContent } : tab)
       noteTabSaved(path)
       // What the next save expects in the file, before React has rendered.
       tabsRef.current = tabsRef.current.map(settled)
@@ -3924,6 +3938,13 @@ export default function App({ startupBootstrap }: AppProps) {
       setSaveState(pendingWrites.current.size ? 'saving' : 'saved')
       return true
     } catch (error) {
+      if (isStaleNoteError(error) && statistics) {
+        // The text went on while these statistics were on their way: they go with its next save.
+        if (pendingWrites.current.get(path) === content) pendingWrites.current.delete(path)
+        setSaveState(pendingWrites.current.size ? 'saving' : 'saved')
+        void checkTabPathRef.current?.(path)
+        return true
+      }
       if (isStaleNoteError(error) && (options?.retry ?? 0) < 3) {
         // The file holds a version this text was not made from: the tab takes it in (both edits), then saves that.
         return saveAfterStale({
@@ -4143,15 +4164,21 @@ export default function App({ startupBootstrap }: AppProps) {
     // A new edit can arrive while an earlier IPC write is in flight. Repeat
     // with the latest snapshots instead of silently dropping that newer edit.
     // Open notes whose statistics moved on since their last write go along.
-    for (const tab of tabsRef.current) queuePageStatsWrite(tab.path)
+    // They are no text that waits to be written: as such they kept a reload or the undo of an insertion off the page.
+    const statistics: Array<Promise<boolean>> = []
+    for (const { path, content, savedContent } of tabsWithNewStats()) {
+      if (content !== savedContent) pendingWrites.current.set(path, content)
+      else statistics.push(saveContent(path, content, { untyped: true }))
+    }
+    const statisticsKept = async () => (await Promise.all(statistics)).every(Boolean)
     for (let pass = 0; pass < 8; pass += 1) {
       const pending = [...pendingWrites.current.entries()].filter(([path]) => !tabHoldsRef.current[path])
-      if (!pending.length) return asideKept
+      if (!pending.length) return await statisticsKept() && asideKept
       const results = await Promise.all(pending.map(([path, content]) => saveContent(path, content, { untyped: true })))
       if (results.some((saved) => !saved)) return false
     }
-    return asideKept && [...pendingWrites.current.keys()].every((path) => tabHoldsRef.current[path])
-  }, [asideCopies, queuePageStatsWrite, saveContent, tabHoldsRef])
+    return await statisticsKept() && asideKept && [...pendingWrites.current.keys()].every((path) => tabHoldsRef.current[path])
+  }, [asideCopies, saveContent, tabHoldsRef, tabsWithNewStats])
 
   const saveCurrentWork = useCallback(async (announce = false, flushLayers = flushDocumentLayers): Promise<boolean> => {
     if (!activePathRef.current) {
@@ -4575,6 +4602,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setTagIndex((current) => ({ ...current, [path]: parseNoteTags(fresh.content) }))
       // The file is there again with its own text: whatever paused this tab is over.
       if (tabHoldsRef.current[path]?.kind !== 'resolving') setTabHold(path, null)
+      if (famdTouched && grownLinksRef.current?.path === path) grownLinksRef.current.check = true
       if (!famdTouched || (!written && activePathRef.current === path && drawingDirtyRef.current)) return true
       // The open session was loaded from the previous companion. Keeping it
       // would write those statistics and that ink back over the other device.
@@ -4601,7 +4629,12 @@ export default function App({ startupBootstrap }: AppProps) {
         return true
       }
       // The other device's links too: the next write of the list would drop what it does not know.
-      if (Array.isArray(storedLinks) && noteLinksPathRef.current === path && noteLinksRef.current === shownLinks && !linkWritesRef.current) {
+      const grownPage = grownLinksRef.current?.path === path ? grownLinksRef.current.page : null
+      const keepOwn = () => {
+        const { sourceWidth, sourceHeight } = JSON.parse(document?.drawingJson ?? '{}') as { sourceWidth?: number; sourceHeight?: number }
+        return sourceWidth === grownPage?.width && sourceHeight === grownPage?.height && keepGrownLinksRef.current(path, storedLinks ?? [])
+      }
+      if (Array.isArray(storedLinks) && noteLinksPathRef.current === path && noteLinksRef.current === shownLinks && !linkWritesRef.current && !(grownPage && keepOwn())) {
         if (heldLinkPlacesRef.current) linksOfFileRef.current = storedLinks
         else {
           noteLinksRef.current = storedLinks
@@ -4641,6 +4674,7 @@ export default function App({ startupBootstrap }: AppProps) {
         if (latest !== undefined && !tabHoldsRef.current[path]) void saveContentRef.current?.(path, latest)
       }, settingsRef.current.autosaveDelay))
     }
+    if (famdTouched && grownLinksRef.current?.path === path) grownLinksRef.current.check = true
     if (!famdTouched || activePathRef.current !== path || drawingDirtyRef.current) return
     // The other device's strokes: the board shows them before anything is drawn on top.
     const requestId = ++drawingLoadRequestRef.current
@@ -5641,10 +5675,21 @@ export default function App({ startupBootstrap }: AppProps) {
     try { await window.fanotes.writeNoteLinks(path, next) } finally { linkWritesRef.current -= 1 }
   }, [])
 
+  /** The stored links stand where they were before the page grew here: their places on the grown page are written again. */
+  const keepGrownLinks = useCallback((path: string, stored: readonly NoteLinkRecord[]) => {
+    const grown = grownLinksRef.current
+    if (grown?.path !== path || activePathRef.current !== path || noteLinksPathRef.current !== path) return false
+    const isOld = (link: NoteLinkRecord) => Boolean(grown.links.get(link.id)?.some((place) => samePlace(place, link)))
+    if (!stored.length || !stored.every(isOld) || noteLinksRef.current.some(isOld) || !sameMarkIds(stored, noteLinksRef.current)) return false
+    void persistNoteLinks(path, noteLinksRef.current).catch(() => undefined)
+    return true
+  }, [persistNoteLinks])
+  keepGrownLinksRef.current = keepGrownLinks
+
   // A remap (the ink board grew the page, a box got its sheet basis) is written only for the note on screen,
   // and only as a remap of the very marks this note read from disk. A board or layer that still held the
   // last note's marks during a switch wrote them, remapped against this note's sheet, into this note.
-  const remapPlacedNoteLinks = useCallback((links: readonly NoteLinkRecord[], held?: HeldPlaces) => {
+  const remapPlacedNoteLinks = useCallback((links: readonly NoteLinkRecord[], held?: HeldPlaces, page?: { width: number; height: number }) => {
     if (isPdfActive) return
     const path = activeTab?.path
     if (held) {
@@ -5660,10 +5705,13 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!path || (links === noteLinksRef.current && !heldLinkPlacesRef.current)) return
     if (noteLinksPathRef.current !== path || !sameMarkIds(links, noteLinksRef.current)) return
     if (!links.length) return
+    if (page) {
+      rememberGrownPlaces(grownMarksOf(path, page).links, heldLinkPlacesRef.current ? linksOfFileRef.current : noteLinksRef.current, links)
+    }
     void persistNoteLinks(path, links).catch(() => undefined)
   }, [activeTab?.path, isPdfActive, persistNoteLinks])
 
-  const remapPlacedTextFields = useCallback((fields: readonly NoteTextField[], held?: HeldPlaces) => {
+  const remapPlacedTextFields = useCallback((fields: readonly NoteTextField[], held?: HeldPlaces, page?: { width: number; height: number }) => {
     if (isPdfActive) return
     const path = activeTab?.path
     if (held) {
@@ -5684,6 +5732,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // taken, by id, onto the newest boxes: a remap built from a list a keystroke older cannot undo that keystroke,
     // and a box added meanwhile neither blocks it nor is touched.
     const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, fields)
+    if (page) rememberGrownPlaces(grownMarksOf(path, page).fields, heldFieldPlacesRef.current ? textFieldBasesRef.current.get(path) ?? [] : noteTextFieldsRef.current, next)
     if (next !== noteTextFieldsRef.current || heldFieldPlacesRef.current) rememberNoteTextFields(path, next, true, true)
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
   /** The ink board loaded a page (or goes): places that were only on screen end, the boxes and links stand as in the file. */
@@ -9305,11 +9354,21 @@ export default function App({ startupBootstrap }: AppProps) {
     if (Array.isArray(log)) log.push({ board: payload.notePath, open: activePathRef.current, writes: notePath, id: payload.id })
     // What an earlier save found in the file: this one finds it again, unless the board has it by now.
     if (notePath === activePathRef.current) arrivedInkTurnRef.current += 1
+    const grown = notePath && grownLinksRef.current?.path === notePath && grownLinksRef.current.check ? grownLinksRef.current : null
+    if (grown) grown.check = false
     const asset = await window.fanotes.saveDrawing({
       ...drawing,
       noteRelativePath: notePath ?? undefined,
+      ...(grown ? { grownMarks: { links: grownPlaces(grown.links, noteLinksRef.current), fields: grownPlaces(grown.fields, noteTextFieldsRef.current) } } : {}),
+    }).catch((error: unknown) => {
+      if (grown) grown.check = true
+      throw error
     })
     if (notePath) heldInkRef.current.delete(notePath)
+    if (notePath && grown) {
+      // Where the save cannot place them itself (the web app), the links are looked at after it.
+      void window.fanotes.readNoteLinks?.(notePath).then((stored) => { keepGrownLinksRef.current(notePath, stored) }, () => undefined)
+    }
     // Both reads below parse the whole drawing on this thread (about 0.3 s each
     // on a 320k-sample note, after every autosave). Each now runs only when its
     // result is used: shared ink for a live share of this note, and the

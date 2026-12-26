@@ -331,7 +331,7 @@ const marksOf = (view) => view.evaluate(() => {
 const marksApart = (left, right) => (Object.keys(left).sort().join() === Object.keys(right).sort().join() ? Math.max(...Object.entries(left).flatMap(([key, spot]) => spot.map((value, k) => Math.abs(value - right[key][k])))) : Infinity)
 
 const againPart = async () => {
-  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich']
+  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich', 'Dazwischen']
   const profile = createProfile('open-writes-again-', { shapeSnapSensitivity: 0, beautifyHandwriting: false })
   const at = (name) => path.join(profile.vault, `${name}.famd`)
   writeNotes(profile.vault, ['Mitte', 'Anfang'])
@@ -471,6 +471,23 @@ const againPart = async () => {
       await sleep(3000)
       await view.keyboard.press('Control+d')
       await same('Gleich', 'a version right after the first stroke', wanted, 7)
+    })
+    await run('Dazwischen', async () => {
+      const wanted = await opened('Dazwischen')
+      await stroke(300, 700)
+      // The other device still has the page as it was. Its version replaces the file when the link's place on the grown page
+      // is written, and the ink of that page not yet: the link stood at its old place on the grown page (215 px off). The boxes alike.
+      const placesIn = () => { const { payload } = parseFamd(fs.readFileSync(at('Dazwischen'), 'utf8')); return [payload.noteLinks[0].x, payload.textFields[1].x] }
+      await until(() => placesIn().every((x, k) => x < [0.6, 0.45][k]), 'the link and the boxes are written on the grown page', 20_000, 5)
+      ok('again, Dazwischen: the version comes before the ink is saved', strokesIn('Dazwischen') === 5)
+      put('Dazwischen', content('Dazwischen', { strokes: [...beyond, line(500, 900)] }))
+      await report('Dazwischen', false)
+      await until(() => strokesIn('Dazwischen') === 7, 'both strokes are in the file', 20_000, 5).catch(() => {})
+      // Read as soon as that ink is there: closed or stopped now, the next opening finds everything together.
+      ok('again, Dazwischen: link and boxes stand right in the very write of that ink', placesIn().every((x, k) => x < [0.6, 0.45][k]), placesIn().map((x) => x.toFixed(4)).join(' '))
+      await sleep(3000)
+      await view.keyboard.press('Control+d')
+      await same('Dazwischen', 'a version between the link and the ink', wanted, 7)
     })
     await quit(app, view)
   } finally { await stop(app, browser); profile.dispose() }

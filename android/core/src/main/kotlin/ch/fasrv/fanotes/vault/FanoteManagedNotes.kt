@@ -206,6 +206,10 @@ fun writeManagedNoteClosing(
     }
 }
 
+/** Runs [action] under the lock that every writer of the list [legacyPath] takes, the sync too ([ifFileUnchanged]). */
+fun <T> withListLocked(workspace: FanoteWorkspace, legacyPath: String, action: () -> T): T =
+    workspace.locked(fanoteTwinOf(legacyPath), action)
+
 /** Old path to archive, for the notes that got a numbered name in the conversion (`Skript.pdf` beside `Skript.md`). */
 fun noteAliases(io: VaultIo): Map<String, String> = runCatching {
     (ch.fasrv.fanotes.json.parseJson(io.read(FANOTE_ALIASES_PATH)?.decodeToString() ?: "{}") as? ch.fasrv.fanotes.json.JsonValue.Obj)

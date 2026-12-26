@@ -22,6 +22,7 @@
     <device-transfer>
         <include domain="file" path="vault/" />
         <include domain="file" path="note-recovery/" />
+        <include domain="file" path="list-edits/" />
         <include domain="file" path="personal-handwriting-v2/" />
         <include domain="file" path="glyph-samples.json" />
     </device-transfer>
