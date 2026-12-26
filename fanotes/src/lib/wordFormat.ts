@@ -322,11 +322,38 @@ export function canonicalPosition(info: LineInfo, position: number, clusters = h
   return position
 }
 
-/** Formats in effect for text typed at `position` (content of a span includes both of its ends). */
+/** Where the text of a span ends that a caret can stand behind: before the closing markers of formats that end with it. */
+const visibleEnd = (info: LineInfo, span: InlineSpan) => {
+  let end = span.closeFrom
+  for (let inner: InlineSpan | undefined = span; inner;) {
+    inner = info.spans.find((other) => !other.loose && other.from >= span.openTo && other.to === end && other.closeFrom < end)
+    if (inner) end = inner.closeFrom
+  }
+  return end
+}
+
+/** The link whose text ends at `position`. */
+export const linkEndingAt = (info: LineInfo, position: number) => info.spans.find((span) => (
+  !span.loose && span.kind === 'link' && span.openTo < span.closeFrom && position <= span.closeFrom && position >= visibleEnd(info, span)))
+
+/** The address of the link that holds [from, to]: `from`..`to` of what stands between `](` and `)`, or null. */
+export const linkAddressAt = (info: LineInfo, from: number, to = from): { from: number; to: number; link: InlineSpan } | null => {
+  for (const link of info.spans) {
+    if (link.loose || link.kind !== 'link' || !link.close.startsWith('](') || !link.close.endsWith(')')) continue
+    if (from >= link.closeFrom + 2 && to <= link.to - 1) return { from: link.closeFrom + 2, to: link.to - 1, link }
+  }
+  return null
+}
+
+/**
+ * Formats in effect for text typed at `position` (content of a span includes both of its ends). Behind the text of a link the
+ * link has ended, like in Word: what is typed there is not part of it.
+ */
 export function formatsAt(info: LineInfo, position: number): Fmt {
   const fmt: Partial<Record<FormatKind, string>> = {}
+  const ended = linkEndingAt(info, position)
   for (const span of info.spans) {
-    if (span.loose || position < span.openTo || position > span.closeFrom) continue
+    if (span.loose || span === ended || position < span.openTo || position > span.closeFrom) continue
     fmt[span.kind] = span.kind === 'link' ? span.close : ''
   }
   return fmt
