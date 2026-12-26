@@ -118,6 +118,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     private var sawStylus = false
     private var drawing = false
     private var erasing = false
+    /** The strokes before the running erase: rubbed out by a finger that turns out to be a palm, they come back. */
+    private var beforeErase: List<InkStroke>? = null
     private var navigating = false
     private var penPointer = -1
     /** Committed ink in background-rendered tiles; this view only blits them. */
@@ -693,7 +695,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                     val at = pdfInkPageAt(pages, nx * doc.sourceWidth, ny * doc.sourceHeight)
                     if (at < 0) clipBlocked = true else clip = PdfPageStrokeClip(pages[at])
                 }
-                if (erasing) session.beginErase() else if (clip == null && !clipBlocked) session.beginStroke()
+                if (erasing) { beforeErase = session.document.strokes; session.beginErase() } else if (clip == null && !clipBlocked) session.beginStroke()
                 drawSample(event, index)
             }
             MotionEvent.ACTION_MOVE -> if (drawing) {
@@ -982,7 +984,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
 
     /**
      * The gesture ends without the pen lifting (notification shade, a call, another tool): what the pen wrote stays, up to its last
-     * sample. A finger's or a palm's stroke is dropped.
+     * sample. A finger's or a palm's stroke is dropped, and what it rubbed out comes back.
      */
     private fun stopInk() { if (drawing && penPointer >= 0) endInk(true) else cancelInk() }
 
@@ -990,6 +992,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         if (!drawing && !erasing) return
         session.cancelStroke()
         session.endErase()
+        if (erasing && beforeErase !== session.document.strokes && session.undo()) onChange()
+        beforeErase = null
         drawing = false
         erasing = false
         clip = null

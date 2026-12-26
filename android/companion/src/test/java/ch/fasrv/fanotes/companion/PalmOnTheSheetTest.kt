@@ -22,8 +22,8 @@ class PalmOnTheSheetTest {
     @Before fun setUp() = AppLanguage.install(ApplicationProvider.getApplicationContext<Application>())
 
     /** [penBefore]: a pen was used on this sheet already; until then a finger draws. */
-    private inner class Sheet(zoomed: Boolean, penBefore: Boolean) {
-        val view: CompanionInkView = inkView(InkSession(SectionFixtures.base()), 450, 800)
+    private inner class Sheet(zoomed: Boolean, penBefore: Boolean, notes: List<ch.fasrv.fanotes.ink.InkStroke> = emptyList()) {
+        val view: CompanionInkView = inkView(InkSession(SectionFixtures.base(notes)), 450, 800)
         private val down = LinkedHashMap<Int, Triple<Int, Float, Float>>()
         private var time = 1_000_000L
         private var since = 0L
@@ -53,6 +53,14 @@ class PalmOnTheSheetTest {
         /** The pen is in no event any more, without a word about its end; a finger still is. */
         fun penVanishes() { down.remove(PEN); if (down.isEmpty()) palmLands() else send(MotionEvent.ACTION_MOVE) }
         fun fingersMove(steps: Int) = repeat(steps) { for ((id, at) in down.toMap()) down[id] = Triple(at.first, at.second, at.third - 6f); send(MotionEvent.ACTION_MOVE) }
+        /** A finger rubs along [stroke], seen with the whole width of the page on the view. */
+        fun fingerOver(stroke: ch.fasrv.fanotes.ink.InkStroke) {
+            val doc = view.session.document
+            val scale = view.width / doc.sourceWidth
+            fun at(i: Int) = stroke.points[i].let { (it.x * doc.sourceWidth * scale).toFloat() to (it.y * doc.sourceHeight * scale).toFloat() }
+            land(PALM, MotionEvent.TOOL_TYPE_FINGER, at(0).first, at(0).second)
+            for (i in 1..8) { val (a, b) = at(0) to at(1); down[PALM] = Triple(MotionEvent.TOOL_TYPE_FINGER, a.first + (b.first - a.first) * i / 8, a.second + (b.second - a.second) * i / 8); send(MotionEvent.ACTION_MOVE) }
+        }
         fun secondFinger() = land(FINGER, MotionEvent.TOOL_TYPE_FINGER, 120f, 500f)
         /** What still comes in after the end of a touch. */
         fun stray() { down[PEN] = Triple(MotionEvent.TOOL_TYPE_STYLUS, 300f, 600f); send(MotionEvent.ACTION_MOVE); send(MotionEvent.ACTION_UP); down.clear() }
@@ -188,6 +196,25 @@ class PalmOnTheSheetTest {
             assertEquals("something was erased", false, before == sheet.strokes())
             sheet.view.session.undo()
             assertEquals(before, sheet.strokes())
+        }
+    }
+
+    /** Rubbed out by a finger the system takes back, or by a palm before the pen lands: nothing is missing. */
+    @Test fun aCancelledFingerErasesNothing() {
+        for (end in listOf("cancel", "cancel, flagged", "the pen lands", "a second finger")) {
+            val sheet = Sheet(zoomed = false, penBefore = false, notes = listOf(SectionFixtures.stroke(0.2), SectionFixtures.stroke(0.7)))
+            sheet.view.eraser = true
+            val before = sheet.view.session.document.strokes
+            sheet.fingerOver(before[0])
+            assertEquals("$end: something was erased", false, before == sheet.view.session.document.strokes)
+            when (end) {
+                "cancel" -> sheet.cancelAll(0)
+                "cancel, flagged" -> sheet.cancelAll(MotionEvent.FLAG_CANCELED)
+                "the pen lands" -> { sheet.view.eraser = false; sheet.penLands(); sheet.lift(PEN) }
+                else -> { sheet.secondFinger(); sheet.fingersMove(2) }
+            }
+            assertEquals(end, before, sheet.view.session.document.strokes.take(2))
+            assertEquals(end, if (end == "the pen lands") 3 else 2, sheet.strokes().size)
         }
     }
 
