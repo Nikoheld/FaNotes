@@ -1,7 +1,7 @@
 import type { NoteBackupSnapshot, NoteBackupSummary } from './lib/noteBackup'
 import type { SendDataLinuxRuntime } from './lib/sendData'
 import type { NoteLinkRecord } from './lib/noteLink'
-import type { NoteTextField } from './lib/noteTextField'
+import type { GrownMarks, NoteTextField } from './lib/noteTextField'
 import type { NoteTextFieldOps } from '../electron/noteTextFieldMerge.mjs'
 import type { NoteAnnotation } from '../electron/noteAnnotation.mjs'
 import type { SubjectBookRecord } from './lib/subjectBook'
@@ -1078,7 +1078,7 @@ export type FaNotesApi = {
   }>
   /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE).
    * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it). */
-  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean }) => Promise<{ modifiedAt: string }>
+  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean; /** The version of the handwriting (`inkVersion`) the one in `content` was made from. */ inkBase?: string }) => Promise<{ modifiedAt: string }>
   handwritingLearning?: (op?: 'snapshot' | 'scan' | 'enabled' | 'templates' | 'retrieve', value?: unknown) => Promise<import('./lib/personalHandwritingClient').LearningSnapshot | null>
   readRecognitionModel?: () => Promise<string | null>
   writeRecognitionModel?: (content: string) => Promise<{ modifiedAt: string }>
@@ -1124,7 +1124,7 @@ export type FaNotesApi = {
   /** `quick`: from the index as it was saved, without looking for changed files first (the first search after a start). */
   search: (query: string, options?: { supersede?: string; quick?: boolean }) => Promise<SearchHit[]>
   /** `inkBase`: the version of the page the strokes come from ('' for none), so strokes that reached the file since are kept. */
-  saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; inkBase?: string; noteRelativePath?: string }) => Promise<DrawingAsset>
+  saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; inkBase?: string; noteRelativePath?: string; grownMarks?: GrownMarks }) => Promise<DrawingAsset>
   listDrawings: () => Promise<DrawingLibraryItem[]>
   readDrawing: (id: string) => Promise<DrawingLibraryDocument>
   readFamdInk: (relativePath: string) => Promise<DrawingLibraryDocument | null>
