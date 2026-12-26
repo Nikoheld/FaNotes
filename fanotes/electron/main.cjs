@@ -154,6 +154,7 @@ const {
   convertFamdDirectory,
   famdEncodingForSave,
   parseFamd,
+  placeGrownMarks,
   readFamdCompanion,
   rewriteFamdText,
   parseNoteBackups,
@@ -4002,7 +4003,7 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
   if (!target) await writableNoteInkFile(markdownRelativePath)
-  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase })
+  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, grownMarks: options.grownMarks })
   if (options.heldQueueTarget === target) return write()
   return queueFileWrite(target, write)
 }
@@ -4129,7 +4130,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
  * at every attempt. Returns, for an ink save, `inkVersion` (the version the window's page is now) and whether `arrivedInk` of
  * another device was put into the file beside it.
  */
-async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined } = {}) {
+async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined, grownMarks = undefined } = {}) {
   invalidateFamdCompanion(famdRelativePath)
   const paper = unedited ? null : currentSettings.paperStyle
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
@@ -4199,6 +4200,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
         kept = next.theirs
         console.warn('FaNotes: handwriting that arrived meanwhile could not be put together with the open page; kept beside it:', JSON.stringify({ copy, reason: next.reason }))
       }
+      if (grownMarks) next.text = placeGrownMarks(next.text, grownMarks)
       const written = await atomicWrite(target, next.text, { encoding: 'utf8', mode: 0o600, keepAttributes: true, unchangedSince: since })
       // With strokes the window has not seen, the file is not the window's page: the next save compares again.
       const arrivedInk = next.seen !== undefined
@@ -7698,6 +7700,7 @@ function registerIpcHandlers() {
             heldQueueTarget: famdTarget,
             ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
             ...(typeof payload.inkBase === 'string' ? { inkBase: payload.inkBase } : {}),
+            ...(isPlainObject(payload.grownMarks) ? { grownMarks: payload.grownMarks } : {}),
           }))
         })
       } catch (error) {

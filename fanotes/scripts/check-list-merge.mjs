@@ -52,6 +52,7 @@ try {
     })
     state.change = (list) => { const base = state.screen; state.screen = list; return writer.send('N.md', list, base).then(() => 'saved', () => 'failed') }
     state.answer = async (index, works) => { state.answers[index](works); await new Promise((resolve) => { setTimeout(resolve, 5) }) }
+    state.writer = writer
     return state
   }
   const ids = (list) => list.map(({ id, style }) => `${id}:${style}`).sort().join(' ')
@@ -87,6 +88,24 @@ try {
     assert.equal(ids(view.screen), 'a:text b:symbol')
     const third = view.change([text, b, c]); await view.answer(2, true); await third
     assert.equal(ids(view.stored), 'a:text b:symbol c:symbol')
+  })
+  await test('a change that failed is known as unsaved, and goes once more when another note opens', async () => {
+    const view = listWindow([a])
+    const first = view.change([a, b])
+    assert.equal(view.writer.unsaved('N.md'), true, 'on its way')
+    await view.answer(0, false); await first
+    assert.equal(view.writer.unsaved('N.md'), true, 'in no file')
+    view.writer.retry('Andere.md'); await view.answer(1, false)
+    assert.equal(view.writer.unsaved('N.md'), true, 'the note that is left keeps it')
+    view.writer.retry('Andere.md'); await view.answer(2, true)
+    assert.deepEqual([ids(view.stored), view.writer.unsaved('N.md')], ['a:symbol b:symbol', false])
+    const last = view.change([a, b, c]); await view.answer(3, false); await last
+    view.writer.retry('N.md'); await view.answer(4, false)
+    assert.equal(view.writer.unsaved('N.md'), false, 'the note is read anew')
+  })
+  await test('a page that grew: the new places are written from the list as the file has it', () => {
+    const grown = [entry('a', { y: 0.05 })]
+    assert.deepEqual(mergeListById([a], grown, [a, c], { moves: LINK_PLACE_FIELDS }), [grown[0], c])
   })
   await test('two backups at once: both are stored and shown', async () => {
     let stored = [a]

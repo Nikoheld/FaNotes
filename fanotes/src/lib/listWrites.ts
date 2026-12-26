@@ -64,8 +64,18 @@ export const createListWriter = <Entry>(host: ListWriterHost<Entry>) => {
         await settle(path, turn)
       }
     },
-    /** The list on the screen was read anew: changes that could not be written are gone from it. */
-    forget: (path: string) => { turns.delete(path) },
+    /** Whether a change of this list is on its way, or could not be written yet: the file may hold an older list. */
+    unsaved: (path: string) => turns.has(path),
+    /**
+     * Another note opens (`opened`, null for none): changes that could not be written go once more. The list of `opened` is read
+     * anew, so a change of it that fails again is given up (whoever made it was told).
+     */
+    retry: (opened: string | null | undefined) => {
+      for (const [path, turn] of [...turns]) {
+        if (turn.open || !turn.failed) continue
+        void write(path, turn, turn.last, turn.failed.base, true).catch(() => { if (path === opened && turns.get(path) === turn) turns.delete(path) }).then(() => settle(path, turn))
+      }
+    },
   }
 }
 
