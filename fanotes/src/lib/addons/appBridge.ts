@@ -1,6 +1,8 @@
 import type { AppSettings, SearchHit, VaultEntry } from '../../types'
 import { readPageStatsFromNote, stripFamdPayload } from '../famd'
-import { AddonApiError } from './protocol'
+import { noteTextFingerprint } from '../lateNoteWrite'
+import { isStaleNoteError } from '../tabSaveFlow'
+import { AddonApiError, addonNoteChanged } from './protocol'
 import type { AddonHostBridge, AddonNetResponse, AddonNoteSummary } from './runtime'
 
 // Glue between App.tsx and the add-on runtime. App hands over a small set of
@@ -18,9 +20,12 @@ export type AppAddonDeps = {
   activePath: () => string | null
   activeKind: () => string
   noteContent: (path: string) => string | null
+  /** The text of an open note with the last keystrokes in it; null when it is not open. */
+  openText: (path: string) => string | null
   updateOpenNote: (path: string, content: string) => boolean
   readFile: (path: string) => Promise<string>
-  writeFile: (path: string, content: string) => Promise<unknown>
+  /** Refused (NOTE_STALE) when the file no longer holds the text with the mark `version`. */
+  writeFile: (path: string, content: string, version: string) => Promise<unknown>
   createNote: (folder: string | undefined, name: string | undefined) => Promise<string>
   openNote: (path: string) => Promise<unknown>
   search: (query: string) => Promise<SearchHit[]>
@@ -34,9 +39,9 @@ export type AppAddonDeps = {
   writeInk: (path: string, strokes: unknown, mode: 'append' | 'replace') => Promise<boolean>
   runRecognition: (request: { text?: string; language?: string; pngBase64?: string }) => Promise<{ text: string; language: string; source: string }>
   readCalendar: () => Promise<unknown>
-  writeCalendar: (document: unknown) => Promise<boolean>
+  writeCalendar: AddonHostBridge['calendar']['write']
   readHomework: () => Promise<unknown>
-  writeHomework: (document: unknown) => Promise<boolean>
+  writeHomework: AddonHostBridge['homework']['write']
   pageStats: (path: string) => unknown | null
   settings: () => AppSettings
   writeClipboard: (text: string) => Promise<void>
@@ -142,15 +147,24 @@ export const createAppAddonBridge = (deps: AppAddonDeps): AddonHostBridge => ({
       return stripFamdPayload(await deps.readFile(path))
     },
     exists: async (path) => flattenNoteTree(deps.tree()).some((note) => note.path === path),
-    write: async (path, content) => {
+    write: async (path, content, seen) => {
       if (!/\.(md|markdown)$/iu.test(path)) throw new Error('Add-ons können nur Textnotizen schreiben.')
-      if (deps.updateOpenNote(path, content)) return
-      await deps.writeFile(path, content)
+      const inOpenNote = () => {
+        const open = deps.openText(path)
+        if (open === null) return false
+        if (seen && noteTextFingerprint(stripFamdPayload(open)) !== seen) throw addonNoteChanged()
+        return deps.updateOpenNote(path, content)
+      }
+      if (inOpenNote()) return
+      // An add-on that never read the note replaces the text that is there now, and no other.
+      const version = seen ?? noteTextFingerprint(stripFamdPayload(await deps.readFile(path)))
+      if (inOpenNote()) return
+      try { await deps.writeFile(path, content, version) } catch (error) { throw isStaleNoteError(error) ? addonNoteChanged() : error }
     },
     create: async (folder, name, content) => {
       const path = await deps.createNote(folder ?? undefined, name ?? undefined)
       if (content) {
-        if (!deps.updateOpenNote(path, content)) await deps.writeFile(path, content)
+        if (!deps.updateOpenNote(path, content)) await deps.writeFile(path, content, noteTextFingerprint(stripFamdPayload(await deps.readFile(path))))
       }
       await deps.refreshTree().catch(() => undefined)
       return path
@@ -176,11 +190,11 @@ export const createAppAddonBridge = (deps: AppAddonDeps): AddonHostBridge => ({
   recognition: { run: (request) => deps.runRecognition(request) },
   calendar: {
     read: () => deps.readCalendar(),
-    write: (document) => deps.writeCalendar(document),
+    write: (document, mayReplace) => deps.writeCalendar(document, mayReplace),
   },
   homework: {
     read: () => deps.readHomework(),
-    write: (document) => deps.writeHomework(document),
+    write: (document, mayReplace) => deps.writeHomework(document, mayReplace),
   },
   stats: {
     read: async (path) => {

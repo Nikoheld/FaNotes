@@ -1078,7 +1078,7 @@ export type FaNotesApi = {
   }>
   /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE).
    * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it). */
-  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean }) => Promise<{ modifiedAt: string }>
+  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean; /** The version of the handwriting (`inkVersion`) the one in `content` was made from. */ inkBase?: string }) => Promise<{ modifiedAt: string }>
   handwritingLearning?: (op?: 'snapshot' | 'scan' | 'enabled' | 'templates' | 'retrieve', value?: unknown) => Promise<import('./lib/personalHandwritingClient').LearningSnapshot | null>
   readRecognitionModel?: () => Promise<string | null>
   writeRecognitionModel?: (content: string) => Promise<{ modifiedAt: string }>
