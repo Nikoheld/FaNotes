@@ -603,6 +603,9 @@ class InkSurfaceView @JvmOverloads constructor(
 
     /** The contact that owns [inkPointer] is a pen: its stroke survives a cancel or a detach, a finger's does not (A-25). */
     private var inkIsPen = false
+    private var inkIsFinger = false
+    /** The strokes before the running erase; an erase by a finger that turns out to be a palm goes back to them. */
+    private var strokesBeforeErase: List<InkStroke>? = null
     private var erasing = false
     private var tabletPanId = MotionEvent.INVALID_POINTER_ID
     private var tabletPanX = 0f
@@ -1162,6 +1165,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 insetFollowsCamera = false
                 val sample = sample(event, index, PointerAction.DOWN)
                 palm = touchPalmState(palm, sample)
+                if (isPenTool(tool)) penTakesOver(event)
                 val asStylus = isPenTool(tool) || (palm.lastStylusAt > 0L && now - palm.lastStylusAt < POST_PEN_IGNORE_MS)
                 val identity = tabletButtonIdentityFromPointer(
                     pointerButtonFromAndroid(event.getToolType(index), event.buttonState),
@@ -1212,6 +1216,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     if (shouldRejectFinger(tool, palm, now, fingerDraws)) return true
                     if (inkPointer != MotionEvent.INVALID_POINTER_ID) return true
                     inkPointer = id
+                    inkIsFinger = tool == PointerTool.FINGER
                     inkIsPen = isPenTool(tool)
                     if (isPenTool(tool)) requestUnbufferedDispatch(event)
                     beginInk(event, index, tool, identity, buttonAction)
@@ -1299,8 +1304,9 @@ class InkSurfaceView @JvmOverloads constructor(
                     moveSheetDrag(event)
                 } else if (fingerMayNavigate(palm, now)) {
                     if (navTap) {
-                        val dx = event.x - navTapX
-                        val dy = event.y - navTapY
+                        val at = event.findPointerIndex(fingers.keys.firstOrNull() ?: -1).coerceAtLeast(0)
+                        val dx = event.getX(at) - navTapX
+                        val dy = event.getY(at) - navTapY
                         if (dx * dx + dy * dy > 24f * 24f) navTap = false
                     }
                     moveFingers(event)
@@ -1352,11 +1358,10 @@ class InkSurfaceView @JvmOverloads constructor(
                     if (!revoked && inkIndex < event.pointerCount) {
                         moveInk(event, inkIndex)
                     }
-                    // A pen stroke the system took over (notification shade, a call, an app switch) keeps what was
-                    // drawn; only a rejected contact (FLAG_CANCELED, a palm) or a finger drops it (A-25).
-                    val flagged = Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0
-                    val keepPenStroke = cancelled && !flagged && inkIndex < event.pointerCount && toolOf(event, inkIndex) == PointerTool.STYLUS
-                    finishInk(revoked && !keepPenStroke)
+                    // A pen stroke the system took over (notification shade, a call, an app switch) keeps what was drawn, up to
+                    // its last real sample. Android marks that with FLAG_CANCELED too, so the flag is no sign of a palm: the pen
+                    // is none. Only a finger's stroke is dropped (A-25).
+                    finishInk(revoked && !inkIsPen)
                     inkPointer = MotionEvent.INVALID_POINTER_ID
                 }
                 val taskTap = navTap && fingers.size == 1 && fingers.containsKey(id) && !revoked && !touchStoppedFling
@@ -1852,6 +1857,7 @@ class InkSurfaceView @JvmOverloads constructor(
             }
             eraser -> {
                 erasing = true
+                strokesBeforeErase = current.document.strokes
                 current.beginErase()
                 if (current.eraseSamples(listOf(point(event, index, x, y)), eraserRadius(), nowIso())) current.erasedBounds?.let { dropTilesIn(it) }
                 erasePdfMarks(event.getX(index), event.getY(index))
@@ -2010,6 +2016,13 @@ class InkSurfaceView @JvmOverloads constructor(
                 pdfText.endErase()
                 val before = current.document.strokes.size
                 current.endErase()
+                val untouched = strokesBeforeErase
+                strokesBeforeErase = null
+                // Rubbed out by a palm: what was there comes back.
+                if (cancel && untouched != null && current.document.strokes !== untouched && current.undo()) {
+                    invalidateTiles()
+                    edited()
+                }
                 val removed = before - current.document.strokes.size
                 if (removed > 0) onErased(removed)
             }
@@ -2097,6 +2110,32 @@ class InkSurfaceView @JvmOverloads constructor(
         invalidate()
     }
 
+    /**
+     * The pen lands while fingers are on the sheet: they are the hand that holds it. A stroke one of them draws is dropped, and
+     * until they lift they move, turn and tap nothing: a palm that slid along with the pen moved the page in one jump after it.
+     */
+    private fun penTakesOver(event: MotionEvent) {
+        if (inkPointer != MotionEvent.INVALID_POINTER_ID && inkIsFinger) {
+            finishInk(true)
+            inkPointer = MotionEvent.INVALID_POINTER_ID
+        }
+        guideDrag = null
+        finishSheetDrag(event, false)
+        tapStart.clear()
+        tapMaxFingers = 0
+        navTap = false
+        if (fingers.isEmpty()) return
+        val pinched = fingers.size >= 2
+        fingers.clear()
+        velocity?.recycle()
+        velocity = null
+        // Ends the detector's long press, which would select below the palm.
+        val end = MotionEvent.obtain(event).also { it.action = MotionEvent.ACTION_CANCEL }
+        gestures.onTouchEvent(end)
+        end.recycle()
+        if (pinched) settleZoom()
+    }
+
     private fun moveFingers(event: MotionEvent) {
         if (fingers.size >= 2) {
             var index = 0
@@ -2131,7 +2170,7 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun maybeSwipe(event: MotionEvent): Boolean {
         if (!ch.fasrv.fanotes.input.swipeNoteAllowed(peakFingers)) return false
-        val direction = ch.fasrv.fanotes.desk.swipeDirection(event.x - navTapX, event.y - navTapY)
+        val direction = ch.fasrv.fanotes.desk.swipeDirection(event.getX(event.actionIndex) - navTapX, event.getY(event.actionIndex) - navTapY)
         val history = direction?.let { ch.fasrv.fanotes.desk.paperEdgeHistory(navTapX, width.toFloat(), it) }
         if (history != null) {
             onEdgeHistory(history)
