@@ -152,7 +152,6 @@ import ch.fasrv.fanotes.sync.SyncConflict
 import ch.fasrv.fanotes.sync.SyncStatus
 import ch.fasrv.fanotes.vault.HistorySnapshot
 import ch.fasrv.fanotes.vault.NoteKind
-import ch.fasrv.fanotes.vault.listNoteHistory
 import ch.fasrv.fanotes.vault.readNoteHistory
 import ch.fasrv.fanotes.vault.OpenNote
 import ch.fasrv.fanotes.vault.VaultNode
@@ -2241,7 +2240,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         // guardDisk: a note whose files changed since this editor read them (sync, another app, the
                         // desktop over a shared folder, a delete) is never written over; the edit goes to a conflict copy.
                         val written = graph.store.save(note, document, text, textFieldBase = base, guardDisk = true)
-                        written to listNoteHistory(graph.vault, historyPathFor(written))
+                        written to historyOf(written)
                     } finally { ticket.end() } } } finally { ticket.end() }
                     val saveMs = android.os.SystemClock.elapsedRealtime() - saveBegan
                     autosaveLimit.wrote(saveMs)
@@ -2265,7 +2264,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         ch.fasrv.fanotes.desk.parsePageStats(note.payload.obj("pageStats"), 0L).document.wordsAdded
                     if (wordsAdded > 0) graph.accountStats().record(ch.fasrv.fanotes.desk.AccountActivity(note.path, wordsTyped = wordsAdded.toLong()))
                     adoptSavedTextFields(saved.first)
-                    noteHistory.value = saved.second
+                    showHistory(saved.second)
                     dirty = false
                     unsaved.value = false
                     savePhase.value = "saved"
@@ -5073,6 +5072,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val tagFilter = MutableStateFlow<String?>(null)
     val backlinks = MutableStateFlow<List<Backlink>>(emptyList())
     val noteHistory = MutableStateFlow<List<HistorySnapshot>>(emptyList())
+
+    /** Versions under the open note's path that are surely of another note, which had the name before. */
+    val otherNoteHistory = MutableStateFlow<List<HistorySnapshot>>(emptyList())
     val historyOpen = MutableStateFlow(false)
     val historyBusy = MutableStateFlow(false)
     val historyComparison = MutableStateFlow<Pair<String, String>?>(null)
@@ -7568,19 +7570,68 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val note = open.value
         historyComparison.value = null
         if (note == null) {
-            noteHistory.value = emptyList()
+            showHistory(ch.fasrv.fanotes.vault.NoteHistoryList(emptyList(), emptyList()))
             historyBusy.value = false
             return
         }
         historyBusy.value = true
         viewModelScope.launch {
             try {
-                noteHistory.value = withContext(Dispatchers.IO) { listNoteHistory(graph.vault, historyPathFor(note)) }
+                showHistory(withContext(Dispatchers.IO) { historyOf(note) })
             } finally {
                 historyBusy.value = false
             }
         }
     }
+
+    private fun showHistory(list: ch.fasrv.fanotes.vault.NoteHistoryList) {
+        noteHistory.value = list.versions
+        otherNoteHistory.value = list.ofAnother
+    }
+
+    /** The history of [note]. Versions over their time go only when the note is certainly there. */
+    private fun historyOf(note: OpenNote): ch.fasrv.fanotes.vault.NoteHistoryList {
+        val there = runCatching { graph.vault.exists(note.path) }.getOrDefault(false) &&
+            (note.created != null || !ch.fasrv.fanotes.vault.isFanotePath(note.path))
+        return ch.fasrv.fanotes.vault.listNoteHistories(graph.vault, historyPathFor(note), if (there) ch.fasrv.fanotes.vault.HistoryNote(note.created) else null)
+    }
+
+    /** Opens a version of another note that had this path as a new note. The open note and the version stay as they are. */
+    fun openVersionAsNote(snapshotId: String) {
+        val note = open.value ?: return
+        if (openingVersion) return
+        openingVersion = true
+        viewModelScope.launch {
+            val restored = try {
+                saveNow()
+                // Not cut short when this screen goes away: the new note is whole or not there.
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    val ui = ch.fasrv.fanotes.desk.ChromeText::ui
+                    val path = historyPathFor(note)
+                    val file = readNoteHistory(graph.vault, path, snapshotId)
+                    graph.noteGate.holdingAll {
+                        ch.fasrv.fanotes.vault.restoreVersionAsNote(graph.store, graph.vault, path, file, ui("(wiederhergestellt)"), ui("Unbekannte Notiz"))
+                    }
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die ältere Version konnte nicht geöffnet werden.")
+                return@launch
+            } finally {
+                openingVersion = false
+            }
+            historyOpen.value = false
+            loadTree()
+            graph.engine.notifyLocalChange()
+            openPath(restored.path)
+            destination.value = "notes"
+            message.value = if (restored.complete) "Als neue Notiz geöffnet. Die Version bleibt im Verlauf."
+                else "Als neue Notiz geöffnet. Falls ein PDF oder Bilder dazugehörten, sind sie nicht mehr da."
+        }
+    }
+
+    private var openingVersion = false
 
     fun compareHistory(snapshotId: String) {
         val note = open.value ?: return

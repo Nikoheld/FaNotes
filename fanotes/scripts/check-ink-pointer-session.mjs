@@ -10,10 +10,13 @@ const server = await createServer({
 
 const {
   INK_POINTER_IDLE_MS,
+  inkAfterPause,
   inkPointerSessionFromSample,
   isPalmBesidePen,
   isInkTipDown,
   isInkTipUp,
+  isPalmBesidePause,
+  pausedInkPointer,
   resolveInkFinishSample,
   shouldAllowNewInkPointer,
   shouldHardEndInkPointerSession,
@@ -153,6 +156,34 @@ try {
   assert.equal(resolveInkFinishSample({ type: 'lostpointercapture', clientX: 450, clientY: 636 }), null)
   assert.equal(resolveInkFinishSample({ type: 'pointercancel' }), null)
   assert.equal(resolveInkFinishSample(null), null)
+
+  // After the silence guard ended a stroke: what the next sample of that pointer means. A browser event has its values on
+  // the prototype, so a plain object would not show that they are read one by one.
+  class Sample { constructor(values) { this.values = values } }
+  for (const key of ['pointerId', 'pointerType', 'buttons', 'pressure', 'clientX', 'clientY']) Object.defineProperty(Sample.prototype, key, { get() { return this.values[key] } })
+  const rested = pausedInkPointer(touchInkPointerSession(penDown, new Sample({ pointerId: 7, pointerType: 'pen', buttons: 1, pressure: 0.4, clientX: 200, clientY: 300 }), now + 16))
+  const later = (values) => new Sample({ pointerId: 7, pointerType: 'pen', buttons: 1, pressure: 0.4, clientX: 204, clientY: 301, ...values })
+  assert.equal(inkAfterPause(rested, later({})), 'resume', 'a tip that rested and moves on continues its stroke')
+  assert.equal(inkAfterPause(rested, later({ clientX: 700 })), 'fresh', 'far away it is a new contact')
+  assert.equal(inkAfterPause(rested, later({ pressure: 0 })), 'hover', 'a stuck button bit in the air draws nothing')
+  assert.equal(inkAfterPause({ ...rested, lifted: true }, later({})), 'fresh', 'after a hover the old stroke never goes on')
+  assert.equal(inkAfterPause(rested, later({ buttons: 0, pressure: 0 })), 'gone')
+  assert.equal(inkAfterPause(rested, later({ pointerId: 9 })), 'other')
+  const palm = { pointerId: 9, pointerType: 'touch' }
+  assert.equal(isPalmBesidePause(rested, palm, now + INK_POINTER_IDLE_MS + 900), true, 'a touch beside a pen that rests in silence is the palm')
+  assert.equal(isPalmBesidePause(rested, palm, now + 20_000), false, 'a pen that left without a word does not keep the finger out for good')
+  assert.equal(isPalmBesidePause({ ...rested, lifted: true }, palm, now + INK_POINTER_IDLE_MS + 900), false, 'nor one seen in the air')
+  assert.equal(isPalmBesidePause({ ...rested, pointerType: 'mouse' }, palm, now + INK_POINTER_IDLE_MS + 900), false, 'a hand beside a mouse is no palm')
+  assert.equal(isPalmBesidePause(null, palm, now), false)
+
+  const { holdWasFreeze, inkSampleTime } = await server.ssrLoadModule('/src/lib/shapeHold.ts')
+  const hold = { lastMoveAt: 1000, dwellMs: 700 }
+  assert.equal(holdWasFreeze(hold, { at: 1012, leapPx: 5 }), true, 'made before the hold was over, only delivered late')
+  assert.equal(holdWasFreeze(hold, { at: 2100, leapPx: 240 }), true, 'samples in between are missing')
+  assert.equal(holdWasFreeze(hold, { at: 2100, leapPx: 6 }), false, 'a real hold stays one')
+  assert.equal(inkSampleTime({ timeStamp: 40 }, 90), 40)
+  assert.equal(inkSampleTime({ timeStamp: 0 }, 90), 90)
+  assert.equal(inkSampleTime({ timeStamp: 120 }, 90), 90, 'never in the future')
 
   console.log(JSON.stringify({
     tipUpEnds: true,

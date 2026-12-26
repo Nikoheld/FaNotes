@@ -37,6 +37,7 @@ const server = await createServer({
 
 const {
   FAMD_INK_ID,
+  inkSaveNote,
   noteInkDocument,
   overlayInert,
   overlaySessionAfterInkReady,
@@ -188,6 +189,14 @@ for (let pass = 0; pass < 3; pass += 1) {
   source = painted
 }
 assert.equal(source, 858)
+
+// A save goes to the note its board was made for, not to the one that is open when it runs. Boards of every host name their note.
+assert.equal(inkSaveNote('Links.famd', 'Rechts.famd'), 'Links.famd')
+assert.equal(inkSaveNote('Links.famd', null), 'Links.famd')
+assert.equal(inkSaveNote(undefined, 'Rechts.famd'), 'Rechts.famd', 'a host whose board does not name its note')
+const read = (file) => readFileSync(join(root, file), 'utf8')
+for (const [file, source] of [['App', app], ['PDF side pages', read('src/components/usePdfSidePages.ts')]]) assert.match(source, /notePathOverride \?\? inkSaveNote\(payload\.notePath,/u, file)
+for (const [file, source] of [['App', app], ['book', read('src/components/SubjectBookPane.tsx')], ['split', read('src/components/SplitInkEditor.tsx')]]) assert.match(source, /\n\s+notePath=\{(?:inkBoard\.path|book\.bookPath|boardPath)\}\n/u, `${file}: its board names its note`)
 
 console.log(JSON.stringify({
   keyboardModeShowsInk: true,
