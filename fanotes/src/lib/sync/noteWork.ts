@@ -9,7 +9,7 @@ import { previewOfVersion, type ConflictFileBytes, type ConflictPreview } from '
 import { fromBase64, sha256Hex, toBase64 } from './crypto'
 import { fanoteKindOf, mergeFanote, packFanoteBase, parseFanoteBase, sameFanoteContent, withNoteText, withPreviewOf, type FanoteBaseParts, type InkRecord } from './fanoteMerge'
 import { extractZipEntry, openFanote, type FanoteGenerator } from '../fanote'
-import { hasUndecidedTask, managedKindOfPath, withoutStandardCalendars } from './managedMerge'
+import { hasUndecidedTask, isWrittenAnew, managedKindOfPath, withoutStandardCalendars } from './managedMerge'
 import { canonicalMetaBytes, mergeMetaJson, type MetaMergeTie } from './metaMerge'
 
 /** An error that can cross to another thread. */
@@ -114,6 +114,17 @@ export const noteWork = {
     const why: MergeWhy = {}
     const result = await mergeFanote({ base: record, managed, local, remote, generator, now: new Date(now), maxBytes }, why)
     return { result, reason: why.reason }
+  },
+
+  /** Whether `local`, a task list or calendar, was written anew or is the old one put back (`isWrittenAnew`). Null: it cannot be read. */
+  listWrittenAnew({ path, base, baseSha256, local }: { path: string; base: Uint8Array | null; baseSha256: string; local: Uint8Array }): boolean | null {
+    const kind = managedKindOfPath(path)
+    if (!kind) return null
+    if (!path.endsWith('.fanote')) return isWrittenAnew(kind, base && text(base), text(local))
+    const stored = (base && parseFanoteBase(base, baseSha256))?.texts['note.md']
+    let mine = ''
+    try { if (local.byteLength) mine = text(extractZipEntry(local, openFanote(local).directory.byName.get('note.md')!)) } catch { return null }
+    return isWrittenAnew(kind, stored === undefined ? null : text(fromBase64(stored)), mine)
   },
 
   /**
