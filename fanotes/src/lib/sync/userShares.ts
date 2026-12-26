@@ -193,6 +193,8 @@ const relIsSafe = (rel: string) => Boolean(rel) && rel.length <= 512 && !rel.inc
 
 const dirname = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '')
 const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+/** The host refused a write or a removal: the file is not the one it was decided on any more (SyncHostApi `expect`). */
+const isStaleWrite = (error: unknown) => error instanceof Error && error.message.includes('SYNC_STALE')
 const stripNoteExtension = (name: string) => name.replace(/\.(md|markdown|famd|pdf|fanote)$/iu, '')
 
 /**
@@ -356,8 +358,8 @@ export class UserShareManager {
         ...host,
         scan: () => guarded(() => host.scan(vaultId)),
         read: (path) => guarded(() => host.read(path, vaultId)),
-        write: (path, bytes, mtimeMs) => guarded(() => host.write(path, bytes, mtimeMs, vaultId)),
-        remove: (path) => guarded(() => host.remove(path, vaultId)),
+        write: (path, bytes, mtimeMs, _vault, expect) => guarded(() => host.write(path, bytes, mtimeMs, vaultId, expect)),
+        remove: (path, _vault, expect) => guarded(() => host.remove(path, vaultId, expect)),
         ...(host.unavailable ? { unavailable: () => guarded(() => host.unavailable!(vaultId)) } : {}),
         ...(host.stat ? { stat: (path: string) => guarded(() => host.stat!(path, vaultId)) } : {}),
         ...(host.vaultMark ? { vaultMark: () => guarded(() => host.vaultMark!(vaultId)) } : {}),
@@ -1141,9 +1143,12 @@ export class UserShareManager {
       }
       if (!cycle.current()) return { removed, kept }
       try {
-        await host.remove(file.path)
+        await host.remove(file.path, undefined, { sha256: file.base.sha256 })
         removed.push(file.path)
-      } catch { /* already gone */ }
+      } catch (error) {
+        // Saved since it was read a moment ago: it stays. Otherwise it is already gone.
+        if (isStaleWrite(error)) kept.push(file.path)
+      }
     }
     return { removed, kept }
   }
@@ -1583,7 +1588,14 @@ export class UserShareManager {
           }
           if (this.hooks.isPathBusy?.(path)) { deferred = true; continue }
           if (current) {
-            await host.remove(path)
+            try {
+              await host.remove(path, undefined, { sha256: base.sha256 })
+            } catch (error) {
+              if (!isStaleWrite(error)) throw error
+              // Saved since it was read a moment ago: kept as a plain local file, as above.
+              delete local.files[remote.id]
+              continue
+            }
             removed.push(path)
             // The friend deleted it: the folder is still the shared one, however little is left.
             // (It was the very file of the last sync, so it is the one that is remembered.)
@@ -1626,9 +1638,12 @@ export class UserShareManager {
       const mtime = meta.mtimeMs || (this.hooks.now?.() ?? Date.now())
       // A file that cannot be written (a name the system refuses, a full disk) does not stop the others: it is kept as held
       // (shown quietly in the share list) and tried again on the next pull.
-      const tryWrite = async (target: string, bytes: Uint8Array, at: number) => {
-        try { return await host.write(target, bytes, at) } catch (error) {
+      // `sha256`: the file this was decided on (null: there was none). A save that got in between, also of an open .fanote
+      // that was only packed now, is not written over: 'stale', and the next pull looks again.
+      const tryWrite = async (target: string, bytes: Uint8Array, at: number, sha256: string | null) => {
+        try { return await host.write(target, bytes, at, undefined, { sha256 }) } catch (error) {
           if (!cycle.current()) throw error
+          if (isStaleWrite(error)) return 'stale' as const
           console.warn('[shares] a shared file could not be written', error instanceof Error ? error.message : error)
           return null
         }
@@ -1639,9 +1654,11 @@ export class UserShareManager {
         // conflict copy like any file both sides changed. One record per file: the same revision is not copied again, a
         // newer one replaces the earlier copy only while that is exactly as written; a copy somebody worked on is left alone.
         let target = ''
-        if (copyRecord && byPath.has(copyRecord.path) && !this.hooks.isPathBusy?.(copyRecord.path) && await this.hashOf(host, copyRecord.path).catch(() => '') === copyRecord.sha256) target = copyRecord.path
+        const again = copyRecord && byPath.has(copyRecord.path) && !this.hooks.isPathBusy?.(copyRecord.path) && await this.hashOf(host, copyRecord.path).catch(() => '') === copyRecord.sha256
+        if (again) target = copyRecord.path
         else target = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
-        const result = await tryWrite(target, plain, mtime)
+        const result = await tryWrite(target, plain, mtime, again ? copyRecord.sha256 : null)
+        if (result === 'stale') { deferred = true; continue }
         if (!result) { hold(); continue }
         if (!byPath.has(target)) track(target)
         byPath.set(target, result)
@@ -1650,6 +1667,8 @@ export class UserShareManager {
         delete local.held?.[remote.id]
         continue
       }
+      let seen: string | null = null
+      let keptNow = ''
       if (existing) {
         // Never trust the scan's size and mtime here: it was taken before the downloads, and a save since then
         // would be replaced without a conflict copy.
@@ -1658,6 +1677,7 @@ export class UserShareManager {
         // The session ended a moment ago: its last text may still have to be packed into the archive here.
         if (left && settling && /\.fanote$/iu.test(path) && !await (this.hooks.prepareFiles?.([path]) ?? Promise.resolve()).then(() => true, () => false)) { wait(path, left); continue }
         const currentHash = await this.hashOf(host, path)
+        seen = currentHash
         if (currentHash === meta.sha256) {
           local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: existing.size, mtimeMs: existing.mtimeMs }
           delete local.held?.[remote.id]
@@ -1688,8 +1708,11 @@ export class UserShareManager {
           const copyHolds = made && byPath.has(made.path) && await this.hashOf(host, made.path).catch(() => '') === currentHash
           if (!copyHolds) {
             const copy = this.conflictPath(path, byPath, (candidate) => takenBy(candidate).length > 0)
-            const kept = await tryWrite(copy, await host.read(path), existing.mtimeMs)
+            const here = await host.read(path)
+            const kept = await sha256Hex(here) === currentHash ? await tryWrite(copy, here, existing.mtimeMs, null) : 'stale'
+            if (kept === 'stale') { deferred = true; continue }
             if (!kept) { hold(); continue }
+            keptNow = copy
             byPath.set(copy, existing)
             track(copy)
             written.push(copy)
@@ -1697,7 +1720,17 @@ export class UserShareManager {
           }
         }
       }
-      const result = await tryWrite(path, plain, mtime)
+      const result = await tryWrite(path, plain, mtime, seen)
+      if (result === 'stale') {
+        deferred = true
+        // The copy made above holds a text that is outdated by now: the next pull makes one of the new text.
+        if (keptNow && await host.remove(keptNow, undefined, { sha256: seen }).then(() => true, () => false)) {
+          byPath.delete(keptNow)
+          written.splice(written.lastIndexOf(keptNow), 1)
+          delete local.kept?.[remote.id]
+        }
+        continue
+      }
       if (!result) { hold(); continue }
       if (!byPath.has(path)) track(path)
       byPath.set(path, result)

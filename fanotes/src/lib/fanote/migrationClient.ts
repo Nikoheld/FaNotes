@@ -10,6 +10,7 @@
 // (otherwise sync takes them for vanished and downloads them again). Shared notes stay legacy (excluded).
 // Everything is idempotent: a stopped or crashed run is continued by the next start (main resumes from its journal).
 import { freeLooseListNames, uniteVaultLists } from './looseLists'
+import { managedKindOfPath } from '../sync/managedMerge'
 import type { FanoteBackupInfo, FanoteBatchResult, FanoteConvertError, FanoteConvertHostApi, FanoteConvertStatus, FanoteNewNotePolicy, FanoteRevertResult, FanoteRunOptions } from '../../types'
 import { SyncApiError, type FanoteBlockingDevice, type FanoteFormatView, type FanoteStep } from '../sync/api'
 import type { SyncEngine } from '../sync/engine'
@@ -135,6 +136,7 @@ export class FanoteMigrationController {
   /** Consecutive transient completions. New hint generations keep this backoff; definitive passes and identity changes reset it. */
   private stragglerRetries = 0
   private lastPassAt = 0
+  private stragglerDueAt = 0
   /** Devices whose legacy files arrived since the last straggler pass. */
   private arrivedFrom = new Set<string>()
 
@@ -225,8 +227,14 @@ export class FanoteMigrationController {
     // is merged into the archive by the next pass. Archives are frequent, so these hints are spaced out.
     const archive = !legacy && change.written.some((path) => /\.fanote$/iu.test(path))
     if (!legacy && !archive) return
-    const delay = this.options.stragglerDelayMs ?? STRAGGLER_DELAY_MS
-    if (archive && Date.now() - this.lastPassAt < ARCHIVE_HINT_SPACING_MS) return
+    let delay = this.options.stragglerDelayMs ?? STRAGGLER_DELAY_MS
+    const spacing = archive ? ARCHIVE_HINT_SPACING_MS - (Date.now() - this.lastPassAt) : 0
+    if (spacing > 0) {
+      // Not the task list or the calendar: an old file beside it hides its entries until the pass has put them together.
+      if (!change.written.some((path) => managedKindOfPath(path) !== null)) return
+      delay = Math.max(delay, spacing)
+      if (this.stragglerTimer !== null && this.stragglerDueAt <= Date.now() + delay) return // the pass that is due sees it
+    }
     for (const name of legacy ? change.from ?? [] : []) this.arrivedFrom.add(name)
     this.stragglerGeneration += 1
     this.stragglerPending = true
@@ -235,6 +243,7 @@ export class FanoteMigrationController {
 
   private scheduleStragglerPass(delayMs: number) {
     if (this.stragglerTimer !== null) clearTimeout(this.stragglerTimer)
+    this.stragglerDueAt = Date.now() + delayMs
     this.stragglerTimer = setTimeout(() => {
       this.stragglerTimer = null
       void this.stragglerPass()

@@ -529,10 +529,12 @@ const createVaultSearchIndex = (deps) => {
   }
 
   let readyPromise = null
+  let loading = null
   const whenReady = () => {
     if (!readyPromise) {
       readyPromise = (async () => {
-        await load()
+        loading = load()
+        await loading
         await refresh()
       })().catch(() => {})
       void readyPromise.then(upgrade)
@@ -589,6 +591,10 @@ const createVaultSearchIndex = (deps) => {
     }
   }
 
+  /**
+   * `options.quick`: the first search after a start. The saved index answers at once, as it was when the app closed; it does not
+   * wait for the walk that looks for changed files (seconds in a big vault). [] when nothing was saved. The caller asks again without it.
+   */
   const search = async (rawQuery, options = {}) => {
     const query = String(rawQuery ?? '').trim().slice(0, 500)
     if (!query) return []
@@ -596,7 +602,10 @@ const createVaultSearchIndex = (deps) => {
     if (options.supersede) latest.set(options.supersede, token)
     const superseded = () => Boolean(options.supersede) && latest.get(options.supersede) !== token
     try {
-      await ensureFresh()
+      if (options.quick) {
+        void whenReady()
+        await loading
+      } else await ensureFresh()
       if (superseded()) return []
       const needle = lower(query)
       const matcher = bufferMatcher(needle)

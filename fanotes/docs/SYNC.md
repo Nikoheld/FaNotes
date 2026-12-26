@@ -320,6 +320,13 @@ has no such date: when the device with the new note syncs first and both notes s
 edit into the new note. Its own version goes whole into the note's history first when the merge takes a quarter of its lines
 or half of its ink away (`losesMuch` in `electron/note-history.cjs`), not only every 12 hours.
 
+**The task list and the calendar after a trash.** Trashing is the user's own deletion and holds as long as nobody changed the
+list elsewhere after the last common version. When another device did, *changed* beats *deleted*, as for any note: its list
+comes back with everything in it, and the entries of the new list join it. What the other device added is a new entry and
+stays in every order. When the new list was already on the server before the other device synced its addition, that device
+merges with the common version: the addition and the new entries stay, the events trashed before it stay away. Rules for the
+entries: `MANAGED_NOTES_MERGE.md`, "A new list in place of a long one".
+
 The common version (the *merge base*) is kept per note by the desktop (`mergeBases`): the exact
 ciphertext the server holds for the revision this device last synced, encrypted with the vault's data
 key, in its own slot of the sync state store (`state-<sha256(account, vault, file id)>.json` in the sync

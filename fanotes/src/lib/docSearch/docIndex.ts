@@ -82,6 +82,8 @@ type StoredUnit = IndexUnit & { length: number; textKey: string }
 const K1 = 1.2
 const B = 0.75
 const MAX_RESULTS = 40
+/** So many places of one document come before those of the others get their turn: a long one must not take every result. */
+const FIRST_PLACES_PER_DOC = 10
 /** Results whose snippet is built right away (the rows visible without scrolling); the others on first read. */
 const EAGER_SNIPPETS = 12
 /** Same order as `localeCompare(…, 'de')`, without creating a collator per comparison. */
@@ -344,10 +346,18 @@ export class DocIndex {
       if (first) { seenDocTitleOnly.add(path); consider(first, true) }
     }
     scored.sort((left, right) => right.score - left.score || TITLE_COLLATOR.compare(left.title, right.title) || (left.unit.page ?? 0) - (right.unit.page ?? 0))
+    const places = new Map<string, number>()
+    const first: Scored[] = []
+    const further: Scored[] = []
+    for (const entry of scored) {
+      const count = (places.get(entry.unit.path) ?? 0) + 1
+      places.set(entry.unit.path, count)
+      ;(count <= FIRST_PLACES_PER_DOC ? first : further).push(entry)
+    }
     // Identical page text in several files shows once; pages inside one file stay separate.
     const byText = new Map<string, SearchResult>()
     const out: SearchResult[] = []
-    for (const entry of scored) {
+    for (const entry of [...first, ...further]) {
       const { unit } = entry
       const key = unit.length >= 3 ? unit.textKey : `${unit.id}`
       // A long page is several units: only its best-scoring one is listed.
