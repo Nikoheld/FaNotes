@@ -31,15 +31,19 @@ const CASES = [
   { name: 'Beides', what: 'the tablet erased one and added one', change: (ink) => added(erased(ink)), steps: 0 },
   { name: 'Sync', what: 'a sync added a stroke while the note was closed', change: added, steps: 0, running: true },
   { name: 'Frueher', what: 'stored by an older FaNotes, without a mark', change: ({ inkHistory: { page: _page, ...inkHistory }, ...ink }) => ({ ...ink, inkHistory }), steps: 0 },
+  // A page of more than 8000 samples is handed over packed and read stroke by stroke.
+  { name: 'Vollalt', what: 'a full page, nothing changed elsewhere', change: null, steps: 4, base: 600, only: 'famd' },
+  { name: 'Vollneu', what: 'a full page, the tablet added a stroke', change: added, steps: 0, base: 600, only: 'famd' },
 ]
+const full = (count) => Array.from({ length: count }, (_, index) => ({ color: '#1d3557', baseWidth: 2, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting', points: Array.from({ length: 16 }, (_point, k) => ({ x: 0.06 + (index % 30) * 0.029 + k * 0.0012, y: 0.62 + Math.floor(index / 30) * 0.017 + (k % 3) * 0.002, t: index * 1000 + k * 8, pressure: 0.5 })) }))
 
 const run = async (format) => {
   const profile = createProfile('ink-undo-', { theme: 'light', shapeSnapSensitivity: 0, diagnosticsNoticeSeen: true, experimentalFanoteFormat: format === 'fanote' })
-  const cases = CASES.filter(({ name }) => !process.env.CASE || process.env.CASE === name)
-  const seed = (name, text) => fs.writeFileSync(path.join(profile.vault, `${name}.famd`), serializeFamd(text, { ...emptyFamdPayload(AT), ink: { schemaVersion: 1, title: name, paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: AT, strokes: [] }, paperStyle: 'plain', textFields: [] }))
-  for (const { name } of cases) {
+  const cases = CASES.filter(({ name, only }) => (!only || only === format) && (!process.env.CASE || process.env.CASE.split(',').includes(name)))
+  const seed = (name, text, strokes) => fs.writeFileSync(path.join(profile.vault, `${name}.famd`), serializeFamd(text, { ...emptyFamdPayload(AT), ink: { schemaVersion: 1, title: name, paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: AT, strokes }, paperStyle: 'plain', textFields: [] }))
+  for (const { name, base = 0 } of cases) {
     if (format === 'pdf') fs.writeFileSync(path.join(profile.vault, `${name}.pdf`), await plainPdf())
-    else seed(name, `# ${name}\n\n`)
+    else seed(name, `# ${name}\n\n`, full(base))
   }
   fs.writeFileSync(path.join(profile.vault, 'Andere.md'), '# Andere\n')
   const file = (name) => path.join(profile.vault, `${name}.${format === 'fanote' ? 'fanote' : 'famd'}`)
@@ -57,7 +61,7 @@ const run = async (format) => {
     if (format !== 'fanote') { fs.writeFileSync(`${file(name)}.neu`, next); fs.renameSync(`${file(name)}.neu`, file(name)); return }
     const archive = await archiveOf(name)
     const entries = {}
-    for (const [entry, bytes] of await archive.readAll()) if (!['mimetype', 'manifest.json'].includes(entry) && !entry.startsWith('assets/')) entries[entry] = bytes
+    for (const [entry, bytes] of await archive.readAll()) if (!['mimetype', 'manifest.json', 'preview.pdf'].includes(entry) && !entry.startsWith('assets/')) entries[entry] = bytes
     const { bytes } = await store.core.writeFanote({ kind: archive.kind, title: name, created: AT, modified: new Date().toISOString(), generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'android' }, entries: { ...entries, 'note.famd': Buffer.from(next, 'utf8') } })
     await store.writeFanoteFile(file(name), bytes)
   }
@@ -69,24 +73,24 @@ const run = async (format) => {
   const leave = async () => { await device.open('Andere'); await sleep(1500) }
   const same = (left, right) => left.length === right.length && left.every((entry, index) => entry === right[index])
   /** The strokes as letters: the computer's A to D and F, the tablet's T. */
-  const letters = (list, names) => list.map((entry) => names.get(entry) ?? '?').join('') || '-'
+  const letters = (list, names) => { const text = list.map((entry) => names.get(entry) ?? '?').join(''); const before = text.length - text.replaceAll('.', '').length; return `${before ? `${before}+` : ''}${text.replaceAll('.', '')}` || '-' }
   const drawn = new Map()
   const stored = new Map()
   const last = new Map()
   try {
     await device.start()
     if (format === 'fanote') await until(() => cases.every(({ name }) => fs.existsSync(file(name))), 'the notes in the new format', 60_000)
-    for (const { name } of cases) {
+    for (const { name, base = 0 } of cases) {
       await enter(name)
       // On a busy computer the first stroke can come before the board takes it.
-      for (let turn = 0; turn < 12 && (await onBoard()).length < 4; turn += 1) await device.draw(420 + (turn % 4) * 46, 420 + Math.floor(turn / 4) * 60, 1)
-      const names = new Map((await onBoard()).map((entry, index) => [entry, 'ABCD'[index] ?? '?']))
+      for (let turn = 0; turn < 12 && (await onBoard()).length < base + 4; turn += 1) await device.draw(420 + (turn % 4) * 46, 420 + Math.floor(turn / 4) * 60, 1)
+      const names = new Map((await onBoard()).map((entry, index) => [entry, index < base ? '.' : 'ABCD'[index - base] ?? '?']))
       names.set(rhythm(tablet), 'T')
       drawn.set(name, names)
-      await until(async () => (await inFile(name).catch(() => [])).length === 4, `${name}: four strokes in the file`, 40_000)
+      await until(async () => (await inFile(name).catch(() => [])).length === base + 4, `${name}: four strokes in the file`, 40_000)
       await leave()
       const { ink } = await read(name)
-      if (names.size !== 5 || !(ink.inkHistory?.undo?.length >= 4)) throw new Error(`${name}: not set up (${names.size} strokes, ${ink.inkHistory?.undo?.length} steps)`)
+      if (names.size !== base + 5 || !(ink.inkHistory?.undo?.length >= 4)) throw new Error(`${name}: not set up (${names.size} strokes, ${ink.inkHistory?.undo?.length} steps)`)
     }
     await device.end()
     for (const { name, change, running } of cases) if (change && !running) await changeFile(name, change)
