@@ -646,12 +646,31 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             editorSwitch.withLock {
                 if (editor !== stuck || !stuck.saveFailed) return stillSaving()
                 if (!stuck.leaveInRecovery()) return cannotSave(stuck.path)
+                val path = stuck.path
                 leaveEditor()
-                graph.notices.tryEmit(t(R.string.sign_in_note_kept, stuck.path.substringAfterLast('/')))
+                letGo += LetGo(path, kept = { graph.notices.tryEmit(t(R.string.sign_in_note_kept, path.substringAfterLast('/'))) }) {
+                    // Another note opened meanwhile stays; this one's edits are in its recovery copy.
+                    if (editor == null) { stuck.takeBack(); editor = stuck; editorPath = path }
+                }
             }
         }
-        for (file in files) if (!file.leaveInRecovery()) { unsavedText = file; return cannotSave(file.path) }
+        for (file in files) {
+            if (!file.leaveInRecovery()) { unsavedText = file; return cannotSave(file.path) }
+            letGo += LetGo(file.path) { file.takeBack(); unsavedText = file }
+        }
         return true
+    }
+
+    /** What a sign-in let go unsaved: told once it has happened, put back when it does not. */
+    private class LetGo(val path: String, val kept: () -> Unit = {}, val putBack: () -> Unit)
+    private val letGo = mutableListOf<LetGo>()
+
+    /** The password was wrong or the server not reached: what made way for the sign-in is open again. */
+    private fun putBack() {
+        if (letGo.isEmpty()) return
+        letGo.forEach { it.putBack() }
+        if (unsavedPath == null) unsavedPath = letGo.first().path
+        letGo.clear()
     }
 
     private fun leaveEditor() {
@@ -690,11 +709,14 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
         busy = true
         viewModelScope.launch {
+            val before = graph.engine.state.value.account?.accountId
             try {
                 if (!settleEdits()) return@launch
                 if (demo) stopDemo()
                 val offer = withContext(Dispatchers.IO) { graph.armPlannerHold() }
                 if (register) graph.engine.register(email.trim(), password) else graph.engine.login(email.trim(), password)
+                letGo.forEach { it.kept() }
+                letGo.clear()
                 graph.engine.syncNow("phone")
                 runCatching { graph.refreshSchulnetz("fa-notes-login") }
                 continueLocally()
@@ -707,6 +729,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 message = error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.sign_in_failed)
             } finally {
+                // Never into another account: what was let go goes back only while the identity is the one it was.
+                if (graph.engine.state.value.account?.accountId == before) putBack() else letGo.clear()
                 busy = false
             }
         }
@@ -880,7 +904,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
      */
     fun refreshCommute(force: Boolean = false, withRoutes: Boolean = false) {
         if (demo) return
-        if (!commute.loaded && !link.linked && !force) return
+        if (!commute.loaded && !commute.moving && !link.linked && !force) return
         graph.scope.launch { graph.commute.refresh(force = force, withRoutes = withRoutes) }
     }
 

@@ -123,15 +123,17 @@ class SchoolSignInWaitsTest {
         return editor
     }
 
-    @Test fun aSignInGoesOnWhenTheTextThatCannotBeSavedIsKept() {
+    @Test fun aSignInGoesOnPastAKeptTextAndTakesItBackWhenItFails() {
         val model = model()
         val editor = unsavable(model)
         try {
             signIn(model)
             waitFor("the sign-in to end") { !model.busy }
-            assertNull(model.unsavedPath)
+            // It got as far as the server, which is not there: the page is as it was, with its text also in a copy.
+            assertTrue(model.message != t(R.string.sign_in_unsaved, "Invented list.txt"))
             assertEquals("typed but never saved\n", model.graph.textRecovery.read("Invented list.txt"))
-            assertTrue("the page writes no more", editor.readOnly && editor !in model.graph.openTextFiles)
+            assertEquals("Invented list.txt", model.unsavedPath)
+            assertTrue("the page writes again", !editor.readOnly && editor.dirty && editor in model.graph.openTextFiles)
         } finally {
             java.io.File(app.filesDir, "vault").setWritable(true)
         }

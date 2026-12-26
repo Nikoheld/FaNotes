@@ -1053,3 +1053,49 @@ test('routes move from a guest into an account, never from an account to the nex
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test("a guest's routes move into an account whose route list is empty, and no unreadable file is written over", async () => {
+  const { createSchulnetzRuntime } = await import('./schulnetz-api.mjs')
+  const { randomBytes } = await import('node:crypto')
+  const root = await mkdtemp(join(tmpdir(), 'commute-empty-'))
+  let clock = Date.parse('2026-11-13T06:00:00Z')
+  const runtime = createSchulnetzRuntime({ root, key: randomBytes(32), fetch: async () => { throw new Error('no school reads') }, autostart: false, now: () => new Date(clock), log: () => {} })
+  const made = (id) => ({ id, name: id, from: { name: 'Testdorf' }, to: { name: 'Schulstadt' } })
+  const own = '111111111111'
+  const evening = '222222222222'
+  try {
+    const commute = await runtime.webAccess.commuteFor()
+    const ids = async (accountId) => (await commute.view(accountId)).routes.map((route) => route.id)
+    const fileOf = (accountId) => join(root, 'accounts', accountId, 'commute.json')
+    const guestWithRoute = async (address) => {
+      clock += 60_000
+      const guest = await runtime.createGuest(address)
+      await commute.save(guest.accountId, { routes: [made(evening)], settings: { delayThreshold: 9 } })
+      return guest
+    }
+    const asBody = (guest) => ({ guestAccountId: guest.accountId, guestToken: guest.token })
+
+    // The last route was deleted, or only a setting was changed: the list is there and empty.
+    const empty = 'a'.repeat(32)
+    await commute.save(empty, { routes: [], settings: { delayThreshold: 7 } })
+    await runtime.adoptGuest(empty, asBody(await guestWithRoute('203.0.113.61')))
+    assert.deepEqual(await ids(empty), [evening])
+    assert.equal((await commute.view(empty)).settings.delayThreshold, 7, "the account's own settings stay")
+
+    const full = 'b'.repeat(32)
+    await commute.save(full, { routes: [made(own)] })
+    await runtime.adoptGuest(full, asBody(await guestWithRoute('203.0.113.62')))
+    assert.deepEqual(await ids(full), [own], 'an account with routes keeps them')
+
+    for (const [accountId, content, address] of [['c'.repeat(32), '{"routes":', '203.0.113.63'], ['d'.repeat(32), '{"version":9}', '203.0.113.64']]) {
+      await commute.save(accountId, { routes: [] })
+      await writeFile(fileOf(accountId), content)
+      const guest = await guestWithRoute(address)
+      await assert.rejects(() => runtime.adoptGuest(accountId, asBody(guest)))
+      assert.equal(await readFile(fileOf(accountId), 'utf8'), content)
+      assert.deepEqual(await ids(guest.accountId), [evening], 'the guest keeps its routes')
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

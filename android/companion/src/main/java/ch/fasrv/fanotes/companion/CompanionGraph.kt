@@ -436,6 +436,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             readAccount = { prefs.getString(COMMUTE_ACCOUNT_PREF, "").orEmpty() },
             writeAccount = { id -> prefs.edit().apply { if (id == null) remove(COMMUTE_ACCOUNT_PREF) else putString(COMMUTE_ACCOUNT_PREF, id) }.apply() },
             onBoard = { CommuteWidget.update(context) },
+            waiting = { session -> !session.guest && current().routesWaiting() },
         )
     }
     val schulnetzLog = SchulnetzLog(File(context.filesDir, "schulnetz"))
@@ -695,6 +696,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
 
     private var commuteOwnerWatch: kotlinx.coroutines.Job? = null
+    /** The notice that waiting routes were left behind is said once. */
+    @Volatile private var routesLeftSaid = false
 
     /** The saved routes are shown to the identity they were read as only: they go when the account changes. */
     private fun watchCommuteOwner() {
@@ -708,7 +711,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     private suspend fun dropForeignRoutes() {
         val owner = prefs.getString(COMMUTE_ACCOUNT_PREF, "").orEmpty()
-        if (owner.isEmpty()) return
+        if (owner.isEmpty()) {
+            // Nothing is saved on the phone (the session had expired, or a sign-out without an own identity): an
+            // account that is there again brings its routes. Never without an identity: asking would make a new guest.
+            if (engine.state.value.account == null || demoActive()) return
+            if (withContext(Dispatchers.IO) { current().knownAccountId() } != null) scope.launch { commute.refresh(force = true, withRoutes = true) }
+            return
+        }
         val now = withContext(Dispatchers.IO) { current().knownAccountId() }
         // Without an identity yet nothing is asked: asking would make a new guest.
         if (owner != now) reloadCommute(fetch = now != null)
@@ -1830,6 +1839,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val SNAPSHOT_VAULT_PATH = ".fanotes/schulnetz/snapshot.json"
         const val GUESS_GRADES_PREF = NotifyPrefs.GUESS
         const val COMMUTE_ACCOUNT_PREF = "commute-account"
+        /** When routes of the phone's own identity were first seen waiting to move to the account. */
+        const val ROUTES_WAITING_PREF = "commute-routes-waiting"
+        const val ROUTES_WAITING_MS = 24 * 60 * 60 * 1000L
         const val UNREVEALED_PREF = "unrevealed-grades"
         const val CHANGE_HISTORY_PREF = "change-history"
         const val PLANNER_HOLD_PREF = "hold-planner-upload"
@@ -3904,6 +3916,30 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         private fun deleteGuestFile() {
             secrets.put("guest", null)
             guestFile.delete()
+            prefs.edit().remove(ROUTES_WAITING_PREF).apply()
+        }
+
+        /**
+         * True while routes made on this phone's own identity still wait to move to the account. An identity without
+         * routes, or one the server no longer knows, holds nothing up, and after a day of failing the account's list
+         * is let through: nothing hangs for good.
+         */
+        internal suspend fun routesWaiting(): Boolean {
+            if (slot != PRIMARY_SLOT) return false
+            val guest = readGuestFile() ?: return false
+            val has = withContext(Dispatchers.IO) {
+                runCatching { ch.fasrv.fanotes.commute.parseCommuteState(client.commuteRaw(guest)) }
+                    .fold({ it == null || it.routes.isNotEmpty() }, { (it as? SchulnetzHttpException)?.status != 401 })
+            }
+            if (!has) return false
+            val now = System.currentTimeMillis()
+            val since = prefs.getLong(ROUTES_WAITING_PREF, 0L)
+            if (since <= 0L || since > now) prefs.edit().putLong(ROUTES_WAITING_PREF, now).apply()
+            else if (now - since >= ROUTES_WAITING_MS) {
+                if (!routesLeftSaid) { routesLeftSaid = true; notices.tryEmit(t(R.string.commute_routes_left)) }
+                return false
+            }
+            return true
         }
 
         suspend fun ensureGuest(): SchoolAuth = guestLock.withLock {
@@ -3929,6 +3965,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         if (schoolLinked()) noteSignInPending()
                         deleteGuestFile()
                         rememberRevision(revision)
+                        commute.routesMoved()
+                        if (commute.state.value.moving) scope.launch { commute.refresh(force = true, withRoutes = true) }
                     }
                     .onFailure { schulnetzLog.error(it) }
             }

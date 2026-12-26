@@ -33,6 +33,8 @@ data class CommuteUi(
     val refreshing: Boolean = false,
     /** The last board request failed; the boards shown are older. */
     val failed: Boolean = false,
+    /** Routes made before signing in are not in the account yet: its list is neither shown as final nor saved. */
+    val moving: Boolean = false,
 ) {
     fun board(routeId: String): RouteBoard? = boards.firstOrNull { it.routeId == routeId }
     fun relevant(nowMs: Long): RouteBoard? = relevantBoard(routes, boards, nowMs)
@@ -52,6 +54,8 @@ class CommuteStore(
     private val writeAccount: (String?) -> Unit,
     private val onBoard: () -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
+    /** True while routes of this phone's own identity still wait to move to [auth]'s account. */
+    private val waiting: suspend (SchoolAuth) -> Boolean = { false },
 ) {
     val state = MutableStateFlow(CommuteUi())
     private val lock = Mutex()
@@ -59,6 +63,8 @@ class CommuteStore(
     /** Raised by [clearLocal]: an answer asked for before belongs to the school or account that was left. */
     private val cleared = java.util.concurrent.atomic.AtomicInteger()
     private val files = Any()
+    /** Set by [routesMoved]: the server's list gained routes since it was last read. */
+    private val outdated = java.util.concurrent.atomic.AtomicBoolean()
     private val stateFile get() = File(dir, STATE_FILE)
     private val boardFile get() = File(dir, BOARD_FILE)
 
@@ -83,9 +89,14 @@ class CommuteStore(
         val since = cleared.get()
         try {
             val session = auth()
+            if (waiting(session)) {
+                unlessCleared(since) { state.update { it.copy(moving = true) } }
+                return false
+            }
             withContext(Dispatchers.IO) {
+                unlessCleared(since) { state.update { it.copy(moving = false) } }
                 // Also when the list in hand was read as someone else and the phone is not cleared yet.
-                if (!state.value.loaded || withRoutes || readAccount() != session.accountId) fetchRoutes(session, since)
+                if (!state.value.loaded || withRoutes || outdated.get() || readAccount() != session.accountId) fetchRoutes(session, since)
                 val routes = state.value.routes
                 if (routes.isEmpty()) {
                     unlessCleared(since) {
@@ -120,10 +131,14 @@ class CommuteStore(
         try {
             val asked = cleared.get()
             val session = auth()
+            val still = waiting(session)
+            if (still) unlessCleared(asked) { state.update { it.copy(moving = true) } }
+            // The server keeps the list of an account that has one: saving now would drop the routes still to come.
+            check(!still) { t(R.string.commute_routes_moving) }
             withContext(Dispatchers.IO) {
                 check(deletions.get() == since && stillOwner()) { t(R.string.commute_school_changed) }
                 // Right after a switch the list is not read yet: saving over it would drop the routes the server has.
-                if (!state.value.loaded || readAccount() != session.accountId) fetchRoutes(session, asked)
+                if (!state.value.loaded || outdated.get() || readAccount() != session.accountId) fetchRoutes(session, asked)
                 val routes = change(state.value.routes)
                 val settings = state.value.settings.let { if (delayThreshold == null) it else it.copy(delayThreshold = delayThreshold) }
                 // Cleared meanwhile: the list in hand may be empty or another one's, and saving it would replace this one's.
@@ -147,6 +162,9 @@ class CommuteStore(
     /** The user's data is being deleted: a change still waiting is not sent afterwards, it would bring routes back. */
     fun discardWaiting() { deletions.incrementAndGet() }
 
+    /** This phone's own routes moved into the account: the list is read again before it is shown or saved. */
+    fun routesMoved() { outdated.set(true) }
+
     /** Keeps `settings.hiddenLabels` current. Does nothing without routes or when nothing changed. */
     suspend fun syncHiddenLabels(labels: List<String>): Boolean {
         val current = state.value
@@ -160,6 +178,7 @@ class CommuteStore(
                 // Cleared for another school while the identity was being read: these routes are not for it.
                 // Nor for an identity they were not read as.
                 check(state.value.routes == now.routes && cleared.get() == asked && readAccount() == session.accountId)
+                check(!waiting(session))
                 withContext(Dispatchers.IO) {
                     val answer = client.saveCommuteRaw(session, commuteBody(now.routes, now.settings.copy(hiddenLabels = labels)))
                     unlessCleared(asked) { store(session, answer) }
@@ -215,6 +234,7 @@ class CommuteStore(
      * the account that signs in on the server, and an account's routes stay with it.
      */
     private fun fetchRoutes(session: SchoolAuth, since: Int) {
+        outdated.set(false)
         val body = client.commuteRaw(session)
         unlessCleared(since) { store(session, body) }
     }
@@ -223,7 +243,7 @@ class CommuteStore(
         val parsed = parseCommuteState(body) ?: throw java.io.IOException("unreadable routes")
         writeAtomic(stateFile, body)
         writeAccount(session.accountId)
-        state.update { it.copy(loaded = true, routes = parsed.routes, settings = parsed.settings, provider = parsed.provider.takeIf { p -> p.name.isNotBlank() } ?: it.provider) }
+        state.update { it.copy(loaded = true, moving = false, routes = parsed.routes, settings = parsed.settings, provider = parsed.provider.takeIf { p -> p.name.isNotBlank() } ?: it.provider) }
     }
 
     companion object {

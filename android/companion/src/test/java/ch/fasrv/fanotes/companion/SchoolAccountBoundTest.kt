@@ -92,18 +92,35 @@ class SchoolAccountBoundTest {
     private val routeLists = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val routePuts = java.util.concurrent.CopyOnWriteArrayList<String>()
 
+    private val guest = "g".repeat(43)
+    /** The list an account has whose token is not in [routeLists]: every sign-in gets another token. */
+    @Volatile private var accountList: String? = null
+    /** While above zero, the server cannot adopt; [guestsRefused]: it cannot make a phone's own identity. */
+    private val adoptFails = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile private var guestsRefused = false
+
     /** No school server: every answer is empty. */
     private val fake = Interceptor { chain ->
         val request = chain.request()
         val token = request.header("Authorization").orEmpty().substringAfter(' ')
+        var code = 200
         val text = when {
-            request.method == "POST" && request.url.encodedPath.endsWith("/guest") -> """{"accountId":"${"f".repeat(32)}","token":"${"g".repeat(43)}"}"""
+            request.method == "POST" && request.url.encodedPath.endsWith("/guest") && guestsRefused -> "{}".also { code = 500 }
+            request.method == "POST" && request.url.encodedPath.endsWith("/guest") -> """{"accountId":"${"f".repeat(32)}","token":"$guest"}"""
+            request.url.encodedPath.endsWith("/adopt") && adoptFails.getAndDecrement() > 0 -> "{}".also { code = 500 }
+            request.url.encodedPath.endsWith("/adopt") -> {
+                // As the server does: the guest's routes move into an account whose list is empty, and the guest goes.
+                val from = JSONObject(okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()).getString("guestToken")
+                if (idsAt(token).isEmpty()) routeLists[from]?.let { routeLists[token] = it }
+                routeLists.remove(from)
+                """{"revision":1}"""
+            }
             request.url.encodedPath.endsWith("/commute") && request.method == "PUT" ->
                 okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8().also { routeLists[token] = it; routePuts += it }
-            request.url.encodedPath.endsWith("/commute") -> routeLists[token] ?: """{"routes":[]}"""
+            request.url.encodedPath.endsWith("/commute") -> routeLists[token] ?: accountList?.takeIf { token != guest } ?: """{"routes":[]}"""
             else -> "{}"
         }
-        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("x").body(text.toResponseBody("application/json".toMediaType())).build()
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("x").body(text.toResponseBody("application/json".toMediaType())).build()
     }
 
     private fun repository(): File? = generateSequence(File(System.getProperty("user.dir")!!).absoluteFile) { it.parentFile }
@@ -251,12 +268,12 @@ class SchoolAccountBoundTest {
         it.saveEvent(CalendarEvent("e1", "school", "Invented appointment", "2026-12-20T10:00", "2026-12-20T11:00", allDay = false, location = ""), {})
     }
 
-    private fun noteThatCannotBeSaved(model: CompanionModel): NoteEditorController {
+    private fun noteThatCannotBeSaved(model: CompanionModel, failure: () -> Throwable = { java.io.IOException("disk full") }): NoteEditorController {
         model.graph.vault.write("Invented note.md", "# Invented note\n".encodeToByteArray())
         model.openNote("Invented note.md")
         waitFor("the note") { model.editor?.loading == false }
         val editor = model.editor!!
-        editor.beforeSave = { throw java.io.IOException("disk full") }
+        editor.beforeSave = { throw failure() }
         editor.editText("# Invented note\n\nnever fits on disk\n")
         return editor
     }
@@ -340,5 +357,115 @@ class SchoolAccountBoundTest {
         idleFor(6_000)
         assertEquals(emptyList<String>(), ofTheSecond(model))
         assertTrue("the typing is not lost", text(model, "Invented note.md").contains("typed just before signing out"))
+    }
+
+    @Test fun aNoteTooLargeForACopyStaysOpenAtASignIn() {
+        val model = signedIn()
+        val editor = noteThatCannotBeSaved(model) { ch.fasrv.fanotes.famd.FamdTooLargeException(99_000_000) }
+        signOut(model)
+        signInToTheSecond(model)
+        waitFor("the sign-in to give up") { !model.busy }
+        assertEquals(null, account(model))
+        assertTrue("the note stays open", model.editor === editor && editor.markdown.contains("never fits on disk"))
+        assertEquals("Invented note.md", model.unsavedPath)
+        model.openUnsaved()
+        assertEquals(Page.Editor, model.route.page)
+    }
+
+    @Test fun aWrongPasswordLeavesAnUnsaveableNoteOpen() {
+        val model = signedIn()
+        val editor = noteThatCannotBeSaved(model)
+        signOut(model)
+        model.email = second
+        model.password = "falsches Passwort, erfunden"
+        model.login(false)
+        waitFor("the refusal") { !model.busy }
+        assertEquals(null, account(model))
+        assertTrue("the note is still open", model.editor === editor && editor.markdown.contains("never fits on disk"))
+        model.openUnsaved()
+        assertEquals(Page.Editor, model.route.page)
+        // With the right password it is let go as before, its text in a copy.
+        signInToTheSecond(model)
+        waitFor("the second account") { account(model) == second && !model.busy }
+        assertEquals(null, model.editor)
+        assertTrue(recovered(model).any { it.contains("never fits on disk") })
+    }
+
+    private fun way(id: String) = """{"id":"$id","name":"Invented $id","from":{"name":"Here"},"to":{"name":"There"}}"""
+    private fun list(vararg ids: String) = """{"routes":[${ids.joinToString(",") { way(it) }}]}"""
+    private fun idsAt(token: String): List<String> {
+        val routes = JSONObject(routeLists[token] ?: """{"routes":[]}""").getJSONArray("routes")
+        return (0 until routes.length()).map { routes.getJSONObject(it).getString("id") }
+    }
+
+    private fun signInToTheFirst(model: CompanionModel) {
+        model.email = first
+        model.password = password
+        model.login(false)
+        waitFor("the first account") { account(model) == first && !model.busy }
+    }
+
+    /** A route made without an account, then a sign-in while the server cannot adopt the phone's own identity. */
+    private fun signedInWithRoutesStillWaiting(vararg ofTheGuest: String): CompanionModel {
+        val model = signedIn()
+        signOut(model)
+        model.graph.commuteRequestsAllowed = true
+        routeLists[guest] = list(*ofTheGuest)
+        adoptFails.set(1_000_000)
+        signInToTheFirst(model)
+        return model
+    }
+
+    private fun refreshed(model: CompanionModel) = await { model.graph.commute.refresh(force = true, withRoutes = true) }
+
+    @Test fun routesStillWaitingToMoveAreNotOverwritten() {
+        val before = "aaaaaaaaaaaa"
+        val model = signedInWithRoutesStillWaiting(before)
+        refreshed(model)
+        model.editCommuteRoute(null)
+        val added = model.commuteDraft!!.id
+        model.commuteDraft = ch.fasrv.fanotes.commute.parseCommuteState(list(added))!!.routes.single()
+        model.saveCommuteDraft()
+        waitFor("the first try") { !model.commuteSaving }
+        assertTrue("nothing is saved over the account's list", routePuts.isEmpty())
+        assertEquals(t(R.string.commute_routes_moving), model.message)
+        assertTrue(model.commute.moving)
+        // The server answers again: the same tap saves, and both routes are there.
+        adoptFails.set(0)
+        model.saveCommuteDraft()
+        waitFor("the second try") { !model.commuteSaving }
+        val mine = await { model.graph.engine.currentSession()!!.token }
+        assertEquals(listOf(before, added), idsAt(mine))
+        waitFor("both routes on the phone") { model.commute.routes.map { it.id } == listOf(before, added) && !model.commute.moving }
+    }
+
+    @Test fun aServerThatNeverAdoptsDoesNotHoldTheRoutesForGood() {
+        val model = signedInWithRoutesStillWaiting("aaaaaaaaaaaa")
+        assertTrue("held for now", !refreshed(model))
+        app.getSharedPreferences("fanotes-companion", 0).edit()
+            .putLong(CompanionGraph.ROUTES_WAITING_PREF, System.currentTimeMillis() - 2 * CompanionGraph.ROUTES_WAITING_MS).commit()
+        assertTrue("a day later the account's list is let through", refreshed(model))
+        assertTrue(!model.graph.commute.state.value.moving)
+    }
+
+    @Test fun anIdentityWithoutRoutesHoldsNothingUp() {
+        val model = signedInWithRoutesStillWaiting()
+        assertTrue(refreshed(model))
+        assertTrue(!model.graph.commute.state.value.moving)
+    }
+
+    @Test fun theRoutesComeBackWhenTheSameAccountSignsInAgain() {
+        val model = signedIn()
+        model.graph.commuteRequestsAllowed = true
+        accountList = list("bbbbbbbbbbbb")
+        refreshed(model)
+        waitFor("the route") { model.commute.routes.map { it.id } == listOf("bbbbbbbbbbbb") }
+        // As offline: no identity of the phone's own can be made.
+        guestsRefused = true
+        signOut(model)
+        waitFor("the route to go") { model.commute.routes.isEmpty() }
+        signInToTheFirst(model)
+        idleFor(10_000) { model.commute.routes.isNotEmpty() }
+        assertEquals(listOf("bbbbbbbbbbbb"), model.commute.routes.map { it.id })
     }
 }

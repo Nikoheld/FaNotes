@@ -1149,10 +1149,49 @@ export const createSchulnetzRuntime = (options = {}) => {
     return !(await at('commute.json', 'updatedAt') < await at('guest.json', 'createdAt'))
   }
 
-  /** Routes already on the target win. */
+  /** The route list of [id], or null without a file. Anything that is not a route list throws. */
+  const commuteRoutes = async (id) => {
+    let text
+    try {
+      text = await fs.readFile(resolve(accountDir(id), 'commute.json'), 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null
+      throw error
+    }
+    const stored = JSON.parse(text)
+    if (!Array.isArray(stored?.routes)) throw Object.assign(new Error('commute routes'), { code: 'EBADMSG' })
+    return stored
+  }
+
+  /**
+   * A guest's routes move in where the account has none: no route file, or an empty list, and then the account's own
+   * settings stay. An account with routes keeps them. An account file that cannot be read is not written over: the
+   * adopt fails, so the guest keeps its routes.
+   */
   const copyCommuteFiles = async (fromId, toId) => {
     const to = accountDir(toId)
-    if (await fs.stat(resolve(to, 'commute.json')).then(() => true, () => false)) return
+    const own = await commuteRoutes(toId)
+    if (own) {
+      if (own.routes.length) return
+      // A guest file nobody can read holds nothing that could move.
+      const guest = await commuteRoutes(fromId).catch((error) => {
+        if (error instanceof SyntaxError || error?.code === 'EBADMSG') return null
+        throw error
+      })
+      if (!guest?.routes.length) return
+      const from = own.settings ? own : guest
+      // Version 1 hidden labels mixed in removed choices (see commute.mjs): they must not pass as current ones.
+      const settings = from.settings && Number(from.version || 1) < 2 ? { ...from.settings, hiddenLabels: [] } : from.settings
+      await writeJson(resolve(to, 'commute.json'), { version: 2, routes: guest.routes, settings, updatedAt: now().toISOString() })
+      try {
+        const dest = resolve(to, 'commute-state.json')
+        await fs.copyFile(resolve(accountDir(fromId), 'commute-state.json'), dest)
+        await fs.chmod(dest, 0o600)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error
+      }
+      return
+    }
     await fs.mkdir(to, { recursive: true, mode: 0o700 })
     for (const name of COMMUTE_FILES) {
       try {

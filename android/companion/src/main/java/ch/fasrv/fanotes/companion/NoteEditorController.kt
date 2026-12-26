@@ -102,6 +102,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     var saveFailed = false; private set
     /** Let go unsaved, its edits in a recovery copy (see [leaveInRecovery]): nothing is written for it any more. */
     private var abandoned = false
+    /** The last save failed for the note's size: a recovery copy of it would be too large to open again. */
+    private var overLimit = false
     /**
      * The recovery copy of one reading of the note (see [keepRecovery]): a file of its own, so that the copy of earlier
      * work that never reached its note is not written over. A save keeps hold of the one of the note it saves.
@@ -734,6 +736,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private suspend fun saveLocked(urgent: Boolean): Boolean = mutex.withLock {
         if (abandoned) return@withLock true
         saveFailed = false
+        overLimit = false
         val opened = note ?: return@withLock !loading
         // The ink is on disk; only picture places may still be missing from their records.
         if (savedRevision == revision) return@withLock writePlaces(LinkedHashMap(pendingPlacements))
@@ -759,14 +762,15 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             }
             if (marker != null && payload.double("pdfFrame") == null) payload.put("pdfFrame", jsonNumber(marker.toDouble()))
         }
-        // The note's data for a recovery copy, as a save would write it. Should that fail, the boxes alone, or none of it.
-        val data: () -> JsonValue.Obj? = {
+        // The note's data for a recovery copy, as a save would write it. Should that fail, the boxes alone, or none of it;
+        // the second value is true only for all of it.
+        val data: () -> Pair<JsonValue.Obj?, Boolean> = {
             fun patched(from: JsonValue.Obj?) = JsonValue.Obj().also { next ->
                 from?.fields?.forEach { (key, value) -> if (key != "ink") next.fields[key] = value }
                 patch(next)
                 ch.fasrv.fanotes.desk.keepStoredTextFieldItems(next, opened.payload.array("textFields"))
             }
-            runCatching { patched(opened.payload) }.recoverCatching { patched(null) }.getOrNull()
+            runCatching { patched(opened.payload) to true }.recoverCatching { patched(null) to false }.getOrDefault(null to false)
         }
         suspend fun keep() = keepRecovery(copy, opened, text, ink, data, target)
         // Only a real edit that removes the prose, the strokes and the boxes may replace a note with a blank file.
@@ -820,22 +824,22 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         }
         // Nothing was written: the edit stays open here, and a copy of it goes to the app's own storage (not the vault),
         // so closing or losing the app does not lose it either.
-        catch (_: FamdTooLargeException) { error = t(R.string.note_too_large_to_save); saveFailed = true; keep(); false }
-        catch (_: JsonLimitException) { error = t(R.string.note_too_large_to_save); saveFailed = true; keep(); false }
-        catch (_: OutOfMemoryError) { error = t(R.string.too_large_for_memory); saveFailed = true; keep(); false }
+        catch (_: FamdTooLargeException) { error = t(R.string.note_too_large_to_save); saveFailed = true; overLimit = true; keep(); false }
+        catch (_: JsonLimitException) { error = t(R.string.note_too_large_to_save); saveFailed = true; overLimit = true; keep(); false }
+        catch (_: OutOfMemoryError) { error = t(R.string.too_large_for_memory); saveFailed = true; overLimit = true; keep(); false }
         catch (failure: Exception) { error = failure.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_save_draft); saveFailed = true; keep(); false }
         finally { saving = false }
     }
 
     /** At most every 30 seconds while editing, so a large page is not rewritten on every stroke. */
-    private suspend fun keepRecovery(copy: RecoveryCopy, opened: OpenNote, text: String, ink: InkDocument, data: () -> JsonValue.Obj?, target: Long) {
+    private suspend fun keepRecovery(copy: RecoveryCopy, opened: OpenNote, text: String, ink: InkDocument, data: () -> Pair<JsonValue.Obj?, Boolean>, target: Long) {
         val path = opened.path
         val now = System.currentTimeMillis()
         if (target == copy.revision || (copy.revision >= 0 && now - copy.atMs < 30_000)) return
         try {
             val file = copy.file ?: graph.noteRecovery.newFile(path).also { copy.file = it }
-            val payload = data()
-            var partial = payload == null
+            val (payload, complete) = data()
+            var partial = !complete
             // Which note this is: the path alone may name another one by the time the copy is opened.
             val mark = ch.fasrv.fanotes.vault.NoteMark.of(opened, copy.pdfHash)
             withContext(Dispatchers.IO) { graph.noteRecovery.write(path, text, ink, ch.fasrv.fanotes.famd.isoNow(now), payload, file, mark) { partial = true } }
@@ -912,12 +916,19 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
      */
     suspend fun leaveInRecovery(): Boolean = mutex.withLock {
         val copy = recovery
-        if (loading || !saveFailed || copy.revision != revision || copy.partial || copy.file?.isFile != true || pendingPlacements.isNotEmpty()) return@withLock false
+        if (loading || !saveFailed || overLimit || copy.revision != revision || copy.partial || copy.file?.isFile != true || pendingPlacements.isNotEmpty()) return@withLock false
         debounce.cancel()
         abandoned = true
         closed = true
         graph.busy.clear(busyOwner)
         true
+    }
+
+    /** Undoes [leaveInRecovery]: the sign-in it made way for did not happen, so the note is open and unsaved again. */
+    fun takeBack() {
+        abandoned = false
+        closed = false
+        graph.busy.set(busyOwner, protected)
     }
 }
 
