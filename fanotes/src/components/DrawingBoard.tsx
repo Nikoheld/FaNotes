@@ -7928,6 +7928,25 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inline, inputActive, markPenContact, tool])
 
+  /** Paper and section room around ink that lands with one tap: a figure at the edge was cut off until the next stroke. */
+  const makeRoomForPlaced = useCallback((strokes: readonly InkStroke[]) => {
+    const box = () => {
+      const all = strokes.map((stroke) => inkExtentOf(stroke) ?? strokePointBounds(stroke.points))
+      return {
+        minX: Math.min(...all.map((extent) => extent.minX)), minY: Math.min(...all.map((extent) => extent.minY)),
+        maxX: Math.max(...all.map((extent) => extent.maxX)), maxY: Math.max(...all.map((extent) => extent.maxY)),
+      }
+    }
+    // Far corner first, then the near one: the sheet can grow to the left and up too, and moves the ink along.
+    const far = box()
+    ensureWriteRoom(far.maxY + 0.01, far.maxX + 0.01)
+    const near = box()
+    ensureWriteRoom(near.minY - 0.01, near.minX - 0.01)
+    const now = box()
+    const corner = strokes[0].points[0]
+    ensureSectionRoom({ ...strokes[0], points: [{ ...corner, y: Math.max(corner.y, now.minY) }, { ...corner, y: now.maxY }] })
+  }, [ensureSectionRoom, ensureWriteRoom, inkExtentOf])
+
   /** Puts the point-canvas drawing on the page as plain ink lines centred on `center` (0–1 page coordinates). */
   const placePointDrawingAt = useCallback((center: StrokePoint) => {
     const drawing = pointDrawingRef.current
@@ -7971,9 +7990,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
     setDirty(true)
     updateHistoryState()
+    makeRoomForPlaced(strokes)
     scheduleRedraw()
     return true
-  }, [artBrush, artColor, artEffect, artOpacity, artWidth, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, figureSize, inkMode, penColor, penWidth, scheduleRedraw, setDirty, sourceHeight, sourceWidth, updateHistoryState])
+  }, [artBrush, artColor, artEffect, artOpacity, artWidth, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, figureSize, inkMode, makeRoomForPlaced, penColor, penWidth, scheduleRedraw, setDirty, sourceHeight, sourceWidth, updateHistoryState])
 
   /** Test-only: a check sets `window.__inkDropTrace = []` and reads which guard ended a pointer-down without a stroke. Costs one property read. */
   const traceInkDrop = (reason: string): undefined => {
@@ -8024,7 +8044,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
     setDirty(true)
     updateHistoryState()
-  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, setDirty, updateHistoryState])
+    makeRoomForPlaced([stroke])
+  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, makeRoomForPlaced, setDirty, updateHistoryState])
 
   const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // A packed page is still restoring strokes or painting its first slice.
