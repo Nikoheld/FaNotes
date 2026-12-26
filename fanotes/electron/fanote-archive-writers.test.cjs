@@ -12,7 +12,7 @@ const store = require('./fanote-store.cjs')
 const zipPool = require('./fanote-zip-pool.cjs')
 const { FanoteVault } = require('./fanote-mount.cjs')
 const { createFileWriteCoordinator } = require('./file-write-coordinator.cjs')
-const { createSyncHost } = require('./sync.cjs')
+const { createSyncHost, syncedNoteDates, vaultIdOf } = require('./sync.cjs')
 
 const AT = '2026-12-01T08:00:00.000Z'
 const archiveOf = async (text) => (await store.core.writeFanote({ kind: 'markdown', title: 'Notiz', created: AT, modified: AT, generator: store.generatorFor('1'), entries: { 'note.md': new TextEncoder().encode(text) } })).bytes
@@ -118,7 +118,7 @@ test('the same for a working copy that was left over after a crash', async (t) =
   assert.deepEqual(await Promise.all(copiesIn(root).map(entriesOf)), [{ 'assets/bild.txt': 'nur hier', 'note.md': 'alter Text' }])
 })
 
-for (const [what, name, created] of [['a newer version of the same note', 'Notiz', AT], ['an archive with an earlier date', 'Notiz', '2026-11-01T08:00:00.000Z'], ['the task list, made on two devices,', 'Hausaufgaben', LATER], ['a date nobody can read', 'Notiz', 'irgendwann']]) {
+for (const [what, name, created] of [['a newer version of the same note', 'Notiz', AT], ['the task list, made on two devices,', 'Hausaufgaben', LATER], ['a date nobody can read', 'Notiz', 'irgendwann']]) {
   test(`${what} still takes in what was added here`, async (t) => {
     const { root, file, sessions } = await replacedWhileOpen(t, name, { 'assets/bild.txt': 'nur hier' }, await noteOf({ 'note.md': 'neuer Text' }, created))
     await sessions.pack(file)
@@ -126,6 +126,57 @@ for (const [what, name, created] of [['a newer version of the same note', 'Notiz
     assert.deepEqual(copiesIn(root), [])
   })
 }
+
+/** What the sync state says of the note (engine.ts, `noteDates`). */
+const recordDates = ({ root, vault }, record) => {
+  const [relative, folder] = ['Notiz.fanote', path.join(path.dirname(root), 'user')]
+  fs.mkdirSync(path.join(folder, 'sync'), { recursive: true })
+  fs.writeFileSync(path.join(folder, 'sync', `state-${vaultIdOf(root)}.json`), JSON.stringify({ version: 1, files: { [relative]: record } }))
+  vault.options.recordedDates = (at, archivePath) => syncedNoteDates(folder, at, path.relative(at, archivePath))
+}
+const EARLIER = '2026-11-01T08:00:00.000Z'
+test('an older note that took the place is another note too', async (t) => {
+  const { root, file, sessions } = await replacedWhileOpen(t, 'Notiz', { 'assets/bild.txt': 'nur hier' }, await noteOf({ 'note.md': 'ganz andere Notiz' }, EARLIER))
+  await sessions.pack(file)
+  assert.deepEqual(await entriesOf(file), { 'note.md': 'ganz andere Notiz' })
+  assert.deepEqual(await Promise.all(copiesIn(root).map(entriesOf)), [{ 'assets/bild.txt': 'nur hier', 'note.md': 'alter Text' }])
+})
+for (const [word, common] of [['earlier', EARLIER], ['later', LATER]]) for (const [when, record] of [['before', { created: AT, dates: [common, AT] }], ['after', { created: common, dates: [common, AT] }]]) {
+  test(`a note converted twice: the server's archive with the ${word} common date is the same note, state written ${when} the pull`, async (t) => {
+    const at = await replacedWhileOpen(t, 'Notiz', { 'assets/bild.txt': 'nur hier' }, await noteOf({ 'note.md': 'neuer Text' }, common))
+    recordDates(at, record)
+    await at.sessions.pack(at.file)
+    assert.deepEqual(await entriesOf(at.file), { 'assets/bild.txt': 'nur hier', 'note.md': 'neuer Text' })
+    assert.deepEqual(copiesIn(at.root), [])
+  })
+}
+test('the record of another note does not make the two one', async (t) => {
+  const at = await replacedWhileOpen(t, 'Notiz', { 'assets/bild.txt': 'nur hier' }, await noteOf({ 'note.md': 'ganz andere Notiz' }, EARLIER))
+  recordDates(at, { created: EARLIER })
+  await at.sessions.pack(at.file)
+  assert.deepEqual(await entriesOf(at.file), { 'note.md': 'ganz andere Notiz' })
+  assert.equal(copiesIn(at.root).length, 1)
+})
+// The cases the sync and the tablet use: here `local` is the open copy and `remote` the archive that comes in its place.
+test('the shared cases of another note under one name', async (t) => {
+  const shared = JSON.parse(fs.readFileSync(path.join(__dirname, '../scripts/fixtures/fanote-note-dates-cases.json'), 'utf8'))
+  const { root, file, vault } = await setup(t)
+  const sessions = vault.sessions(root)
+  const list = path.join(root, 'Kalender.fanote')
+  const dateOf = (base64) => store.core.openFanote(new Uint8Array(Buffer.from(base64, 'base64'))).manifest.created
+  let checked = 0
+  for (const item of shared.filter(({ remote }) => remote)) {
+    const dates = [item.baseCreated, ...(item.localCreated ? [item.localCreated] : [])]
+    const [mine, theirs] = [dateOf(item.local), dateOf(item.remote)]
+    // Refused for the date of `local` itself: that is not what a working copy is asked.
+    if (!item.merged && store.core.isAnotherNote(mine, dates)) continue
+    vault.options.recordedDates = async () => dates
+    const session = { archivePath: item.managed ? list : file, manifest: { created: mine } }
+    assert.equal(await sessions.replacedByAnother(session, { sha256: String(checked), archive: { manifest: { created: theirs } } }), !item.merged, item.name)
+    checked += 1
+  }
+  assert.ok(checked >= 20, String(checked))
+})
 
 test('a copy that was saved without an edit follows the other note without a conflict copy', async (t) => {
   const { root, file, sessions } = await replacedWhileOpen(t, 'Notiz', { 'note.md': 'alter Text' }, await noteOf({ 'note.md': 'ganz andere Notiz' }, LATER))

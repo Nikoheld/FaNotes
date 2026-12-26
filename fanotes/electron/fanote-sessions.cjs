@@ -25,6 +25,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { makeFolders } = require('./folder-guard.cjs')
 const store = require('./fanote-store.cjs')
+const { isAnotherNote, madeAtAnotherTime } = store.core
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
 const { staleNoteError } = require('./note-save-guard.cjs')
@@ -285,6 +286,7 @@ class FanoteSessions {
    * @param {(info: object) => void} [options.onReplaced]  another note took the place of an open one (see waitsForWindow)
    * @param {() => number | null} [options.windowCall]  the running number of the window's call this code runs for
    * @param {(archivePath: string) => boolean} [options.isList]  the task list or the calendar (see replacedByAnother)
+   * @param {(archivePath: string) => Promise<string[]>} [options.recordedDates]  the dates the sync knows this note by
    * @param {(message: string, detail?: object) => void} [options.log]
    */
   constructor(options) {
@@ -304,6 +306,7 @@ class FanoteSessions {
     this.pacedSkips = new Set()
     this.prepareEntries = options.prepareEntries || null
     this.isList = options.isList || (() => false)
+    this.recordedDates = options.recordedDates || (async () => [])
     this.log = options.log || (() => {})
     this.now = options.now || (() => Date.now())
     this.timings = { ...DEFAULT_TIMINGS, ...(options.timings || {}) }
@@ -886,7 +889,7 @@ class FanoteSessions {
       entries = working
     }
     if (onDisk && onDisk.sha256 !== session.archiveSha256) {
-      const another = this.replacedByAnother(session, onDisk)
+      const another = await this.replacedByAnother(session, onDisk)
       if (another && !takeOver && !WITHOUT_WINDOW.has(reason) && this.waitsForWindow(session, onDisk)) return { written: false, reason: 'replaced-waiting' }
       if (!another) session.replacedBy = null
       const merged = another ? { conflict: true } : await this.mergeWithDisk(session, entries, onDisk)
@@ -1244,12 +1247,25 @@ class FanoteSessions {
   }
 
   /**
-   * Another note took the place of the one this copy was made from (that one was renamed or trashed on another device and its
-   * name used again): the archive on disk was made later. The two are never merged. Two devices make the task list and the
-   * calendar each for themselves; those stay one list.
+   * Another note took the place of the one this copy was made from (that one was renamed or trashed and its name used again): the
+   * archive on disk was made at another time, later or earlier. The two are never merged. The rule is that of the sync
+   * (noteDate.ts, docs/SYNC.md "A new note under a freed name"): a date that cannot be read proves nothing, and a note that was
+   * converted twice has two dates, which the sync recorded. Two devices make the task list and the calendar each for
+   * themselves; those stay one list.
    */
-  replacedByAnother(session, onDisk) {
-    return Date.parse(onDisk.archive.manifest.created) > Date.parse(session.manifest?.created) && !this.isList(session.archivePath)
+  async replacedByAnother(session, onDisk) {
+    const [theirs, mine] = [onDisk.archive.manifest.created, session.manifest?.created]
+    if (!madeAtAnotherTime(theirs, mine) || this.isList(session.archivePath)) return false
+    // Asked again every few seconds while the window is told: the answer for these two archives stays the same.
+    if (session.judged?.sha256 !== onDisk.sha256 || session.judged.mine !== mine) {
+      let recorded = []
+      try { recorded = await this.recordedDates(session.archivePath) } catch (error) { this.log('fanote: the dates of a note could not be read', { archivePath: session.archivePath, error: String(error?.message || error) }) }
+      // No record, or that of another note: only the date of this copy is known.
+      const ours = recorded.length > 0 && !isAnotherNote(mine, recorded)
+      const another = isAnotherNote(theirs, ours ? recorded : [mine])
+      session.judged = { sha256: onDisk.sha256, mine, another }
+    }
+    return session.judged.another
   }
 
   /**
@@ -1447,7 +1463,7 @@ class FanoteSessions {
       throw error
     }
     const previousDirectory = session.directory
-    const another = this.replacedByAnother(session, current)
+    const another = await this.replacedByAnother(session, current)
     const { kind, legacyExtension } = session.manifest
     Object.assign(session, fresh, { lastAccessAt: this.now(), replacedBy: null })
     // Until the window says that it shows the new note, whatever it saves here belongs to the old one.
@@ -1516,7 +1532,7 @@ class FanoteSessions {
       live.archiveIdentity = store.fileIdentity(onDisk.info)
       return { action: 'none' }
     }
-    if (this.replacedByAnother(live, onDisk) && this.waitsForWindow(live, onDisk)) return { action: 'pending' }
+    if (await this.replacedByAnother(live, onDisk) && this.waitsForWindow(live, onDisk)) return { action: 'pending' }
     if (live.dirty) return { action: 'pending' }
     try {
       await this.reloadLocked(live, onDisk)

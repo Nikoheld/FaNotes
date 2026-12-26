@@ -626,8 +626,9 @@ appears only in archives from a platform that has never been able to render one.
   after packing and closing its session. The tree lists archives under their logical names with `archivePath` set.
   Every write into a working copy runs under the session lock and is announced to the renderer as a changed
   logical path, as the watcher does for plain files.
-- **Another note at an open path.** When the archive on the disk was made later (`created`) than the one the working copy came
-  from, the two are never merged (the task list and the calendar are exempt). While the note is in a tab of the window, its
+- **Another note at an open path.** When the archive on the disk was made at another time (`created`, later or earlier) than the
+  one the working copy came from, the two are never merged. Exempt: a date the sync recorded for the same note (converted
+  twice), a date that cannot be read, the task list and the calendar (SYNC.md, "A new note under a freed name"). While the note is in a tab of the window, its
   working copy stays the old note and the window is told (`fanotes:note-replaced`): it locks the tab, saves what it still has
   through the usual saves, takes the path out of its live shares (they go on once they find their own note there again), and
   then asks for the new note. Only that packs the old one as a conflict copy (when it was edited)

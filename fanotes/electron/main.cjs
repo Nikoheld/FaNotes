@@ -205,7 +205,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, makeFoldersInside, registerSyncIpc, SYNC_CHANNELS, syncedNoteDates, vaultHasSyncHistory, vaultIdOf } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
 const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
@@ -2920,6 +2920,7 @@ function fanoteVault() {
     onConflict: (event) => fanoteArchiveWritten({ ...event, archivePath: event.conflictPath }),
     onReplaced: (event) => { fanoteDiag('replaced', event); fanoteNoteReplaced(event) },
     windowCall: () => windowCalls.getStore() ?? null,
+    recordedDates: (root, archivePath) => syncedNoteDates(app.getPath('userData'), root, fanoteArchiveIdentity(root, archivePath) ?? ''),
     renderPreview: (root, session, contentHash) => requestFanotePreview(root, session, contentHash),
     timings: fanoteTestTimings(),
     // A pack reads and replaces the archive in the same per-path queue as saves and sync writes of that path.
