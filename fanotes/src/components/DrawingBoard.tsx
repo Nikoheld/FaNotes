@@ -250,6 +250,7 @@ import { isBriefHint } from '../lib/briefHint'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, padInkRect, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, tightBoundsOfInkIndexes, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
+import { holdInk, type HeldInk } from '../lib/heldInk'
 import { followPointerAngle, normalizeTurnSnap, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
 import { SelectionBar } from './SelectionBar'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
@@ -1880,10 +1881,10 @@ const wheelScrollsSideways = (node: HTMLElement | null) => {
   }, { passive: false })
 }
 
-export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProps>(function DrawingBoard({
 /** The longest a lasso drag or the eraser keeps a growing page waiting. */
 const GESTURE_HOLDS_PAGE_MS = 60_000
 
+export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProps>(function DrawingBoard({
   settings,
   drawingId,
   title = 'Handschrift',
@@ -2727,7 +2728,10 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
     observer.observe(document.body, { childList: true, subtree: true })
     return () => observer.disconnect()
   }, [inline, inputActive])
-  const selectedStrokeIndexesRef = useRef<number[]>([])
+  const heldInkRef = useRef<HeldInk<InkStroke>>(null as unknown as HeldInk<InkStroke>)
+  heldInkRef.current ??= holdInk<InkStroke>(() => strokesRef.current)
+  /** Where the strokes the lasso holds are in the list now (`current` can be read and set like the ref of a list). */
+  const selectedStrokeIndexesRef = heldInkRef.current
   const inkDragRef = useRef<{
     kind: 'move' | 'scale' | 'rotate'
     /** The pointer that owns the drag; events from any other pointer are ignored. */
@@ -2972,14 +2976,14 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
   // The page the strokes are 0–1 of right now, its room for strokes of a page that reaches further, and the way from another PDF layout.
   const livePageFrameRef = useRef<() => PageFrame | null>(() => null)
   const fitLivePageRef = useRef<() => boolean>(() => false)
-  const moveLiveInkRef = useRef<(stroke: InkStroke, from: PageFrame) => boolean>(() => false)
-
-  useEffect(() => {
-    if (!liveNote) return undefined
   /** A lasso drag or the eraser is under the pen: a page that grows from outside (a friend's stroke, typed text, the window) waits for its end. */
   const gestureHoldsPageRef = useRef<() => boolean>(() => false)
   /** Ends a lasso drag where it is on screen; the eraser goes on from its next point. */
   const letGoOfPageRef = useRef<() => void>(() => {})
+  const moveLiveInkRef = useRef<(stroke: InkStroke, from: PageFrame) => boolean>(() => false)
+
+  useEffect(() => {
+    if (!liveNote) return undefined
     liveAttachedRef.current = false
     const revive = (value: Record<string, unknown>, framed: boolean) => {
       const raw = value as { baseWidth?: number; width?: number }
@@ -3011,7 +3015,22 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
           return entry ? entry.to : stroke
         })
       }
-      const next = [...patch(strokesRef.current), ...change.added]
+      const drag = inkDragRef.current
+      // In a drag the selected strokes are new objects every frame; the erased one is known by the stroke it was at the start.
+      const erased = drag && live ? live.locate(drag.base, change.removed) : null
+      const before = erased?.size ? strokesRef.current.filter((_, index) => !erased.has(drag!.base[index])) : strokesRef.current
+      if (erased?.size) drag!.base = drag!.base.filter((stroke) => !erased.has(stroke))
+      const next = [...patch(before), ...change.added]
+      // A stroke the other person moved is a new object in the same place of the list, a lasso here keeps holding it.
+      if (change.replaced.length) heldInkRef.current.follow(before, before.map((stroke) => patch([stroke])[0] ?? stroke))
+      if (drag) {
+        drag.base = [...before.flatMap((stroke, index) => (patch([stroke]).length ? [drag.base[index] ?? stroke] : [])), ...change.added]
+        if (drag.session) drag.session = { ...drag.session, base: drag.base }
+      }
+      // The page before the gesture under the pen, and before a dot that may become a calculation: undo, a scribble that erases
+      // and a cancelled gesture go back to it, and took the other person's new strokes away again, for everybody.
+      beforeGestureRef.current = [...patch(beforeGestureRef.current), ...change.added]
+      if (pendingSolverTapRef.current) pendingSolverTapRef.current.snapshot = [...patch(pendingSolverTapRef.current.snapshot), ...change.added]
       undoRef.current = undoRef.current.map((snapshot) => carryStepEntries(snapshot, [...patch(snapshot), ...change.added], stepMapsRef.current))
       redoRef.current = redoRef.current.map((snapshot) => carryStepEntries(snapshot, [...patch(snapshot), ...change.added], stepMapsRef.current))
       strokesRef.current = next
@@ -3105,6 +3124,8 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
 
   // This person's committed strokes go out as adds, erases and moves (one cheap diff per change).
   useEffect(() => {
+    // A lasso drag under way is not sent half done (a friend's stroke arriving in it brings a new revision too): its end sends it.
+    if (inkDragRef.current?.committed) return
     if (liveAttachedRef.current && liveInkRef.current && liveNoteRef.current?.canWrite) liveInkRef.current.push(strokesRef.current)
   }, [revision])
 
@@ -3124,8 +3145,6 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
   )
   useEffect(() => {
     if (!liveNote || !inline) { setLivePaper(null); return }
-    // A lasso drag under way is not sent half done (a friend's stroke arriving in it brings a new revision too): its end sends it.
-    if (inkDragRef.current?.committed) return
     setLivePaper(surfaceRef.current?.closest('.unified-paper') ?? null)
   }, [inline, liveNote, revision])
 
@@ -4423,6 +4442,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
       const current = strokesRef.current
       const edited = waited || boardEditedSince(snapshot, current)
       strokesRef.current = [...current, ...added]
+      beforeGestureRef.current = [...beforeGestureRef.current, ...added]
       // A step back must not take the other device's strokes with it: every earlier state holds them too, with what the
       // step carries (a section resize, the layers, a foreign erase) moved to the new state.
       undoRef.current = undoRef.current.map((step) => carryStepEntries(step, [...step, ...added], stepMapsRef.current))
@@ -4462,6 +4482,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
         // PDF: the other window may have saved with another sheet width or page column.
         movePdfInkIntoFrameRef.current(initialDrawingJson, normalized)
         strokesRef.current = [...strokesRef.current, ...normalized]
+        beforeGestureRef.current = [...beforeGestureRef.current, ...normalized]
         bumpInkRevision({ updateTranscript: false })
       }
       loadedDrawingJsonRef.current = initialDrawingJson
@@ -8443,6 +8464,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
     pushInkUndoStep(undoRef.current, before)
     endInkRedo()
     const apply = (next: InkStroke[]) => {
+      selectedStrokeIndexesRef.follow(strokesRef.current, next)
       strokesRef.current = next
       bumpInkRevision({ updateTranscript: false })
       setDirty(true)
@@ -9537,6 +9559,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
     }
     const onWindowBlur = () => {
       forceEndActivePointer('blur')
+      letGoOfPageRef.current()
     }
     const onVisibility = () => {
       if (document.visibilityState !== 'hidden') return
@@ -9561,7 +9584,6 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
       releaseStuckInputFocus(boardRef.current)
     }
     window.addEventListener('pointermove', onWindowPointerMove, true)
-      letGoOfPageRef.current()
     window.addEventListener('pointerup', onWindowPointerEnd, true)
     window.addEventListener('pointercancel', onWindowPointerEnd, true)
     window.addEventListener('lostpointercapture', onWindowPointerEnd, true)
@@ -10101,6 +10123,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
       foreign: foreignStepsRef.current.get(entry),
       conversion: conversionStepsRef.current.get(entry),
     }))
+    const heldInk = selectedStrokeIndexesRef.current
     const undoSteps = stepsOf(undoRef.current)
     const redoSteps = stepsOf(redoRef.current)
     const saved = (() => {
@@ -10163,6 +10186,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
       cancelInkPaint()
       inkBufferRef.current?.release()
       strokesRef.current = saved.strokes
+      selectedStrokeIndexesRef.current = heldInk
       sectionsRef.current = saved.sections
       undoRef.current = saved.undo
       redoRef.current = saved.redo
@@ -11099,6 +11123,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
    * revision, which starts the autosave and refreshes the export cache. Frames of a drag skip it.
    */
   const commitTransformedInk = useCallback((next: InkStroke[], settled = false) => {
+    selectedStrokeIndexesRef.follow(strokesRef.current, next)
     strokesRef.current = next
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
@@ -11357,6 +11382,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
     if (inkProxyFrameRef.current) { cancelAnimationFrame(inkProxyFrameRef.current); inkProxyFrameRef.current = 0 }
     inkMovePendingRef.current = { dx: 0, dy: 0 }
     const hadProxy = dragProxyRef.current !== null || dragHideRef.current !== null
+    const half = Boolean(inkDragRef.current?.committed)
     const aborted = inkDragRef.current?.box ?? null
     if (aborted) delete aborted.dataset.dragging
     showInkSize(aborted, null)
@@ -11372,6 +11398,10 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
   useEffect(() => {
     if (!selectionRect) abortInkDrag()
   }, [selectionRect, abortInkDrag])
+  // The page changed under a selection and none of its strokes is left (erased by another person, another version): no box around nothing.
+  useEffect(() => {
+    if (selectionRect && selectionPurpose === 'edit' && !selectionMode && !selectedStrokeIndexesRef.current.length) setSelectionRect(null)
+  }, [revision, selectionMode, selectionPurpose, selectionRect])
 
   /** After a turn drag: the run goes on from the array the turn left, so the next turn counts from the same original. */
   const keepInkTurnSession = useCallback((drag: NonNullable<typeof inkDragRef.current>) => {
@@ -11384,7 +11414,6 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
   const endInkDrag = useCallback((box: HTMLElement) => {
     const drag = inkDragRef.current
     const proxy = dragProxyRef.current
-    const half = Boolean(inkDragRef.current?.committed)
     if (drag?.mode === 'proxy' && proxy) {
       if (inkProxyFrameRef.current) { cancelAnimationFrame(inkProxyFrameRef.current); inkProxyFrameRef.current = 0 }
       proxy.freeze()
@@ -11433,6 +11462,28 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
     fitPageToInk()
   }, [bumpInkRevision, commitTransformedInk, fitPageToInk, flushInkMove, inkExtentOf, keepInkTurnSession, releaseInkDragProxy, scheduleRedraw, showInkTurn])
 
+  // Both keep places of the page as it was at pen-down: the page grown in between, the ink was saved beside where the screen
+  // showed it, and the eraser cut lines it never touched. A drag that lost its pointer, or one of over a minute, ends here.
+  const gestureHeldSinceRef = useRef(0)
+  gestureHoldsPageRef.current = () => {
+    const drag = inkDragRef.current
+    const dragging = Boolean(drag?.box?.isConnected && drag.box.hasPointerCapture(drag.pointerId))
+    const erasing = activePointerRef.current !== null && gestureToolRef.current === 'eraser'
+    const now = performance.now()
+    if (dragging || erasing) {
+      gestureHeldSinceRef.current ||= now
+      if (now - gestureHeldSinceRef.current < GESTURE_HOLDS_PAGE_MS) return true
+    }
+    letGoOfPageRef.current()
+    return false
+  }
+  letGoOfPageRef.current = () => {
+    gestureHeldSinceRef.current = 0
+    eraserAnchorRef.current = null
+    const box = inkDragRef.current?.box
+    if (box) endInkDrag(box)
+  }
+
   const beginInkEdit = useCallback(() => {
     restoreUnmovedSelection()
     closeMathSolverSelection()
@@ -11461,28 +11512,6 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
     const box = (anchor?.closest('.lw-selection-rect, .lw-lasso-selection') ?? anchor)?.getBoundingClientRect()
     askAiAboutInk({ imageDataUrl, rect: box ? { left: box.left, top: box.top, bottom: box.bottom } : { left: window.innerWidth / 2 - 180, top: 80, bottom: 80 } })
   }, [])
-
-  // Both keep places of the page as it was at pen-down: the page grown in between, the ink was saved beside where the screen
-  // showed it, and the eraser cut lines it never touched. A drag that lost its pointer, or one of over a minute, ends here.
-  const gestureHeldSinceRef = useRef(0)
-  gestureHoldsPageRef.current = () => {
-    const drag = inkDragRef.current
-    const dragging = Boolean(drag?.box?.isConnected && drag.box.hasPointerCapture(drag.pointerId))
-    const erasing = activePointerRef.current !== null && gestureToolRef.current === 'eraser'
-    const now = performance.now()
-    if (dragging || erasing) {
-      gestureHeldSinceRef.current ||= now
-      if (now - gestureHeldSinceRef.current < GESTURE_HOLDS_PAGE_MS) return true
-    }
-    letGoOfPageRef.current()
-    return false
-  }
-  letGoOfPageRef.current = () => {
-    gestureHeldSinceRef.current = 0
-    eraserAnchorRef.current = null
-    const box = inkDragRef.current?.box
-    if (box) endInkDrag(box)
-  }
 
   /** One undo step for an edit of the selected ink: the page as the selection found it, then the redo stack is cleared. */
   const pushInkUndo = useCallback(() => {
@@ -11620,7 +11649,9 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
     pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
-    strokesRef.current = assignStrokesToLayer(strokesRef.current, indexes, layerId, layerColorOf(layerId))
+    const assigned = assignStrokesToLayer(strokesRef.current, indexes, layerId, layerColorOf(layerId))
+    selectedStrokeIndexesRef.follow(strokesRef.current, assigned)
+    strokesRef.current = assigned
     if (layersRef.current.find((layer) => layer.id === layerId)?.visible === false) setLayerVisible(layerId, true)
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
@@ -14280,6 +14311,7 @@ const GESTURE_HOLDS_PAGE_MS = 60_000
             ))
             if (next.some((stroke, index) => stroke !== strokesRef.current[index])) {
               pushInkUndo()
+              selectedStrokeIndexesRef.follow(strokesRef.current, next)
               strokesRef.current = next
               committedCanvasDirtyRef.current = true
               scheduleRedraw()
