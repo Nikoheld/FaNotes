@@ -483,6 +483,13 @@ const exportedCount = ics.exportIcs({ ...doc, events: [counted] })
 assert.match(exportedCount, /UNTIL=20261028/u)
 assert.equal(ics.importIcs(exportedCount, personal)[0].recurrenceUntil, '2026-10-28')
 
+// Every calendar a new vault starts with is shown in the UI language, and the names exist in all catalogs.
+const view = readFileSync(join(root, 'src/components/CalendarView.tsx'), 'utf8')
+for (const { id, name } of model.defaultCalendars()) {
+  assert.ok(view.includes(`calendar.id === '${id}' && calendar.name === '${name}') ? uiText('${name}',`), `${id}: the name is translated`)
+  for (const language of ['en', 'fr', 'it']) assert.ok(JSON.parse(readFileSync(join(root, `resources/i18n/${language}.json`), 'utf8'))[name], `${language}: ${name}`)
+}
+
 await server.close()
 console.log(JSON.stringify({
   events: roundTrip.events.length,

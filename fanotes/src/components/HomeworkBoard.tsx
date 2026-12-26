@@ -895,7 +895,7 @@ const homeworkStyles = `
 .homework-undo{display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--text);font:inherit;font-size:12px}
 .homework-quick:hover{color:var(--accent-readable);background:color-mix(in srgb,var(--accent) 12%,transparent)}
 .homework-undo:hover{border-color:var(--border-strong)}
-.homework-chips{display:flex;gap:4px;margin-top:4px;white-space:nowrap}
+.homework-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;white-space:nowrap}
 .homework-chips button{height:22px;padding:0 8px;border:1px solid var(--border);border-radius:var(--radius-pill);background:transparent;color:var(--text-muted);font-size:12px;cursor:pointer}
 .homework-chips button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent-readable);background:color-mix(in srgb,var(--accent) 12%,transparent)}
 .homework-card-body header{display:flex;align-items:center;gap:8px;margin-bottom:5px}

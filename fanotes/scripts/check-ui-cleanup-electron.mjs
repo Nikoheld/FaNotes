@@ -6,6 +6,8 @@
 //   4. A heading shows its "#" subtly on the active line only; other headings render without it.
 //   5. Routine save/sync states are a calm static icon (no spinner, no text); a save failure is called out.
 //   6. No FaNotes logo/wordmark in the app's top bar; the window title stays.
+//   7. In a normal and a narrow window nothing lies over the open note menu, each menu group is there once, and
+//      tasks, calendar and settings show their labels and buttons whole.
 // FANOTES_QA_DIR=<dir> writes screenshots there. Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -151,6 +153,82 @@ try {
   check('reset: theme, language and folder stay', stored.theme === 'dark' && stored.uiLanguage === 'de' && stored.defaultFolder === 'Meine/Ablage', JSON.stringify({ theme: stored.theme, lang: stored.uiLanguage, folder: stored.defaultFolder }))
   check('reset: pen smoothing and pen-only are back to their defaults', stored.smoothing !== 0.9 && stored.penOnly !== true, JSON.stringify({ smoothing: stored.smoothing, penOnly: stored.penOnly }))
   await page.keyboard.press('Escape')
+  await sleep(300)
+  if (await page.locator('.settings-modal').count()) await page.keyboard.press('Escape')
+  await page.waitForSelector('.settings-modal', { state: 'detached', timeout: 5000 })
+
+  // 7. Menus and labels in a normal and a narrow window.
+  const ribbon = (label) => page.locator(`.ribbon button[aria-label="${label}"]`).first().click({ timeout: 5000 })
+  for (const width of [1440, 480]) {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false })
+    await sleep(700)
+    await ribbon('Notizen')
+    await sleep(400)
+    if (await page.locator('.ribbon button[aria-label="Seitenleiste einblenden"]').count()) await ribbon('Seitenleiste einblenden')
+    await sleep(400)
+    // By keyboard: in a narrow window the open sidebar can cover the button itself.
+    await page.locator('button[aria-label="Weitere Notizaktionen"]').first().press('Enter')
+    await page.waitForSelector('.editor-more-menu', { timeout: 5000 })
+    await sleep(300)
+    const menu = await page.evaluate(() => {
+      const node = document.querySelector('.editor-more-menu')
+      const covered = [...node.querySelectorAll('[role^="menuitem"], button')].filter((row) => {
+        const box = row.getBoundingClientRect()
+        return [box.left + 8, box.left + box.width / 2, box.right - 8].some((x) => !node.contains(document.elementFromPoint(x, box.top + box.height / 2)))
+      }).map((row) => row.textContent)
+      return { covered, rows: node.querySelectorAll('button').length, sidebar: document.querySelector('aside.sidebar')?.getBoundingClientRect().width ?? 0, hud: Boolean(document.querySelector('.paper-view-hud')), groups: [...node.querySelectorAll('.editor-menu-label')].map((label) => label.textContent) }
+    })
+    check(`${width} px: nothing lies over the open note menu`, menu.rows > 5 && menu.hud && menu.sidebar > 100 && menu.covered.length === 0, JSON.stringify(menu))
+    check(`${width} px: each group of the note menu is there once`, menu.groups.length > 1 && new Set(menu.groups).size === menu.groups.length, menu.groups.join(', '))
+    await shot(page, `note-menu-${width}.png`)
+    await page.keyboard.press('Escape')
+    await sleep(200)
+    if (width === 480) await ribbon('Seitenleiste einklappen')
+
+    await ribbon('Aufgaben: Hausaufgaben und Termine öffnen')
+    await page.waitForSelector('.homework-chips', { timeout: 8000 })
+    await sleep(300)
+    const tasks = await page.evaluate(() => {
+      const chips = document.querySelector('.homework-chips')
+      const field = chips.closest('.homework-field').getBoundingClientRect()
+      const over = []
+      for (let node = chips; node && node !== document.body; node = node.parentElement) if (node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).display !== 'inline') over.push(node.className)
+      return { over, outside: [...chips.children].filter((chip) => chip.getBoundingClientRect().right > field.right + 1).map((chip) => chip.textContent) }
+    })
+    check(`${width} px: the date buttons of a task stay inside their field`, tasks.outside.length === 0 && tasks.over.length === 0, JSON.stringify(tasks))
+
+    await ribbon('Kalender öffnen')
+    await page.waitForSelector('.cal-allday > span', { timeout: 8000 })
+    await sleep(300)
+    const allDay = await page.evaluate(() => {
+      const label = document.querySelector('.cal-allday > span')
+      const range = document.createRange(); range.selectNodeContents(label)
+      const [text, cell] = [range.getBoundingClientRect(), label.getBoundingClientRect()]
+      return { text: label.textContent, left: text.left - cell.left, right: cell.right - text.right }
+    })
+    check(`${width} px: the calendar shows its all-day label whole`, allDay.text === 'Ganztägig' && allDay.left >= 0 && allDay.right >= 0, JSON.stringify(allDay))
+    await page.locator('.cal-allday-add').first().click()
+    await page.waitForSelector('.cal-editor .cal-check', { timeout: 5000 })
+    const row = await page.evaluate(() => {
+      const label = document.querySelector('.cal-editor .cal-check')
+      const range = document.createRange(); range.selectNodeContents(label.lastChild)
+      return { width: label.querySelector('input').getBoundingClientRect().width, start: label.querySelector('input').getBoundingClientRect().left - label.getBoundingClientRect().left, gap: range.getBoundingClientRect().left - label.querySelector('input').getBoundingClientRect().right }
+    })
+    check(`${width} px: the all-day box stands right before its label`, row.width < 24 && row.start < 4 && row.gap >= 0 && row.gap < 12, JSON.stringify(row))
+    await shot(page, `event-${width}.png`)
+    await page.keyboard.press('Escape')
+    await sleep(300)
+
+    await ribbon('Einstellungen öffnen')
+    await page.waitForSelector('.settings-modal', { timeout: 8000 })
+    await page.locator('.reset-settings').click({ timeout: 4000 }).catch(() => {})
+    await sleep(400)
+    check(`${width} px: the settings offer the behaviour reset`, (await page.locator('.settings-reset-dialog').count()) === 1)
+    await page.keyboard.press('Escape')
+    await sleep(300)
+    if (await page.locator('.settings-modal').count()) await page.keyboard.press('Escape')
+    await page.waitForSelector('.settings-modal', { state: 'detached', timeout: 5000 })
+  }
 } catch (error) {
   check('flow completed', false, String(error?.stack ?? error).slice(0, 500))
 } finally {

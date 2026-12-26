@@ -1291,6 +1291,8 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .simple-latex-tools input:disabled { opacity: .48; }
 .simple-latex-tools button { font-size: 12px; font-weight: 600; }
 
+/* An open note menu lies over the zoom bar and, in a narrow window, over the sidebar. */
+.editor-toolbar:has(.editor-more-menu) { z-index: var(--layer-tooltip); }
 .editor-more { position: relative; }
 .toolbar-button.menu-trigger { width: 24px; padding: 0; border: 1px solid transparent; }
 .toolbar-button.menu-trigger.active { border-color: color-mix(in srgb, var(--accent-readable) 28%, var(--border)); }
@@ -3604,7 +3606,7 @@ kbd { padding: 3px 6px; border: 1px solid var(--border-strong); border-bottom-wi
   .settings-modal { width: 100vw; height: 100vh; border: 0; border-radius: 0; grid-template-columns: 58px minmax(0, 1fr); }
   .settings-nav { padding-inline: 8px; }
   .settings-brand { justify-content: center; padding-inline: 0; }
-  .settings-brand > div, .settings-nav-group > small, .settings-nav nav button span, .settings-nav nav button > svg:last-child, .reset-settings { display: none; }
+  .settings-brand > div, .settings-nav-group > small, .settings-nav nav button span, .settings-nav nav button > svg:last-child, .reset-settings span { display: none; }
   .settings-search { display: none; }
   .settings-nav nav button { justify-content: center; padding: 5px; }
   .settings-nav nav button.active { box-shadow: inset 0 -2px var(--accent); }
@@ -3922,7 +3924,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-dayheads button b { font-size: 16px; font-weight: 650; }
 .cal-allday { border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .cal-allday > span, .cal-hour-labels span { color: var(--text-muted); font-size: 12px; }
-.cal-allday > span { display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; }
+.cal-allday > span { display: flex; align-items: center; justify-content: flex-end; padding-right: 4px; text-align: right; }
 .cal-allday > div { display: flex; flex-wrap: wrap; gap: 4px; min-height: 34px; padding: 4px; border-left: 1px solid var(--border); }
 .cal-chip { max-width: 100%; border: 0; border-radius: var(--radius-sm); color: var(--text); background: color-mix(in srgb, var(--accent) 22%, var(--panel-strong)); font-size: 12px; line-height: 1.3; padding: 2px 6px; text-align: left; cursor: pointer; }
 .cal-allday-add { width: 18px; height: 18px; border: 0; background: transparent; color: var(--text-muted); cursor: pointer; }
@@ -3987,6 +3989,7 @@ label.cal-icon { position: relative; }
 .cal-editor label { display: flex; flex-direction: column; gap: 4px; color: var(--text-muted); font-size: 12px; }
 .cal-editor input, .cal-editor select, .cal-editor textarea { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg); padding: 6px 8px; }
 .cal-check { flex-direction: row !important; align-items: center; }
+.cal-editor .cal-check input { flex: none; width: auto; margin: 0; }
 .cal-when { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
 .cal-editor-actions { flex-wrap: wrap; }
 .cal-editor-actions .is-danger { color: var(--danger); }
@@ -5071,6 +5074,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
   .settings-modal { width: 100vw; height: 100dvh; grid-template-columns: 64px minmax(0, 1fr); }
   .settings-nav { padding: var(--set-3) var(--set-2); }
   .settings-nav nav button, .settings-nav .settings-nav-group button { min-height: 44px; height: 44px; }
+  .reset-settings { justify-content: center; padding: 0; min-height: 44px; }
 }
 @media (max-height: 640px) {
   .settings-modal { height: calc(100dvh - 16px); }

@@ -1053,7 +1053,7 @@ const SETTINGS_DEEP_LINKS: Array<{ label: string; detail: string; section: Setti
 /** Sections of the "Weitere Notizaktionen" menu (the toolbar registry gives every item its section). */
 const MAIN_SECTION: Record<string, string> = {
   outline: 'view', insertDate: 'write', insertDateTime: 'write', insertPdf: 'write', insertNote: 'write', toggleTask: 'write',
-  duplicate: 'file', wikiLink: 'file', export: 'file', history: 'file', split: 'file', reveal: 'file',
+  duplicate: 'file', wikiLink: 'file', export: 'file', history: 'file', split: 'file', popOut: 'file', reveal: 'file',
   linkPlace: 'tools', textField: 'tools', importSheet: 'tools', ai: 'tools', fullscreen: 'tools',
 }
 const MAIN_SECTION_LABEL: Record<string, string> = { view: 'Ansicht', write: 'Schreiben', file: 'Datei', tools: 'Werkzeuge' }
