@@ -121,6 +121,13 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         var hashing: Job? = null
     }
     private var recovery = RecoveryCopy()
+    /** After [close]: a recovery copy of this note stays behind, to be shown in the list. */
+    val leftACopy: Boolean get() = recovery.revision >= 0
+    /** What the note holds as it was read, or as it was last stored: anything else on the page is an edit. */
+    private class Content(val text: String, val ink: InkDocument, val boxes: List<NoteTextField>)
+    private var stored: Content? = null
+    /** The copy of late work that is being written (see [keepLateWork]). */
+    private var lateCopy: Job? = null
     /** The recovery copy this reading writes to, if any: its note is open, so it is not lost work (see [RecoveryList]). */
     val openRecoveryFile: File? get() = recovery.file
     /** Runs on IO right before a save writes (tests make it fail as a full disk or memory would). */
@@ -203,7 +210,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 document = loaded.document
                 pdfSetup = null
                 markerToRecord = null
-                boxes = NoteTextFieldEditor(loaded.payload)
+                boxes = NoteTextFieldEditor(loaded.payload).also { stored = Content(markdown, loaded.document, it.fields) }
                 boxHistory.reset(null)
                 showBoxes()
                 selectedTextField = null
@@ -287,7 +294,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (doc.sourceWidth == sheetWidth && doc.sourceHeight == sheetHeight && doc.originX == sheetOriginX && doc.originY == sheetOriginY) return
         val grew = doc.sourceWidth >= sheetWidth && doc.sourceHeight >= sheetHeight
         if (grew) boxes?.let { editor ->
+            val before = stored?.takeIf { it.boxes === editor.fields }
             if (editor.afterGrow(sheetWidth, sheetHeight, doc.sourceWidth, doc.sourceHeight, (doc.originX - sheetOriginX).coerceAtLeast(0.0), (doc.originY - sheetOriginY).coerceAtLeast(0.0))) {
+                // The same boxes on a larger sheet are no edit.
+                if (before != null) stored = Content(before.text, before.ink, editor.fields)
                 showBoxes()
             }
         }
@@ -305,6 +315,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         pdfSetup?.let { return it }
         val setup = preparePdfInkEdit(ink.document, opened.payload, rendered, sidePagesExist)
         if (setup.document !== ink.document) {
+            stored = stored?.let { if (it.ink === ink.document) Content(it.text, setup.document, it.boxes) else it }
             ink.replace(setup.document)
             ink.fixedSheet = true
             document = setup.document
@@ -723,28 +734,51 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         debounce.schedule()
     }
 
+    /** The page holds nothing that is not in [known]. A sheet that only grew is the same page: its strokes keep their points. */
+    private fun nothingNew(known: Content, now: Content): Boolean {
+        val a = known.ink
+        val b = now.ink
+        fun written(boxes: List<NoteTextField>) = boxes.filter { it.text.isNotBlank() }
+        if (known.text != now.text || ch.fasrv.fanotes.desk.noteTextFieldsDiffer(written(known.boxes), written(now.boxes))) return false
+        if (a === b) return true
+        if (a.strokes.size != b.strokes.size || (a.extras !== b.extras && a.extras.stringify() != b.extras.stringify())) return false
+        val grown = a.sourceWidth != b.sourceWidth || a.sourceHeight != b.sourceHeight || a.originX != b.originX || a.originY != b.originY
+        return a.strokes.indices.all { index ->
+            val old = a.strokes[index]
+            val new = b.strokes[index]
+            old === new || if (!grown) old == new else old.pointCount == new.pointCount && old.color == new.color && old.baseWidth == new.baseWidth &&
+                (0 until old.pointCount).all { old.t(it) == new.t(it) && old.pressure(it) == new.pressure(it) }
+        }
+    }
+
     /**
      * The note may not be written any more since the pen came down (`.fanote` was switched off or the account's was undone):
      * what was on its way goes into a recovery copy, not into the note, and no save is tried that would only be refused.
+     * Until the copy is whole the work counts as unsaved; should it fail, that stays so, as after any failed save.
      */
     private fun keepLateWork() {
         val opened = note ?: return
         if (opened.inkPending || opened.inkTooLarge) return
-        revision++
+        val now = Content(markdown, document ?: return, boxes?.fields.orEmpty())
         // Earlier work is still unsaved: its save, and the copy made when that is refused, holds this too.
-        if (dirty) { debounce.schedule(); return }
-        savedRevision = revision
+        if (dirty && lateCopy?.isActive != true) { revision++; debounce.schedule(); return }
+        // A call without an edit: a text field that syncs, a sheet that grew.
+        if (!dirty && stored?.let { nothingNew(it, now) } == true) return
+        revision++; dirty = true
         // The pictures stay where the note on disk has them.
         pendingPlacements.clear()
         val target = revision
-        val ink = document ?: return
-        val text = markdown
         val copy = recovery
-        val data = recoveryData(opened, dataPatch(boxes, boxes?.fields.orEmpty(), markerToRecord))
-        scope.launch(NonCancellable) {
+        val data = recoveryData(opened, dataPatch(boxes, now.boxes, markerToRecord))
+        // Undispatched: it is in the queue of saves before anything that comes after the edit, such as [close].
+        lateCopy = scope.launch(NonCancellable, CoroutineStart.UNDISPATCHED) {
             mutex.withLock {
                 copy.atMs = 0L
-                keepRecovery(copy, opened, text, ink, data, target)
+                keepRecovery(copy, opened, now.text, now.ink, data, target)
+                // Something newer has its own copy or save, which tells how it went.
+                if (revision != target) return@withLock
+                if (copy.revision == target && !copy.partial) { savedRevision = target; dirty = false; stored = now }
+                else { saveFailed = true; error = t(R.string.could_not_save_draft) }
             }
         }
     }
@@ -831,6 +865,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 showBoxes()
                 if (selectedTextField != null && editor.field(selectedTextField!!) == null) selectedTextField = null
             }
+            this.stored = Content(text, ink, editor?.fields.orEmpty())
             if (marker != null) markerToRecord = null
             savedRevision = target
             dirty = revision != target
@@ -853,6 +888,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             if (revision == target) {
                 savedRevision = revision
                 dirty = false
+                this.stored = Content(text, ink, sentBoxes)
                 // Reading again rebuilds the sheet: a stroke under the pen would be gone.
                 if (penOnSheet) reloadAfterPen = true else load()
             }
@@ -939,7 +975,11 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             selectTextField(null)
             // Repeat if input changed while the IO save was in flight.
             // A refused edit is kept in app storage even when it changed less than 30 seconds ago.
-            do { if (!save(urgent = true)) return false } while (dirty && !readOnly)
+            do {
+                // Late work that is still being copied is neither saved nor refused yet.
+                while (lateCopy?.isActive == true) lateCopy?.join()
+                if (!save(urgent = true)) return false
+            } while (dirty && note?.let { it.inkPending || it.inkTooLarge } != true)
         }
         closed = true
         graph.busy.clear(busyOwner)
