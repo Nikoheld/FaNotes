@@ -25,6 +25,8 @@ import ch.fasrv.fanotes.fanote.FanoteGenerator
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import java.io.File
 import java.time.Duration
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,14 +85,18 @@ class TabletPanelsTest {
         assertTrue("timed out waiting for $what; message: ${model.message.value}; window ${activity.window.decorView.run { "$width x $height" }}; on screen: ${texts()}", until())
     }
 
-    private fun start(open: String? = null) {
+    private fun start(open: String? = null, after: android.os.Bundle? = null) {
         // AndroidX keeps one factory with the application of the first test in this process.
         ViewModelProvider.AndroidViewModelFactory::class.java.getDeclaredField("_instance").apply { isAccessible = true }.set(null, null)
+        // So does the FileProvider with the folders of the first test that took a photo.
+        (androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>).clear()
         graph.writeDesk(mapOf("welcomed" to "yes", "ui-language" to "de", "reduce-motion" to "on"))
         // A finger is in use: without touch mode Android gives the first text field the focus at the start.
         InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
         earlier += windows()
-        window = Robolectric.buildActivity(MainActivity::class.java).setup()
+        // A window is attached with its first frame, which must not wait for time to pass (a second start in one test).
+        ShadowChoreographer.setPaused(false)
+        window = Robolectric.buildActivity(MainActivity::class.java).let { if (after == null) it.setup() else it.setup(after) }
         // An open menu waits for the next frame for ever: frames have to cost time.
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
@@ -757,5 +763,408 @@ class TabletPanelsTest {
         assertEquals("# Kaputt\n", file("Kaputt.md").readText())
         assertTrue(famd.contentEquals(file("Kaputt.famd").readBytes()))
         assertEquals("Eins\n", file("Eins.md").readText())
+    }
+
+    // ---- 5: what is typed, ticked or photographed belongs to the note it was made in ----
+
+    /** Finger taps down the left edge of the text until one meets a task box. */
+    private fun tickOnThePaper(done: () -> Boolean) {
+        val ink = page()!!.ink
+        val at = IntArray(2).also(ink::getLocationInWindow)
+        val scale = ink.cameraScale()
+        for (x in listOf(6, 14, 24)) for (y in 0..60) {
+            val top = at[1] + ink.cameraTop() + 78 * scale + 5 + y * 10
+            if (top > at[1] + ink.height - 20) break
+            tap(at[0] + ink.cameraLeft() + (72 + x) * scale, top)
+            if (done()) return
+        }
+        throw AssertionError("no task box met; the paper shows: ${ink.markdown}")
+    }
+
+    private fun pageEditor(text: String) = under(page()!!).filterIsInstance<EditText>().first { it.text.toString() == text }
+
+    @Test
+    fun aTaskTickedOnThePaperKeepsTheFoldedTextOfTheNote() {
+        // The app reads a note without the line break that ends its file, and writes it again when it saves.
+        val text = "# Kapitel\nerste Zeile\nzweite Zeile\n# Liste\n- [ ] Aufgabe\n- [ ] Rest"
+        put("Aufgaben.md", text + "\n")
+        put("Andere.md", "andere\n")
+        start("Aufgaben.md")
+        model.fingerDraws.value = false
+        model.showText.value = true
+        settle("the text to type in") { focusedView() is EditText }
+        idle(500)
+        // Folded with the mark beside the heading, as a user does.
+        val mark = under(page()!!).filterIsInstance<android.widget.TextView>().first { it !is EditText && it.visibility == View.VISIBLE && "▾" in it.text }
+        val at = IntArray(2).also(mark::getLocationInWindow)
+        tap(at[0] + mark.width / 2f, at[1] + mark.layout.getLineBottom(0) / 2f)
+        settle("the heading folded") { model.foldedHeadings.value.isNotEmpty() }
+        model.showText.value = false
+        settle("the paper without the folded text") { page()!!.ink.showMarkdown && "erste Zeile" !in page()!!.ink.markdown && "Aufgabe" in page()!!.ink.markdown }
+        idle(500)
+        tickOnThePaper { "- [x]" in model.markdown.value }
+        val ticked = text.replace("- [ ] Aufgabe", "- [x] Aufgabe")
+        assertEquals("the note still has its folded text", ticked, model.markdown.value)
+        settle("saved") { !model.unsaved.value && file("Aufgaben.md").readText() == ticked + "\n" }
+        model.openPath("Andere.md")
+        settle("another note") { model.open.value?.path == "Andere.md" && model.openJob?.isCompleted == true }
+        model.openPath("Aufgaben.md")
+        settle("opened again") { model.open.value?.path == "Aufgaben.md" }
+        assertEquals(ticked, model.markdown.value)
+    }
+
+    /**
+     * Runs [act] as a touch or key that comes right after [change] turned [state] to what [until] waits for: after that piece
+     * of work on the main thread, and before everything it left for later, so before the page hears of it.
+     */
+    private fun <T> beforeThePageHears(state: kotlinx.coroutines.flow.StateFlow<T>, until: (T) -> Boolean, change: () -> Unit, act: () -> Unit) {
+        val main = android.os.Handler(Looper.getMainLooper())
+        var result: Result<Unit>? = null
+        val watch = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+            state.first { until(it) }
+            main.postAtFrontOfQueue { result = runCatching(act) }
+        }
+        change()
+        val end = System.currentTimeMillis() + 10_000
+        while (result == null && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
+        watch.cancel()
+        (result ?: throw AssertionError("the change never came")).getOrThrow()
+    }
+
+    private fun openedBeforeThePageHears(path: String, act: () -> Unit) = beforeThePageHears(model.open, { it?.path == path }, { model.openPath(path) }, act)
+
+    private fun assertUntouched(path: String, text: String) {
+        assertEquals("the note opened meanwhile", text, model.markdown.value)
+        rest()
+        assertEquals(text + "\n", file(path).readText())
+    }
+
+    @Test
+    fun aLetterTypedWhileAnotherNoteOpensStaysInItsOwnNote() {
+        put("Eins.md", "Text eins\n")
+        put("Zwei.md", "Text zwei\n")
+        start("Eins.md")
+        model.showText.value = true
+        settle("the text to type in") { focusedView() is EditText }
+        val editor = pageEditor("Text eins")
+        editor.setSelection(editor.length())
+        openedBeforeThePageHears("Zwei.md") {
+            assertEquals("the page still shows the note before", "Text eins", editor.text.toString())
+            editor.text.insert(editor.length(), " a")
+            editor.text.insert(editor.length(), "b")
+        }
+        assertUntouched("Zwei.md", "Text zwei")
+        settle("typed text in its own note: ${file("Eins.md").readText()}") { file("Eins.md").readText() == "Text eins ab\n" }
+        // The page has the new note now, and typing goes there.
+        val now = pageEditor("Text zwei")
+        now.text.insert(0, "c")
+        settle("the next letter") { file("Zwei.md").readText() == "cText zwei\n" }
+        assertEquals("Text eins ab\n", file("Eins.md").readText())
+        assertEquals("no copy was needed", listOf("Eins.md", "Zwei.md"), graph.defaultRoot.list()!!.filter { it.endsWith(".md") }.sorted())
+    }
+
+    @Test
+    fun aBoxAndAMarkChangedWhileAnotherNoteOpensStayInTheirOwnNote() {
+        note("Eins", "Box eins")
+        note("Zwei", "Box zwei")
+        start("Eins.md")
+        openBox()
+        key(KeyEvent.KEYCODE_MOVE_END)
+        openedBeforeThePageHears("Zwei.md") {
+            val marks = page()!!.ink.study
+            // Both notes come from one template: their boxes have the same id.
+            page()!!.onNoteTextFieldText("feld", "Box eins neu")
+            marks.onChange(marks.items, marks.items + ch.fasrv.fanotes.study.StudyStamp("an-eins", 1, 0.2, 0.2, "event"))
+        }
+        assertEquals("Box zwei", boxText())
+        assertEquals(emptyList<Any>(), model.studyAnnotations.value)
+        rest()
+        val saved = { graph.store.readNote("Eins.md").payload }
+        settle("both in their own note") {
+            ch.fasrv.fanotes.desk.parseNoteTextFields(saved().array("textFields")).single().text == "Box eins neu" &&
+                ch.fasrv.fanotes.study.readStudyAnnotations(saved()).map { it.id } == listOf("an-eins")
+        }
+        assertEquals("the handwriting stays", 1, graph.store.readNote("Eins.md").document.strokes.size)
+        assertFalse("Box eins" in file("Zwei.famd").readText() || "an-eins" in file("Zwei.famd").readText())
+    }
+
+    @Test
+    fun aTaskTickedInTheSplitWhileAnotherNoteOpensThereStaysInItsOwnNote() {
+        put("Haupt.md", "haupt\n")
+        put("Eins.md", "- [ ] eins\n")
+        put("Zwei.md", "- [ ] zwei\n")
+        start("Haupt.md")
+        model.openInSplit("Eins.md")
+        fun pane() = under(activity.window.decorView).filterIsInstance<InkSurfaceView>().first { it.splitPane }
+        settle("the split") { pane().markdown == "- [ ] eins" }
+        beforeThePageHears(model.splitPath, { it == "Zwei.md" }, { model.loadSplit("Zwei.md") }) {
+            assertEquals("the pane still shows the note before", "- [ ] eins", pane().markdown)
+            pane().onTogglePaperTask(0)
+        }
+        assertEquals("- [ ] zwei", model.splitMarkdown.value)
+        settle("ticked in its own note") { file("Eins.md").readText() == "- [x] eins\n" }
+        assertEquals("- [ ] zwei\n", file("Zwei.md").readText())
+    }
+
+    @Test
+    fun aTextForASheetBoxThatIsNotThereChangesNoSheet() {
+        val sheet = """{"schemaVersion":1,"id":"blatt-1","kind":"image","sourceRelativePath":".fanotes/worksheets/blatt-1.png"}"""
+        put("Blatt.md", "# Blatt\n\n<!-- fanotes-worksheet:blatt-1 -->\n")
+        put(".fanotes/worksheets/blatt-1.json", sheet)
+        start("Blatt.md")
+        model.updateWorksheetBox("box-von-woanders", "Text der anderen Notiz")
+        rest()
+        assertEquals(sheet, file(".fanotes/worksheets/blatt-1.json").readText())
+    }
+
+    private fun picture(): ByteArray = java.io.ByteArrayOutputStream().also {
+        android.graphics.Bitmap.createBitmap(40, 20, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+    }.toByteArray()
+
+    private fun pictures(path: String) = ch.fasrv.fanotes.study.readStudyAnnotations(graph.store.readNote(path).payload).filterIsInstance<ch.fasrv.fanotes.study.StudyImage>()
+
+    /** Asks for a picture as the Lernen menu does; the answer comes later, from the other app. */
+    private fun ask(camera: Boolean): org.robolectric.shadows.ShadowActivity.IntentForResult {
+        model.message.value = null
+        page()!!.run { if (camera) onStudyCamera() else onStudyImage() }
+        model.message.value?.let { throw AssertionError("no other app: $it") }
+        settle("the other app") { shadowOf(activity).peekNextStartedActivityForResult() != null }
+        return shadowOf(activity).nextStartedActivityForResult
+    }
+
+    private fun answer(asked: org.robolectric.shadows.ShadowActivity.IntentForResult, camera: Boolean) {
+        val data = if (camera) {
+            @Suppress("DEPRECATION")
+            val to = asked.intent.getParcelableExtra<android.net.Uri>(android.provider.MediaStore.EXTRA_OUTPUT)!!
+            activity.contentResolver.openOutputStream(to)!!.use { it.write(picture()) }
+            null
+        } else {
+            val picked = File(graph.defaultRoot.parentFile, "gewählt.png").apply { writeBytes(picture()) }
+            android.content.Intent().setData(android.net.Uri.fromFile(picked))
+        }
+        shadowOf(activity).callOnActivityResult(asked.requestCode, android.app.Activity.RESULT_OK, data)
+    }
+
+    private fun photosKept() = listOf(activity.filesDir, activity.cacheDir).flatMap { File(it, "study-camera").listFiles().orEmpty().toList() }.filter { it.extension == "jpg" }
+
+    private fun openAndSettle(path: String) {
+        model.openPath(path)
+        settle("$path open") { model.open.value?.path == path && model.openJob?.isCompleted == true }
+        idle(300)
+    }
+
+    private fun aPictureGoesToItsNote(camera: Boolean) {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        start("Eins.md")
+        val asked = ask(camera)
+        openAndSettle("Zwei.md")
+        answer(asked, camera)
+        settle("the picture in its note; message: ${model.message.value}") { pictures("Eins.md").size == 1 }
+        rest()
+        assertEquals("and in no other", 0, pictures("Zwei.md").size)
+        assertEquals(emptyList<Any>(), model.studyAnnotations.value)
+        assertEquals("the handwriting stays", 1, graph.store.readNote("Eins.md").document.strokes.size)
+        assertEquals("said where it is", "Das Bild ist in „Eins“ eingefügt.", model.message.value)
+        assertEquals("no photo is left behind", emptyList<File>(), photosKept())
+        openAndSettle("Eins.md")
+        assertEquals(1, model.studyAnnotations.value.size)
+    }
+
+    @Test
+    fun aPickedPictureGoesToTheNoteItWasPickedFor() = aPictureGoesToItsNote(camera = false)
+
+    @Test
+    fun aPhotoGoesToTheNoteItWasTakenFor() = aPictureGoesToItsNote(camera = true)
+
+    private fun aPictureSurvivesTheEndOfTheApp(camera: Boolean) {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        start("Eins.md")
+        val asked = ask(camera)
+        idle(300)
+        // Android ends the app while the other one is in front, and starts it again with the answer.
+        val state = android.os.Bundle()
+        window.pause().stop().saveInstanceState(state).destroy()
+        idle()
+        start("Zwei.md", after = state)
+        answer(asked, camera)
+        settle("the picture in its note; message: ${model.message.value}") { pictures("Eins.md").size == 1 }
+        assertEquals("and in no other", 0, pictures("Zwei.md").size)
+        // It goes only once the note's file is written.
+        settle("no photo left behind") { photosKept().isEmpty() }
+    }
+
+    @Test
+    fun aPickedPictureSurvivesTheEndOfTheApp() = aPictureSurvivesTheEndOfTheApp(camera = false)
+
+    @Test
+    fun aPhotoSurvivesTheEndOfTheApp() = aPictureSurvivesTheEndOfTheApp(camera = true)
+
+    @Test
+    fun aPictureWhoseNoteIsGoneBecomesANoteOfItsOwn() {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        start("Eins.md")
+        for (camera in listOf(false, true)) {
+            openAndSettle("Eins.md")
+            val asked = ask(camera)
+            openAndSettle("Zwei.md")
+            val before = graph.defaultRoot.list()!!.toSet()
+            val texts = listOf("Eins.md", "Eins.famd").associateWith { file(it).readBytes() }
+            texts.keys.forEach { assertTrue(file(it).delete()) }
+            model.message.value = null
+            answer(asked, camera)
+            settle("said where it is") { model.message.value?.startsWith("Das Bild liegt in der neuen Notiz „") == true }
+            val made = graph.defaultRoot.list()!!.toSet() - before
+            assertTrue("a note with the picture: $made", made.isNotEmpty())
+            assertEquals("the note that is gone does not come back", false, file("Eins.md").exists())
+            assertEquals(0, pictures("Zwei.md").size)
+            settle("no photo left behind") { photosKept().isEmpty() }
+            texts.forEach { (path, bytes) -> file(path).writeBytes(bytes) }
+        }
+    }
+
+    @Test
+    fun aPhotoThatCannotBeStoredIsTriedAgainAtTheNextStart() {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        start("Eins.md")
+        val asked = ask(camera = true)
+        openAndSettle("Zwei.md")
+        val root = graph.defaultRoot
+        val locked = root.walkTopDown().filter { it.isDirectory }.toList()
+        locked.forEach { it.setWritable(false) }
+        try {
+            answer(asked, camera = true)
+            settle("said that it is kept") { model.message.value == "Das Foto konnte nicht gespeichert werden. Es wird beim nächsten Start noch einmal versucht." }
+        } finally {
+            locked.forEach { it.setWritable(true) }
+        }
+        assertEquals(1, photosKept().size)
+        window.pause().stop().destroy()
+        idle()
+        start("Zwei.md")
+        settle("the photo in its note") { pictures("Eins.md").size == 1 && photosKept().isEmpty() }
+        assertEquals(0, pictures("Zwei.md").size)
+    }
+
+    /** Another folder with a note of the same name, open before the app starts. */
+    private fun anotherFolder(): File {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        val other = java.nio.file.Files.createTempDirectory("other-folder").toFile()
+        for (name in listOf("Eins.md", "Eins.famd")) file(name).copyTo(File(other, name))
+        graph.useDirectory(other)
+        return other
+    }
+
+    private fun content(root: File) = root.walkTopDown().filter { it.isFile && !it.relativeTo(root).path.startsWith(".") }.associate { it.relativeTo(root).path to it.readText() }
+
+    private fun backToTheFirstFolder() {
+        model.usePrivateVault()
+        settle("the other folder") { graph.vault.exists("Zwei.md") && model.open.value?.path?.let { graph.vault.exists(it) } != false }
+    }
+
+    @Test
+    fun aPickedPictureNeverGoesIntoAnotherFolder() = aPictureNeverGoesIntoAnotherFolder(camera = false, "Das Bild wurde nicht eingefügt, weil inzwischen ein anderer Ordner geöffnet ist.")
+
+    @Test
+    fun aPhotoNeverGoesIntoAnotherFolder() = aPictureNeverGoesIntoAnotherFolder(camera = true, "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist.")
+
+    /** The page that asked for the picture is gone with its folder when the answer comes. */
+    private fun aPictureNeverGoesIntoAnotherFolder(camera: Boolean, said: String) {
+        val other = anotherFolder()
+        start("Eins.md")
+        val asked = ask(camera)
+        backToTheFirstFolder()
+        val before = content(other) to content(graph.defaultRoot)
+        answer(asked, camera)
+        settle("said that it is not inserted") { model.message.value == said }
+        rest()
+        assertEquals("only a photo is kept, nobody else has it", if (camera) 1 else 0, photosKept().size)
+        assertEquals(before, content(other) to content(graph.defaultRoot))
+    }
+
+    @Test
+    fun aPhotoWaitsUntilItsOwnFolderIsOpenAgain() {
+        val other = anotherFolder()
+        graph.useDirectory(graph.defaultRoot)
+        start("Eins.md")
+        val asked = ask(camera = true)
+        idle(300)
+        val state = android.os.Bundle()
+        window.pause().stop().saveInstanceState(state).destroy()
+        idle()
+        graph.useDirectory(other)
+        start("Eins.md", after = state)
+        val before = content(other)
+        answer(asked, camera = true)
+        settle("said that it waits; message: ${model.message.value}") { model.message.value == "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist." }
+        rest()
+        assertEquals("the folder that is open now", before, content(other))
+        assertEquals(1, photosKept().size)
+        // The next start with that folder leaves it alone, without a word.
+        window.pause().stop().destroy()
+        idle()
+        start("Eins.md")
+        model.message.value = null
+        rest()
+        assertEquals(null, model.message.value)
+        assertEquals(before, content(other))
+        assertEquals(1, photosKept().size)
+        backToTheFirstFolder()
+        settle("the photo in its note; message: ${model.message.value}") { pictures("Eins.md").size == 1 && photosKept().isEmpty() }
+        assertEquals(before, content(other))
+    }
+
+    /** The app ended after the photo was in the note and before its file was removed: the next start finds it once more. */
+    private fun aStoredPhotoFoundAgainStaysOne(open: String) {
+        note("Eins", "eins")
+        note("Zwei", "zwei")
+        start(open)
+        val before = content(graph.defaultRoot).keys
+        val photo = model.studyPhotos.begin(StudyTarget(graph.vaultId, "Eins.md", 1))!!
+        val target = File(photo.parentFile, photo.name + ".json")
+        val kept = listOf(File(photo.parentFile, "taken-" + photo.name) to picture(), target to target.readBytes())
+        photo.writeBytes(kept[0].second)
+        model.importStudyPhoto(photo)
+        settle("the photo in its note") { pictures("Eins.md").size == 1 && photosKept().isEmpty() }
+        kept.forEach { (file, bytes) -> file.writeBytes(bytes) }
+        assertEquals("the start will find it", listOf(kept[0].first.name), model.studyPhotos.waiting().map { it.file.name })
+        model.storeWaitingPhotos()
+        settle("the photo is dealt with") { photosKept().isEmpty() }
+        rest()
+        assertEquals("once in its note", 1, pictures("Eins.md").size)
+        assertEquals("no copy and no note beside it", before, content(graph.defaultRoot).keys)
+    }
+
+    @Test
+    fun aPhotoStoredJustBeforeTheAppEndedIsNotStoredAgain() = aStoredPhotoFoundAgainStaysOne(open = "Zwei.md")
+
+    @Test
+    fun aPhotoStoredInTheOpenNoteJustBeforeTheAppEndedIsNotStoredAgain() = aStoredPhotoFoundAgainStaysOne(open = "Eins.md")
+
+    @Test
+    fun aLetterTypedWhileAnotherFolderOpensStaysInItsOwnFolder() {
+        val other = anotherFolder()
+        start("Eins.md")
+        model.showText.value = true
+        settle("the text to type in") { focusedView() is EditText }
+        val editor = pageEditor(model.markdown.value)
+        val before = content(graph.defaultRoot)
+        beforeThePageHears(model.open, { it == null }, { model.usePrivateVault() }) {
+            editor.text.insert(editor.length(), "sp")
+            assertEquals("typed before the page heard of it", null, model.open.value)
+        }
+        // The page has heard of it, but it is still there until the next frame: what is typed belongs to the note it shows.
+        repeat(8) { shadowOf(Looper.getMainLooper()).idle() }
+        assertEquals("no note of the new folder is open yet", null, model.open.value)
+        assertTrue("the page is still there", editor.isAttachedToWindow)
+        editor.text.insert(editor.length(), "ät")
+        settle("the text in its own folder: ${File(other, "Eins.md").readText()}") { "# Einsspät" in File(other, "Eins.md").readText().lines() }
+        rest()
+        assertEquals("the folder that is open now", before, content(graph.defaultRoot))
+        assertEquals("no copy was needed", emptyList<Any>(), graph.noteRecovery.list())
     }
 }
