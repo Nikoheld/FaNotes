@@ -560,6 +560,8 @@ type InsertPdfRequest = {
 const UNDO_TOAST_MS = 9000
 /** Here the sidebar covers most of the page. */
 const NARROW_WINDOW = '(max-width: 720px)'
+/** A bit longer than a double click may take (500 ms on most systems). */
+const DOUBLE_CLICK_OVER_MS = 600
 const LIGHT_THEMES: string[] = ['light', 'sepia', 'snow']
 /** Shortcuts that are handled outside the command list (tabs, zoom, dialogs), so the overview is complete. */
 const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; keywords?: string }> = [
@@ -3115,14 +3117,22 @@ export default function App({ startupBootstrap }: AppProps) {
     if (tabsRef.current.some((tab) => tab.path === path)) setTabs((current) => keepTab(current, path))
     else keepOnOpenRef.current.add(path)
   }, [])
+  const lastSidebarClickRef = useRef(0)
+  const makeRoomTimerRef = useRef(0)
   const openNoteFromSidebar = useCallback((path: string) => {
+    lastSidebarClickRef.current = performance.now()
+    window.clearTimeout(makeRoomTimerRef.current)
     // The second click of a double click, while the note is still being read, belongs to the first one.
     const running = sidebarOpenRef.current
     if (running?.path === path) return running.open
     previewClickRef.current = path
     const open = openNoteRef.current(path).then((opened) => {
-      // In a narrow window the sidebar lies over the page: it makes room once the note is there.
-      if (opened && window.matchMedia(NARROW_WINDOW).matches) setSidebarVisible(false)
+      // In a narrow window the sidebar lies over the page: it makes room once the note is there, but not before a double
+      // click is over. Its second click would land on the page and could draw there.
+      window.clearTimeout(makeRoomTimerRef.current)
+      if (opened) makeRoomTimerRef.current = window.setTimeout(() => {
+        if (window.matchMedia(NARROW_WINDOW).matches) setSidebarVisible(false)
+      }, Math.max(0, lastSidebarClickRef.current + DOUBLE_CLICK_OVER_MS - performance.now()))
       return opened
     }).finally(() => {
       if (previewClickRef.current === path) previewClickRef.current = null

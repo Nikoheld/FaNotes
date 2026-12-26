@@ -478,6 +478,13 @@ body:has(.wm-root) .snow-layer { display: none; }
   overflow: hidden;
 }
 .sidebar.is-hidden { opacity: 0; pointer-events: none; }
+/* Narrow window (NARROW_WINDOW in App.tsx): the sidebar lies over the page instead of pushing it out of the window.
+   Wider than the window, the content could be scrolled sideways: the page slid under the pointer and stayed cut off. */
+@media (max-width: 720px) {
+  body { min-width: 0; }
+  .app-body { grid-template-columns: 0 minmax(0, 1fr) auto !important; }
+  .app-body > .sidebar:not(.is-hidden) { position: relative; z-index: 70; width: min(var(--sidebar-width), 86vw); }
+}
 .sidebar-header { display: flex; align-items: center; gap: 8px; }
 .sidebar-vault { flex: 1; min-width: 0; padding: 2px 4px; }
 .sidebar-vault strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

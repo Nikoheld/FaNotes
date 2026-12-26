@@ -1,6 +1,7 @@
 // Real Electron: dialogs stand above the writing mode (FN-44), Enter ends a list (FN-51), the undo message goes by itself (FN-63),
 // a changed repeat rule for one event of a series asks first, the reset dialog (FN-64), a narrow window folds the sidebar (FN-91), the touch menu keeps off the sidebar (FN-92).
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { sleep, until } from './lib/desktop-flow.mjs'
 import { uiFlow } from './lib/ui-flow.mjs'
@@ -13,7 +14,18 @@ const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0'
 const calendar = { version: 1, calendars: [{ id: 'personal', name: 'Persönlich', color: '#7f6df2', visible: true }], events: [{ id: 'chor', calendarId: 'personal', title: 'Chor', start: `${day}T10:00`, end: `${day}T11:00`, allDay: false, location: '', notes: '', notePath: '', recurrence: 'daily', recurrenceUntil: null, exceptionDates: [] },
   { id: 'turnen', calendarId: 'personal', title: 'Turnen', start: `${today}T14:00`, end: `${today}T15:00`, allDay: false, location: '', notes: '', notePath: '', recurrence: 'weekly', recurrenceUntil: null, exceptionDates: [] }] }
 
+const { serializeFamd, emptyFamdPayload, parseFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
+/** A handwriting note with one stroke. */
+const inkNote = (title) => serializeFamd(`# ${title}\n`, { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), paperStyle: 'lines', textFields: [], ink: {
+  schemaVersion: 1, title, paperStyle: 'lines', sourceWidth: 900, sourceHeight: 1273, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z',
+  strokes: [{ color: '#202333', baseWidth: 3, pressureEnabled: true, brush: 'fineliner', points: Array.from({ length: 20 }, (_, index) => ({ x: 0.3 + index * 0.01, y: 0.6, t: index * 8, pressure: 0.5 })) }],
+} })
+/** Double click with the mouse and the pen, double tap with the finger; the time between the two in ms. */
+const DOUBLE_CLICKS = [['Maus', 150], ['Maus', 350], ['Maus', 480], ['Stift', 150], ['Stift', 350], ['Finger', 150], ['Finger', 350]]
+
 await uiFlow('ui dialogs electron', {
+  ...Object.fromEntries(DOUBLE_CLICKS.map(([tool, gap]) => [`Tinte ${tool} ${gap}.famd`, inkNote(`Tinte ${tool} ${gap}`)])),
+  'Tinte einmal.famd': inkNote('Tinte einmal'),
   'Kalender.md': `# Kalender\n\n<!-- fanotes-calendar-v1\n${JSON.stringify(calendar, null, 2)}\n-->\n`,
   'Liste.md': '# Liste\n\n- eins\n',
   'Lang.md': `# Lang\n\n${Array.from({ length: 200 }, (_, index) => `Das Suchwort Kirschbaum steht in Zeile ${index + 1}.`).join('\n\n')}\n`,
@@ -102,6 +114,54 @@ await uiFlow('ui dialogs electron', {
     await page.locator('.cm-content').click()
   })
 
+  // A double click keeps the note open. In a narrow window its second click must not meet the page the sidebar gave way to.
+  await step('FN-91, double click', async () => {
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 480, height: 800, deviceScaleFactor: 1, mobile: false }); await sleep(700)
+    const shown = () => page.evaluate(() => !document.querySelector('.app-body > .sidebar').classList.contains('is-hidden'))
+    const strokes = (name) => { const { ink } = parseFamd(fs.readFileSync(file(name), 'utf8')).payload; const sheet = typeof ink?.drawingJson === 'string' ? JSON.parse(ink.drawingJson) : ink; return sheet.strokes.length }
+    await page.evaluate(() => {
+      window.__onPage = 0
+      window.addEventListener('pointerdown', (event) => { if (event.target instanceof Element && event.target.closest('.paper-view')) window.__onPage += 1 }, true)
+    })
+    const pick = async (name, tool, gap) => {
+      await page.evaluate((path) => { const key = 'fanotes.docInputMode.v1'; localStorage.setItem(key, JSON.stringify({ ...JSON.parse(localStorage.getItem(key) ?? '{}'), [path]: true })); window.__onPage = 0 }, name)
+      if (!await shown()) { await page.locator('button[aria-label="Seitenleiste einblenden"]').first().click(); await sleep(500) }
+      const item = page.locator(`.file-tree__entry-button[data-path="${name}"]`)
+      await item.scrollIntoViewIfNeeded(); await sleep(200)
+      const box = await item.boundingBox()
+      const at = { x: Math.round(box.x + 70), y: Math.round(box.y + box.height / 2) }
+      const once = async (clickCount) => {
+        if (tool === 'Finger') { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...at, id: 1 }] }); await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); return }
+        const pointer = { ...at, button: 'left', clickCount, pointerType: tool === 'Stift' ? 'pen' : 'mouse' }
+        await cdp.send('Input.dispatchMouseEvent', { ...pointer, type: 'mousePressed', buttons: 1, force: 0.5 })
+        // A pen never stands quite still.
+        if (tool === 'Stift') await cdp.send('Input.dispatchMouseEvent', { ...pointer, x: at.x + 2, y: at.y + 1, type: 'mouseMoved', buttons: 1, force: 0.5 })
+        await cdp.send('Input.dispatchMouseEvent', { ...pointer, type: 'mouseReleased', buttons: 0 })
+      }
+      if (tool === 'Maus') await page.mouse.move(at.x, at.y)
+      const begun = Date.now()
+      await once(1)
+      if (gap) { await sleep(Math.max(0, gap - (Date.now() - begun))); await once(2) }
+      return Date.now() - begun
+    }
+    // The whole page in the window: nothing around it is scrolled sideways, before and after the sidebar folds.
+    const aside = () => page.evaluate(() => { let most = 0; for (let item = document.querySelector('.workspace'); item; item = item.parentElement) most = Math.max(most, Math.abs(item.scrollLeft)); return most + Math.max(0, document.querySelector('.workspace').getBoundingClientRect().right - window.innerWidth) })
+    for (const [tool, gap] of DOUBLE_CLICKS) {
+      const name = `Tinte ${tool} ${gap}.famd`
+      const took = await pick(name, tool, gap)
+      const early = await aside()
+      await sleep(3000) // the page is saved by itself after the pen rests
+      const seen = { strokes: strokes(name), onPage: await page.evaluate(() => window.__onPage), folded: !await shown(), stays: await page.locator('.note-tab:not(.is-preview)', { hasText: name.replace('.famd', '') }).count() === 1, took, aside: Math.max(early, await aside()) }
+      ok(`${tool}, ${gap} ms: the window is not scrolled sideways`, seen.aside === 0, JSON.stringify(seen))
+      ok(`${tool}, two clicks within ${gap} ms in a narrow window: none meets the page, no stroke is added, then the sidebar folds`, seen.strokes === 1 && seen.onPage === 0 && seen.folded, JSON.stringify(seen))
+      if (tool !== 'Finger') ok(`${tool}, ${gap} ms: the note stays open in a tab of its own`, seen.stays, JSON.stringify(seen))
+    }
+    await pick('Tinte einmal.famd', 'Maus', 0); await sleep(1500)
+    ok('one click still makes room for the page', !await shown())
+    await cdp.send('Emulation.clearDeviceMetricsOverride'); await sleep(500)
+  })
+
   await step('FN-91', async () => {
     const cdp = await page.context().newCDPSession(page)
     const width = async (value) => { await cdp.send('Emulation.setDeviceMetricsOverride', { width: value, height: 800, deviceScaleFactor: 1, mobile: false }); await sleep(700) }
@@ -122,7 +182,7 @@ await uiFlow('ui dialogs electron', {
     await page.locator('.cal-event', { hasText: 'Chor' }).first().click()
     const editor = page.locator('.cal-editor')
     await editor.waitFor()
-    const rule = editor.locator('label', { hasText: 'Wiederholen' }).locator('select')
+    const rule = editor.locator('label', { hasText: 'Wiederholung' }).locator('select')
     const save = editor.locator('button[type="submit"]')
     const choice = editor.locator('.cal-rule-choice')
     await editor.locator('.cal-editor-title').fill('Chorprobe')
