@@ -119,7 +119,10 @@ class Vault {
       entries: new Map([['note.md', utf8(text)], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
     })
     await fsp.mkdir(path.dirname(this.abs(relative)), { recursive: true })
-    await fsp.writeFile(this.abs(relative), bytes)
+    // Whole at once, like the app: a sync that looks meanwhile would find it empty and close the live session.
+    const temporary = path.join(scratch, `archive-${randomBytes(6).toString('hex')}`)
+    await fsp.writeFile(temporary, bytes)
+    await fsp.rename(temporary, this.abs(relative))
   }
   /** The app's own conversion, as it runs in the background. */
   /** `during`: runs while the first note is being converted, between reading its files and writing its archive. */
@@ -3484,37 +3487,49 @@ try {
       end()
     }
 
-    { // An upload the server refused is written again as the session's: not when the note was replaced meanwhile.
+    // An upload the server refused is written again: not when the note was replaced meanwhile. While the session is open that is
+    // done at once (rebaseLive); when it closed at that moment, by the next pass like any other file.
+    for (const way of ['session', 'closed']) {
+      const label = way === 'session' ? 'person, live' : 'person, live, closed at that moment'
       const { anna, ben, sync, give, got, problem, end } = await pair()
       await anna.vault.create('Bio/X.fanote', SHARED, OWN)
       const id = await give('Bio/X.md', 'Bio/X.fanote')
       anna.tree = await anna.vault.tree()
       const { note } = await anna.shares.openLive('Bio/X.md', () => SHARED)
-      ok('person, live: Anna is in the session', Boolean(note))
+      ok(`${label}: Anna is in the session`, Boolean(note))
       const { api } = anna.shares
       const [upload, changes] = [api.shareUpload.bind(api), api.shareChanges.bind(api)]
       let refused = 0
+      let replaced = false
       let sent = 0
-      api.shareUpload = async (...args) => { if (!refused) { refused += 1; throw new SyncApiError(409, 'stale') } sent += 1; return upload(...args) }
-      api.shareChanges = async (session, share, since) => {
-        const answer = await changes(session, share, since)
-        if (refused === 1 && since === 0) { refused += 1; await fsp.rm(anna.vault.abs('Bio/X.fanote')); await anna.vault.create('Bio/X.fanote', SECRET, OTHER) }
-        return answer
+      let atOnce = false
+      // Replaced right when the server refuses: whichever way it is tried again, the other note is there already.
+      api.shareUpload = async (...args) => {
+        if (refused) { sent += 1; return upload(...args) }
+        refused += 1
+        if (way === 'closed') await note.close()
+        await fsp.rm(anna.vault.abs('Bio/X.fanote'))
+        await anna.vault.create('Bio/X.fanote', SECRET, OTHER)
+        replaced = true
+        throw new SyncApiError(409, 'stale')
       }
+      api.shareChanges = async (session, share, since) => { if (replaced && since === 0) atOnce = true; return changes(session, share, since) }
       const revisions = [...anna.shares.liveRevisions.values()][0]
       revisions.covers = () => true
       await anna.vault.create('Bio/X.fanote', `${SHARED}Ribosom\n`, OWN)
       await sync(id)
       await sync(id)
-      ok('person, live, replaced while an upload is written again: nothing is uploaded, the session is closed, the share says so', refused === 2 && sent === 0 && note.closed && isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), `${refused} ${sent} ${note.closed} ${problem(id)}`)
+      ok(`${label}, replaced while an upload is written again: the upload was refused and the note replaced`, replaced, 'scenario did not happen')
+      ok(`${label}, replaced while an upload is written again: nothing is uploaded, the session is closed, the share says so`, replaced && sent === 0 && note.closed && isSafe(await got(id)) && problem(id).startsWith('Wird nicht aktualisiert'), `${replaced} ${sent} ${note.closed} ${problem(id)}`)
+      ok(`${label}, replaced while an upload is written again: it was tried ${way === 'session' ? 'at once' : 'by the next pass'}`, atOnce === (way === 'session'), 'scenario did not happen: it was tried the other way')
       // What waits for the end of a session, and its timer.
       anna.shares.waitingFiles.set(id, new Set(['Bio/X.fanote']))
       let passes = 0
       const { runShare } = anna.shares
       anna.shares.runShare = async function (...args) { await runShare.apply(this, args); passes += 1 }
       anna.shares.syncShareIn(id, 30)
-      ok('person, live, a share that stands still: its timer runs', await until(() => passes > 0))
-      ok('person, live, a share that stands still: its timer and waiting files send nothing', sent === 0 && isSafe(await got(id)) && !anna.shares.liveInfoFor('Bio/X.md') && !(await anna.shares.openLive('Bio/X.md', () => SECRET)).note && isSafe(await look(ben, id)), sent)
+      ok(`${label}, a share that stands still: its timer runs`, await until(() => passes > 0))
+      ok(`${label}, a share that stands still: its timer and waiting files send nothing`, sent === 0 && isSafe(await got(id)) && !anna.shares.liveInfoFor('Bio/X.md') && !(await anna.shares.openLive('Bio/X.md', () => SECRET)).note && isSafe(await look(ben, id)), sent)
       end()
     }
 
@@ -3697,7 +3712,7 @@ try {
       await updated(test, id)
       ok(`person, old share, a plain note beside the archive was meant, ${dir || 'vault folder'}: nothing is sent, it rests and asks`, await got(id) === '' && vaultOf(test, id) === 'ask', `${vaultOf(test, id)} ${await got(id)}`)
       const view = anna.shares.getState().shares.find((item) => item.id === id)
-      ok(`person, old share, ${dir || 'vault folder'}: the doubt is about the note, and names its file`, view.unsent === `${dir}Plan.fanote` && Boolean(restText?.(view).includes(`${dir}Plan.fanote`)) && !/Tresor|vault/u.test(restText?.(view)), restText?.(view))
+      ok(`person, old share, ${dir || 'vault folder'}: the doubt is about the note, and names its file`, view.unsent === `${dir}Plan.fanote` && Boolean(restText?.(view).includes(`${dir}Plan.fanote`)) && !/Tresor|[Vv]ault/u.test(restText?.(view)), restText?.(view))
       end()
     }
     // The name was another note's when it was shared, and the converted one is back under it.

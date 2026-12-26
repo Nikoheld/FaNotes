@@ -50,7 +50,7 @@ if (tabs.length !== 3) throw new Error(`Das Zeichenstudio besitzt ${tabs.length}
 const preservedSettings = [
   'Farbschema', 'Arbeitsflächen-Design', 'Akzentfarbe', 'Zweite Akzentfarbe',
   'Kompakte Oberfläche', 'Glas-Effekte', 'Oberflächen-Schrift', 'Editor-Schrift',
-  'Editor-Schriftgröße', 'KI-Vorschau-Schriftgröße', 'Zeilenhöhe', 'Live-Ansicht',
+  'Editor-Schriftgröße', 'AI-Vorschau-Schriftgröße', 'Zeilenhöhe', 'Live-Ansicht',
   'Lesbare Zeilenlänge', 'Maximale Inhaltsbreite', 'Zeilennummern',
   'Rechtschreibprüfung', 'Wortzahl in Statusleiste', 'Gliederung anzeigen', 'Papier',
   'Stiftfarbe', 'Stiftbreite', 'Druckempfindlichkeit', 'Strichglättung',

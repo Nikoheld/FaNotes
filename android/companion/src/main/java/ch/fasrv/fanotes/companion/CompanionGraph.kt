@@ -1952,6 +1952,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             disconnectOnServer(history, remove = true)
             CompanionAlerts.forgetAll(alerts, context)
             wipeStorage()
+            dropSignInFromAccount()
         }
 
         internal fun waitingDisconnects(): List<WaitingDisconnect> = parseWaitingDisconnects(prefs.getString(DISCONNECT_WAITING_PREF, null))
@@ -3844,6 +3845,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             deleteGuestFile()
             saveWaiting(waitingDisconnects().filter { it.account.isNotEmpty() })
             clearSchoolCache()
+            dropSignInFromAccount()
             ensureGuest()
         }
 
@@ -3890,6 +3892,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             editor.remove(LINK_PENDING_PREF).putBoolean("school-disconnected", true).remove("web-session").remove("push-topic").remove("push-server").remove("school-linked").remove(AGENDA_PENDING_PREF).apply()
             signedOut = true
             clearLocalLink()
+            dropSignInFromAccount()
             CompanionAlerts.retireLegacyPush(context)
             rearmSchoolDelivery()
             CompanionAlerts.forget(alerts, context, "schulnetz-login-required")
@@ -3901,6 +3904,15 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             if (vault.exists(sp(LEASE_PATH))) vault.delete(sp(LEASE_PATH))
             engine.notifyLocalChange()
         }
+
+        /**
+         * A disconnect or removal the user confirmed takes the stored sign-in and its lock out of the FaNotes account too: a
+         * synced file that is missing without a mark is downloaded again. Told also when the copy here is gone already, since
+         * the account may still hold one. A sign-in written on another device since stays: the server does not delete a version
+         * this phone has not seen. Never the snapshot or the user's own school files, and never from [wipeStorage], which also
+         * empties a slot nobody disconnected. Does not wait for the engine, so any thread may call it.
+         */
+        private fun dropSignInFromAccount() = engine.goneHere(listOf(sp(LOCAL_TOKEN_PATH), sp(LEASE_PATH)))
 
         private fun deleteLocalToken() {
             if (vault.exists(sp(LOCAL_TOKEN_PATH))) vault.delete(sp(LOCAL_TOKEN_PATH))

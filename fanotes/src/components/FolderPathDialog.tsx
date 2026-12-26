@@ -105,7 +105,7 @@ export function FolderPathDialog({
           <span className="confirm-dialog-icon" aria-hidden="true"><FolderInput size={18} /></span>
           <div>
             <p className="eyebrow">Ordnerpfad</p>
-            <h3 id={titleId}>{folderName}</h3>
+            <h3 id={titleId} data-i18n-ignore="">{folderName}</h3>
           </div>
           <button type="button" className="icon-button folder-path-dialog__close" aria-label="Schließen" disabled={busy} onClick={onClose}><X size={16} /></button>
         </header>
@@ -167,7 +167,7 @@ export function FolderPathDialog({
             />
             Bisherige Dateien in den neuen Hauptordner verschieben
           </label>
-          <p className="folder-path-dialog__meta">{folderPath}</p>
+          <p className="folder-path-dialog__meta" data-i18n-ignore="">{folderPath}</p>
           {error && <p className="folder-path-dialog__error" role="alert">{error}</p>}
           {moved !== null && moved > 0 && <p className="folder-path-dialog__report">{moved === 1 ? '1 Datei verschoben.' : `${moved} Dateien verschoben.`}</p>}
           {conflicts.length > 0 && (

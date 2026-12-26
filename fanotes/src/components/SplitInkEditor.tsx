@@ -46,6 +46,7 @@ export function SplitInkEditor({
       inputActive
       pagePaperStyle={paper}
       sectionsEnabled
+      notePath={boardPath}
       onSaveDrawing={(payload) => onSaveDrawing(payload, boardPath)}
       onClose={() => undefined}
       onInsertMarkdown={() => false}
