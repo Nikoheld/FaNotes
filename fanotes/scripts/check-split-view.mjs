@@ -305,33 +305,49 @@ try {
       assert.equal((await state()).split, false, 'a drop in the middle does not split')
 
       // A finger: long press on a tab, then drag to the right edge (the touch layer replays it as a drag).
+      // The app picks a tab up when the finger moves between 250 and 500 ms after it went down; before that it is scrolling,
+      // after it the menu is open (touchInput.ts). A slow machine misses that time, so a gesture that missed it is made again.
+      // One that was in time and moved nothing is a fault of the app and fails at once.
       const cdp = await context.newCDPSession(page)
-      const tab = await page.locator('.note-tab:not(.active)[title$=".md"]').filter({ hasNotText: 'Willkommen' }).first().boundingBox()
-      const editorBox = await page.locator('.editor-split').boundingBox()
-      const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] })
-      const startX = tab.x + tab.width / 2
-      const startY = tab.y + tab.height / 2
-      // Held for 250 ms a finger picks the tab up, held for 500 ms it opens the menu. On a slow machine the first move can come
-      // after the menu: that is right in the app and no drag, so the finger is lifted and tries again. Without a menu the
-      // preview has to be there, the first time.
-      await page.evaluate(() => { window.touchMenus = 0; document.addEventListener('contextmenu', () => { window.touchMenus += 1 }, true) })
-      const dragToEdge = async (hold = 300) => {
-        await page.evaluate(() => { window.touchMenus = 0 })
-        await touch('touchStart', startX, startY)
-        await settle(hold)
-        for (let i = 1; i <= 12; i += 1) {
-          await touch('touchMove', startX + (editorBox.x + editorBox.width - 8 - startX) * (i / 12), startY + (editorBox.y + editorBox.height / 2 - startY) * (i / 12))
-          await page.waitForTimeout(30)
-        }
-        return page.evaluate(() => (window.touchMenus ? 'menu' : document.querySelector('.split-drop-overlay')?.className ?? ''))
+      const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: x === undefined ? [] : [{ x, y, id: 1 }] })
+      await page.evaluate(() => {
+        // Before the app's own listeners, on the clock the app uses.
+        window.addEventListener('pointerdown', () => { window.finger = { down: performance.now() } }, true)
+        window.addEventListener('pointermove', () => { if (window.finger) window.finger.moved ??= performance.now() }, true)
+        window.addEventListener('contextmenu', () => { if (window.finger) window.finger.menu = true }, true)
+      })
+      const pickUpTab = async () => {
+        const tab = await page.locator('.note-tab:not(.active)[title$=".md"]').filter({ hasNotText: 'Willkommen' }).first().boundingBox()
+        const editorBox = await page.locator('.editor-split').boundingBox()
+        const from = { x: tab.x + tab.width / 2, y: tab.y + tab.height / 2 }
+        const to = { x: editorBox.x + editorBox.width - 8, y: editorBox.y + editorBox.height / 2 }
+        const move = (part) => touch('touchMove', from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part)
+        await page.evaluate(() => { window.finger = null })
+        await touch('touchStart', from.x, from.y)
+        await page.waitForFunction(() => window.finger && performance.now() - window.finger.down >= 320, null, { polling: 10, timeout: 10_000 })
+        await move(1 / 12)
+        await page.waitForFunction(() => window.finger.moved, null, { timeout: 10_000 })
+        const seen = await page.evaluate(() => ({ held: Math.round(window.finger.moved - window.finger.down), menu: Boolean(window.finger.menu), dragging: document.documentElement.classList.contains('is-touch-dragging') }))
+        return { ...seen, move }
       }
-      let touchOverlay = await dragToEdge()
-      for (let tries = 1; touchOverlay === 'menu' && tries < 5; tries += 1) {
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+      let picked = null
+      for (let attempt = 1; !picked; attempt += 1) {
+        const gesture = await pickUpTab()
+        if (gesture.dragging) { picked = gesture; break }
+        await touch('touchCancel')
+        const seen = `finger moved after ${gesture.held} ms, ${gesture.menu ? 'the menu was open' : 'no menu'}`
+        assert.ok(gesture.menu || gesture.held < 300 || gesture.held > 480, `a finger that moves in time picks the tab up (${seen})`)
+        assert.ok(attempt < 6, `a finger drag of a tab starts within 6 tries (${seen})`)
+        console.log(`split-view: finger drag missed its time, try ${attempt + 1}: ${seen}`)
         await page.keyboard.press('Escape')
-        await settle(500)
-        touchOverlay = await dragToEdge()
+        await settle(700)
       }
+      for (let i = 2; i <= 12; i += 1) {
+        await picked.move(i / 12)
+        await page.waitForTimeout(30)
+      }
+      await page.waitForFunction(() => /is-right/.test(document.querySelector('.split-drop-overlay')?.className ?? ''), null, { timeout: 5_000 }).catch(() => {})
+      const touchOverlay = await page.evaluate(() => document.querySelector('.split-drop-overlay')?.className ?? '')
       await touch('touchEnd')
       assert.match(touchOverlay, /is-right/, 'a finger drag of a tab to the edge shows the drop preview')
       await page.waitForSelector('.editor-split.is-split .split-pane .cm-content', { timeout: 10_000 })

@@ -13,8 +13,8 @@
 // `.hold-compose` (any text) and `.held-compose` do the same for the next rewrite of a big .famd: read and composed, not written.
 // `.hold-known` (a folder) and `.held-known` do it for a save that is through, or found nothing to write: the app has not yet
 // noted which file it knows.
-// `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
 // `.hold-gone` and `.held-gone`: a rename, move or trash is through, but the window does not hear yet which files went.
+// `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')

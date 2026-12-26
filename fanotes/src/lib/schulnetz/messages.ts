@@ -23,15 +23,12 @@ export const allowedAlerts = (alerts: SchoolAlert[], prefs: SchoolNotifyPrefs) =
   prefs.master ? alerts.filter((alert) => prefs[prefOf(alert.kind)]) : []
 )
 
-/** The notification's date format follows the UI language (fr and it used to get English weekdays); English keeps day/month order. */
-const noticeLocale = getUiDateLocale
-
 const whenLabel = (when: string) => {
   if (!when) return ''
   const [datePart, time = ''] = when.split('T')
   const [year, month, day] = datePart.split('-').map(Number)
   if (!year || !month || !day) return ''
-  const label = new Intl.DateTimeFormat(noticeLocale(), { weekday: 'short', day: 'numeric', month: 'numeric' }).format(new Date(year, month - 1, day))
+  const label = new Intl.DateTimeFormat(getUiDateLocale(), { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(year, month - 1, day))
   return time ? `${label}, ${time}` : label
 }
 
@@ -108,7 +105,7 @@ export const catchUpNotification = (alerts: SchoolAlert[], prefs: SchoolNotifyPr
     exams === 1 ? uiText('1 Prüfung', '1 exam') : exams ? uiFormat('{p1} Prüfungen', '{p1} exams', { p1: exams }) : '',
   ].filter(Boolean)
   const since = new Date(sinceMs)
-  const label = Number.isNaN(since.getTime()) || sinceMs <= 0 ? '' : new Intl.DateTimeFormat(noticeLocale(), { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(since)
+  const label = Number.isNaN(since.getTime()) || sinceMs <= 0 ? '' : new Intl.DateTimeFormat(getUiDateLocale(), { weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(since)
   return {
     title: label ? uiFormat('{p1}: Neues seit {p2}', '{p1}: new since {p2}', { p1: 'Kanti+', p2: label }) : uiFormat('{p1}: Neues', '{p1}: new', { p1: 'Kanti+' }),
     body: parts.join(', '),

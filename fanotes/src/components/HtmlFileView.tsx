@@ -93,10 +93,10 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
   }, [busy, loaded, onConvert, path, remote])
 
   return (
-    <section className="html-file-view" aria-label={uiFormat('Webseite {p1}', 'Web page {p1}', { p1: title })} data-html-file={path}>
+    <section className="html-file-view" data-i18n-ignore-attrs="aria-label" aria-label={uiFormat('Webseite {p1}', 'Web page {p1}', { p1: title })} data-html-file={path}>
       <div className="html-file-bar">
         <Globe size={15} aria-hidden="true" />
-        <strong className="html-file-title" title={path}>{view?.title || title}</strong>
+        <strong className="html-file-title" data-i18n-ignore="" title={path}>{view?.title || title}</strong>
         <span className="html-file-badge">{uiText('Nur lesen', 'Read-only')}</span>
         {view && view.blocked > 0 && !remote && (
           <span className="html-file-blocked" role="status">
@@ -115,7 +115,7 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
           </span>
         )}
         <span className="html-file-spacer" />
-        <button type="button" className="html-file-action" onClick={() => void convert()} disabled={!loaded || busy !== null} title={uiText('Die Seite als Markdown-Notiz daneben anlegen', 'Create a Markdown note from the page next to it')}>
+        <button type="button" className="html-file-action" onClick={() => void convert()} disabled={!loaded || busy !== null} title={uiText('Die Seite als Notiz daneben anlegen', 'Create a note from the page next to it')}>
           {busy === 'convert' ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <FilePlus2 size={15} aria-hidden="true" />}
           <span>{uiText('Als Notiz übernehmen', 'Convert to note')}</span>
         </button>
@@ -129,6 +129,7 @@ export function HtmlFileView({ path, title, onClose, onConvert }: Props) {
         <iframe
           key={`${path}:${remote ? 'remote' : 'local'}`}
           className="html-file-frame"
+        data-i18n-ignore-attrs="title"
           title={uiFormat('Inhalt von {p1}', 'Content of {p1}', { p1: title })}
           // No allow-scripts and no allow-same-origin: an opaque, script-free frame. allow-popups only lets a link
           // ask for a new window, which the main process opens in the system browser instead (src/lib/htmlFile.ts).

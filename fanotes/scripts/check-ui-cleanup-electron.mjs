@@ -51,7 +51,7 @@ try {
 
   // 6. The title bar logo is gone, the window title stays.
   check('top bar: no FaNotes logo or wordmark', await page.evaluate(() => !document.querySelector('.ribbon-brand') && !/FaNotes/u.test(document.querySelector('.ribbon')?.textContent ?? '')))
-  check('window title stays', (await page.title()) === 'FaNotes', await page.title())
+  check('the window names the open note', (await page.title()) === 'Touch – FaNotes', await page.title())
 
   // 4. Heading marks: "#" only on the active heading line.
   const headingText = () => page.evaluate(() => [...document.querySelectorAll('.cm-line')].map((line) => line.textContent))
