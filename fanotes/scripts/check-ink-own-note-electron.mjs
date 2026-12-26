@@ -4,6 +4,7 @@
 //   2. a note (and a PDF) is renamed while the pen is still writing: one file, under the new name, with the ink
 //   3. a new note under the freed name is a note of its own: its ink stays there, the renamed one keeps its page
 //   4. a note is deleted while the pen is still writing: it does not come back, and its neighbour gets nothing
+//   5. the next note is renamed while the switch to it waits for the pen: it opens under its new name
 // Real Electron under Xvfb, temp profile. Needs `vite build` (dist/), xvfb-run, playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -55,6 +56,8 @@ try {
   browser = connected.browser
   const { page } = connected
   await dismissNotices(page)
+  // Every note was left in pen mode the last time: a note has a mode of its own, the one in use is not carried over.
+  await page.evaluate((paths) => localStorage.setItem('fanotes.docInputMode.v1', JSON.stringify(Object.fromEntries(paths.map((path) => [path, true])))), [...NOTES.map((name) => `${name}.famd`)])
   await openFile(page, NOTES[0])
   await page.locator('button[aria-label="Stift"]').first().waitFor({ timeout: 30_000 })
   await sleep(1200)
@@ -114,7 +117,8 @@ try {
   }
 
   // ---- 1. the next note is shown while the board of the last one has unsaved strokes --------------------------------
-  await page.evaluate(() => { window.__inkSaveTrace = [] })
+  // A switch waits until the note is saved; taken out here, or no board would save after its note was left.
+  await page.evaluate(() => { window.__inkSaveTrace = []; window.__inkSwitchWithoutWait = true })
   for (const target of NOTES.slice(1)) {
     const before = NOTES.map(drawn)
     await throttle(8)
@@ -126,12 +130,12 @@ try {
     if (!there) await shot(`part1-${target}`)
     ok(`${target} is open after the strokes`, there, there ? '' : await state())
     const after = NOTES.map(drawn)
-    // Without #2269 a stroke made while the next note opens can be lost; it may only be in one of these two notes.
+    // Without that wait a stroke made while the next note opens can be lost; it may only be in one of these two notes.
     const now = NOTES.indexOf(target)
     console.log(`     strokes: ${after.reduce((sum, value, n) => sum + value - before[n], 0)} of 2 kept`)
     ok(`${target}: no stroke is in a third note, none twice`, after.every((value, n) => value === before[n] || n === now || n === now - 1) && after.reduce((sum, value) => sum + value, 0) <= before.reduce((sum, value) => sum + value, 0) + 2, `${before} -> ${after}`)
   }
-  const saves = await page.evaluate(() => window.__inkSaveTrace)
+  const saves = await page.evaluate(() => { window.__inkSwitchWithoutWait = false; return window.__inkSaveTrace })
   ok('a board saved after its note was left', saves.some(({ board, open }) => board && board !== open), `${saves.length} saves`)
   ok('every save writes the note its board was made for', saves.length > 0 && saves.every(({ board, writes }) => board && board === writes), JSON.stringify(saves.filter(({ board, writes }) => board !== writes).slice(0, 3)))
   ok('every note has its own page and nothing of another one', pages() === UNTOUCHED, pages())
@@ -190,8 +194,47 @@ try {
     ok('a deleted note does not come back', !fs.existsSync(inVault('Weg.famd')), await state())
     ok('no other note got its page', pages() === UNTOUCHED, `${pages()}; ${others} -> ${NOTES.map((name) => drawn(name)).join()}`)
   }
+
+  // ---- 5. the next note is renamed while the pen still writes in the last one --------------------------------------------
+  // The switch waits for the pen at two places: before its first save, and (the pen comes down during that save) after the next note is read.
+  for (const [old, to, late] of [['Neu', 'Spaet', false], ['Spaet', 'Zuletzt', true]]) {
+    const name = `renamed ${late ? 'after' : 'before'} the first save`
+    await open(old)
+    await arrives(old)
+    await open(NOTES[0])
+    await arrives(NOTES[0])
+    const before = drawn(NOTES[0])
+    const [x, y] = [300, late ? 420 : 380]
+    const down = async () => { await pen('mousePressed', x, y); for (let i = 1; i <= 5; i += 1) { await pen('mouseMoved', x + i * 9, y + (i % 2) * 9); await sleep(20) } }
+    const click = () => page.locator('.note-tab', { hasText: old }).first().locator('.note-tab-main').dispatchEvent('click')
+    // The pen stays down, so the switch waits; everything else goes by events and keys, without the mouse.
+    if (late) { await throttle(8); await stroke(6, 4); await click(); await down(); await throttle(1) } else { await down(); await click() }
+    // It goes on writing in place: silent for 1.6 s it would count as lifted, and the switch would rightly go on.
+    let writes = true
+    const writing = (async () => { for (let i = 0; writes; i += 1) { await pen('mouseMoved', x + 45 + (i % 2) * 4, y + 9); await sleep(100) } })().catch(() => { /* the app is gone: the check says why */ })
+    await page.locator(`.file-tree__entry-button[data-path="${old}.famd"]`).first().dispatchEvent('contextmenu', { bubbles: true, button: 2, clientX: 60, clientY: 200 })
+    await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().dispatchEvent('click')
+    await page.locator('.file-tree__rename-input').fill(to)
+    // Long enough for the second wait: the next note is read by then.
+    if (late) await sleep(1500)
+    await page.locator('.file-tree__rename-input').press('Enter')
+    await page.locator('.note-tab', { hasText: to }).first().waitFor({ timeout: 10_000 })
+    const waiting = await page.locator('.note-tab.active').first().textContent()
+    ok(`forced, ${name}: the switch still waits for the pen`, waiting.includes(NOTES[0]), waiting)
+    writes = false
+    await writing
+    for (let i = 6; i <= 10; i += 1) { await pen('mouseMoved', x + i * 9, y + (i % 2) * 9); await sleep(20) }
+    await pen('mouseReleased', x + 90, y)
+    const there = await page.waitForFunction((title) => document.querySelector('.note-tab.active')?.textContent?.includes(title) && document.querySelectorAll('.lw-drawing-board').length === 1, to, { timeout: 15_000 }).then(() => true, () => false)
+    if (!there) await shot(`renamed-${to}`)
+    ok(`${name}: the note opens under its new name`, there, there ? '' : await state())
+    const made = late ? 2 : 1
+    await settle(() => drawn(NOTES[0]) >= before + made)
+    ok(`${name}: what the pen wrote is in the note it was written in`, drawn(NOTES[0]) === before + made, `${before} -> ${drawn(NOTES[0])}`)
+    ok(`${name}: the note has its page, and nothing is under the old name`, page0(to, RENAMED) === '900+0' && !fs.existsSync(inVault(`${old}.famd`)), page0(to, RENAMED))
+  }
   await quit(app, page)
-  ok('closing the app changes nothing about it', pages() === UNTOUCHED && page0('Neu', RENAMED) === '900+0' && !fs.existsSync(inVault('Weg.famd')) && !fs.existsSync(inVault('Blatt.famd')), pages())
+  ok('closing the app changes nothing about it', pages() === UNTOUCHED && page0('Zuletzt', RENAMED) === '900+0' && !fs.existsSync(inVault('Weg.famd')) && !fs.existsSync(inVault('Blatt.famd')), pages())
 } catch (error) {
   ok('the check ran to its end', false, error?.stack ?? error)
 } finally {
