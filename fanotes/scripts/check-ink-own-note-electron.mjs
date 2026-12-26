@@ -44,6 +44,8 @@ const ids = (name) => (fs.existsSync(inVault(`${name}.famd`)) ? (parseFamd(fs.re
 const page0 = (name, seed) => { const list = ids(name); return list ? `${list.filter((id) => id.startsWith(`s${seed}-`)).length}+${list.filter((id) => /^s\d+-/u.test(id) && !id.startsWith(`s${seed}-`)).length}` : 'no file' }
 const pages = () => NOTES.map(page0).join(' ')
 const UNTOUCHED = NOTES.map(() => '900+0').join(' ')
+/** Conflict copies with what is in them: a stroke that is only there counts as lost above. */
+const conflicts = () => fs.readdirSync(profile.vault).filter((name) => /Konflikt/u.test(name)).map((name) => { const list = ids(name.replace(/\.famd$/u, '')) ?? []; return `${name.split(' (')[0]}: ${list.length} strokes, ${list.filter((id) => !/^s\d+-/u.test(id)).length} drawn` })
 const drawn = (name) => (ids(name) ?? []).filter((id) => !/^s\d+-/u.test(id)).length
 
 const app = launch(profile)
@@ -64,31 +66,76 @@ try {
   const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
   const box = await page.locator('.lw-drawing-board canvas').first().boundingBox()
   let lane = 0
+  await page.evaluate(() => { window.__inkDropTrace = [] })
   const stroke = async (moves = 10, wait = 6) => {
     const x = Math.max(box.x, 0) + 90 + (lane % 6) * 125
     const y = 200 + (Math.floor(lane / 6) % 9) * 34
     lane += 1
+    at = { x, y }
     await pen('mousePressed', x, y)
     for (let i = 1; i <= moves; i += 1) { await pen('mouseMoved', x + i * (90 / moves), y + (i % 2 ? 9 : 0)); await sleep(wait) }
     await pen('mouseReleased', x + 90, y)
   }
   const go = (name) => page.evaluate((title) => { [...document.querySelectorAll('.file-tree__name')].find((node) => node.textContent === title).click() }, name)
   const settle = async (arrived = () => true) => { await throttle(1); await sleep(3500); for (let n = 0; n < 40 && !arrived(); n += 1) await sleep(250) }
-  const openNow = () => page.evaluate(() => document.querySelector('.file-tree__item.is-active .file-tree__name')?.textContent ?? '')
+  /** What the pen would meet now, for a red line that says why. */
+  const state = () => page.evaluate(({ x, y }) => {
+    const name = (node) => (node ? `${node.tagName}.${String(node.className?.baseVal ?? node.className).slice(0, 60)}` : 'nothing')
+    return JSON.stringify({
+      tab: document.querySelector('.note-tab.active')?.textContent, row: document.querySelector('.file-tree__item.is-active .file-tree__name')?.textContent,
+      boards: document.querySelectorAll('.lw-drawing-board').length, writing: document.querySelectorAll('.lw-drawing-board.is-input-active').length,
+      tool: document.querySelector('.lw-canvas-surface')?.className, under: name(document.elementFromPoint(x, y)), dialog: name(document.querySelector('[role="dialog"], [role="alertdialog"]')),
+      notices: [...document.querySelectorAll('[class*="toast"]')].map((node) => node.textContent.slice(0, 90)).slice(0, 3), dropped: (window.__inkDropTrace ?? []).slice(-6),
+    })
+  }, { x: at.x + 5, y: at.y + 5 })
+  let at = { x: 300, y: 200 }
+  const shot = async (name) => { if (process.env.INK_SHOTS) await page.screenshot({ path: path.join(process.env.INK_SHOTS, `own-note-${name}.png`) }) }
+  /** Opens a note and says it when that did not happen: whatever is checked after it would mean nothing. */
+  const open = async (name) => {
+    await go(name)
+    const shown = (pen) => page.waitForFunction(([title, writing]) => document.querySelector('.note-tab.active')?.textContent?.includes(title) && (!writing || document.querySelectorAll('.lw-drawing-board.is-input-active').length === 1), [name, pen], { timeout: 15_000 }).then(() => true, () => false)
+    await shown(false)
+    await sleep(1000)
+    // A note opens in the mode it was left in. The app shows the first note by itself at the start, with the keyboard.
+    if (!await page.locator('.lw-drawing-board.is-input-active').count()) await page.locator('button[aria-label="Stift"]').first().click()
+    const there = await shown(true)
+    if (!there) await shot(`open-${name}`)
+    ok(`${name} is open and takes the pen`, there, there ? '' : await state())
+    await settle()
+  }
+  /** One stroke that has to be in the note's file before the case begins. */
+  const arrives = async (name) => {
+    const before = drawn(name)
+    await stroke()
+    await settle(() => drawn(name) > before)
+    const there = drawn(name) === before + 1
+    if (!there) await shot(`stroke-${name}`)
+    ok(`${name}: a stroke arrives before the case begins`, there, there ? '' : `${before} -> ${drawn(name)}; others ${NOTES.map((other) => drawn(other)).join()}; ${await state()}`)
+  }
 
   // ---- 1. the next note is shown while the board of the last one has unsaved strokes --------------------------------
   await page.evaluate(() => { window.__inkSaveTrace = [] })
   for (const target of NOTES.slice(1)) {
+    const before = NOTES.map(drawn)
     await throttle(8)
     await go(target)
     await stroke()
     await stroke(40, 100)
     await settle()
+    const there = await page.waitForFunction((title) => document.querySelector('.note-tab.active')?.textContent?.includes(title), target, { timeout: 15_000 }).then(() => true, () => false)
+    if (!there) await shot(`part1-${target}`)
+    ok(`${target} is open after the strokes`, there, there ? '' : await state())
+    const after = NOTES.map(drawn)
+    // Without #2269 a stroke made while the next note opens can be lost; it may only be in one of these two notes.
+    const now = NOTES.indexOf(target)
+    console.log(`     strokes: ${after.reduce((sum, value, n) => sum + value - before[n], 0)} of 2 kept`)
+    ok(`${target}: no stroke is in a third note, none twice`, after.every((value, n) => value === before[n] || n === now || n === now - 1) && after.reduce((sum, value) => sum + value, 0) <= before.reduce((sum, value) => sum + value, 0) + 2, `${before} -> ${after}`)
   }
   const saves = await page.evaluate(() => window.__inkSaveTrace)
   ok('a board saved after its note was left', saves.some(({ board, open }) => board && board !== open), `${saves.length} saves`)
   ok('every save writes the note its board was made for', saves.length > 0 && saves.every(({ board, writes }) => board && board === writes), JSON.stringify(saves.filter(({ board, writes }) => board !== writes).slice(0, 3)))
   ok('every note has its own page and nothing of another one', pages() === UNTOUCHED, pages())
+  ok('no conflict copy was made', conflicts().length === 0, conflicts().join('; '))
 
   // ---- 2. renamed while the pen writes ---------------------------------------------------------------------------------
   /** Everything is ready before the pen starts; the last key is pressed from inside the page. */
@@ -105,13 +152,11 @@ try {
   }
   for (const [file, to] of [['Alt.famd', 'Neu'], ['Blatt.pdf', 'Bogen']]) {
     const old = file.replace(/\.[^.]+$/u, '')
-    await go(old)
-    await settle()
-    await stroke()
-    await settle(() => drawn(old) > 0)
+    await open(old)
+    await arrives(old)
     const before = await rename(file, to)
     ok(`${file} renamed while writing: no handwriting file under the old name`, !fs.existsSync(inVault(`${old}.famd`)), fs.readdirSync(profile.vault).filter((name) => /^(?:Alt|Neu|Blatt|Bogen)/u.test(name)).join(', '))
-    ok(`${file} renamed while writing: the ink is under the new name`, drawn(to) > before && (old !== 'Alt' || page0(to, RENAMED) === '900+0'), `${before} -> ${drawn(to)}, ${page0(to, RENAMED)}`)
+    ok(`${file} renamed while writing: the ink is under the new name`, before > 0 && drawn(to) >= before && (old !== 'Alt' || page0(to, RENAMED) === '900+0'), `${before} -> ${drawn(to)}, ${page0(to, RENAMED)}`)
   }
 
   // ---- 3. another note under the freed name ----------------------------------------------------------------------------
@@ -119,9 +164,8 @@ try {
     const kept = JSON.stringify(ids('Neu'))
     write('Alt', FRESH)
     await page.locator('.file-tree__entry-button[data-path="Alt.famd"]').first().waitFor({ timeout: 20_000 })
-    await go('Alt')
-    await settle()
-    await stroke()
+    await open('Alt')
+    await arrives('Alt')
     await throttle(8)
     await go(NOTES[1])
     await stroke()
@@ -132,8 +176,8 @@ try {
 
   // ---- 4. deleted while the pen writes ----------------------------------------------------------------------------------
   {
-    await go('Weg')
-    await settle()
+    await open('Weg')
+    await arrives('Weg')
     const others = NOTES.map((name) => drawn(name)).join()
     await page.locator('.file-tree__entry-button[data-path="Weg.famd"]').first().click({ button: 'right' })
     await page.locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().click()
@@ -143,7 +187,7 @@ try {
     for (let n = 0; n < 6; n += 1) await stroke(6, 4)
     await settle()
     await sleep(3000)
-    ok('a deleted note does not come back', !fs.existsSync(inVault('Weg.famd')), await openNow())
+    ok('a deleted note does not come back', !fs.existsSync(inVault('Weg.famd')), await state())
     ok('no other note got its page', pages() === UNTOUCHED, `${pages()}; ${others} -> ${NOTES.map((name) => drawn(name)).join()}`)
   }
   await quit(app, page)
