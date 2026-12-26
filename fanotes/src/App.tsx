@@ -2609,7 +2609,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Strokes kept for the board of a note (`keepStrokesFor`). `waits`: another note may not take its place yet; `off`: they are on no board yet. */
   const keptStrokesRef = useRef(new Set<{ path: string; waits: () => boolean; off: () => boolean; end: () => void }>())
-  const flushDrawing = useCallback(async () => {
+  /** `withPen`: the page goes now, so the stroke under the pen is unsaved ink as well; else it is finished first and saved then. */
+  const flushDrawing = useCallback(async (withPen = false) => {
+    if (withPen && drawingBoardRef.current?.penDown()) drawingDirtyRef.current = true
     // Strokes of the open note that still wait for its board are unsaved ink: whoever leaves it or closes the app waits for them.
     const waiting = () => [...keptStrokesRef.current].some((kept) => kept.path === activePathRef.current && kept.off())
     for (const until = performance.now() + KEPT_STROKES_FLUSH_MS; waiting();) {
@@ -6763,7 +6765,11 @@ export default function App({ startupBootstrap }: AppProps) {
       // The deleted file that this tab waited for is another note now: what the tab has belongs into the old one's copy.
       if (!done.taken && tabHoldsRef.current[path]?.kind === 'deleted') setTabHold(path, null)
       const result = await takeReplacedNote({
-        saveAndLock: async () => { await prepareConflictFiles([path], { lock: true }) },
+        saveAndLock: async () => {
+          // A board with unsaved ink is not closed: `unsaved` says so then, and nothing is taken.
+          if (activePathRef.current === path && !await flushDrawing(true)) return
+          await prepareConflictFiles([path], { lock: true })
+        },
         unsaved: () => conflictBusyReason(path) !== null,
         unlock: (taken) => releaseConflictFiles([...new Set([path, taken?.notePath ?? path])]),
         leaveShares: async () => { userShares.leaveNote(path); await publicShareLive.leaveNote(path) },
@@ -6790,7 +6796,7 @@ export default function App({ startupBootstrap }: AppProps) {
       busy.delete(path)
       taking.delete(path)
     }
-  }, [conflictBusyReason, loadReplacedNote, oldNoteSaved, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
+  }, [conflictBusyReason, flushDrawing, loadReplacedNote, oldNoteSaved, openNote, prepareConflictFiles, releaseConflictFiles, setTabHold, tabHoldsRef, toast])
   const noteReplacedRef = useRef(noteReplaced)
   noteReplacedRef.current = noteReplaced
   useEffect(() => window.fanotes.onNoteReplaced?.((note) => { void noteReplacedRef.current(note) }), [])
@@ -8641,7 +8647,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const parts = { ink: true, worksheets: true, fields: true, done: false }
     const layers = Promise.all([
       // Strokes drawn during such a step that have no board yet (its note could not be opened again) are not saved.
-      (stepDone ? flushDrawing() : Promise.resolve(false)).then((saved) => { parts.ink = saved && !carriedInkRef.current }),
+      (stepDone ? flushDrawing(true) : Promise.resolve(false)).then((saved) => { parts.ink = saved && !carriedInkRef.current }),
       flushWorksheets().then((saved) => { parts.worksheets = saved }),
       flushNoteTextFieldsRef.current().then((saved) => { parts.fields = saved }),
     ]).then(() => { parts.done = true })

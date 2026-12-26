@@ -26,6 +26,7 @@ const store = require('../electron/fanote-store.cjs')
 const famd = require('../electron/famd.cjs')
 const { ok, failed, count } = createReporter()
 process.env.FANOTES_TEST_INK_WRITES = '1'
+process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_500, previewIdleMs: 60_000, previewRetryMs: 60_000, closeCleanAfterMs: 600_000 })
 const [OLD, NEW] = ['2026-12-01T08:00:00.000Z', '2026-12-05T08:00:00.000Z']
