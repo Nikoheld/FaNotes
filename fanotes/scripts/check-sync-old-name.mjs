@@ -350,6 +350,20 @@ try {
     await settle(one, two)
     for (const d of [one, two]) assert.deepEqual([await d.text('Heft.md'), await d.text('Neu.md')], [edited, longNote('Alt')], d.name)
   })
+  await check('an edit from the other device arrives while a rename fails and is undone: the undo does not go over it', async () => {
+    const [one, two] = await pair(fillNote('Heft.md'))
+    const edited = `${longNote('Alt')}\nNachtrag vom Tower.\n`
+    await two.put('Heft.md', edited)
+    await two.sync()
+    const left = await one.engine.beginLeaving('Heft.md')
+    await fsp.rename(join(one.root, 'Heft.md'), join(one.root, 'Neu.md'))
+    await one.sync()
+    await fsp.rename(join(one.root, 'Neu.md'), join(one.root, 'Heft.md'))
+    left()
+    await settle(one, two)
+    // (The sync in the middle uploaded the new name; that copy stays.)
+    for (const d of [one, two]) assert.equal(await d.text('Heft.md'), edited, d.name)
+  })
   await check('the user trashes the note while the sync is just fetching a missing file: it is not written back', async () => {
     const [one, two] = await pair(fillNote('Heft.md'))
     await fsp.rm(join(one.root, 'Heft.md'))
