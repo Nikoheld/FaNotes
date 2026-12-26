@@ -401,8 +401,5 @@
   "OneNote-Werkzeug ist fehlgeschlagen ({p1}): {p2}": "Lo strumento OneNote non è riuscito ({p1}): {p2}",
   "OneNote-Werkzeug ist fehlgeschlagen: {p1}": "Lo strumento OneNote non è riuscito: {p1}",
   "FaNotes {v1} konnte nicht installiert werden. Die automatische Installation wartet auf die nächste Version.": "Non è stato possibile installare FaNotes {v1}. L’installazione automatica attende la prossima versione.",
-  "FaNotes {v1} ließ sich nicht starten und wurde zurückgesetzt. Die automatische Installation wartet auf die nächste Version.": "FaNotes {v1} non si è avviato ed è stata ripristinata la versione precedente. L’installazione automatica attende la prossima versione.",
-  "Eine andere Notiz heisst jetzt „{p1}“, liess sich aber noch nicht laden. Solange ist sie gesperrt. FaNotes versucht es weiter.": "Un’altra nota ora si chiama «{p1}», ma non si è ancora potuta caricare. Fino ad allora resta bloccata. FaNotes continua a provare.",
-  "Eine andere Notiz heisst jetzt „{p1}“. Deine Änderungen an der bisherigen liessen sich noch nicht als Kopie sichern. Sie bleiben hier offen.": "Un’altra nota ora si chiama «{p1}». Le tue modifiche a quella precedente non si sono ancora potute salvare in una copia. Restano aperte qui.",
-  "Eine andere Notiz heisst jetzt „{p1}“. Deine bisherige mit deinen Änderungen heisst „{p2}“.": "Un’altra nota ora si chiama «{p1}». La tua nota precedente con le tue modifiche si chiama «{p2}»."
+  "FaNotes {v1} ließ sich nicht starten und wurde zurückgesetzt. Die automatische Installation wartet auf die nächste Version.": "FaNotes {v1} non si è avviato ed è stata ripristinata la versione precedente. L’installazione automatica attende la prossima versione."
 }
