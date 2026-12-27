@@ -125,6 +125,11 @@ assert.equal(firstResized.events.filter((event) => event.title === 'Vorlesung' &
 const firstEdited = saveOccurrenceEdit(roundTrip, firstKey, { ...lecture, title: 'Heute anders', start: lecture.start, end: lecture.end })
 assert.equal(firstEdited.events.find((event) => event.id === lecture.id).title, 'Vorlesung', 'a title edit of day one is just that day')
 assert.ok(firstEdited.events.some((event) => event.title === 'Heute anders' && event.recurrence === 'none'))
+// A save that arrived without an answer is asked for again: with the same id it is one entry.
+const savedOnce = saveOccurrenceEdit(roundTrip, firstKey, { ...lecture, title: 'Heute anders' }, 'one', 'own-id')
+const savedTwice = saveOccurrenceEdit(savedOnce, firstKey, { ...lecture, title: 'Heute anders' }, 'one', 'own-id')
+assert.equal(savedTwice.events.filter((event) => event.title === 'Heute anders').length, 1, 'saved again: no second event')
+assert.equal(savedTwice.events.length, savedOnce.events.length)
 const ruleEdited = saveOccurrenceEdit(roundTrip, firstKey, { ...lecture, recurrence: 'daily' })
 assert.equal(ruleEdited.events.find((event) => event.id === lecture.id).recurrence, 'daily', 'changing the repeat rule still edits the series')
 assert.equal(ruleEdited.events.length, roundTrip.events.length)
