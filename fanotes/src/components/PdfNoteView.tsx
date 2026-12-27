@@ -1561,23 +1561,34 @@ export function PdfNoteView({
 
   // Right after a PDF is opened from the file list the focus is still in the list: Ctrl+F means the PDF on screen there
   // too. A text field, a dialog or a second PDF beside this one keeps the key.
+  // Page up / down and Strg+G (page number) the same; a list whose focus stands on another entry keeps its own paging.
   const openFindRef = useRef(find.openBar)
   openFindRef.current = find.openBar
   useEffect(() => {
     if (inputDisabled) return undefined
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || keyOf(event).toLowerCase() !== 'f') return
+      if (event.defaultPrevented || event.shiftKey || event.altKey) return
+      const mod = event.ctrlKey || event.metaKey
+      const letter = mod ? keyOf(event).toLowerCase() : ''
+      const paging = !mod && (event.key === 'PageDown' || event.key === 'PageUp')
+      if (letter !== 'f' && letter !== 'g' && !paging) return
       const view = viewRef.current
       const target = event.target instanceof Element ? event.target : null
       if (!view?.getClientRects().length || (target && view.contains(target))) return
       if (target?.closest('input, textarea, select, [contenteditable="true"], .modal-backdrop, [role="dialog"], [role="menu"]') || document.querySelector('.modal-backdrop')) return
       if ([...document.querySelectorAll('.pdf-note-view')].filter((other) => other.getClientRects().length).length !== 1) return
+      if (paging && target?.closest('.sidebar, .pdf-note-sidebar') && target.closest<HTMLElement>('[data-path]')?.dataset.path !== path) return
       event.preventDefault()
-      openFindRef.current()
+      if (letter === 'f') openFindRef.current()
+      else if (letter === 'g') pageInputRef.current?.focus()
+      else {
+        scrollToPageRef.current(currentPageRef.current + (event.key === 'PageDown' ? 1 : -1))
+        view.focus({ preventScroll: true })
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [inputDisabled])
+  }, [inputDisabled, path])
 
   const handleChromeKey = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
     if (inputDisabled) return
