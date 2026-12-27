@@ -3983,7 +3983,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 label.cal-icon { position: relative; }
 .cal-primary, .cal-views button, .cal-today { white-space: nowrap; }
-.cal-primary { display: inline-flex; align-items: center; gap: 5px; }
+.cal-primary, .cal-editor-actions button { display: inline-flex; align-items: center; gap: 5px; }
 .cal-toolbar h2 { flex: none; max-width: 100%; display: block; }
 .cal-toolbar h2 small { margin-left: 8px; }
 .cal-editor-backdrop { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .28); z-index: var(--layer-local-menu); }

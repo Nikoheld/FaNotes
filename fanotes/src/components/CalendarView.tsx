@@ -142,6 +142,7 @@ const COPY = {
     cancel: 'Abbrechen',
     duplicate: 'Duplizieren',
     deleteOne: 'Nur diesen löschen',
+    deleteEvent: 'Löschen',
     deleteSeries: 'Serie löschen',
     scopeLabel: 'Änderung gilt für',
     scopeOne: 'Nur dieser Termin',
@@ -216,6 +217,7 @@ const COPY = {
     cancel: 'Cancel',
     duplicate: 'Duplicate',
     deleteOne: 'Delete this one',
+    deleteEvent: 'Delete',
     deleteSeries: 'Delete series',
     scopeLabel: 'Change applies to',
     scopeOne: 'This event only',
@@ -1233,7 +1235,7 @@ function Editor({
           {/* Copies the saved event: what was typed goes first, by saving or cancelling. */}
           {state.key && <button type="button" disabled={changed} onClick={onDuplicate}><Copy size={13} />{copy.duplicate}</button>}
           {onOpenNote && <button type="button" onClick={onOpenNote}><CalendarDays size={13} />{copy.openNote}</button>}
-          {state.key && <button type="button" className="is-danger" onClick={onDeleteOne}><Trash2 size={13} />{copy.deleteOne}</button>}
+          {state.key && <button type="button" className="is-danger" onClick={onDeleteOne}><Trash2 size={13} />{state.recurring ? copy.deleteOne : copy.deleteEvent}</button>}
           {state.key && event.recurrence !== 'none' && <button type="button" className="is-danger" onClick={onDeleteSeries}>{copy.deleteSeries}</button>}
           <span />
           <button type="button" onClick={onClose}>{copy.cancel}</button>

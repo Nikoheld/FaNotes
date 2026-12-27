@@ -9,7 +9,6 @@ import {
 } from 'lucide-react'
 import type { NoteTab, VaultEntry } from '../types'
 import { getUiDateLocale, uiText } from '../i18n'
-import { isPdfNotePath, noteStem } from '../lib/famd'
 
 type MaybePromise = void | Promise<void>
 
@@ -45,22 +44,21 @@ const dateFormatter = () => {
 
 const MAX_FOLDER_DEPTH = 2
 
-function isNote(entry: VaultEntry) {
+function isMarkdown(entry: VaultEntry) {
   return (
     entry.kind === 'file' &&
     (['md', '.md', 'famd', '.famd', 'markdown'].includes(entry.extension?.toLowerCase() || '')
-      || /\.(md|markdown|famd)$/i.test(entry.name)
-      || isPdfNotePath(entry.name))
+      || /\.(md|markdown|famd)$/i.test(entry.name))
   )
 }
 
 function noteTitle(entry: VaultEntry) {
-  return noteStem(entry.name) || 'Unbenannte Notiz'
+  return entry.name.replace(/\.(md|markdown|famd)$/i, '') || 'Unbenannte Notiz'
 }
 
 function collectNotes(entries: VaultEntry[]): VaultEntry[] {
   return entries.flatMap((entry) => {
-    if (isNote(entry)) return [entry]
+    if (isMarkdown(entry)) return [entry]
     return entry.kind === 'folder' ? collectNotes(entry.children ?? []) : []
   })
 }
@@ -115,7 +113,7 @@ function collectFolderRows(entries: VaultEntry[], depth = 0, hueOffset = 0): Fol
 
 function summarizeFolders(entries: VaultEntry[]): FolderRow[] {
   const rows = collectFolderRows(entries)
-  const looseNotes = entries.filter(isNote).sort(byNewest)
+  const looseNotes = entries.filter(isMarkdown).sort(byNewest)
   if (looseNotes.length) {
     rows.push({
       id: '__root-notes__',

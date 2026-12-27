@@ -215,7 +215,7 @@ try {
   ok('...and keeps the calendar open', (await page.locator('.cal-grid').count()) === 1)
 
   await page.locator('.cal-event', { hasText: 'Mathe Klausur' }).first().click()
-  await page.getByRole('button', { name: /Nur diesen löschen/u }).click()
+  await page.getByRole('button', { name: /^Löschen$/u }).click()
   await pause(1200)
   ok('deleting removes the event', !/Mathe Klausur/u.test(calendarFile()) || /exceptionDates":\["/u.test(calendarFile()))
   await page.waitForSelector('.cal-undo', { timeout: 5000 })

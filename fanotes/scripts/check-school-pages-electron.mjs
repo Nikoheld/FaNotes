@@ -6,14 +6,14 @@
 //   2 the timetable has its own colour next to the calendar "Schule", and each can be hidden alone
 //   3 tasks: a filter without a match does not say there are no entries; "Heute" fits its button; notes can be changed
 //   4 study time: the boxes lie beside each other, none floats over the page
-//   5 overview: PDF notes count, loose notes are no folder, the first note of an empty folder is made in that folder
+//   5 overview: loose notes are no folder, the first note of an empty folder is made in that folder
 //   6 cards: importing a file whose cards are all there says so
 //   SCHOOL_PAGES_SHOTS=<directory>   keeps a picture of every page
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const has = (tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -35,7 +35,6 @@ fs.writeFileSync(path.join(profile.vault, 'Start.md'), '# Start\n')
 fs.writeFileSync(path.join(profile.vault, 'Mathematik', 'Funktionen.md'), '# Funktionen\n')
 fs.mkdirSync(path.join(profile.vault, 'Chemie'))
 fs.mkdirSync(path.join(profile.vault, 'Physik'))
-fs.writeFileSync(path.join(profile.vault, 'Physik', 'Optik.pdf'), makePdf())
 fs.writeFileSync(path.join(profile.vault, 'Kalender.md'), `# Kalender\n\n<!-- fanotes-calendar-v1\n${JSON.stringify({ version: 1,
   calendars: [{ id: 'personal', name: 'Persönlich', color: '#7f6df2', visible: true }, { id: 'school', name: 'Schule', color: '#3f8cff', visible: true }],
   events: [
@@ -94,6 +93,8 @@ try {
     await shot('calendar-dialog')
     const sizes = await page.evaluate(() => [...document.querySelectorAll('.cal-editor input[type=date], .cal-editor input[type=time]')].map((input) => Math.round(input.getBoundingClientRect().height)))
     ok('1 day and time fields have one height', sizes.length > 0 && new Set(sizes).size === 1, sizes.join(','))
+    const actions = await page.evaluate(() => [...document.querySelectorAll('.cal-editor-actions button')].map((button) => [button.textContent, Math.round(button.getBoundingClientRect().top)]))
+    ok('1 its buttons stand in one row, and one that does not repeat is just deleted', new Set(actions.map(([, top]) => top)).size === 1 && actions.some(([label]) => label === 'Löschen'), JSON.stringify(actions))
     await cancel()
     const column = page.locator('.cal-day-col').first()
     await column.click({ button: 'right', position: { x: 200, y: 12 * 48 + 10 } })
@@ -168,7 +169,6 @@ try {
     await command('Übersicht')
     await page.locator('.vault-overview').waitFor()
     const row = (name) => page.locator(`.vault-overview__folder-row[data-path="${name}"]`)
-    ok('5 a PDF is a note of its folder', await row('Physik').locator('.vault-overview__count').innerText() === '1', await row('Physik').innerText())
     ok('5 loose notes are not counted as a folder', await page.locator('.vault-overview__stats strong').first().innerText() === '3', await page.locator('.vault-overview__stats').innerText())
     await shot('overview')
     await row('Chemie').click()
