@@ -65,7 +65,7 @@ const HOMEWORK_COPY = {
     saving: 'Speichert …',
     taskLabel: 'Aufgabe / Termin',
     taskPlaceholder: 'z. B. Mathe S. 42, Nr. 3–5 oder Elternabend',
-    kind: 'Art',
+    kind: 'Typ',
     homework: 'Hausaufgabe',
     appointment: 'Termin',
     subject: 'Fach',
@@ -815,7 +815,7 @@ const homeworkStyles = `
 .homework-composer-row{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(136px,.7fr));gap:8px}
 .homework-field{display:flex;min-width:0;flex-direction:column;gap:4px;color:var(--text-muted);font-size: 12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
 .homework-field.is-grow{grid-column:1/-1}
-.homework-composer-row .homework-field.is-grow{grid-column:auto}
+.homework-composer-row .homework-field.is-grow{grid-column:1/-2}
 .homework-field input,.homework-field select,.homework-field textarea{width:100%;min-height:34px;padding:7px 9px;border:1px solid var(--border);border-radius:var(--radius-sm);outline:none;color:var(--text);background:var(--bg-elevated);font:650 12px/1.35 var(--ui-font);text-transform:none;letter-spacing:0}
 .homework-field textarea{min-height:58px;resize:vertical;font-weight:500}
 .homework-field input:focus,.homework-field select:focus,.homework-field textarea:focus{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 14%,transparent)}

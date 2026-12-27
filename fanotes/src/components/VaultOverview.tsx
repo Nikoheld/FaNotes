@@ -334,11 +334,11 @@ const styles = `
 @container vaultoverview (max-width: 760px) {
   .vault-overview__top-grid { grid-template-columns: 1fr; }
   .vault-overview__list-head, .vault-overview__folder-row { grid-template-columns: minmax(0, 1.4fr) 52px minmax(0, 1fr); }
-  .vault-overview__date { display: none; }
+  .vault-overview__date, .vault-overview__list-head > :nth-child(4) { display: none; }
 }
 @container vaultoverview (max-width: 520px) {
   .vault-overview__list-head, .vault-overview__folder-row { grid-template-columns: minmax(0, 1fr) 48px; }
-  .vault-overview__latest { display: none; }
+  .vault-overview__latest, .vault-overview__list-head > :nth-child(3) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .vault-overview__shell { animation: none; }

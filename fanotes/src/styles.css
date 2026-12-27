@@ -3970,8 +3970,9 @@ label.cal-icon { position: relative; }
 .cal-editor-actions button { display: inline-flex; align-items: center; gap: 6px; }
 .cal-editor-main { display: flex; gap: 8px; margin-left: auto; }
 /* One row: in a narrower calendar "new" is only its plus (the name stays as label and tooltip). */
-@container caltoolbar (max-width: 1040px) { .cal-toolbar .cal-primary > span { display: none; } }
-@container caltoolbar (max-width: 420px) { .cal-toolbar .cal-views button { padding: 0 6px; } }
+/* When the bar needs a second row, new, export and import go there together. */
+.cal-actions { display: flex; align-items: center; gap: 6px; }
+@container caltoolbar (max-width: 1040px) { .cal-toolbar .cal-primary > span { display: none; } .cal-toolbar .cal-views button { padding: 0 6px; } }
 .cal-scope { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 6px 0 2px; border: 0; font-size: 12px; }
 .cal-rule-choice { display: flex; flex-wrap: wrap; gap: 6px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-card); font-size: 12px; }
 .cal-rule-choice p { flex-basis: 100%; margin: 0; }
@@ -4982,14 +4983,15 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .settings-nav-group > small, .settings-search-results > small { padding: var(--set-2) var(--set-3) var(--set-1); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .settings-nav nav button { overflow: hidden; min-height: var(--set-hit); gap: var(--set-3); padding: 0 var(--set-3); border-radius: var(--radius-md); }
 .settings-nav nav button > svg:first-child { width: 16px; height: 16px; flex: none; }
-.settings-nav nav b { font-size: 13px; font-weight: 600; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+/* A long name (fr, it) takes a second line instead of losing its end. */
+.settings-nav nav b { font-size: 13px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
 /* Compact page list: one 32px line per page, thin dividers between groups, no category headers or subtitles. */
 .settings-nav nav { gap: 0; }
 .settings-nav-group { gap: 0; }
 .settings-nav-group + .settings-nav-group { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--border); }
 .settings-nav .settings-search { height: 36px; margin-bottom: var(--set-2); }
 @media (max-height: 820px) { .settings-brand small { display: none; } }
-.settings-nav .settings-nav-group button { min-height: 32px; height: 32px; padding-block: 0; }
+.settings-nav .settings-nav-group button { min-height: 32px; height: auto; padding-block: 3px; }
 .settings-search-results { gap: 2px; }
 .settings-search-results button { align-items: center; padding-block: var(--set-2); }
 .settings-search-results button small { font-size: 12px; white-space: normal; }
@@ -5025,7 +5027,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .segmented button { min-height: 32px; height: auto; padding: 4px var(--set-3); font-size: 13px; }
 .settings-inline-button { min-height: 36px; padding: 0 var(--set-3); font-size: 13px; }
 .setting-control textarea { width: 100%; min-width: 0; padding: var(--set-2) var(--set-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md); color: var(--text); background: var(--bg-elevated); font: 13px/1.45 var(--ui-font); resize: vertical; }
-.setting-control:has(> textarea) { flex: 1 1 60%; }
+.setting-control:has(> textarea) { flex: 0 1 60%; }
 .setting-row:has(> .setting-control > .theme-grid) { flex-direction: column; align-items: stretch; gap: var(--set-3); }
 .setting-row:has(> .setting-control > .theme-grid) > .setting-control { flex: 0 0 auto; width: 100%; justify-content: stretch; }
 .setting-row:has(> .setting-control > .theme-grid) .theme-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -5038,8 +5040,6 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 /* Narrow windows: tighter nav, controls drop under their label */
 @media (max-width: 900px) {
   .settings-modal { grid-template-columns: 212px minmax(0, 1fr); --set-control: 240px; }
-  .settings-nav nav b { white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
-  .settings-nav .settings-nav-group button { height: auto; min-height: 32px; padding-block: 3px; }
   .settings-scroll { padding: var(--set-4); }
   .settings-content > header { padding-inline: var(--set-4); }
   .setting-row { gap: var(--set-4); }

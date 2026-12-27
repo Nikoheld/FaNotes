@@ -753,6 +753,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
               <button key={id} type="button" role="tab" aria-selected={view === id} className={view === id ? 'is-active' : ''} onClick={() => setView(id)}>{copy.views[id]}</button>
             ))}
           </div>
+          <div className="cal-actions">
           <button type="button" className="cal-primary" aria-label={copy.newEvent} title={copy.newEvent} onClick={() => { const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }}><Plus size={14} /><span>{copy.newEvent}</span></button>
           <button type="button" className="cal-icon" aria-label={copy.exportIcs} title={copy.exportIcs} onClick={() => {
             const ics = exportIcs(document)
@@ -779,6 +780,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
               void persist(result.document)
             }).catch(() => setNotice(copy.importFailed))
           }} /></label>
+          </div>
         </header>
         {reminders[0] && <p className="cal-error" role="status">{formatReminder(reminders[0], getUiSourceLanguage())} {formatMoreReminders(reminders.length - 1, getUiSourceLanguage())} <button type="button" onClick={() => setDismissedReminders((current) => [...current, reminders[0].key])}>{copy.close}</button></p>}
         {error && <p className="cal-error" role="alert">{error}</p>}

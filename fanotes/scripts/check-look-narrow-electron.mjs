@@ -76,13 +76,20 @@ try {
     await page.locator('.vault-overview__folder-copy strong').first().waitFor()
     await sleep(400)
     check('overview at 960 px: no folder name is cut off', (await cut('.vault-overview__folder-copy strong')).length === 0, (await cut('.vault-overview__folder-copy strong')).join())
+    const tops = await page.evaluate(() => [...document.querySelectorAll('.vault-overview__list-head > span')].filter((node) => node.getClientRects().length).map((node) => Math.round(node.getBoundingClientRect().top)))
+    check('overview at 960 px: the column names stand in one row', tops.length > 1 && new Set(tops).size === 1, tops.join())
     await shot('Uebersicht')
   })
 
   await part('study time', async () => {
     await command('Lernzeit')
     await page.locator('.study-subjects div').first().waitFor({ timeout: 20_000 })
-    const broken = await page.evaluate(() => [...document.querySelectorAll('.study-subjects span')].filter((node) => node.getBoundingClientRect().height > 1.7 * Number.parseFloat(getComputedStyle(node).fontSize) * 1.2).map((node) => node.textContent))
+    const broken = await page.evaluate(() => [...document.querySelectorAll('.study-subjects span')].filter((node) => {
+      // The row stretches its cells to the tallest one: count the lines of the text itself.
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      return new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size > 1
+    }).map((node) => node.textContent))
     check('study time at 960 px: every time stands on one line', broken.length === 0, broken.join())
     await shot('Lernzeit')
   })
@@ -101,6 +108,8 @@ try {
       return { has: node.offsetWidth, needs }
     }))
     check('tasks at 960 px: the choices and the date have the room they need', tight.length >= 3 && tight.every((field) => field.has >= field.needs - 1), JSON.stringify(tight))
+    const [title, subject] = await page.evaluate(() => ['.homework-field.is-grow input', '.homework-field input[list]'].map((query) => document.querySelector(query).offsetWidth))
+    check('tasks at 960 px: the title has the widest field', title > 1.5 * subject, `${title} beside ${subject}`)
     await shot('Aufgaben')
   })
 
@@ -134,6 +143,8 @@ try {
   })
 
   await part('tap', async () => {
+    // The app counts a finger as the input in use only when no mouse was used in the last two seconds.
+    await sleep(2200)
     const button = page.locator('.ribbon > button[aria-label^="Aufgaben"]')
     const box = await button.boundingBox()
     const cdp = await page.context().newCDPSession(page)
