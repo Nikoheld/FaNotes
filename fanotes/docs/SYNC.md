@@ -471,6 +471,26 @@ Checks: `npm run check:sync-meta` (vectors, policy, desktop writers, web host, t
 `MetaMergeTest`, `SyncEngineTest` (Kotlin), `CrossClientSyncTest.metadataChangedOnEveryClientAtOnceMergesWithoutConflictCopies`
 (desktop, tablet and Kanti+ at once).
 
+**An answer that never came.** An upload can arrive while the app is killed or the connection breaks before the new
+revision is in the saved state. The next pull then lists this device's own version as if another device had written it.
+Rules, the same in the tablet's engine:
+
+- `files` (hash and revision) changes only with the server's answer, or when a pull proves that the server has exactly
+  these bytes. "Sent, answer unknown" is a small record of its own, one per file, written before the upload
+  (`rememberSent`) and removed once the saved state knows a newer version. Its slot is named after the account, the vault
+  and a random key of this sync state (`sentKey`), so another account, another vault or a state that starts again never
+  takes it over. No record means nothing was sent.
+- It counts only when the server's version *is* the upload: the SHA-256 of the encrypted bytes, which no two uploads share.
+  Never the device id; a copied profile has the same one. That version is then the common one, also as merge base, and what
+  happened here since (typed on, renamed, trashed) is an edit of it. If another device already wrote a later version, the
+  history has no hashes to prove ours, so both are kept as in any clash.
+- A record that cannot be read decides nothing: the change waits for the next cycle. One that cannot be written does not
+  stop the upload.
+- A delete whose answer was lost: a note the user took out of the trash or renamed back since (its mark is still open) is kept
+  when that delete comes back with the pull, and goes up again.
+
+Check: `npm run check:sync-lost-answer`.
+
 **A 409 is settled once.** When the newer revision cannot be applied now (the note is open with unsaved
 work, the pen mode holds the `.famd`, the server copy cannot be read here), it waits on the retry list,
 and the file is not uploaded again until the pull has applied it: an upload from the old base can only
