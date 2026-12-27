@@ -205,11 +205,14 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     @Volatile var afterScan: (() -> Unit)? = null
     /** The version history has no room: a merge may not write over this device's version. */
     @Volatile var refuseHistory = false
+    /** The app storage takes no small record any more: it is full or read-only. */
+    @Volatile var recordsFail: java.io.IOException? = null
     /** The apps' pause between two rounds of the conversion, without the waiting. */
     private val lists = ListsBesideArchives(quietMs = 0) { vault }
     private val newEngine = { SyncEngine(api, SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }, includeHistory = { history }, isPathBusy = { it in busy }, onApplied = { written, _ -> lists.applied(written) })) }
     @Volatile var engine = newEngine()
         private set
+    private val smallRecords = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val host = object : SyncHost {
         override suspend fun vaultId(): String = "vault-$name"
         override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }.also { afterScan?.invoke() }
@@ -222,9 +225,8 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
         override suspend fun trash(path: String) {
             ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
         }
-        private val bases = java.util.concurrent.ConcurrentHashMap<String, String>()
-        override suspend fun readMergeBase(slot: String): String? = bases[slot]
-        override suspend fun writeMergeBase(slot: String, json: String?) { if (json == null || !mergeBases) bases.remove(slot) else bases[slot] = json }
+        override suspend fun readMergeBase(slot: String): String? = smallRecords[slot]
+        override suspend fun writeMergeBase(slot: String, json: String?) { recordsFail?.let { throw it }; if (json == null || !mergeBases) smallRecords.remove(slot) else smallRecords[slot] = json }
         override suspend fun keepBeforeMerge(path: String, bytes: ByteArray, merged: ByteArray): Boolean = !refuseHistory && ch.fasrv.fanotes.vault.keepVersionBeforeMerge(vault, path, bytes, merged)
         override suspend fun readState(vaultId: String): String? = stateDir.resolve("state.json").toFile().takeIf { it.isFile }?.readText()
         override suspend fun writeState(vaultId: String, json: String?) {
@@ -239,6 +241,9 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
         engine.attach(host)
         runBlocking { engine.start() }
     }
+
+    /** The small records beside the state are gone, or [json] stands in each of them (an older build, a damaged file). */
+    fun replaceRecords(json: String? = null) = smallRecords.keys.toList().forEach { if (json == null) smallRecords.remove(it) else smallRecords[it] = json }
 
     /** The app is killed and starts again: only what it wrote down is left ([state] may change that). No sync yet. */
     fun restart(state: (String) -> String = { it }) {
