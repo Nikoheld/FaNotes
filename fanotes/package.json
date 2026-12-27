@@ -1,7 +1,7 @@
 {
   "name": "fanotes",
   "productName": "FaNotes",
-  "version": "2026.12.2-beta.5",
+  "version": "2026.12.2-beta.6",
   "description": "Lokale Markdown-Notizen mit Handschrift für Schule, UNI, Privatleben und Arbeit",
   "author": "FaNotes",
   "license": "MIT",
@@ -65,6 +65,7 @@
     "check:deleted-after-save": "node scripts/check-deleted-after-save-electron.mjs",
     "check:quit-save-failed": "node scripts/check-quit-save-failed.mjs",
     "check:typing-while-opening": "node scripts/check-typing-while-opening-electron.mjs",
+    "check:new-note-typing": "node scripts/check-new-note-typing-electron.mjs",
     "check:held-note-typing": "node scripts/check-held-note-typing-electron.mjs",
     "check:switch-sections": "node scripts/check-switch-sections-electron.mjs",
     "check:folder-moves-desktop": "node scripts/check-folder-moves-desktop.mjs",

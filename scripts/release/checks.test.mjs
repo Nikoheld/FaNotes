@@ -61,8 +61,9 @@ test('desktop flows: every check runs in exactly one shard', async () => {
   assert.ok(list.every((check) => check.run && check.seconds > 0))
   const scripts = JSON.parse(fs.readFileSync(new URL('../../fanotes/package.json', import.meta.url), 'utf8')).scripts
   for (const check of list) for (const [, name] of check.run.matchAll(/npm run ([\w:-]+)/gu)) assert.ok(scripts[name], name)
-  const results = runChecks(list.slice(0, 3), { start: (check) => check !== list[0], log: () => {} })
-  assert.deepEqual(results.map((item) => item.ok), [false, true, true], 'a failed check does not stop the others')
+  const results = runChecks(list.slice(0, 3), { start: (check) => [1, 77, 0][list.indexOf(check)], log: () => {} })
+  assert.deepEqual(results.map((item) => item.ok), [false, false, true], 'a failed check does not stop the others')
+  assert.deepEqual(results.map((item) => item.skipped), [false, true, false], 'a check that could not run (exit 77) did not pass')
 })
 
 test('path rules: docs and other apps do not matter, app and server code does', () => {

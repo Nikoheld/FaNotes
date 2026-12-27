@@ -36,7 +36,7 @@ const app = await startTextBoxApp({
     Kasten: { body: '', boxes: [box('nur', 0.1, 0.2, 0.5, 'Nur im Kasten\n\n![Punkt](punkt.png)'), box('tief', 0.1, 1.2, 0.5, 'Weit unten')] },
   },
 })
-if (!app) process.exit(0)
+if (!app) process.exit(77)
 const { page } = app
 fs.writeFileSync(path.join(app.vault, 'punkt.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP8z4APMOGVHbHSAEEsAROxCnMTAAAAAElFTkSuQmCC', 'base64'))
 // A PDF note of 12 pages with a box on page 9.

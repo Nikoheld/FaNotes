@@ -22,6 +22,7 @@ const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
   console.log('sidebar-fold-button ok (browser part skipped: no chromium / playwright-core)')
+  process.exitCode = 77
 } else {
   const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
   const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })

@@ -41,6 +41,7 @@ try {
   const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
   if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
     console.log('linux editor pure checks ok; browser part skipped')
+    process.exitCode = 77
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     const base = `http://127.0.0.1:${server.httpServer.address().port}/scripts/table-harness/index.html`
@@ -80,7 +81,8 @@ try {
       await paste('<span style="color:red">just styled</span>', 'just styled')
       assert.equal(await text(), 'just styled', 'HTML without structure keeps the plain-text paste')
       await fresh()
-      await page.keyboard.press('Control+Shift+V')
+      // Only the key: a real press also pastes the (empty) clipboard of the machine in Chrome, and that paste would take the wish.
+      await page.evaluate(() => document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })))
       await paste('<b>fett</b>', 'fett')
       assert.equal(await text(), 'fett', 'Ctrl+Shift+V pastes the plain text, not **fett**')
 

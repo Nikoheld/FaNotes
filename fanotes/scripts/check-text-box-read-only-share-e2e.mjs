@@ -1,6 +1,6 @@
 // A note shared with another FaNotes user for reading only: its text boxes can be read there, not changed.
 // The real desktop app (Electron under Xvfb, two temp profiles, synthetic vaults) against fanotes-site run locally with temp data.
-// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-text-box-read-only-share-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && node scripts/check-text-box-read-only-share-e2e.mjs
 // FANOTES_SHOT_DIR=<dir> writes screenshots.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'

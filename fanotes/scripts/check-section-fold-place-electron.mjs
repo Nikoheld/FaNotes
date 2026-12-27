@@ -22,8 +22,8 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
   : !xvfb ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skipReason) { console.log(`section fold place: skipped (${skipReason})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('section fold place: skipped (no playwright-core)'); process.exit(0) }
+if (skipReason) { console.log(`section fold place: skipped (${skipReason})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('section fold place: skipped (no playwright-core)'); process.exit(77) }
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 500, previewIdleMs: 60_000, previewRetryMs: 60_000, closeCleanAfterMs: 600_000 })
 const { ok, failed, count } = createReporter()

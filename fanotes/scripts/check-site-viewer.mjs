@@ -76,7 +76,7 @@ for (const base of [process.env.PLAYWRIGHT_CORE_DIR, '/srv/agents/fanotes/.site-
 }
 if (!chromium || !playwright) {
   console.log('site viewer: browser test skipped (no Chromium or playwright-core)')
-  process.exit(0)
+  process.exit(77)
 }
 
 // Response headers exactly as production sends them: nginx adds them (fanotes-site/deploy/fanotes-fasrv.conf), the Node

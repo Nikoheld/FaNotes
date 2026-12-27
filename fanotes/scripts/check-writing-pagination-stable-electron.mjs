@@ -26,7 +26,7 @@ const option = (name, fallback) => {
 const RUNS = Math.max(1, Number(option('runs', process.env.WRITING_STABLE_RUNS || 4)))
 const THROTTLES = String(option('throttle', process.env.WRITING_STABLE_THROTTLE || '4,6')).split(',').map(Number).filter((value) => value >= 1)
 
-const skip = (why) => { console.log(`writing pagination stable: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`writing pagination stable: skipped (${why})`); process.exit(77) }
 if (!fs.existsSync(electronBinary)) skip('no electron')
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')

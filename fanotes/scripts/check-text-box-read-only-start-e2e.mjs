@@ -1,7 +1,7 @@
 // A PDF note shared with another FaNotes user for reading only: its text boxes cannot be changed, not by the AI either, and
 // not when the app starts without a connection. A right the app never knew leaves the boxes open until it is known, then says so.
 // The real desktop app (Electron under Xvfb, two temp profiles, synthetic vaults) against fanotes-site run locally with temp data.
-// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-text-box-read-only-start-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && node scripts/check-text-box-read-only-start-e2e.mjs
 // FANOTES_SHOT_DIR=<dir> writes screenshots.
 import fs from 'node:fs'
 import http from 'node:http'

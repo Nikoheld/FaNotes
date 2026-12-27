@@ -6,12 +6,13 @@
 // Part 1: pure logic (src/lib/listIndent.ts, noteTextFieldKeys). Part 2: the real editor in Chromium (scripts/word-editor-harness).
 // Run: node scripts/check-editor-text-hunt.mjs   (FANOTES_SKIP_BROWSER=1 skips part 2)
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { noFileWatcher } from './lib/vite-no-watch.mjs'
+import { chromium, leaveOutBrowser, playwrightEntry, runsBrowser } from './lib/browser-part.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -25,6 +26,8 @@ const server = await createServer({
 await server.listen()
 
 let failed = 0
+/** 77 when the browser part could not run. */
+let notRun = 0
 const test = async (name, body) => {
   try { await body(); console.log(`PASS  ${name}`) } catch (error) { failed += 1; console.log(`FAIL  ${name}\n      ${String(error?.stack ?? error).split('\n').slice(0, 8).join('\n      ')}`) }
 }
@@ -67,10 +70,8 @@ try {
     assert.equal(tab('1. a\n1. b|\n1. c'), '1. a\n   1. b|\n1. c')
   })
 
-  const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
-  const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
-  if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
-    console.log('SKIP  browser part (no chromium / playwright-core)')
+  if (!runsBrowser) {
+    notRun = leaveOutBrowser()
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
@@ -187,4 +188,5 @@ try {
   await server.close()
 }
 if (failed) { console.log(`${failed} check(s) failed`); process.exit(1) }
+if (notRun) process.exit(notRun)
 console.log('editor-text-hunt ok')

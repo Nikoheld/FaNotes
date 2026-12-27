@@ -37,7 +37,7 @@ if (process.env.FANOTES_QOL_ONBOARDING_DESKTOP === '1' && fs.existsSync(path.joi
 }
 if (!playwright || !xvfb || !fs.existsSync(electron)) {
   console.log('qol onboarding: desktop part skipped (set FANOTES_QOL_ONBOARDING_DESKTOP=1, run vite build, provide xvfb-run + PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(process.env.FANOTES_QOL_ONBOARDING_DESKTOP === '1' ? 77 : 0) // asked for and not run: skipped
 }
 
 const chromium = playwright.chromium ?? playwright.default.chromium

@@ -11,7 +11,7 @@ const windows = require('../electron/os-search-windows.cjs')
 
 if (process.platform !== 'win32') {
   console.log('os search windows: skipped (not Windows)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const exe = path.join(process.env.RUNNER_TEMP || process.env.TEMP || 'C:\\Windows\\Temp', 'FaNotes Test', 'FaNotes.exe')

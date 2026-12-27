@@ -39,7 +39,7 @@ if (process.env.FANOTES_QOL_TREE_DESKTOP === '1' && fs.existsSync(path.join(root
 }
 if (!playwright || !xvfb || !fs.existsSync(electron)) {
   console.log('qol tree: desktop part skipped (set FANOTES_QOL_TREE_DESKTOP=1, run vite build, and provide xvfb-run + PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(process.env.FANOTES_QOL_TREE_DESKTOP === '1' ? 77 : 0) // asked for and not run: skipped
 }
 
 // ---- Part 2: the real app ------------------------------------------------------------------------------------------

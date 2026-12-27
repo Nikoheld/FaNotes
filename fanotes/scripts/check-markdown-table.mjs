@@ -5,12 +5,13 @@
 //         paste from HTML, horizontal scroll. Skipped with FANOTES_SKIP_BROWSER=1 or without a browser.
 // Set FANOTES_SHOT_DIR to also write a few screenshots.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { noFileWatcher } from './lib/vite-no-watch.mjs'
+import { chromium, leaveOutBrowser, playwrightEntry, runsBrowser } from './lib/browser-part.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -90,10 +91,8 @@ try {
   assert.deepEqual(t.serializeTable(merge.model).split('\n'), ['| A | B | C |', '| --- | --- | --- |', '| 1 |  | 3 |', '| 4 | 5ab | 6 |'], 'a column removed elsewhere comes back with the typed text')
 
   // ---- Part 2: browser -----------------------------------------------------
-  const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
-  const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
-  if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
-    console.log('markdown table model ok; browser part skipped (no chromium / playwright-core)')
+  if (!runsBrowser) {
+    process.exitCode = leaveOutBrowser()
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     const base = `http://127.0.0.1:${server.httpServer.address().port}/scripts/table-harness/index.html`

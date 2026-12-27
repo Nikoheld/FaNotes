@@ -29,7 +29,7 @@ const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER
         : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
 if (missing) {
   console.log(`held note typing: skipped (${missing})`)
-  process.exit(0)
+  process.exit(77)
 }
 const chromium = playwright.chromium ?? playwright.default.chromium
 const shots = process.env.SWITCH_SHOTS || ''

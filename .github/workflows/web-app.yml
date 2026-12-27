@@ -9,10 +9,12 @@ on:
     paths:
       - 'fanotes/src/**'
       - 'fanotes/scripts/check-web-app.cjs'
+      - 'fanotes/scripts/check-i18n.cjs'
       - 'fanotes/scripts/check-fanote-web.mjs'
       - 'fanotes/scripts/check-web-two-tabs.mjs'
       - 'fanotes/scripts/check-pwa-sw.mjs'
       - 'fanotes/scripts/build-web-pwa.mjs'
+      - 'fanotes/resources/i18n/**'
       - 'fanotes/public/**'
       - 'fanotes/vite.config.*'
       - 'fanotes/package.json'
@@ -57,3 +59,7 @@ jobs:
           node scripts/check-web-app.cjs
           npm install --prefix "$RUNNER_TEMP/pw" --no-audit --no-fund playwright-core@1.65.0
           PLAYWRIGHT_CORE="$RUNNER_TEMP/pw/node_modules/playwright-core/index.mjs" node scripts/check-web-two-tabs.mjs
+      - name: Every interface language in Chromium
+        run: |
+          export FANOTES_CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          npm run check:i18n

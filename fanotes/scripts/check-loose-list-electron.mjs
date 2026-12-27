@@ -11,7 +11,7 @@ import { connect, createProfile, createReporter, electronBinary, launch, root, s
 
 const has = (tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skip) { console.log(`loose list: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`loose list: skipped (${skip})`); process.exit(77) }
 const { ok, failed, count } = createReporter()
 const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
 

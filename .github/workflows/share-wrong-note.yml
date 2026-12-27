@@ -1,0 +1,73 @@
+name: Shares send the right note
+
+# Uploads that happen by themselves never send another note that has the shared one's name. A workflow of its own: the
+# window's part of that rule is in App.tsx, and a change there broke it without any check running.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/lib/sync/**'
+      - 'fanotes/electron/gone-files.cjs'
+      - 'fanotes/electron/note-history.cjs'
+      - 'fanotes/src/lib/goneEntry.ts'
+      - 'fanotes/src/lib/inkDocument.ts'
+      - 'fanotes/src/lib/inkGrowRemap.ts'
+      - 'fanotes/src/lib/managedNoteStore.ts'
+      - 'fanotes/src/lib/embeddedJsonComment.ts'
+      - 'fanotes/electron/managed-note-versions.cjs'
+      - 'fanotes/electron/local-mcp-vault.cjs'
+      - 'fanotes-site/sync-api.mjs'
+      - 'fanotes-site/share-edit.mjs'
+      - 'fanotes/electron/sync.cjs'
+      - 'fanotes/electron/sync-scan*.cjs'
+      - 'fanotes/src/components/SyncSettingsSection.tsx'
+      - 'fanotes/electron/folder-locations.cjs'
+      - 'fanotes/electron/config-recovery.cjs'
+      - 'fanotes/electron/share-source.cjs'
+      - 'fanotes/src/lib/entryChange.ts'
+      - 'fanotes/electron/share-list.cjs'
+      - 'fanotes-site/account-*.mjs'
+      - 'fanotes/electron/inkStrokeMatch.mjs'
+      - 'fanotes/src/lib/collab/**'
+      - 'fanotes-site/user-shares.mjs'
+      - 'fanotes-site/live-relay*.mjs'
+      - 'fanotes-site/share-*.mjs'
+      - 'fanotes-site/vendor/**'
+      - 'fanotes/src/lib/sync/share.ts'
+      - 'fanotes/src/components/useLiveNote.ts'
+      - 'fanotes/electron/worksheet-journal.cjs'
+      - 'fanotes/electron/data-file-write.cjs'
+      - 'fanotes/src/lib/famd.ts'
+      - 'fanotes/src/App.tsx'
+      - 'fanotes/src/lib/noteMoves.ts'
+      - 'fanotes/electron/main.cjs'
+      - 'fanotes/electron/fanote-*.cjs'
+      - 'fanotes/electron/famd.cjs'
+      - 'fanotes/electron/entry-presence.cjs'
+      - 'fanotes/electron/tree-*.cjs'
+      - 'fanotes/scripts/check-share-wrong-note.mjs'
+      - '.github/workflows/share-wrong-note.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: node scripts/check-share-wrong-note.mjs
