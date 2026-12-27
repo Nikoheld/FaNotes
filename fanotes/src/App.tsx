@@ -12191,7 +12191,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 <StudyOverview entries={tree} onClose={() => setStudyOpen(false)} />
               </SafeBoundary>
             ) : overviewOpen ? (
-              <VaultOverview entries={tree} openTabs={visibleTabs(tabs)} onOpen={(path) => { setOverviewOpen(false); return openNote(path) }} onCreateNote={() => createNote()} onClose={() => setOverviewOpen(false)} />
+              <VaultOverview entries={tree} openTabs={visibleTabs(tabs)} onOpen={(path) => { setOverviewOpen(false); return openNote(path) }} onCreateNote={(folder) => createNote(folder)} onClose={() => setOverviewOpen(false)} />
             ) : activeTab ? (
               <>
               <div

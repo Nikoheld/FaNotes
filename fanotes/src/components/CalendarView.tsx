@@ -142,6 +142,7 @@ const COPY = {
     cancel: 'Abbrechen',
     duplicate: 'Duplizieren',
     deleteOne: 'Nur diesen löschen',
+    deleteEvent: 'Löschen',
     deleteSeries: 'Serie löschen',
     scopeLabel: 'Änderung gilt für',
     scopeOne: 'Nur dieser Termin',
@@ -216,6 +217,7 @@ const COPY = {
     cancel: 'Cancel',
     duplicate: 'Duplicate',
     deleteOne: 'Delete this one',
+    deleteEvent: 'Delete',
     deleteSeries: 'Delete series',
     scopeLabel: 'Change applies to',
     scopeOne: 'This event only',
@@ -274,11 +276,11 @@ const dayLabel = (date: Date, style: 'short' | 'long' = 'short') => (
 
 const monthLabel = (date: Date) => new Intl.DateTimeFormat(getUiDateLocale(), { month: 'long', year: 'numeric' }).format(date)
 
-const minutesFromPointer = (column: HTMLElement, clientY: number) => {
+const minutesFromPointer = (column: HTMLElement, clientY: number, last = 24 * 60 - SNAP) => {
   const rect = column.getBoundingClientRect()
   const ratio = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height))
   const minutes = Math.round((ratio * 24 * 60) / SNAP) * SNAP
-  return Math.min(24 * 60 - SNAP, Math.max(0, minutes))
+  return Math.min(last, Math.max(0, minutes))
 }
 
 // Wall-clock minutes: on a day the clocks change, 90 minutes after midnight is still 01:30 on the clock.
@@ -460,8 +462,12 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     ? { ...document, calendars: [...document.calendars, { id: SCHOOL_CALENDAR_ID, name: copy.school, color: SCHOOL_COLOR, visible: schoolVisible }], events: [...document.events, ...schoolEvents] }
     : document), [copy.school, document, school.linked, schoolEvents, schoolVisible])
   const occurrences = useMemo(() => (
-    searchOccurrences(expandOccurrences(viewDocument, range.start, addDays(range.end, view === 'agenda' ? 14 : 0)), query, viewDocument.calendars)
-  ), [query, range.end, range.start, view, viewDocument])
+    searchOccurrences(expandOccurrences(viewDocument, range.start, range.end), query, viewDocument.calendars)
+  ), [query, range.end, range.start, viewDocument])
+  const miniRange = useMemo(() => viewRange('month', cursor), [cursor])
+  const miniOccurrences = useMemo(() => (
+    searchOccurrences(expandOccurrences(viewDocument, miniRange.start, miniRange.end), query, viewDocument.calendars)
+  ), [miniRange, query, viewDocument])
   const openComposer = useCallback((start: Date, end: Date, allDay = false) => {
     if (damaged) {
       setNotice(copy.unreadable)
@@ -530,6 +536,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   }
 
   useEffect(() => {
+    // The click that ends a drag opens nothing. It often goes to nobody (the event is drawn anew), so the next press starts afresh.
+    const press = () => { suppressClick.current = false }
     const move = (event: PointerEvent) => {
       const drag = dragRef.current
       if (!drag || drag.pointerId !== event.pointerId) return
@@ -559,9 +567,11 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
         setDraftSpan({ day, start: drag.start, end: drag.end })
         return
       }
-      const endMin = Math.max(minutesSinceMidnight(drag.start) + SNAP, minutes)
-      if (endMin !== minutesSinceMidnight(drag.end)) drag.moved = true
-      drag.end = atMinutes(drag.day, endMin)
+      // An end may be midnight, a start may not.
+      const from = sameDay(drag.start, drag.day) ? minutesSinceMidnight(drag.start) : 0
+      const end = atMinutes(drag.day, Math.max(from + SNAP, minutesFromPointer(column, event.clientY, 24 * 60)))
+      if (end.getTime() !== drag.end.getTime()) drag.moved = true
+      drag.end = end
       setDraftSpan({ day: drag.day, start: drag.start, end: drag.end })
     }
     const up = (event: PointerEvent) => {
@@ -610,11 +620,13 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     const holdScroll = (event: TouchEvent) => {
       if (dragRef.current?.touch && dragRef.current.armed && event.cancelable) event.preventDefault()
     }
+    window.addEventListener('pointerdown', press, true)
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', cancel)
     window.addEventListener('touchmove', holdScroll, { passive: false })
     return () => {
+      window.removeEventListener('pointerdown', press, true)
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
       window.removeEventListener('pointercancel', cancel)
@@ -636,7 +648,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   }, [])
 
   const onGridPointerDown = (day: Date, event: React.PointerEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest('.cal-event, .cal-resize')) return
+    if (event.button !== 0 || (event.target as HTMLElement).closest('.cal-event, .cal-resize')) return
     const startMin = minutesFromPointer(event.currentTarget, event.clientY)
     const start = atMinutes(day, startMin)
     dragRef.current = { kind: 'create', pointerId: event.pointerId, day, origin: startMin, start, end: addMinutes(start, 30), moved: false }
@@ -652,7 +664,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
 
   const onEventPointerDown = (occurrence: CalendarOccurrence, day: Date, event: React.PointerEvent<HTMLButtonElement>) => {
     event.stopPropagation()
-    if (isSchoolEvent(occurrence.event)) return
+    if (event.button !== 0 || isSchoolEvent(occurrence.event)) return
     // Taking hold in the middle of an event keeps that spot under the pointer instead of snapping the top edge to it.
     const column = event.currentTarget.closest<HTMLElement>('.cal-day-col')
     const topMinutes = sameDay(occurrence.start, day) ? minutesSinceMidnight(occurrence.start) : 0
@@ -673,6 +685,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
 
   const onResizePointerDown = (occurrence: CalendarOccurrence, day: Date, event: React.PointerEvent<HTMLSpanElement>) => {
     event.stopPropagation()
+    if (event.button !== 0) return
     const slice = sliceOnDay(occurrence, day) ?? occurrence
     dragRef.current = {
       kind: 'resize',
@@ -722,8 +735,6 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       ? dayLabel(cursor, 'long')
       : `${dayLabel(range.days[0])} – ${dayLabel(range.days[range.days.length - 1])}`
 
-  const miniDays = useMemo(() => viewRange('month', cursor).days, [cursor])
-
   return (
     <section ref={calRef} className="cal" data-hand-gesture-root="" aria-label={copy.aria}>
       <aside className="cal-side">
@@ -733,14 +744,14 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
         </div>
         <div className="cal-mini" aria-label={monthLabel(cursor)}>
           <div className="cal-mini-nav">
-            <button type="button" aria-label={copy.previous} onClick={() => setCursor((current) => shiftCursor('month', current, -1))}><ChevronLeft size={14} /></button>
+            <button type="button" className="cal-icon" aria-label={copy.previous} onClick={() => setCursor((current) => shiftCursor('month', current, -1))}><ChevronLeft size={14} /></button>
             <span>{monthLabel(cursor)}</span>
-            <button type="button" aria-label={copy.next} onClick={() => setCursor((current) => shiftCursor('month', current, 1))}><ChevronRight size={14} /></button>
+            <button type="button" className="cal-icon" aria-label={copy.next} onClick={() => setCursor((current) => shiftCursor('month', current, 1))}><ChevronRight size={14} /></button>
           </div>
           <div className="cal-mini-week">{mondayFirstWeekdays().map((day) => <span key={day}>{day.replace(/\.$/u, '')}</span>)}</div>
           <div className="cal-mini-grid">
-            {miniDays.map((day) => {
-              const count = occurrences.filter((item) => occurrenceOnDay(item, day)).length
+            {miniRange.days.map((day) => {
+              const marked = miniOccurrences.some((item) => occurrenceOnDay(item, day))
               return (
                 <button
                   key={dateKey(day)}
@@ -749,7 +760,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
                   onClick={() => setCursor(startOfDay(day))}
                 >
                   {day.getDate()}
-                  {count > 0 && <i />}
+                  {marked && <i />}
                 </button>
               )
             })}
@@ -940,7 +951,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
                             title={`${slice.event.title}\n${timeLabel(slice.start)} – ${timeLabel(slice.end)}${slice.event.location ? `\n${slice.event.location}` : ''}`}
                             style={{ ...blockStyle(slice.start, slice.end), background: tint(eventColor(slice.event, calendar?.color) ?? '#7f6df2' /* theme-ok */), borderColor: eventColor(slice.event, calendar?.color), left: `calc(${(slice.column / slice.columns) * 100}% + 2px)`, width: `calc(${100 / slice.columns}% - 4px)` }}
                             onPointerDown={(event) => onEventPointerDown(slice, day, event)}
-                            onClick={() => { if (suppressClick.current) { suppressClick.current = false; return } openOccurrence(slice) }}
+                            onClick={(event) => { if (event.detail > 0 && suppressClick.current) { suppressClick.current = false; return } openOccurrence(slice) }}
                           >
                             <b data-i18n-ignore="">{slice.event.title}</b>
                             {isSchoolEvent(slice.event)
@@ -1071,8 +1082,9 @@ function Agenda({
   calendars: CalendarDocument['calendars']
   onOpen: (occurrence: CalendarOccurrence) => void
 }) {
+  // Under the day it starts; what began earlier and still runs is under the first day.
   const groups = days
-    .map((day) => ({ day, items: occurrences.filter((item) => occurrenceOnDay(item, day) && dateKey(item.start) === dateKey(day)) }))
+    .map((day, index) => ({ day, items: occurrences.filter((item) => occurrenceOnDay(item, day) && (index === 0 || dateKey(item.start) === dateKey(day))) }))
     .filter((group) => group.items.length)
   if (!groups.length) return null
   return (
@@ -1223,7 +1235,7 @@ function Editor({
           {/* Copies the saved event: what was typed goes first, by saving or cancelling. */}
           {state.key && <button type="button" disabled={changed} onClick={onDuplicate}><Copy size={13} />{copy.duplicate}</button>}
           {onOpenNote && <button type="button" onClick={onOpenNote}><CalendarDays size={13} />{copy.openNote}</button>}
-          {state.key && <button type="button" className="is-danger" onClick={onDeleteOne}><Trash2 size={13} />{copy.deleteOne}</button>}
+          {state.key && <button type="button" className="is-danger" onClick={onDeleteOne}><Trash2 size={13} />{state.recurring ? copy.deleteOne : copy.deleteEvent}</button>}
           {state.key && event.recurrence !== 'none' && <button type="button" className="is-danger" onClick={onDeleteSeries}>{copy.deleteSeries}</button>}
           <span />
           <button type="button" onClick={onClose}>{copy.cancel}</button>

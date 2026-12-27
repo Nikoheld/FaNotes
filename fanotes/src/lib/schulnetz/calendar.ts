@@ -3,7 +3,8 @@ import type { CalendarEvent } from '../calendarModel'
 import { isLessonEvent, subjectOf } from './diff'
 import type { SchoolEvent, SchoolSnapshot } from './types'
 
-export const SCHOOL_CALENDAR_ID = 'school'
+/** Not 'school': that is the user's own calendar "Schule". Only in memory, never written to Kalender.md. */
+export const SCHOOL_CALENDAR_ID = 'school-timetable'
 export const SCHOOL_EVENT_PREFIX = 'school:'
 export const SCHOOL_COLOR = '#3b82a0'
 export const SCHOOL_EXAM_COLOR = '#d9534f'
