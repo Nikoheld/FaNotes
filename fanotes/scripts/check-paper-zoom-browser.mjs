@@ -123,7 +123,8 @@ try {
   ], { stdio: ['ignore', 'ignore', 'ignore'] })
 
   let socket
-  const deadline = Date.now() + 20_000
+  // The first start of Chromium on a fresh GitHub machine took up to 18 s (read from disk).
+  const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
     if (chromium.exitCode !== null) throw new Error(`Chromium exited ${chromium.exitCode}`)
     try {
