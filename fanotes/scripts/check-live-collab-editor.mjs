@@ -295,6 +295,28 @@ try {
     assert.equal(await page.evaluate(() => window.__reported ?? null), null, 'nothing is written')
     assert.deepEqual(await page.evaluate(() => window.__lost), ['ab c'], 'what was not taken is named')
   })
+  await scene('undo that waited reaches behind the note\'s earlier history', async () => {
+    // Three steps typed in the note, which is then left: it comes back with its history.
+    await locked()
+    await page.evaluate(() => window.__joinState({ joining: false, path: 'History.md' }))
+    await page.waitForFunction(() => document.querySelector('.cm-content')?.getAttribute('contenteditable') === 'true')
+    await page.evaluate(() => { window.__joinState({ shown: false }) })
+    await page.waitForFunction(() => !document.querySelector('.cm-content'))
+    await page.evaluate(() => { window.__joinState({ shown: true }) })
+    await page.locator('.cm-line').first().click()
+    await page.keyboard.press('End')
+    for (const step of ['1', '2', '3']) { await page.keyboard.type(step); await page.waitForTimeout(650) }
+    assert.equal(await text(0), 'Titel123\n\nErster Absatz.\n')
+    await page.evaluate(() => { window.__choose('History.md', true); window.__joinState({ shown: false }) })
+    await page.waitForFunction(() => !document.querySelector('.cm-content'))
+    await page.keyboard.type('a')
+    for (const key of ['Control+z', 'Control+z', 'b', 'Enter', 'c']) await page.keyboard.press(key)
+    await page.evaluate(() => window.__joinState({ shown: true }))
+    await until('Titel12b\nc\n\nErster Absatz.\n', 'a and 3 are undone, everything typed after that is there')
+  })
+  await scene('a change in no history when Enter waited', async () => {
+    assert.equal(await page.evaluate(() => window.__typeUnrecorded()), '>a\nbalt')
+  })
   await page.evaluate(() => window.__joinState({ path: undefined }))
   await scene('two thousand keys', async () => {
     await typeAtFirstLine('')

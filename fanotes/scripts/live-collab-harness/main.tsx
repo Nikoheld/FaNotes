@@ -2,12 +2,15 @@
 // bound to live notes that talk through an in-page relay with the same semantics as fanotes-site/live-relay.mjs.
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { EditorView } from '@codemirror/view'
+import { history } from '@codemirror/commands'
+import { EditorState, Transaction } from '@codemirror/state'
+import { EditorView, keymap } from '@codemirror/view'
 import '../../src/styles.css'
 import { DEFAULT_SETTINGS } from '../../src/defaults'
 import { MarkdownEditor, type MarkdownEditorHandle } from '../../src/components/MarkdownEditor'
 import { LiveChannel, type LivePort } from '../../src/lib/collab/liveChannel'
 import { noteChosen, onTypingLost } from '../../src/lib/editorHandoff'
+import { typeHeldKeys } from '../../src/lib/heldKeys'
 import { LiveNote } from '../../src/lib/collab/liveNotes'
 import { liveUserFor } from '../../src/lib/collab/liveAwareness'
 import { deriveShareKeys, newShareKey } from '../../src/lib/sync/crypto'
@@ -112,6 +115,15 @@ type JoinState = { joining: boolean; note: LiveNote | null; content: string; sho
 const LOCAL = 'Titel\n\nErster Absatz.\n'
 w.__asides = []
 w.__lost = []
+/** What waited, typed into an editor whose Enter makes a change that is in no history. */
+w.__typeUnrecorded = () => {
+  const enter = (view: EditorView) => { view.dispatch({ changes: { from: 0, insert: '>' }, annotations: Transaction.addToHistory.of(false) }); view.dispatch(view.state.replaceSelection('\n')); return true }
+  const view = new EditorView({ state: EditorState.create({ doc: 'alt', extensions: [history(), keymap.of([{ key: 'Enter', run: enter }])] }), parent: document.body })
+  typeHeldKeys(view, ['a', new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13 }), 'b'])
+  const typed = view.state.doc.toString()
+  view.destroy()
+  return typed
+}
 w.__choose = noteChosen
 onTypingLost((text) => { (w.__lost as string[]).push(text) })
 function JoinApp() {

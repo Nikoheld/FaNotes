@@ -2425,6 +2425,12 @@ export default function App({ startupBootstrap }: AppProps) {
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : brief ? briefHintMs(message) : kind === 'error' ? 6500 : 4000)
   }, [])
 
+  // The opened note is drawn now. Without its editor (the calendar or another page was opened in front of it meanwhile) nothing
+  // would take what waits, and the keys of that page would wait with it.
+  useEffect(() => {
+    if (activePathRef.current && resolvedMarkdownEditor && !editorRef.current) noteNotOpened(activePathRef.current)
+  }, [focusToken])
+
   // Typed for a note that did not open, or that does not take text.
   useEffect(() => onTypingLost((text) => toast(uiFormat('Nicht übernommen: „{p1}“', 'Not added: “{p1}”', { p1: text }), 'info')), [toast])
 
@@ -2980,7 +2986,7 @@ export default function App({ startupBootstrap }: AppProps) {
     activePathRef.current = path
     // The editor of the previous note goes away with this render: tell it whether a text editor follows (not for a PDF).
     // Chosen again while it is on the screen, it keeps its editor: none follows that could take what waits.
-    if (path !== previousPath || !editorRef.current) expectTextEditor(path, !isPdfNotePath(path))
+    if (path !== previousPath || !editorRef.current) expectTextEditor(path, !isPdfNotePath(path), !drawingOpenRef.current)
     traceHandoff(`switch to ${path} active=${document.activeElement?.tagName}`)
     setActivePath(path)
     if (splitSwap) {

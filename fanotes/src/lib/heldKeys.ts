@@ -7,6 +7,8 @@ import { minimalReplacement } from './textReplacement'
 export const typeHeldKeys = (view: EditorView, keys: readonly HeldKey[]) => {
   const before = view.state
   const depth = undoDepth(before)
+  // An undo that waited may reach behind what was typed here, into the note's earlier history.
+  let lowest = depth
   let text = ''
   const type = () => {
     if (text) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', annotations: isolateHistory.of('before'), scrollIntoView: true })
@@ -16,13 +18,14 @@ export const typeHeldKeys = (view: EditorView, keys: readonly HeldKey[]) => {
     if (typeof key === 'string') { text += key; continue }
     type()
     runScopeHandlers(view, key, 'editor')
+    lowest = Math.min(lowest, undoDepth(view.state))
   }
   type()
-  if (undoDepth(view.state) <= depth + 1) return
+  if (lowest < depth || undoDepth(view.state) <= depth + 1) return
   // Enter and Backspace made steps of their own: back to the start, and the result as one change.
   const { doc, selection } = view.state
   while (undoDepth(view.state) > depth && undo(view));
-  if (!view.state.doc.eq(before.doc)) return
-  const { from, to, insert } = minimalReplacement(before.doc.toString(), doc.toString())
+  // Not back at the old text (a change that is in no history): the result counts all the same, from wherever this is.
+  const { from, to, insert } = minimalReplacement(view.state.doc.toString(), doc.toString())
   view.dispatch({ changes: { from, to, insert }, selection, userEvent: 'input.type', annotations: isolateHistory.of('before'), filter: false, scrollIntoView: true })
 }

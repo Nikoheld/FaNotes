@@ -31,6 +31,8 @@ interface Opening {
 }
 
 let opening: Opening | null = null
+/** The note chosen last, until it goes on the screen: whether somebody was typing is known from the choice. */
+let chosenPath: string | null = null
 /** A dead key (^ or ¨) was pressed: the character comes with the keypress or the input after it (ê), not with the next keydown (e). */
 let dead = false
 let editorBlurredAt = -Infinity
@@ -176,6 +178,7 @@ export const forgetTyping = () => {
 export const noteChosen = (path: string, text: boolean, writing = true) => {
   actedSince = false
   wentToField = null
+  chosenPath = path
   startWaiting(path, text, writing)
 }
 const startWaiting = (path: string, text: boolean, writing: boolean) => {
@@ -193,7 +196,7 @@ const startWaiting = (path: string, text: boolean, writing: boolean) => {
   opening = {
     path, text, keys: [],
     chosenWith: byPointer && !isTabOrBody(focused) && !inText ? focused : chosenWith,
-    timer: window.setTimeout(() => { traceHandoff('gave up'); typingNotTaken(endOpening()) }, WAIT_MS),
+    timer: window.setTimeout(() => { traceHandoff('gave up'); chosenPath = null; typingNotTaken(endOpening()) }, WAIT_MS),
   }
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('keypress', onKeyPress, true)
@@ -205,15 +208,23 @@ const startWaiting = (path: string, text: boolean, writing: boolean) => {
 export const noSwitchTo = (path: string) => { if (opening && opening.path !== path) typingNotTaken(endOpening()) }
 
 /** The chosen note got another name while it was being opened. */
-export const chosenNoteMoved = (from: string, to: string) => { if (opening?.path === from) opening.path = to }
+export const chosenNoteMoved = (from: string, to: string) => {
+  if (opening?.path === from) opening.path = to
+  if (chosenPath === from) chosenPath = to
+}
 
-/** The opening of the note at `path` ended without it. */
+/** The opening of the note at `path` ended without it, or without a text editor. */
 export const noteNotOpened = (path: string) => { if (opening?.path === path) typingNotTaken(endOpening()) }
 
-/** The note at `path` goes on the screen now. `text` is false when it has no text editor (a PDF): nothing waits any longer. */
-export const expectTextEditor = (path: string, text: boolean) => {
-  if (text) startWaiting(path, true, true)
-  else endOpening()
+/**
+ * The note at `path` goes on the screen now. `text` is false when it has no text editor (a PDF): nothing waits any longer. A
+ * note the person chose waits since then or not at all; only one that the app opens is looked at here.
+ */
+export const expectTextEditor = (path: string, text: boolean, writing = true) => {
+  const chosen = chosenPath === path
+  chosenPath = null
+  if (!text) endOpening()
+  else if (!chosen) startWaiting(path, true, writing)
 }
 
 /**

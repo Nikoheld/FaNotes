@@ -59,6 +59,8 @@ const chooseAndType = async (choose, typed, gap = 40) => {
 }
 /** The caret at the end of the small note: the person is typing there. */
 const typingInKlein = async () => { await slow(1); await row('Klein.md').dblclick(); await active('Klein'); await sleep(900); await page.locator('.cm-content').first().click(); await page.keyboard.press('Control+End'); await sleep(150) }
+/** Takes typed text back, whatever number of steps it made. */
+const undoTo = async (wanted) => { for (let step = 0; step < 12 && (await text()) !== wanted; step += 1) { await page.keyboard.press('Control+z'); await sleep(150) } }
 const letters = (count, first = 0) => Array.from({ length: count }, (_, index) => String.fromCharCode(97 + ((first + index) % 26))).join('')
 const without = (whole, part) => whole?.includes(part) ? whole.replace(part, '') : null
 
@@ -83,7 +85,7 @@ try {
     const now = await text()
     ok(`${how}: all 60 letters are in the chosen note, in one piece`, without(now, word) === seen, { now: now?.slice(0, 160) })
     // The kept ones are one step; what is typed once the editor is there is ordinary typing with steps of its own.
-    for (let step = 0; step < 6 && (await text()) !== seen; step += 1) { await page.keyboard.press('Control+z'); await sleep(200) }
+    await undoTo(seen)
     ok(`${how}: undo takes them back and nothing else`, (await text()) === seen, { now: (await text())?.slice(0, 160) })
     ok(`${how}: none is in the old note`, (await read('Klein.md')) === klein, { old: (await text())?.slice(0, 160) })
   }
@@ -100,7 +102,7 @@ try {
   ok('Backspace and Enter wait in their place', without(await text(), 'abc\nd') === before, { now: await text() })
   await page.keyboard.press('Control+z'); await sleep(200)
   ok('and one undo takes all of it back', (await text()) === before, { now: await text() })
-  for (let step = 0; step < 4 && (await text()) !== before; step += 1) { await page.keyboard.press('Control+z'); await sleep(150) }
+  await undoTo(before)
 
   // A character that comes whole (dead key, emoji panel) while the old note is still on the screen.
   await typingInKlein()
@@ -110,7 +112,7 @@ try {
   await until(async () => (await text())?.includes('êü'))
   await slow(1); await sleep(300)
   ok('ê and ü arrive whole', without(await text(), 'êü') === before, { now: await text() })
-  await page.keyboard.press('Control+z')
+  await undoTo(before)
   ok('and none is in the old note', (await read('Klein.md')) === klein, { old: await text() })
 
   // The quick switcher.
@@ -121,7 +123,7 @@ try {
   await until(async () => (await text())?.includes(letters(30).slice(-5)))
   await slow(1); await sleep(300)
   ok('quick switcher: all letters are in the chosen note', without(await text(), letters(30)) === before, { now: await text() })
-  await page.keyboard.press('Control+z')
+  await undoTo(before)
   ok('quick switcher: none is in the old note', (await read('Klein.md')) === klein, { old: await text() })
 
   // Another note is chosen before the first one could take the letters: a notice names them, no note has them.
@@ -137,7 +139,7 @@ try {
   await slow(1); await sleep(300)
   ok('another note chosen meanwhile: the notice names what was not taken', said.length === 1 && said[0].includes('„verloren“'), said)
   ok('another note chosen meanwhile: it has only its own letters', without(await text(), 'neu') === zwei, { now: await text() })
-  await page.keyboard.press('Control+z'); await sleep(200)
+  await undoTo(zwei)
   ok('the first note has none of them', (await read('Tinte.famd')) === before, { now: await text() })
   ok('the old note has none of them', (await read('Klein.md')) === klein, { old: await text() })
 
@@ -168,7 +170,39 @@ try {
     await chooseAndType(again, 'gleich')
     await sleep(700)
     ok(`the open note clicked again ${how}: the letters are in it at once`, without(await text(), 'gleich') === klein, { now: await text() })
-    for (let step = 0; step < 4 && (await text()) !== klein; step += 1) { await page.keyboard.press('Control+z'); await sleep(150) }
+    await undoTo(klein)
+  }
+
+  // The pen tools are out: nobody is typing, a letter is one of their shortcuts and waits for no note.
+  for (const [how, choose] of [['in the list', () => click(row('Tinte.famd'))], ['on its tab', () => click(tab('Tinte'))]]) {
+    await typingInKlein()
+    await page.keyboard.press('Control+d'); await page.locator('.editor-toolbar.is-ink').waitFor(); await sleep(400)
+    const pen = await choose()
+    await page.evaluate(() => { window.__handoffTrace = [] })
+    await slow(CPU)
+    await chooseAndType(pen, 'kkk', 3)
+    await active('Tinte'); await slow(1); await sleep(1200)
+    const trace = await page.evaluate(() => window.__handoffTrace)
+    ok(`with the pen tools out, a note chosen ${how}: a letter is not typed into it`, (await text()) === before && !trace.some((entry) => entry.includes('held ')), { now: (await text())?.slice(0, 80), trace })
+    await typingInKlein()
+    if (await page.locator('.editor-toolbar.is-ink').count()) { await page.keyboard.press('Control+d'); await sleep(500) }
+  }
+
+  // The calendar is opened in front while the note is still being opened: no editor follows, so nothing waits any more.
+  {
+    await typingInKlein()
+    const note = await digit('Tinte')
+    await slow(CPU)
+    await Promise.all(note())
+    await page.evaluate(() => { document.querySelector('button[aria-label="Kalender öffnen"]').click(); document.activeElement?.blur() })
+    await until(() => page.evaluate(() => !document.querySelector('.paper-view')))
+    await slow(1); await sleep(2500)
+    await page.evaluate(() => { document.activeElement?.blur(); window.__reached = []; window.addEventListener('keydown', (event) => window.__reached.push([event.key, event.target.tagName])) })
+    await page.keyboard.press('q'); await page.keyboard.press(' ')
+    const reached = await page.evaluate(() => window.__reached)
+    ok('another page opened in front of the note: its keys reach it', reached.length === 2, { reached, active: await page.evaluate(() => document.querySelector('.note-tab.active')?.innerText) })
+    await sleep(300)
+    ok('and nothing is typed into the note behind it', (await read('Tinte.famd')) === before, { now: (await text())?.slice(0, 80) })
   }
 
   // A field keeps its keys, and the keyboard stays there when the note appears.
