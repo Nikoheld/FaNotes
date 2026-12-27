@@ -2511,15 +2511,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun currentFolder(): String = parentFolderOf(open.value?.path.orEmpty())
 
-    fun createNote(title: String, parent: String = "") {
+    fun createNote(title: String, parent: String = "", onCreated: () -> Unit = {}) {
         viewModelScope.launch {
             val path = try {
                 val paper = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).paper
                 withContext(Dispatchers.IO) { graph.store.createMarkdown(parent.trim('/'), title, paper = paper) }
-            } catch (_: Exception) {
-                message.value = "Eine Notiz mit diesem Namen gibt es schon."
+            } catch (error: Exception) {
+                message.value = if (error is IllegalStateException) "Eine Notiz mit diesem Namen gibt es schon."
+                else ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht erstellt werden.")
                 return@launch
             }
+            onCreated()
             refreshTree()
             openPath(path, force = true)
         }
@@ -2569,14 +2571,24 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         persistExpandedFolders()
     }
 
-    fun createFolder(title: String, parent: String = "") {
+    fun createFolder(title: String, parent: String = "", onCreated: () -> Unit = {}) {
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { graph.store.createFolder(parent.trim('/'), title) }
-            } catch (_: Exception) {
-                message.value = "Ein Ordner mit diesem Namen gibt es schon."
+                val made = withContext(Dispatchers.IO) {
+                    val name = ch.fasrv.fanotes.vault.safeNoteName(title)
+                    val there = graph.vault.list(parent.trim('/')).any { it.path.trimEnd('/').substringAfterLast('/').equals(name, ignoreCase = true) }
+                    if (!there) graph.store.createFolder(parent.trim('/'), title)
+                    !there
+                }
+                if (!made) {
+                    message.value = "Einen Ordner mit diesem Namen gibt es schon."
+                    return@launch
+                }
+            } catch (error: Exception) {
+                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Der Ordner konnte nicht erstellt werden.")
                 return@launch
             }
+            onCreated()
             refreshTree()
         }
     }
@@ -5133,6 +5145,40 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val searchQuery = MutableStateFlow("")
     val searchHits = MutableStateFlow<List<SearchHit>>(emptyList())
     val homework = MutableStateFlow(HomeworkDocument(emptyList()))
+    private val typedTasks = HashMap<String, TypedTask>()
+
+    /** What was typed for a new task and not added yet; each vault has its own. */
+    internal fun typedTask() = typedTasks.getOrPut(graph.vaultId) { TypedTask() }
+
+    /** The Tasks page opens: a form without title and notes starts anew, with no date of an older task. */
+    internal fun openTaskForm() { if (typedTasks[graph.vaultId]?.empty == true) typedTasks.remove(graph.vaultId) }
+
+    private val editedTasks = androidx.compose.runtime.mutableStateMapOf<String, TypedTask>()
+
+    /** The open change of the task [id], or null. */
+    internal fun editedTask(id: String) = editedTasks["${graph.vaultId}\n$id"]
+
+    /** Changed forms, by task, of the tasks that are not among [shown]: deleted meanwhile, or not in the chosen list. */
+    internal fun editedTasksBeside(shown: Set<String>) = editedTasks.filter { (key, typed) -> key.substringBefore('\n') == graph.vaultId && key.substringAfter('\n') !in shown && typed.changed }
+        .mapKeys { it.key.substringAfter('\n') }
+
+    internal fun editTask(task: HomeworkTask) { editedTasks.getOrPut("${graph.vaultId}\n${task.id}") { TypedTask(task) } }
+
+    internal fun closeEditedTask(id: String) { editedTasks.remove("${graph.vaultId}\n$id") }
+
+    internal val listUndo = MutableStateFlow<ListUndo?>(null)
+
+    private fun offerUndo(notice: String, undo: () -> Unit) {
+        listUndo.value = ListUndo(notice, graph.vaultId, undo)
+        message.value = notice
+    }
+
+    fun undoListChange() {
+        val last = listUndo.value ?: return
+        listUndo.value = null
+        message.value = null
+        if (last.vault == graph.vaultId) last.undo()
+    }
     val calendar = MutableStateFlow(emptyCalendar())
     val books = MutableStateFlow<List<SubjectBook>>(emptyList())
     val folderColors = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -5751,12 +5797,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     file.source?.let { copy -> withContext(Dispatchers.IO) { copy.delete() } }
                 }
             }
+            val taken = imported
             if (sharedText != null && sharedText.second.isNotBlank()) {
                 val (title, body) = ch.fasrv.fanotes.vault.sharedTextNote(sharedText.first, sharedText.second)
                 val path = runCatching {
                     withContext(Dispatchers.IO) { graph.store.importMarkdownNote(folder, "$title.md", body, paper = paper) }
                 }.getOrNull()
-                if (path != null) {
+                if (path == null) skipped += 1 else {
                     imported += 1
                     last = path
                 }
@@ -5768,7 +5815,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 showDestination("notes")
                 graph.engine.notifyLocalChange()
             }
-            message.value = ch.fasrv.fanotes.vault.incomingSummary(imported, skipped, tooLarge)
+            message.value = if (files.size > ch.fasrv.fanotes.vault.INCOMING_MAX_FILES) ch.fasrv.fanotes.desk.chromeFormat("{1} von {2} Dateien übernommen.", "$taken", "${files.size}") { ch.fasrv.fanotes.desk.ChromeText.ui(it) }
+            else ch.fasrv.fanotes.vault.incomingSummary(imported, skipped, tooLarge)
         }
     }
 
@@ -6723,12 +6771,41 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         publishHomeworkCalendar(next)
     }
 
-    fun removeHomework(id: String) {
-        // With a tombstone, as on the desktop: a merge with another device's list does not bring the task back.
-        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(homework.value, id) ?: return
+    fun updateHomework(id: String, title: String, subject: String, due: String, kind: String, dueTime: String, notes: String, priority: String) {
+        val draft = ch.fasrv.fanotes.desk.prepareHomeworkDraft(title, notes, subject, due, dueTime, kind, priority) ?: return
+        val current = homework.value
+        val task = current.tasks.find { it.id == id } ?: run {
+            addHomework(title, subject, due, kind, dueTime, notes, priority)
+            message.value = TASK_ANEW_NOTICE
+            return
+        }
+        val was = editedTask(id)?.was ?: task
+        val changed = withTypedChange(
+            was,
+            was.copy(
+                title = draft.title, notes = draft.notes, subject = draft.subject, dueDate = draft.dueDate, dueTime = draft.dueTime,
+                kind = draft.kind, priority = draft.priority,
+            ),
+            task,
+        )
+        if (changed == task) return
+        saveHomework(current.copy(tasks = current.tasks.map { if (it.id == id) changed.copy(updatedAt = ch.fasrv.fanotes.desk.homeworkStamp(current, id)) else it }))
+    }
+
+    private fun saveHomework(next: HomeworkDocument) {
         homework.value = next
         persistHomeworkNote(serializeHomeworkMarkdown(next))
         publishHomeworkCalendar(next)
+    }
+
+    private fun offerTaskBack(task: HomeworkTask) = offerUndo("Aufgabe gelöscht.") { saveHomework(withTaskBack(homework.value, task)) }
+
+    fun removeHomework(id: String) {
+        val task = homework.value.tasks.find { it.id == id }
+        // With a tombstone, as on the desktop: a merge with another device's list does not bring the task back.
+        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(homework.value, id) ?: return
+        saveHomework(next)
+        task?.let(::offerTaskBack)
     }
 
     fun loadCalendar() {
@@ -7046,8 +7123,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }.getOrNull()
 
-    fun addCalendarEvent(title: String, day: String, calendarId: String, recurrence: String = "none", time: String = "") {
-        val clock = time.trim().takeIf { Regex("""\d{2}:\d{2}""").matches(it) }
+    /** False: [time] is no time, and nothing was added (it used to become an entry for the whole day). */
+    fun addCalendarEvent(title: String, day: String, calendarId: String, recurrence: String = "none", time: String = ""): Boolean {
+        val typed = time.trim().let { if (Regex("""\d:\d{2}""").matches(it)) "0$it" else it }
+        val clock = ch.fasrv.fanotes.desk.homeworkTimeValue(typed)?.takeIf { it.isNotEmpty() }
+        if (clock == null && typed.isNotEmpty()) {
+            message.value = "Uhrzeit als HH:MM eingeben."
+            return false
+        }
         val start = if (clock == null) day else "${day}T$clock"
         val end = if (clock == null) {
             day
@@ -7067,10 +7150,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             recurrence = if (recurrence in setOf("daily", "weekly", "monthly", "yearly")) recurrence else "none",
         )
         saveCalendar(calendar.value.copy(events = calendar.value.events + event))
+        return true
     }
 
     fun deleteCalendarEvent(eventId: String) {
-        saveCalendar(ch.fasrv.fanotes.desk.deleteCalendarEvent(calendar.value, eventId))
+        changeEvent(eventId, "Termin gelöscht.", "Serie gelöscht.") { ch.fasrv.fanotes.desk.deleteCalendarEvent(it, eventId) }
     }
 
     fun duplicateCalendarEvent(eventId: String) {
@@ -7078,12 +7162,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun shiftCalendarEvent(eventId: String, days: Long) {
-        saveCalendar(ch.fasrv.fanotes.desk.shiftCalendarEvent(calendar.value, eventId, days))
+        changeEvent(eventId, "Termin verschoben.", "Serie verschoben.") { ch.fasrv.fanotes.desk.shiftCalendarEvent(it, eventId, days) }
     }
 
     fun skipCalendarOccurrence(eventId: String, day: String) {
         val date = runCatching { java.time.LocalDate.parse(day) }.getOrNull() ?: return
-        saveCalendar(ch.fasrv.fanotes.desk.skipCalendarOccurrence(calendar.value, eventId, date))
+        changeEvent(eventId, "Termin gelöscht.", "Termin gelöscht.") { ch.fasrv.fanotes.desk.skipCalendarOccurrence(it, eventId, date) }
     }
 
     fun createCalendarList(name: String) {
@@ -7115,9 +7199,49 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         saveCalendar(ch.fasrv.fanotes.desk.resizeCalendarOccurrence(calendar.value, key, end))
     }
 
+    /** Changes one event; the notice about it brings the event back as it was, a series with all its days. */
+    private fun changeEvent(eventId: String, notice: String, series: String, change: (ch.fasrv.fanotes.desk.CalendarDocument) -> ch.fasrv.fanotes.desk.CalendarDocument) {
+        val event = calendar.value.events.find { it.id == eventId } ?: return
+        saveCalendar(change(calendar.value))
+        // A deleted task is offered back once it is out of the list.
+        if (ch.fasrv.fanotes.desk.isHomeworkEventId(eventId)) return
+        offerUndo(if (event.recurrence == "none" || event.recurrence.isBlank()) notice else series) {
+            val now = calendar.value
+            saveCalendar(now.copy(events = if (now.events.any { it.id == eventId }) now.events.map { if (it.id == eventId) event else it } else now.events + event))
+        }
+    }
+
     private fun saveCalendar(next: ch.fasrv.fanotes.desk.CalendarDocument) {
+        val before = calendar.value
         calendar.value = next
+        if (changesHomeworkEvents(before, next)) return changeTasksOf(before, next)
         persistCalendarNote(serializeCalendarMarkdown(next))
+    }
+
+    /** The entry of a task is made from the task on every load. What was changed on it goes into the task, or it would be gone. */
+    private fun changeTasksOf(before: ch.fasrv.fanotes.desk.CalendarDocument, after: ch.fasrv.fanotes.desk.CalendarDocument) {
+        val vault = graph.vaultId
+        viewModelScope.launch {
+            managedNoteMutex.withLock {
+                // Read failed, or an older change still waits: nothing is known about the task, so nothing is written.
+                val read = if (graph.vaultId != vault || !saveWaiting(homeworkCopy)) null
+                else withContext(Dispatchers.IO) { runCatching { managedText(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH) } }.takeIf { it.isSuccess }
+                val raw = read?.getOrNull()
+                val tasks = read?.let { (loadHomeworkMarkdown(raw.orEmpty()) as? NoteMarkdownLoad.Ready)?.document }
+                if (tasks == null) {
+                    message.value = if (read == null) SAVE_FAILED_NOTICE else HOMEWORK_UNREADABLE
+                    if (graph.vaultId == vault) loadCalendar()
+                    return@launch
+                }
+                val edit = homeworkCalendarEdit(before, after, tasks)
+                if (edit.homework != tasks) writeManaged(homeworkSave(serializeHomeworkMarkdown(edit.homework), raw, -1))
+                tasks.tasks.singleOrNull { task -> edit.homework.tasks.none { it.id == task.id } }?.let(::offerTaskBack)
+                if (edit.orphans.isNotEmpty()) message.value = TASK_GONE_NOTICE
+                val shown = applyHomeworkToCalendar(calendar.value.copy(events = calendar.value.events + edit.orphans), edit.homework)
+                calendar.value = shown
+                persistCalendarNote(serializeCalendarMarkdown(shown))
+            }
+        }
     }
 
     fun swapSplit() {
