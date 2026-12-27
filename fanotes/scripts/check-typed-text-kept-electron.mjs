@@ -63,7 +63,7 @@ const answersGetLost = async (lost) => {
     }
     return true
   })()`
-  const answer = await new Promise((resolve) => { inspector.onmessage = (message) => resolve(JSON.parse(message.data)); inspector.send(JSON.stringify({ id: Date.now(), method: 'Runtime.evaluate', params: { expression, returnByValue: true } })) })
+  const answer = await new Promise((resolve) => { inspector.onmessage = (message) => resolve(JSON.parse(message.data)); inspector.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } })) })
   if (answer.result?.result?.value !== true) throw new Error(`the write could not be held: ${JSON.stringify(answer).slice(0, 300)}`)
 }
 const end = async () => { inspector?.close(); await stop(app, browser).catch(() => undefined); profile.dispose() }
@@ -76,7 +76,7 @@ try {
   page.setDefaultTimeout(8000)
   await dismissNotices(page)
   const settled = async (name, check) => { let last; const done = await until(() => { try { last = check() } catch (error) { last = String(error) } return last === true }, name, 6000).then(() => true, () => false); ok(name, done, done ? '' : JSON.stringify(last)) }
-  const part = async (name, run) => { try { await run() } catch (error) { ok(name, false, String(error).split('\n')[0]); await page.keyboard.press('Escape') } }
+  const part = async (name, run) => { try { await run() } catch (error) { ok(name, false, String(error).split('\n')[0]); await page.keyboard.press('Escape'); await cancel().catch(() => undefined) } }
   const openTasks = async () => { if (!await page.locator('.homework-composer').count()) await page.getByRole('button', { name: /Aufgaben: Hausaufgaben/u }).click(); await page.waitForSelector('.homework-card') }
   const openCalendar = async (view) => { if (!await page.locator('.cal-main').count()) await page.getByRole('button', { name: 'Kalender öffnen' }).click(); await page.waitForSelector('.cal-views'); await page.locator('.cal-views button', { hasText: new RegExp(`^${view}$`, 'u') }).click() }
   const title = page.locator('.homework-composer input[required]')
