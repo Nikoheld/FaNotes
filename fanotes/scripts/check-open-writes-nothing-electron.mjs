@@ -332,7 +332,7 @@ const marksOf = (view) => view.evaluate(() => {
 const marksApart = (left, right) => (Object.keys(left).sort().join() === Object.keys(right).sort().join() ? Math.max(...Object.entries(left).flatMap(([key, spot]) => spot.map((value, k) => Math.abs(value - right[key][k])))) : Infinity)
 
 const againPart = async () => {
-  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich', 'Dazwischen', 'Luecke']
+  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich', 'Dazwischen', 'Luecke', 'Frei']
   const profile = createProfile('open-writes-again-', { shapeSnapSensitivity: 0, beautifyHandwriting: false })
   const at = (name) => path.join(profile.vault, `${name}.famd`)
   writeNotes(profile.vault, ['Mitte', 'Anfang'])
@@ -508,28 +508,22 @@ const againPart = async () => {
       await view.keyboard.press('Control+d')
       await same('Dazwischen', 'a version between the link and the ink', wanted, 7)
     })
-    // Known and open: another PROGRAM (a cloud folder's client, FaNotes on another computer with the same network folder) that
-    // replaces the file between the app's last look at it and the rename is not seen, and its stroke is gone. FaNotes' own sync
-    // cannot do that, both take the same lock (check-companion-lock-electron.mjs). Neither passed nor failed, it is only told.
-    // Once a save notices this too, the line below turns red: then make a real check of it.
-    if (only.has('Luecke')) {
-      await opened('Luecke')
-      held.arm('Luecke.famd', 'gap')
+    // Another program (a cloud folder's client, FaNotes on another computer with the same network folder) is in no lock of ours. It
+    // replaces the file after the app's last look at it, or in the moment the name is free (electron/replace-read.cjs).
+    for (const [name, where, label] of [['Luecke', 'gap', 'another program, right before the file is replaced'], ['Frei', 'free', 'another program, while the name is free']]) await run(name, async () => {
+      const wanted = await opened(name)
+      const other = oneMore(name)
+      held.arm(`${name}.famd`, where)
       await stroke(300, 700)
       await held.reached()
-      put('Luecke', oneMore('Luecke'))
+      put(name, other)
       held.release()
-      await report('Luecke', false)
-      await until(() => heightsIn('Luecke').some((y) => Math.abs(y - 700) < 4), 'the stroke drawn here is saved', 20_000).catch(() => {})
-      await sleep(1500)
-      const heights = heightsIn('Luecke')
-      const [own, other] = [700, 900].map((want) => heights.some((y) => Math.abs(y - want) < 4))
-      ok('again, Luecke: the stroke drawn here is in the file', own, `strokes at ${heights.join(' ')}`)
-      if (other) ok('again, Luecke: this gap is closed now, make a check of the known open item', false)
-      else console.log(`KNOWN OPEN again, Luecke: another program replaced the file between the last look and the rename; its stroke (900) is lost -> strokes at ${heights.join(' ')}`)
-      await sleep(1500)
+      await report(name, false)
+      await bothSaved(name)
+      await sleep(3000)
       await view.keyboard.press('Control+d')
-    }
+      await same(name, label, wanted, 7)
+    })
     await quit(app, view)
   } finally { await stop(app, browser); profile.dispose() }
 }

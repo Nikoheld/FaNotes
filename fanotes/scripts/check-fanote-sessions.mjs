@@ -878,23 +878,27 @@ await test('an archive replaced while a busy rename is retried (Windows) is not 
   const read = await store.readFanoteFile(file)
   const ours = (await core.writeFanote({ kind: 'markdown', title: 'Belegt', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z', generator: GENERATOR, entries: new Map([['note.md', utf8('lokal')]]) })).bytes
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')
-  const realRename = fsp.rename
+  const theirs = path.join(path.dirname(vault), 'Belegt.fremd')
+  await makeArchive(theirs, { entries: { 'note.md': utf8('von aussen') } })
+  const files = require('node:fs')
+  const realRename = files.renameSync
   let attempts = 0
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' })
-  require('node:fs/promises').rename = async (from, to) => {
-    if (to !== file) return realRename(from, to)
+  files.renameSync = (from, to) => {
+    if (from !== file && to !== file) return realRename(from, to)
     attempts += 1
     if (attempts > 1) return realRename(from, to)
     // Busy because the other program is just putting its own version there.
-    await makeArchive(file, { entries: { 'note.md': utf8('von aussen') } })
+    realRename(theirs, file)
     throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
   }
   try {
     await assert.rejects(store.writeFanoteFile(file, ours, { replaces: read }), { code: 'fanote-archive-changed' })
   } finally {
-    require('node:fs/promises').rename = realRename
+    files.renameSync = realRename
     Object.defineProperty(process, 'platform', platform)
   }
+  assert.ok(attempts > 0)
   assert.equal(await (await readArchive(file)).readText('note.md'), 'von aussen')
   assert.deepEqual(await fsp.readdir(vault), ['Belegt.fanote'])
 })

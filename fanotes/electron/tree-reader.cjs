@@ -3,6 +3,7 @@
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { noticeSetAside, setAsideOf } = require('./replace-read.cjs')
 
 const STORY_FOLDER = /\.story$/iu
 
@@ -96,6 +97,7 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
         if (!mapped) throw error
         continue
       }
+      for (const { name } of directoryEntries) if (setAsideOf(name)) noticeSetAside(path.join(scan, name))
       if (mapped) await onLinkedListing(scan, directoryEntries)
       const scanReal = mapped ? await withTreeIoSlot(() => fsp.realpath(scan)).catch(() => null) : containRoot
       if (mapped && !scanReal) continue
@@ -192,6 +194,7 @@ function createTreeReader({ folderLocations, folderLocationMap, withTreeIoSlot, 
         if (!mapped) throw error
         continue
       }
+      for (const { name } of directoryEntries) if (setAsideOf(name)) noticeSetAside(path.join(scan, name))
       if (mapped) await onLinkedListing(scan, directoryEntries)
       const scanReal = mapped ? await withTreeIoSlot(() => fsp.realpath(scan)).catch(() => null) : containRoot
       if (mapped && !scanReal) continue

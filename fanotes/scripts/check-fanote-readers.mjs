@@ -222,7 +222,7 @@ try {
   })
 
   await test('the stand-alone MCP runtime ships the archive reader', async () => {
-    for (const name of ['fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs']) {
+    for (const name of ['fanote-layout.cjs', 'fanote-store.cjs', 'fanote-core.bundle.cjs', 'exclusive-publish.cjs', 'replace-read.cjs', 'replace-read-worker.cjs', 'conflict-copy.cjs']) {
       assert.ok(host.includes(`'${name}'`), name)
       assert.ok(fs.existsSync(path.join(root, 'electron', name)), name)
     }
