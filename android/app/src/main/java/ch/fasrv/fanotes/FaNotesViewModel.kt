@@ -7301,14 +7301,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         rememberTags(savedSplit.path, savedSplit.markdown)
         refreshBacklinks(savedSplit.path)
         refreshOverlays()
+        // Both notes are in their files, and a split save from before the exchange has nothing to say about the new one.
+        // Said here, before the first wait: from now on both panes are written on, and such an edit stays unsaved.
+        splitSaveJob?.cancel()
+        splitSaveGeneration += 1
+        unsaved.value = false
+        savePhase.value = "saved"
+        splitUnsaved.value = false
         loadBackdrop(savedSplit)
         if (graph.vaultId != home) return
         refreshBook(savedSplit)
         noteTrail.value = visitNote(noteTrail.value, savedSplit.path)
         rememberLastOpen(savedSplit.path)
-        unsaved.value = false
-        savePhase.value = "saved"
-        splitUnsaved.value = false
         canvasToken.value += 1
         persistWorkspace()
     }
