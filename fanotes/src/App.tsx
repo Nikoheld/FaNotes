@@ -349,6 +349,7 @@ import { noteAfterMove, noteMoveShown, noteMoveTurn, notePathNow, recordNoteMove
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
 import { expectTextEditor, traceHandoff } from './lib/editorHandoff'
+import { createListWriter, type ListWriter } from './lib/listWrites'
 import { forgetTabSnapshot, hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, tabSnapshotShown, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
@@ -452,6 +453,7 @@ import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSea
 import { readNoteTags, TAG_SCAN_BATCH } from './lib/noteTagScan'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
+import { setTypedTextScope } from './lib/typedText'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
 import { useArchiveReadOnly } from './lib/useArchiveReadOnly'
 import { windowTitleFor } from './lib/windowTitle'
@@ -529,6 +531,7 @@ const InsertPdfDialog = lazy(() => import('./components/InsertPdfDialog').then((
 const WorksheetLayer = lazy(() => import('./components/WorksheetLayer').then((module) => ({ default: module.WorksheetLayer })))
 import { usePdfSidePages } from './components/usePdfSidePages'
 import { useNoteInsert } from './components/useNoteInsert'
+import { holdLooks, waitNoLonger } from './lib/noteInsert/stepGate'
 import { briefHintMs, isBriefHint } from './lib/briefHint'
 import { markNoteOpenOrigin } from './lib/sidebarCalm'
 import { windowTop } from './lib/windowTop'
@@ -903,8 +906,11 @@ const acceptOfficeNotes = () => { try { localStorage.setItem(OFFICE_NOTES_ACCEPT
  * points at. Every path that opens ink for a note goes through this, so the
  * pen never resumes from an older copy of the page.
  */
-/** `fresh`: the file was just written, so a read that began before does not count. */
-const readNoteInk = async (path: string, content: string, fresh = false): Promise<DrawingLibraryDocument | null> => {
+/**
+ * `fresh`: the file was just written, so a read that began before does not count. `sure`: for a board, a read that failed is
+ * thrown and never taken for a page without ink (the web app has its notes in memory: asking again would answer the same).
+ */
+const readNoteInk = async (path: string, content: string, { fresh = false, sure = false } = {}): Promise<DrawingLibraryDocument | null> => {
   // A file outside the vault has no ink, whatever its text says.
   if (isExternalNotePath(path)) return null
   const markerId = noteInkId(content)
@@ -924,6 +930,7 @@ const readNoteInk = async (path: string, content: string, fresh = false): Promis
     } catch (error) {
       // Strokes are there that nobody could read: a board given this shows that and stays read-only, instead of an empty page to write on.
       if (isUnreadableInkRecord(error)) return unreadableInkDocument(markerId)
+      if (sure && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview') throw error
       // Fall through to the drawing library.
     }
   }
@@ -1194,6 +1201,7 @@ export default function App({ startupBootstrap }: AppProps) {
   // Heading-fold memory is scoped per vault (hash of the vault path).
   const headingFoldScopeRef = useRef('')
   headingFoldScopeRef.current = headingFoldScope(bootstrap?.vaultPath)
+  setTypedTextScope(bootstrap?.vaultPath ?? '')
   const [foldSlot, setFoldSlot] = useState<HTMLElement | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [lmStudioOpen, setLmStudioOpen] = useState(false)
@@ -1481,6 +1489,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteLinksRef = useRef<NoteLinkRecord[]>([])
   /** The note whose stored links `noteLinksRef` holds; null until they are read (or when the read failed). */
   const noteLinksPathRef = useRef<string | null>(null)
+  const noteLinkWriterRef = useRef<ListWriter<NoteLinkRecord> | null>(null)
   const noteTextFieldsRef = useRef<NoteTextField[]>([])
   /** The boxes as last read from or written to disk, per note: the common ground of the next per-box merge. */
   /** Per note the boxes on disk as this window last saw them. None for a note whose boxes are not read yet, or could not be read. */
@@ -1654,7 +1663,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
   useEffect(() => { tabsRef.current = tabs }, [tabs])
   useEffect(() => { pruneTabState(new Set(tabs.map((tab) => tab.path))) }, [pruneTabState, tabs])
-  useEffect(() => { activePathRef.current = activePath }, [activePath])
+  // A layout effect, before the one that reads the page of the note that opens: a deleted note leaves its place to the next one
+  // by state alone, and that read asks at once whether its note is still the open one.
+  useLayoutEffect(() => { activePathRef.current = activePath }, [activePath])
   useEffect(() => { splitPathRef.current = splitPath }, [splitPath])
   useEffect(() => { saveSplitLayout(splitLayout) }, [splitLayout])
   useEffect(() => { if (!splitPath) setFocusedPane('main') }, [splitPath])
@@ -1905,6 +1916,14 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [penLifted])
   const boardInUse = useCallback(() => drawingDirtyRef.current || handOnSheet() || Boolean(drawingBoardRef.current?.inUse()), [])
   /**
+   * The note was just opened and its page is still being read. Nothing may ask for it in place of that read: an answer that
+   * comes after a stroke is not taken, and the board then waited for its page for good and never saved. `bringInk` comes after it.
+   */
+  const pageStillRead = useCallback((path: string) => {
+    const { path: shown, pending, document } = drawingSessionRef.current
+    return shown === path && Boolean(pending) && !document
+  }, [])
+  /**
    * The only way the board of the open note is made again for a page that changed. Nothing happens between the look at the
    * board and the new one (`flushSync`), so no stroke can begin on a board that is about to go. In use: once it no longer is,
    * from the file as it is then.
@@ -1917,15 +1936,21 @@ export default function App({ startupBootstrap }: AppProps) {
     arrivedInkTurnRef.current += 1
     flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
   }, [boardInUse])
+  const readOpeningPageRef = useRef<(requestId: number, path: string, content: string) => void>(() => undefined)
   /** The page the app itself wrote into the open note: always a new board, never one that has the page from before. */
   const showWrittenInk = useCallback(async (path: string, content: string) => {
-    const document = await readNoteInk(path, content, true)
+    const document = await readNoteInk(path, content, { fresh: true, sure: true }).catch(() => undefined)
     if (activePathRef.current !== path) return
     await handOverBoard(path)
     if (activePathRef.current !== path) return
     arrivedInkTurnRef.current += 1
     const requestId = ++drawingLoadRequestRef.current
     drawingDirtyRef.current = false
+    if (document === undefined) {
+      flushSync(() => setDrawingSession({ key: requestId, document: null, path, pending: true }))
+      readOpeningPageRef.current(requestId, path, content)
+      return
+    }
     flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
   }, [handOverBoard])
   /** The open board could not take a changed page in place: it is made again. */
@@ -1967,10 +1992,10 @@ export default function App({ startupBootstrap }: AppProps) {
       await new Promise((resolve) => { window.setTimeout(resolve, remake && !attempt ? 0 : externalInkRetryDelay(attempt)) })
       if (over()) return
       const shown = drawingSessionRef.current
-      if (boardInUse() || shown.path !== path || (shown.pending && !shown.document) || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
+      if (boardInUse() || shown.path !== path || pageStillRead(path) || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
       const requestId = ++drawingLoadRequestRef.current
       const tab = tabsRef.current.find((candidate) => candidate.path === path)
-      const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '').catch(() => undefined)
+      const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '', { sure: true }).catch(() => undefined)
       if (over()) return
       // The read takes time: a stroke can have begun since.
       if (document === undefined || requestId !== drawingLoadRequestRef.current || boardInUse()) continue
@@ -1980,7 +2005,7 @@ export default function App({ startupBootstrap }: AppProps) {
       else showArrivedInk(path, document, requestId)
       return
     }
-  }, [boardInUse, remakeBoard, showArrivedInk])
+  }, [boardInUse, pageStillRead, remakeBoard, showArrivedInk])
   bringInkRef.current = (path, options) => { void bringInk(path, options) }
   // Test-only, like `__injectRemoteChange`: the page of the open note as the file has it now reaches the board at once,
   // as when a change is applied just as the pen touches down (the sync layer holds a change back while a stroke is drawn).
@@ -2131,6 +2156,28 @@ export default function App({ startupBootstrap }: AppProps) {
   const splitTab = splitPath ? tabs.find((tab) => tab.path === splitPath) ?? null : null
   // The outline and backlinks follow the pane that has focus.
   const inspectorTab = focusedPane === 'split' && splitTab ? splitTab : activeTab
+  /**
+   * The page of the note that opens. Its board waits for it (`pending`) and writes nothing until then, so this read ends only
+   * with a page or with another note: one that failed is asked again.
+   */
+  readOpeningPageRef.current = (requestId, path, content) => {
+    const wanted = () => requestId === drawingLoadRequestRef.current && activePathRef.current === path
+    void (async () => {
+      for (let attempt = 0; wanted(); attempt += 1) {
+        const tab = tabsRef.current.find((candidate) => candidate.path === path)
+        const document = await readNoteInk(path, attempt ? pendingWrites.current.get(path) ?? tab?.content ?? '' : content, { sure: true }).catch(() => undefined)
+        if (!wanted()) return
+        // Also after a failed read: text boxes and links do not wait for ink that may never come.
+        setInkReadPath(path)
+        if (document !== undefined) {
+          // A board with strokes that waited for this page stays, also when the pen was put away meanwhile.
+          setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current || drawingDirtyRef.current, drawingSessionFromLoad(requestId, document)), path })
+          return
+        }
+        await new Promise((resolve) => { window.setTimeout(resolve, Math.min(5_000, 250 * 2 ** attempt)) })
+      }
+    })()
+  }
   // A layout effect: handwriting read before the switch (prepareDocumentOpen)
   // mounts in the same commit as the note's text, not one paint later.
   useLayoutEffect(() => {
@@ -2183,19 +2230,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
     // Saved handwriting loads in both input modes; keyboard mode mounts it
     // inert and only when the note has ink (overlaySessionAfterInkReady).
-    const load = () => {
-      void readNoteInk(path, content).then((document) => {
-        if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path) return
-        setDrawingSession({
-          ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)),
-          path,
-        })
-        setInkReadPath(path)
-      })
-    }
     // Not prepared in time (a slow read): the ink is read now, not when the
     // window is next idle, so it follows the text as closely as it can.
-    load()
+    readOpeningPageRef.current(requestId, path, content)
   }, [activeTab?.path])
 
   // A layout effect: with the companion read before the switch, the text
@@ -2225,6 +2262,8 @@ export default function App({ startupBootstrap }: AppProps) {
     // on this sheet (nor remapped with it and written into this note) while its own are still being read.
     noteLinksRef.current = []
     noteLinksPathRef.current = null
+    // A change of the links that could not be written (of the note that is left, too) is tried once more.
+    noteLinkWriterRef.current?.retry(path)
     setNoteLinks([])
     if (!path) {
       textFieldSavePathRef.current = null
@@ -2648,6 +2687,14 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Strokes kept for the board of a note (`keepStrokesFor`). `waits`: another note may not take its place yet; `off`: they are on no board yet. */
   const keptStrokesRef = useRef(new Set<{ path: string; waits: () => boolean; off: () => boolean; end: () => void }>())
+  /** Strokes on a board whose page is still not read cannot be written: they are kept for the recovery of unsaved work. */
+  const holdBlockedInk = useCallback(() => {
+    const payload = drawingBoardRef.current?.unsavedInk()
+    const note = payload?.notePath ?? activePathRef.current
+    if (!payload || !note) return
+    const { inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...held } = payload
+    heldInkRef.current.set(note, { ...held, noteRelativePath: note })
+  }, [])
   /** `withPen`: the page goes now, so the stroke under the pen is unsaved ink as well; else it is finished first and saved then. */
   const flushDrawing = useCallback(async (withPen = false) => {
     if (withPen && drawingBoardRef.current?.penDown()) drawingDirtyRef.current = true
@@ -2672,10 +2719,11 @@ export default function App({ startupBootstrap }: AppProps) {
       drawingDirtyRef.current = false
       return true
     } catch (error) {
+      holdBlockedInk()
       toast(error instanceof Error ? error.message : 'Handschrift konnte nicht gespeichert werden.', 'error')
       return false
     }
-  }, [toast])
+  }, [holdBlockedInk, toast])
 
   const flushWorksheets = useCallback(async () => {
     if (!worksheetDirtyIdsRef.current.size) return true
@@ -3007,7 +3055,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // Pictures with their size in the first frame: the sheet and its ink stay put.
       work.push(import('./components/MarkdownEditor').then((editor) => editor.prepareNoteImages(path, content)))
     }
-    work.push(readNoteInk(path, content).then((document) => {
+    work.push(readNoteInk(path, content, { sure: true }).then((document) => {
       preparedInkRef.current = { path, content, at: Date.now(), document }
       if (document || drawingOpenRef.current) return loadDrawingBoardModule()
       return undefined
@@ -3899,7 +3947,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The versions this text was made from. The file may hold one of them, nothing else: a version written meanwhile
     // (the sync merged another device's edit into it) is refused, merged into the tab and saved with it.
     const basedOn = tabsRef.current.find((candidate) => candidate.path === path)
-    const expect = statistics && !outside ? [noteTextFingerprint(content)] : basedOn && !outside && !isPdfNotePath(path) ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
+    const expect = statistics && !outside ? [noteTextFingerprint(content)] : basedOn && !outside ? savableVersions(tabOwnWritesRef.current.get(path), basedOn.savedContent) : undefined
     if (outside && options?.untyped) return true
     // A statistics-only write (no typing happened) must not flash "Speichern…".
     if (!options?.quiet) setSaveState('saving')
@@ -3946,7 +3994,7 @@ export default function App({ startupBootstrap }: AppProps) {
           syncEngine.markCleared(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path)
         }
         // `expect` held: the tab was made from the whole file on the disk, so a much shorter text is a real cut.
-        if (expect && !options?.untyped) syncEngine.markEdited(path)
+        if (expect && !options?.untyped && !isPdfNotePath(path)) syncEngine.markEdited(path)
         syncEngine.notifyLocalChange()
       }
       if (!outside) publicShareLive.noteSaved(path, visibleContent)
@@ -4429,7 +4477,9 @@ export default function App({ startupBootstrap }: AppProps) {
       // than tabsRef until React's passive effect runs. Never overwrite it
       // with the stale tab snapshot during a rapid type-and-close gesture.
       pendingWrites.current.set(closing.path, latestContent)
-      const saved = await saveContent(closing.path, latestContent)
+      // A PDF nobody typed in: only its reading time is written. If its .famd holds a newer text by now, that one stays, and
+      // the tab still closes. As an edit it would be refused, and the board of the tab that stays would write its old page.
+      const saved = await saveContent(closing.path, latestContent, isPdfNotePath(path) && latestContent === closing.savedContent ? { untyped: true } : undefined)
       // Keep the tab open after an I/O failure or if the user produced a newer
       // edit while this save was in flight.
       if (!saved || pendingWrites.current.has(closing.path)) return
@@ -4659,40 +4709,44 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       // `written`: the app wrote the files itself, and the caller brings the ink (showWrittenInk).
       if (written || activePathRef.current !== path || drawingDirtyRef.current) return true
-      const requestId = ++drawingLoadRequestRef.current
+      const opening = pageStillRead(path)
+      if (opening) bringInkRef.current(path)
+      const requestId = opening ? drawingLoadRequestRef.current : ++drawingLoadRequestRef.current
       const inkTurn = arrivedInkTurnRef.current
       const shownLinks = noteLinksRef.current
       const [document, storedLinks] = await Promise.all([
-        readNoteInk(path, fresh.content),
+        readNoteInk(path, fresh.content, { sure: true }).catch(() => undefined),
         window.fanotes.readNoteLinks?.(path).catch(() => undefined),
         refreshNoteTextFieldsRef.current(),
       ])
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return true
       // A stroke was drawn and saved while the page was read: this page is older than the board. It is read again when the pen rests.
       if (inkTurn !== arrivedInkTurnRef.current) {
-        bringInkRef.current(path)
+        if (!opening) bringInkRef.current(path)
         return true
       }
+      const failed = document === undefined && !opening
       // The other device's links too: the next write of the list would drop what it does not know.
       const grownPage = grownLinksRef.current?.path === path ? grownLinksRef.current.page : null
       const keepOwn = () => {
         const { sourceWidth, sourceHeight } = JSON.parse(document?.drawingJson ?? '{}') as { sourceWidth?: number; sourceHeight?: number }
         return sourceWidth === grownPage?.width && sourceHeight === grownPage?.height && keepGrownLinksRef.current(path, storedLinks ?? [])
       }
-      if (Array.isArray(storedLinks) && noteLinksPathRef.current === path && noteLinksRef.current === shownLinks && !linkWritesRef.current && !(grownPage && keepOwn())) {
+      if (Array.isArray(storedLinks) && noteLinksPathRef.current === path && noteLinksRef.current === shownLinks && !linkWritesRef.current && !noteLinkWriterRef.current?.unsaved(path) && !(grownPage && keepOwn())) {
         if (heldLinkPlacesRef.current) linksOfFileRef.current = storedLinks
         else {
           noteLinksRef.current = storedLinks
           setNoteLinks(storedLinks)
         }
       }
-      showArrivedInk(path, document, requestId)
+      if (failed) bringInkRef.current(path)
+      else if (!opening && document !== undefined) showArrivedInk(path, document, requestId)
       return true
     } catch {
       // The note vanished between the change list and the read; the next tree refresh reflects that.
       return false
     }
-  }, [activatePageStats, noteOwnWrite, preparePageStats, readNoteTab, setTabHold, showArrivedInk])
+  }, [activatePageStats, noteOwnWrite, pageStillRead, preparePageStats, readNoteTab, setTabHold, showArrivedInk])
 
   /**
    * Text typed here and a newer version of the file, put together (`merged`, from useExternalTabChanges): the tab shows
@@ -4721,13 +4775,17 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (famdTouched && grownLinksRef.current?.path === path) grownLinksRef.current.check = true
     if (!famdTouched || activePathRef.current !== path || drawingDirtyRef.current) return
+    if (pageStillRead(path)) {
+      bringInkRef.current(path)
+      return
+    }
     // The other device's strokes: the board shows them before anything is drawn on top.
     const requestId = ++drawingLoadRequestRef.current
-    void readNoteInk(path, merged).then((document) => {
+    void readNoteInk(path, merged, { sure: true }).then((document) => {
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path || drawingDirtyRef.current) return
       showArrivedInk(path, document, requestId)
-    }, () => undefined)
-  }, [noteOwnWrite, scheduleTagIndex, showArrivedInk, showTabsNow, tabHoldsRef])
+    }, () => { if (requestId === drawingLoadRequestRef.current && activePathRef.current === path) bringInkRef.current(path) })
+  }, [noteOwnWrite, pageStillRead, scheduleTagIndex, showArrivedInk, showTabsNow, tabHoldsRef])
 
   /** Files another device changed: refresh the tree, reload clean open tabs, drop tabs of deleted notes. */
   const applyRemoteChanges = useCallback(async ({ written, removed }: { written: string[]; removed: string[] }) => {
@@ -5692,33 +5750,38 @@ export default function App({ startupBootstrap }: AppProps) {
     queueNoteTextFields(path)
   }, [flushNoteTextFields, queueNoteTextFields])
 
-  const persistNoteLinks = useCallback(async (path: string, links: readonly NoteLinkRecord[]) => {
+  /** `inFile`: the list as the file is known to hold it, when that is not the one on the screen. */
+  const persistNoteLinks = useCallback(async (path: string, links: readonly NoteLinkRecord[], inFile?: readonly NoteLinkRecord[]) => {
+    // Only the change from the list known here is written: links of another device or window that this list lacks stay in the
+    // file (listMerge.mjs). A list not read from this note (its read has not come back, or failed) knows nothing of the file.
+    const loaded = noteLinksPathRef.current === path
+    // Places that are only on screen (HeldPlaces) are a change: the file has the links where they were.
+    const held = activePathRef.current === path && heldLinkPlacesRef.current
+    const base = inFile ?? (!loaded ? [] : held ? linksOfFileRef.current : noteLinksRef.current)
     if (activePathRef.current === path) savePageOfHeldPlaces(heldLinkPlacesRef)
-    // Every write replaces the note's whole list. A list not read from this note (its read has not come back,
-    // failed, or found no companion yet) is merged with what is stored, by id, so the write drops none of them.
-    let next = [...links]
-    if (noteLinksPathRef.current !== path) {
-      const failed = 'Die Verlinkungen dieser Notiz sind noch nicht geladen. Es wurde nichts überschrieben.'
-      if (typeof window.fanotes.readNoteLinks !== 'function') throw new Error(failed)
-      let stored: unknown
-      try {
-        stored = await window.fanotes.readNoteLinks(path)
-      } catch {
-        throw new Error(failed)
-      }
-      if (!Array.isArray(stored)) throw new Error(failed)
-      const ids = new Set(next.map((link) => link.id))
-      next = [...(stored as NoteLinkRecord[]).filter((link) => !ids.has(link.id)), ...next]
-      if (activePathRef.current === path) noteLinksPathRef.current = path
-    }
+    const sent = [...links]
     // Shown only while this note is the open one (a link set just before a switch must not show on the next note).
-    if (activePathRef.current === path) {
-      noteLinksRef.current = next
-      setNoteLinks(next)
+    if (loaded && activePathRef.current === path) {
+      noteLinksRef.current = sent
+      setNoteLinks(sent)
     }
     if (!window.fanotes.writeNoteLinks) return
+    const writer = noteLinkWriterRef.current ??= createListWriter<NoteLinkRecord>({
+      write: (target, list, before) => window.fanotes.writeNoteLinks!(target, [...list], before),
+      // The next change starts from what the file holds now. A link keeps its place on the screen: a page that grew since has moved it.
+      take: (target, stored, from) => {
+        if (activePathRef.current !== target || (noteLinksPathRef.current === target && noteLinksRef.current !== from)) return
+        const places = new Map(noteLinksRef.current.map(({ id, page, x, y, side, aspect }) => [id, { page, x, y, side, aspect }]))
+        noteLinksPathRef.current = target
+        const next = stored.map((link) => (places.has(link.id) ? { ...link, ...places.get(link.id) } : link))
+        if (JSON.stringify(next) === JSON.stringify(noteLinksRef.current)) return
+        noteLinksRef.current = next
+        setNoteLinks(next)
+      },
+    })
     linkWritesRef.current += 1
-    try { await window.fanotes.writeNoteLinks(path, next) } finally { linkWritesRef.current -= 1 }
+    // Until everything is through, a failed change that goes once more included.
+    try { await writer.send(path, sent, base, loaded) } finally { linkWritesRef.current -= 1 }
   }, [])
 
   /** The stored links stand where they were before the page grew here: their places on the grown page are written again. */
@@ -5727,7 +5790,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (grown?.path !== path || activePathRef.current !== path || noteLinksPathRef.current !== path) return false
     const isOld = (link: NoteLinkRecord) => Boolean(grown.links.get(link.id)?.some((place) => samePlace(place, link)))
     if (!stored.length || !stored.every(isOld) || noteLinksRef.current.some(isOld) || !sameMarkIds(stored, noteLinksRef.current)) return false
-    void persistNoteLinks(path, noteLinksRef.current).catch(() => undefined)
+    void persistNoteLinks(path, noteLinksRef.current, stored).catch(() => undefined)
     return true
   }, [persistNoteLinks])
   keepGrownLinksRef.current = keepGrownLinks
@@ -5808,27 +5871,14 @@ export default function App({ startupBootstrap }: AppProps) {
   }
 
   const persistNoteBackups = useCallback(async (path: string, backups: NoteBackupSnapshot[]) => {
-    // The list on screen can be empty only because the read failed or has not finished:
-    // merge with what is stored (by id) so a write never drops older backups.
-    let merged = backups
-    if (noteBackupsReadyPathRef.current !== path) {
-      if (!window.fanotes.readNoteBackups) throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
-      let stored: unknown
-      try {
-        stored = await window.fanotes.readNoteBackups(path)
-      } catch {
-        throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
-      }
-      if (!Array.isArray(stored)) throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
-      const ids = new Set(backups.map((item) => item.id))
-      merged = [...listNoteBackups(stored, path).filter((item) => !ids.has(item.id)), ...backups]
-      noteBackupsReadyPathRef.current = path
-    }
-    const next = listNoteBackups(merged, path)
-    noteBackupsRef.current = next
-    setNoteBackups(next)
-    if (!window.fanotes.writeNoteBackups) return
-    await window.fanotes.writeNoteBackups(path, next)
+    // Only the change from the list known here is written, so no backup this window has not read is dropped (listMerge.mjs):
+    // none is known while the read has not finished or failed.
+    const base = noteBackupsReadyPathRef.current === path ? noteBackupsRef.current : []
+    const stored = window.fanotes.writeNoteBackups ? await window.fanotes.writeNoteBackups(path, listNoteBackups(backups, path), base) : backups
+    if (activePathRef.current !== path) return
+    noteBackupsRef.current = listNoteBackups(stored, path)
+    noteBackupsReadyPathRef.current = path
+    setNoteBackups(noteBackupsRef.current)
   }, [])
 
   const persistSubjectBooks = useCallback(async (list: SubjectBookRecord[]) => {
@@ -5971,11 +6021,10 @@ export default function App({ startupBootstrap }: AppProps) {
     return listNoteBackups(stored, path)
   }, [])
 
-  /** Writes a note's full backup list and keeps the toolbar's list in step when it is the open note. */
-  const writeStoredBackups = useCallback(async (path: string, list: NoteBackupSnapshot[]) => {
+  /** Writes what changed from `base` (the list as it was read) to `list` and keeps the toolbar's list in step when it is the open note. */
+  const writeStoredBackups = useCallback(async (path: string, list: NoteBackupSnapshot[], base: readonly NoteBackupSnapshot[]) => {
     if (!window.fanotes.writeNoteBackups) throw new Error('Backups können in dieser Umgebung nicht gespeichert werden.')
-    const next = listNoteBackups(list, path)
-    await window.fanotes.writeNoteBackups(path, next)
+    const next = listNoteBackups(await window.fanotes.writeNoteBackups(path, listNoteBackups(list, path), base), path)
     if (activePathRef.current === path) {
       noteBackupsRef.current = next
       noteBackupsReadyPathRef.current = path
@@ -6156,7 +6205,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const known = new Set(stored.map((item) => item.id))
     const fresh = (await readStoredBackups(path)).filter((item) => !known.has(item.id) && !list.some((item2) => item2.id === item.id))
     if (fresh.length) list = capNoteBackups([...list, ...fresh].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)))
-    await writeStoredBackups(path, list)
+    await writeStoredBackups(path, list, [...stored, ...fresh])
     await sameWay()
     if (version) {
       // What was typed since, here or by somebody else, is kept as well before the text is replaced.
@@ -6172,8 +6221,9 @@ export default function App({ startupBootstrap }: AppProps) {
         const now = latestNoteContent(path) ?? ''
         if (now !== '' && !kept.some((text) => sameText(text, now))) {
           if (round >= 20) throw new Error('Die Notiz wird gerade bearbeitet. Versuche es gleich noch einmal. Es wurde nichts überschrieben.')
-          list = createNoteBackup(await readStoredBackups(path), { notePath: path, content: now, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL, id: `nb-${Date.now().toString(36)}-live${round}` }).list
-          await writeStoredBackups(path, list)
+          const before = await readStoredBackups(path)
+          list = createNoteBackup(before, { notePath: path, content: now, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL, id: `nb-${Date.now().toString(36)}-live${round}` }).list
+          await writeStoredBackups(path, list, before)
           kept.push(now)
           continue
         }
@@ -6204,7 +6254,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const deleteBackupEntry = useCallback(async (path: string, id: string) => {
     const stored = await readStoredBackups(path)
-    await writeStoredBackups(path, deleteNoteBackup(stored, id, path))
+    await writeStoredBackups(path, deleteNoteBackup(stored, id, path), stored)
   }, [readStoredBackups, writeStoredBackups])
 
   const copyBackupAsNote = useCallback(async (path: string, name: string, content: string) => {
@@ -8789,8 +8839,9 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     // Under the name of the copy: the shared note itself is not this text's place.
     for (const copy of asideCopies.unwritten()) notes.push({ path: copy.name, content: copy.text, unsaved: true })
-    return { activePath: activePathRef.current, notes, stories: unsavedStoryFiles() }
-  }, [asideCopies, tabHoldsRef])
+    holdBlockedInk()
+    return { activePath: activePathRef.current, notes, ink: [...heldInkRef.current.values()], stories: unsavedStoryFiles() }
+  }, [asideCopies, holdBlockedInk, tabHoldsRef])
 
   // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
   // copy in memory, in case this window hangs before the app is closed.
@@ -8827,6 +8878,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const settings = flushSettings()
     const savers = runCloseSavers()
     const stepDone = await insertStepDone(sessionEnding ? 1_500 : 6_000)
+    if (!stepDone) waitNoLonger()
     const parts = { ink: true, worksheets: true, fields: true, done: false }
     const layers = Promise.all([
       // Strokes drawn during such a step that have no board yet (its note could not be opened again) are not saved.
@@ -9021,13 +9073,16 @@ export default function App({ startupBootstrap }: AppProps) {
     // record here resumed the pen on a stale copy of the page whenever the
     // `.famd` companion was newer, and the next save then overwrote the
     // newer strokes for good.
-    const requestId = ++drawingLoadRequestRef.current
     const { path, content } = activeTab
-    void readNoteInk(path, content).then((document) => {
-      if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path) return
-      setDrawingSession({ ...drawingSessionFromLoad(requestId, document), path })
-    })
-  }, [activeTab, closeMainViews, noteDrawingKey, toast])
+    // The note is still opening: the read under way is this one, its board only comes earlier.
+    if (pageStillRead(path)) {
+      setDrawingSession((current) => (current.path === path && current.pending ? { ...current, key: Math.max(1, drawingLoadRequestRef.current) } : current))
+      return
+    }
+    const requestId = ++drawingLoadRequestRef.current
+    setDrawingSession({ key: requestId, document: null, path, pending: true })
+    readOpeningPageRef.current(requestId, path, content)
+  }, [activeTab, closeMainViews, noteDrawingKey, pageStillRead, toast])
 
   conflictOpenDrawingRef.current = openDrawing
   conflictCloseDrawingRef.current = closeDrawing
@@ -9479,12 +9534,16 @@ export default function App({ startupBootstrap }: AppProps) {
 
   // "Leere Seiten daneben" on PDF notes (desktop): while on, the ink board covers the side pages too.
   const reloadNoteInk = useCallback((path: string) => {
+    if (pageStillRead(path)) {
+      bringInkRef.current(path, { remake: true })
+      return
+    }
     const requestId = ++drawingLoadRequestRef.current
-    void readNoteInk(path, latestNoteContent(path) ?? '').then((document) => {
+    void readNoteInk(path, latestNoteContent(path) ?? '', { sure: true }).then((document) => {
       if (requestId !== drawingLoadRequestRef.current || activePathRef.current !== path) return
       remakeBoard(path, document, requestId)
-    })
-  }, [latestNoteContent, remakeBoard])
+    }, () => { if (requestId === drawingLoadRequestRef.current && activePathRef.current === path) bringInkRef.current(path, { remake: true }) })
+  }, [latestNoteContent, pageStillRead, remakeBoard])
   const pdfSide = usePdfSidePages({
     activePath,
     isPdfActive,
@@ -10457,7 +10516,8 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!await saveCurrentWork(false, flushLayersNow)) return null
       // The board there now: that save can have taken long enough for another one to come.
       let board: DrawingBoardHandle | null = null
-      const release = () => { textFieldsWrittenPathRef.current = null; board?.release() }
+      let letLook = () => {}
+      const release = () => { textFieldsWrittenPathRef.current = null; board?.release(); letLook() }
       for (let round = 0; round < 4 && drawingBoardRef.current && !drawingBoardRef.current.held(); round += 1) {
         board = drawingBoardRef.current
         try { await board.hold() } catch { return null }
@@ -10465,6 +10525,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // The last ink save can have taken a line out of the text (an undone conversion), or grown the sheet under the boxes.
       if (await flushPendingWrites({ keepHeld: true }) && (!textFieldDirtyRef.current || await flushNoteTextFields())) {
         textFieldsWrittenPathRef.current = activePathRef.current
+        // From here to the release the step writes the note's files and shows them: whoever looks at them waits.
+        if (activePathRef.current) letLook = holdLooks(activePathRef.current)
         return release
       }
       release()
@@ -10479,6 +10541,9 @@ export default function App({ startupBootstrap }: AppProps) {
       await showWrittenInk(path, text)
       if (activePathRef.current !== path) return
       setWorksheetReloadToken((token) => token + 1)
+      // A change that is in no file yet would go from the screen with the list read here.
+      if (noteLinkWriterRef.current?.unsaved(path)) await persistNoteLinks(path, noteLinksRef.current).catch(() => undefined)
+      if (noteLinkWriterRef.current?.unsaved(path)) return
       const links = await window.fanotes.readNoteLinks?.(path)
       if (!Array.isArray(links) || activePathRef.current !== path) return
       noteLinksRef.current = links
@@ -10488,6 +10553,8 @@ export default function App({ startupBootstrap }: AppProps) {
     refreshTab: (path, text) => reloadCleanTab(path, true, text, true),
     reopenPdf: async (path, page) => {
       await handOverBoard(path)
+      // The step wrote the text beside the PDF: what the tab writes while it closes is made from that one.
+      await reloadCleanTab(path, false)
       // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
       // It is kept and drawn on the reopened note, where the pen was on the screen.
       const { gestures: kept, stop } = keepStrokes(drawingOpenRef.current ? unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null : null)
@@ -12084,6 +12151,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   onOpenLesson={(subject, when, courseId) => openLessonNote(subject, when, courseId)}
                   onOpenExam={(exam) => openSchoolNote({ kind: 'exam', ...exam })}
                   focusDay={calendarFocus}
+                  onTasksPersisted={(document) => { void syncPublishedHomework(settingsRef.current, document) }}
                 />
               </SafeBoundary>
             ) : kantiOpen ? (
@@ -12123,7 +12191,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 <StudyOverview entries={tree} onClose={() => setStudyOpen(false)} />
               </SafeBoundary>
             ) : overviewOpen ? (
-              <VaultOverview entries={tree} openTabs={visibleTabs(tabs)} onOpen={(path) => { setOverviewOpen(false); return openNote(path) }} onCreateNote={() => createNote()} onClose={() => setOverviewOpen(false)} />
+              <VaultOverview entries={tree} openTabs={visibleTabs(tabs)} onOpen={(path) => { setOverviewOpen(false); return openNote(path) }} onCreateNote={(folder) => createNote(folder)} onClose={() => setOverviewOpen(false)} />
             ) : activeTab ? (
               <>
               <div

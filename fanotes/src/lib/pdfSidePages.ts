@@ -33,6 +33,7 @@
  * board frame; each save splits it back, the PDF ink centred in
  * `max(scroller width, sourceWidth)` again.
  */
+import { fittingInkHistory, inkPageMark, withInkHistoryMark } from '../../electron/inkHistoryMark.mjs'
 import { FAMD_SCHEMA, parseFamd, serializeFamd } from './famd'
 import { pdfSheetLayoutRecord, pdfSheetMap, pdfSheetScale, savedPdfSheetFrame, type PdfSheetFrame } from './pdfInkSheet'
 
@@ -362,7 +363,7 @@ export const mergePdfSideInk = (
   delete drawing.inkHistory
   // Undo after reopening: every PDF snapshot keeps the side ink as it is now,
   // so stepping back through the PDF's history never removes side strokes.
-  const history = readHistory(pdfDrawing?.inkHistory)
+  const history = readHistory(fittingInkHistory(pdfDrawing))
   if (history) {
     const sideRefs = sideStrokes.map((_, index) => ({ live: movedPdf.length + index }))
     const remap = (snapshot: unknown[]) => [...snapshot.map(refOf).filter((ref) => ref !== null && ('extra' in ref || ref.live < movedPdf.length)), ...sideRefs]
@@ -373,7 +374,7 @@ export const mergePdfSideInk = (
     }
   }
   return {
-    drawing,
+    drawing: withInkHistoryMark(drawing),
     pdfFingerprint: fingerprint(movedPdf),
     plainSourceWidth: Math.max(plainWidth, layout.scrollerWidth),
     sideFingerprint: fingerprint(sideStrokes),
@@ -474,7 +475,7 @@ export const splitPdfSideInk = (
     })
     const undo = history.undo.map(remap)
     const redo = history.redo.map(remap)
-    if (undo.length || redo.length) pdfDrawing.inkHistory = { extras, undo, redo }
+    if (undo.length || redo.length) pdfDrawing.inkHistory = { extras, undo, redo, page: inkPageMark({ ...pdfDrawing, strokes: pdfStrokes }) }
   }
   const boardEntries: PdfSidePageEntry[] = [...byPage.entries()].map(([page, list]) => {
     const box = layout.pages[page - 1]

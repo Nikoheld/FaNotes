@@ -527,6 +527,7 @@ fanotes.commands.register({
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 autoFocus
+                data-autofocus=""
               />
             ) : null}
             <button type="button" className="addon-dock__icon-btn" title="Liste neu laden" aria-label="Liste neu laden" disabled={cache.loading} onClick={refresh}>

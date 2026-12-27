@@ -327,6 +327,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 // A failed save keeps the open note on screen, with its message.
                 if (current?.close(replaced = true) == false) { askToLeave(current, request, replaced = true, show); return@withLock }
                 if (request == editorRequest) show()
+                showKept(current)
             }
         }
     }
@@ -348,13 +349,16 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             editorSwitch.withLock {
                 val current = editor ?: return@withLock
                 val gone = { unsavedPath = null; back(); reload() }
-                if (current.close()) { editor = null; editorPath = null; gone() }
+                if (current.close()) { editor = null; editorPath = null; showKept(current); gone() }
                 // Signed out, the page is only there to fix a note that holds up the sign-in: back leads there again.
                 else if (!notesAccount) back()
                 else askToLeave(current, request, replaced = false, gone)
             }
         }
     }
+
+    /** A note was closed whose last work is in a recovery copy: the list has it at once, and the library says so. */
+    private fun showKept(closed: NoteEditorController?) { if (closed?.leftACopy == true) recovery.refresh() }
 
     /** A note that cannot be saved is being left: the person is asked, and [proceed] goes where they wanted to. */
     class LeaveQuestion(val editor: NoteEditorController, val request: Int, val replaced: Boolean, val proceed: () -> Unit)
@@ -681,7 +685,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         val saving = viewModelScope.async {
             editorSwitch.withLock {
                 val open = editor ?: return@withLock
-                if (open.close(replaced = true)) leaveEditor() else note = open
+                if (open.close(replaced = true)) { leaveEditor(); showKept(open) } else note = open
             }
             files = graph.openTextFiles.toList().filterNot { it.save() }
             // One that is on disk after all lets its file go; one that is not is held until it is.
@@ -1890,7 +1894,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         viewModelScope.launch {
             editorSwitch.withLock {
                 val current = editor
-                if (current?.close() != false) { editor = null; editorPath = null; applyNotificationRoute(link) }
+                if (current?.close() != false) { editor = null; editorPath = null; showKept(current); applyNotificationRoute(link) }
                 else askToLeave(current, request, replaced = false) { applyNotificationRoute(link) }
             }
         }

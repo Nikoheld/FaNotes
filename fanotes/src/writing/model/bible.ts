@@ -103,6 +103,49 @@ export const sanitizeBibleEntry = (value: unknown): BibleEntry | null => {
 
 export const serializeBibleEntry = (entry: BibleEntry) => `${JSON.stringify(entry, null, 2)}\n`
 
+/** One text changed on both sides: both are kept, the own one first. */
+const bothTexts = (was = '', own = '', other = '') => {
+  if (own === was || other.includes(own)) return other
+  return other === was || own.includes(other) ? own : `${own}\n\n${other}`
+}
+const keyed = (fields: BibleField[]) => {
+  const count = new Map<string, number>()
+  return new Map(fields.map((field) => {
+    const number = (count.get(field.label) ?? 0) + 1
+    count.set(field.label, number)
+    return [`${number} ${field.label}`, field]
+  }))
+}
+
+/**
+ * `mine` and `theirs`, both made from `base`: every change of either side. Texts changed on both sides are kept both; of a
+ * name, role, colour or time the one of `mine`.
+ */
+export const mergeBibleEntry = (base: BibleEntry, mine: BibleEntry, theirs: BibleEntry): BibleEntry => {
+  const next: BibleEntry = { ...theirs, updatedAt: mine.updatedAt, updatedBy: mine.updatedBy }
+  const take = <K extends keyof BibleEntry>(key: K) => {
+    if (JSON.stringify(mine[key]) !== JSON.stringify(base[key])) next[key] = mine[key]
+  }
+  for (const key of ['name', 'role', 'color', 'when', 'order', 'archived'] as const) take(key)
+  for (const key of ['aliases', 'scenes', 'characters', 'places'] as const) {
+    const [was, own, other] = [base[key] ?? [], mine[key] ?? [], theirs[key] ?? []]
+    const list = [...other.filter((value) => own.includes(value) || !was.includes(value)), ...own.filter((value) => !other.includes(value) && !was.includes(value))]
+    next[key] = list.length ? list : undefined
+  }
+  next.notes = bothTexts(base.notes, mine.notes, theirs.notes) || undefined
+  const [was, own, other] = [keyed(base.fields), keyed(mine.fields), keyed(theirs.fields)]
+  next.fields = [
+    ...[...other].flatMap(([key, field]) => {
+      const here = own.get(key)
+      if (here) return [{ label: field.label, value: bothTexts(was.get(key)?.value, here.value, field.value) }]
+      // Removed here: only what was seen here.
+      return was.has(key) && was.get(key)!.value === field.value ? [] : [field]
+    }),
+    ...[...own].filter(([key, field]) => !other.has(key) && was.get(key)?.value !== field.value).map(([, field]) => field),
+  ]
+  return next
+}
+
 /** Names an entry is mentioned by, longest first (so "Anna Maria" wins over "Anna"). */
 export const entryNames = (entry: BibleEntry) => [entry.name, ...(entry.aliases ?? [])].map((name) => name.trim()).filter((name) => name.length >= 2).sort((a, b) => b.length - a.length)
 
