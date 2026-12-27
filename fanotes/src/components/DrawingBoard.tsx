@@ -12387,7 +12387,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const waitForRest = () => {
       saveTimer = window.setTimeout(() => {
         // The page grew at pen-down and the pen still writes: it is saved once, with the stroke (or after the longest wait).
-        if (activeStrokeRef.current && autosaveDelayMs(performance.now(), dirtySinceRef.current) > 0) {
+        // What was drawn or erased before this stroke does not wait for its end.
+        if (activeStrokeRef.current && (dirtySinceRef.current ?? Infinity) >= lastPenStroke.at && autosaveDelayMs(performance.now(), dirtySinceRef.current) > 0) {
           waitForRest()
           return
         }

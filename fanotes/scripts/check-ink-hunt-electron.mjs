@@ -108,9 +108,29 @@ try {
       return Array.from({ length: 6 }, (_, j) => ({ x: from.x + (to.x - from.x) * (j + 1) / 6, y: from.y + (to.y - from.y) * (j + 1) / 6 }))
     })
     await drag(scribble)
+    if (fraction > 0.3) continue
+    // The pen goes on at once with a long stroke. What it erased before is saved meanwhile, not only once it is lifted.
+    const pen = { button: 'left', pointerType: 'pen', force: 0.5 }
+    const spot = (k) => ({ x: box.x + box.w * 0.75 + 60 * Math.sin(k / 9), y: box.y + box.h * 0.2 + 25 * Math.cos(k / 7) })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...spot(0), buttons: 1, clickCount: 1, ...pen })
+    const down = Date.now()
+    let savedAfter = 0
+    let k = 0
+    while (!savedAfter && Date.now() - down < 12_000) {
+      k += 1
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...spot(k), buttons: 1, ...pen })
+      await sleep(30)
+      if (k % 8 === 0 && !layerIdsOf(savedInk()).includes('open')) savedAfter = Date.now() - down
+    }
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...spot(k), buttons: 0, clickCount: 1, ...pen })
+    check('an erased stroke is saved while the pen draws the next one', savedAfter > 0, savedAfter ? `${savedAfter} ms after pen-down` : 'not within 12 s')
+    await sleep(400)
   }
-  await sleep(2500)
-  ink = savedInk()
+  // The scribbles over the two protected layers stay as lines: with them and the long stroke the page is saved completely.
+  // An autosave comes up to 3.4 s after the last lift (0.9 s rest, 2.5 s for an idle moment), so this waits for it and not for a time.
+  const drawn = (doc) => (doc.strokes ?? []).filter((stroke) => !stroke.construction).length
+  ink = await wait(() => { const doc = savedInk(); return drawn(doc) === 4 && !layerIdsOf(doc).includes('open') ? doc : null }) ?? savedInk()
+  check('the long stroke and the two other scribbles are saved too', drawn(ink) === 4, String(drawn(ink)))
   check('control: a pen scribble deletes the stroke of the open layer', !layerIdsOf(ink).includes('open'), JSON.stringify(layerIdsOf(ink)))
   check('a pen scribble does not delete the locked layer stroke', layerIdsOf(ink).includes('locked'), JSON.stringify(layerIdsOf(ink)))
   check('a pen scribble does not delete the hidden layer stroke', layerIdsOf(ink).includes('shut'), JSON.stringify(layerIdsOf(ink)))
