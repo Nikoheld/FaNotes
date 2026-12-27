@@ -665,8 +665,27 @@ const textFieldStandIn = (id: string, top: number, bottom: number): TextFieldSta
 } as unknown as TextFieldStandIn)
 const isPlacedStandIn = (stroke: InkStroke) => Boolean(pictureIdOf(stroke) || textFieldIdOf(stroke))
 
-/** A section resize, or with `header` a move of that section into the free room above it. */
-type SectionShiftStep = { sectionId: string; deltaPx: number; header?: boolean }
+/**
+ * Bands taken off the sheet (dissolved or merged away), kept for undo with their typed titles. `marks` holds the edges
+ * of each band as the points of a stroke, so whatever moves the ink of the history moves the place of the band too.
+ */
+type HeldBands = { sections: InkSection<InkStroke>[]; marks: InkStroke[] }
+const holdBands = (sections: InkSection<InkStroke>[]): HeldBands => ({
+  sections,
+  marks: sections.map((section) => ({
+    color: '#000000',
+    baseWidth: 1,
+    pressureEnabled: false,
+    points: [{ ...section.top, x: section.left }, { ...section.bodyTop, x: section.width }],
+  }) as unknown as InkStroke),
+})
+
+/**
+ * A section resize, or with `header` a move of that section into the free room above it. With `bands` it takes
+ * those bands off (`deltaPx` 1) or puts them back from `held` (-1); no ink moves. `titles` takes the text boxes
+ * out again that hold the typed titles meanwhile.
+ */
+type SectionShiftStep = { sectionId: string; deltaPx: number; header?: boolean; bands?: string[]; held?: HeldBands; titles?: () => void }
 
 type InkWindow = { y0: number; y1: number }
 type InkVisibleRange = { top: number; bottom: number }
@@ -1302,6 +1321,8 @@ export type DrawingBoardProps = {
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
   onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces, page?: { width: number; height: number }) => void
+  /** The typed title of a section that is dissolved becomes a text box in its place. Hands back how to take it out again; null: it cannot. */
+  onSectionTitleOut?: (title: string, place: { x: number; y: number; aspect: number }) => (() => void) | null
   /** A page was loaded, or this board goes: held places (HeldPlaces) end. Hands back the boxes and links as the note's file has them. */
   onPlacesOfFile?: () => { fields: readonly NoteTextField[]; links: readonly NoteLinkRecord[] } | null
   /** The saved page box (size, origin pad) of the opened drawing is on the sheet now. */
@@ -1937,6 +1958,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onNoteLinksExtent,
   textFields,
   onTextFieldsExtent,
+  onSectionTitleOut,
   onPlacesOfFile,
   onPageBoxApplied,
   onSectionFold,
@@ -4191,6 +4213,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const onPageBoxAppliedRef = useRef(onPageBoxApplied)
   onPageBoxAppliedRef.current = onPageBoxApplied
   onTextFieldsExtentRef.current = onTextFieldsExtent
+  const onSectionTitleOutRef = useRef(onSectionTitleOut)
+  onSectionTitleOutRef.current = onSectionTitleOut
+  /** Text boxes of titles that are back on their band. They go once a save has the band in it: a file holds the title at every moment. */
+  const titlesAfterRef = useRef<(() => void)[]>([])
 
   /** Every path that adds a finished stroke to the page passes through here. */
   const noteStrokeDrawn = useCallback((stroke: InkStroke) => {
@@ -5238,6 +5264,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const pictureStandInsRef = useRef<InkStroke[]>([])
   /** Layout px of the 0–1 sheet's height while those stand-ins are out (the paper lays the sheet out scaled). */
   const pictureSheetLayoutRef = useRef(0)
+  /** The bands of undo steps that took them off the sheet. */
+  const visitHeldBands = useCallback((visitStrokes: (strokes: readonly InkStroke[] | undefined) => void) => {
+    for (const stack of [undoRef.current, redoRef.current]) for (const entry of stack) visitStrokes(resizeStepsRef.current.get(entry)?.held?.marks)
+  }, [])
   const forEachTrackedPoint = useCallback((visit: (point: StrokePoint) => void) => {
     const seen = new Set<StrokePoint>()
     // Undo and redo snapshots share stroke objects. Skipping a stroke already
@@ -5262,6 +5292,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (activeStrokeRef.current) visitStrokes([activeStrokeRef.current])
     for (const snapshot of undoRef.current) visitStrokes(snapshot)
     for (const snapshot of redoRef.current) visitStrokes(snapshot)
+    visitHeldBands(visitStrokes)
     visitStrokes(beforeGestureRef.current)
     if (heldRawRef.current) visitStrokes([heldRawRef.current.stroke])
     if (pausedInkRef.current?.heldRaw) visitStrokes([pausedInkRef.current.heldRaw.stroke])
@@ -5281,7 +5312,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     // Every caller moves the points it visits; cached stroke bounds are stale now.
     bumpInkGeometryEpoch()
-  }, [])
+  }, [visitHeldBands])
 
   /** Same holders as forEachTrackedPoint, stroke by stroke, for moves that depend on where a stroke starts. */
   const forEachTrackedStroke = useCallback((visit: (stroke: InkStroke) => void) => {
@@ -5299,6 +5330,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (activeStrokeRef.current) visitStrokes([activeStrokeRef.current])
     for (const snapshot of undoRef.current) visitStrokes(snapshot)
     for (const snapshot of redoRef.current) visitStrokes(snapshot)
+    visitHeldBands(visitStrokes)
     visitStrokes(beforeGestureRef.current)
     if (heldRawRef.current) visitStrokes([heldRawRef.current.stroke])
     if (pausedInkRef.current?.heldRaw) visitStrokes([pausedInkRef.current.heldRaw.stroke])
@@ -5308,7 +5340,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       visitStrokes(tap.snapshot)
       visitStrokes([tap.stroke])
     }
-  }, [])
+  }, [visitHeldBands])
 
   const scaleNormalizedSpace = useCallback((scaleX: number, scaleY: number) => {
     if (scaleX === 1 && scaleY === 1) return
@@ -7431,28 +7463,60 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     afterSectionChange({ resetHistory: true })
   }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures, setPageExtent, sheetPx, withSectionPictures])
 
-  /** Removes the band; ink stays where it is, a collapsed body comes back first so nothing is lost. */
-  const removeSection = useCallback((id: string) => {
-    const section = sectionsRef.current.find((entry) => entry.id === id)
-    if (!section || activeStrokeRef.current) return
-    let resetHistory = false
-    beginSectionPictures()
-    const release = (target: InkSection<InkStroke>) => {
-      if (!target.collapsed) return
-      revealSectionPictures(target)
-      const sheet = growSheetBy(target.hidden?.heightPx ?? 0)
-      strokesRef.current = expandSection(strokesRef.current, sectionsRef.current, target, sheet, forEachTrackedStroke, cloneSectionStroke)
-      resetHistory = true
+  /** Takes the bands of a step off the sheet or puts them back. Titles typed meanwhile in other bands stay. */
+  const switchBands = useCallback((step: SectionShiftStep) => {
+    if (activeStrokeRef.current) return 0
+    const live = sectionsRef.current
+    if (step.deltaPx > 0) {
+      const off = live.filter((section) => step.bands?.includes(section.id))
+      if (!off.length) return 0
+      // Undo ends with the note, a fold or its limit: the typed titles stay on the page as text, not only in the step.
+      const taken: (() => void)[] = []
+      const paper = resolvePaperElement()
+      const sheet = sheetPx()
+      for (const section of off) {
+        const title = section.title.trim()
+        if (!title) continue
+        const back = paper && onSectionTitleOutRef.current?.(title, {
+          x: section.left + 78 / sheet.width,
+          y: (section.top.y + section.bodyTop.y) / 2 - 18 / sheet.height,
+          aspect: paper.offsetHeight / Math.max(1, paper.offsetWidth),
+        })
+        if (!back) {
+          for (const undoOne of taken) undoOne()
+          setNotice({ kind: 'info', text: 'Der Titel würde verloren gehen. Lösche ihn zuerst, dann lässt sich der Abschnitt auflösen.' })
+          return 0
+        }
+        taken.push(back)
+      }
+      step.titles = taken.length ? () => { for (const back of taken) back() } : undefined
+      step.held = holdBands(off)
+      commitSections(live.filter((section) => !off.includes(section)))
+    } else {
+      const held = step.held
+      if (!held) return 0
+      const back = held.sections.filter((section) => !live.some((entry) => entry.id === section.id))
+      for (const section of back) {
+        const [top, bodyTop] = held.marks[held.sections.indexOf(section)].points
+        section.top.y = top.y
+        section.bodyTop.y = bodyTop.y
+        // All bands share their edges: the ones on the sheet may have been dragged since.
+        const [left, width] = live.length ? [live[0].left, live[0].width]
+          : [section.left === 0 ? 0 : top.x, section.width === 1 ? 1 : bodyTop.x]
+        section.left = clampSectionLeft(left, clampSectionWidth(width))
+        section.width = clampSectionWidth(width)
+      }
+      step.held = undefined
+      commitSections([...live, ...back])
+      if (step.titles) {
+        titlesAfterRef.current = [...titlesAfterRef.current, step.titles]
+        step.titles = undefined
+        window.setTimeout(() => { if (mountedRef.current && dirtyRef.current) void saveLatestRef.current() }, 0)
+      }
     }
-    release(section)
-    const children = () => sectionsRef.current.filter((entry) => entry.parentId === section.id)
-    for (const child of children()) release(child)
-    strokesRef.current = finishSectionPictures(strokesRef.current)
-    if (resetHistory) indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
-    const drop = new Set([section.id, ...children().map((entry) => entry.id)])
-    commitSections(sectionsRef.current.filter((entry) => !drop.has(entry.id)))
-    afterSectionChange({ resetHistory })
-  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures])
+    afterSectionChange()
+    return step.deltaPx
+  }, [afterSectionChange, commitSections, resolvePaperElement, sheetPx])
 
   /**
    * Moves the bottom edge of a section body (the next header) by `deltaPx`, or
@@ -7461,7 +7525,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * moves with it, and the sheet grows or shrinks by the same amount. Returns
    * the px really applied (moving up stops at the ink above).
    */
-  const applySectionShift = useCallback(({ sectionId, deltaPx, header }: SectionShiftStep) => {
+  const applySectionShift = useCallback((step: SectionShiftStep) => {
+    if (step.bands) return switchBands(step)
+    const { sectionId, deltaPx, header } = step
     const section = sectionsRef.current.find((entry) => entry.id === sectionId)
     if (!section || activeStrokeRef.current) return 0
     const sheet = sheetPx()
@@ -7491,7 +7557,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     commitSections([...sectionsRef.current])
     afterSectionChange()
     return plan.deltaPx
-  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx, withSectionPictures])
+  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx, switchBands, withSectionPictures])
 
   /** A resize or move by the user: one undo step, shared with the pen history. */
   const shiftSectionAsStep = useCallback((step: SectionShiftStep) => {
@@ -7504,6 +7570,31 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     updateHistoryState()
     return true
   }, [applySectionShift, updateHistoryState])
+
+  /** Removes the band; ink stays where it is, a collapsed body comes back first so nothing is lost. */
+  const removeSection = useCallback((id: string) => {
+    const section = sectionsRef.current.find((entry) => entry.id === id)
+    if (!section || activeStrokeRef.current) return
+    let resetHistory = false
+    beginSectionPictures()
+    const release = (target: InkSection<InkStroke>) => {
+      if (!target.collapsed) return
+      revealSectionPictures(target)
+      const sheet = growSheetBy(target.hidden?.heightPx ?? 0)
+      strokesRef.current = expandSection(strokesRef.current, sectionsRef.current, target, sheet, forEachTrackedStroke, cloneSectionStroke)
+      resetHistory = true
+    }
+    release(section)
+    const children = () => sectionsRef.current.filter((entry) => entry.parentId === section.id)
+    for (const child of children()) release(child)
+    strokesRef.current = finishSectionPictures(strokesRef.current)
+    if (resetHistory) indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
+    const drop = new Set([section.id, ...children().map((entry) => entry.id)])
+    if (resetHistory) afterSectionChange({ resetHistory })
+    // An undo step: it brings the band back with its typed title.
+    shiftSectionAsStep({ sectionId: section.id, deltaPx: 1, bands: [...drop] })
+  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures, shiftSectionAsStep])
+
   const resizeSectionBody = useCallback((id: string, deltaPx: number) => shiftSectionAsStep({ sectionId: id, deltaPx }), [shiftSectionAsStep])
   const raiseSection = useCallback((id: string, deltaPx: number) => shiftSectionAsStep({ sectionId: id, deltaPx, header: true }), [shiftSectionAsStep])
 
@@ -7611,12 +7702,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     strokesRef.current = finishSectionPictures(strokesRef.current)
     if (!plan) return
-    commitSections(sectionsAfterMerge(sectionsRef.current, plan.removeIds))
     if (resetHistory) indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
     setMergePicking(false)
     setMergePickIds([])
-    afterSectionChange({ resetHistory })
-  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, mergePickIds, revealSectionPictures])
+    if (resetHistory) afterSectionChange({ resetHistory })
+    // An undo step, like dissolving a band: the titles of the merged bands come back with it.
+    const kept = sectionsAfterMerge(sectionsRef.current, plan.removeIds)
+    shiftSectionAsStep({ sectionId: plan.keeperId, deltaPx: 1, bands: sectionsRef.current.filter((entry) => !kept.includes(entry)).map((entry) => entry.id) })
+  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, finishSectionPictures, forEachTrackedStroke, growSheetBy, mergePickIds, revealSectionPictures, shiftSectionAsStep])
 
   /** A stroke near the bottom of a body pushes the next header down: writing inside a section never runs out of room. */
   const ensureSectionRoom = useCallback((stroke: InkStroke) => {
@@ -10001,6 +10094,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [])
 
+  /** The page with these bands is in the file again: the text boxes that held their titles go. */
+  const takeTitlesOut = useCallback((titles: readonly (() => void)[]) => {
+    if (!mountedRef.current) return
+    for (const out of titles) {
+      if (!titlesAfterRef.current.includes(out)) continue
+      titlesAfterRef.current = titlesAfterRef.current.filter((item) => item !== out)
+      out()
+    }
+  }, [])
+
   const undo = useCallback(() => {
     keepBoardFocus()
     if (pendingSolverTapRef.current) {
@@ -10119,8 +10222,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       strokesRef.current = expandSection(strokesRef.current, sectionsRef.current, section, sheet, forEachTrackedStroke, cloneSectionStroke)
     }
     strokesRef.current = finishSectionPictures(strokesRef.current)
-    sectionsRef.current = []
-    setSections([])
+    // Two steps: the first undo brings the ink back, the next one the bands with their titles.
+    if (sectionsRef.current.length) shiftSectionAsStep({ sectionId: '', deltaPx: 1, bands: sectionsRef.current.map((section) => section.id) })
     setSectionPlacing(null)
     pushInkUndoStep(undoRef.current, snapshotStrokes(strokesRef.current))
     endInkRedo()
@@ -10134,7 +10237,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
     updateHistoryState()
     fitPageToInk()
-  }, [beginSectionPictures, bumpInkRevision, clearRecognitionScope, cloneSectionStroke, closeMathCorrectionSession, closeMathSolverSelection, finishSectionPictures, fitPageToInk, forEachTrackedStroke, growSheetBy, revealSectionPictures, setDirty, updateHistoryState])
+  }, [beginSectionPictures, bumpInkRevision, clearRecognitionScope, cloneSectionStroke, closeMathCorrectionSession, closeMathSolverSelection, finishSectionPictures, fitPageToInk, forEachTrackedStroke, growSheetBy, revealSectionPictures, setDirty, shiftSectionAsStep, updateHistoryState])
 
   /** Scrolls the sheet so the rows `top`..`bottom` (0-1 of the sheet) are on screen; a block taller than the view shows its start. */
   const revealInsertedInk = useCallback((top: number, bottom: number) => {
@@ -10264,7 +10367,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // only the history after the newest one, so Ctrl+Z never spends a step that moves nothing.
     // An emptied page always stores a step, or Main takes it for a page that never loaded and keeps the old file.
     // A conversion that left the ink on the page changed the text only: reopened, its step would do nothing either.
-    const changesInk = (entry: InkStroke[]) => conversionStepsRef.current.get(entry)?.cleared !== false
+    // Taking a band off moves no ink either.
+    const changesInk = (entry: InkStroke[]) => conversionStepsRef.current.get(entry)?.cleared !== false && !resizeStepsRef.current.get(entry)?.bands
     // Redone in a reopened note, a conversion would take the ink away without bringing its text: it and what came after it are not stored.
     const redoable = redoRef.current.slice(redoRef.current.reduce((from, entry, index) => (conversionStepsRef.current.get(entry)?.cleared ? index + 1 : from), 0))
     const inkHistory = encodePersistedInkHistory(strokesRef.current, undoRef.current.filter(changesInk), redoable.filter(changesInk), (entry) => resizeStepsRef.current.has(entry))
@@ -10404,7 +10508,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const clone = <T,>(value: T): T => structuredClone(value)
     // The clones below are new arrays, so the WeakMaps keyed on the old history entries would forget their steps.
     const stepsOf = (stack: InkStroke[][]) => stack.map((entry) => ({
-      resize: resizeStepsRef.current.get(entry),
+      // Copied like the ink: the export lays the sheet out anew, and the held bands move along with it.
+      resize: (() => {
+        const step = resizeStepsRef.current.get(entry)
+        return step && { ...step, held: clone(step.held) }
+      })(),
       foreign: foreignStepsRef.current.get(entry),
       conversion: conversionStepsRef.current.get(entry),
     }))
@@ -10726,11 +10834,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         // Queued behind an earlier write: a new page may have started loading since.
         if (inkLoadBlocksSave()) return
         const payload = drawingPayload(insertAfterSave)
-        const textAfter = textAfterRef.current
+        const [texts, titles] = [textAfterRef.current, titlesAfterRef.current]
         // Changes after this point belong to the next write: its wait starts now.
         dirtySinceRef.current = null
         const result = await writeInkPage(payload)
-        takeTextOut(textAfter)
+        takeTextOut(texts)
+        takeTitlesOut(titles)
         if (!mountedRef.current) {
           // The unmount save of a closing board: no state left to set, but the
           // host must learn the page is clean or it keeps guarding a saved page.
@@ -10794,7 +10903,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const queued = saveQueueRef.current.catch(() => {}).then(run)
     saveQueueRef.current = queued
     return queued
-  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, mayWriteInk, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, takeTextOut, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
+  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, mayWriteInk, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, takeTextOut, takeTitlesOut, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
 
   useEffect(() => {
     saveLatestRef.current = () => saveDrawing(false, true)
@@ -10839,8 +10948,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (inkLoadBlocksSave() || !dirtyRef.current || !inkPagePersists(strokesRef.current.length, inkRecordExists())) return
         const savedRevision = revisionRef.current
         const textAfter = textAfterRef.current
+        const titlesAfter = titlesAfterRef.current
         await writeInkPage(drawingPayload())
         takeTextOut(textAfter)
+        takeTitlesOut(titlesAfter)
         if (revisionRef.current === savedRevision) setDirty(false)
       } catch (error) {
         heldRef.current = null
@@ -10919,8 +11030,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (!await mayWriteInk()) return
         const savedRevision = revisionRef.current
         const textAfter = textAfterRef.current
+        const titlesAfter = titlesAfterRef.current
         await writeInkPage(drawingPayload())
         takeTextOut(textAfter)
+        takeTitlesOut(titlesAfter)
         if (revisionRef.current === savedRevision) {
           setDirty(false)
           return
@@ -11048,7 +11161,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // An insertion holds the board until its text is saved and its ink is off the page; an undo or redo of one, until ink and text are in place.
     inUse: () => Boolean(heldRef.current || insertingRef.current > 0 || textFirstRef.current || textAfterRef.current.length || activePointerRef.current !== null || activeStrokeRef.current || inkDragRef.current || pendingSolverTapRef.current
       || pendingInkPointerRef.current.length || exportingCanvasRef.current || restoringCanvasRef.current),
-  }), [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, drawingPayload, endInkRedo, liveStrokes, updateHistoryState, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, handAtWork, inkFrame, inkLoadBlocksSave, inkMode, inkRecordExists, keepStepInk, mayWriteInk, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, takeTextOut, tool, waitForCanvasExport, writeInkPage])
+  }), [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, drawingPayload, endInkRedo, liveStrokes, updateHistoryState, exportInkDocument, exportOpenCanvas, exportPdfNoteMarks, finishCanvasExport, handAtWork, inkFrame, inkLoadBlocksSave, inkMode, inkRecordExists, keepStepInk, mayWriteInk, resolvePaperElement, restoreUnmovedSelection, saveTextFirst, setDirty, takeTextOut, takeTitlesOut, tool, waitForCanvasExport, writeInkPage])
 
   // A move or resize of the selection that was queued for the next frame must not run after the board closed: it
   // would change the strokes of a gone board and mark its note dirty again.
