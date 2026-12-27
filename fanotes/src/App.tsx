@@ -592,6 +592,9 @@ const NO_PALETTE_ACTIONS: PaletteAction[] = []
 const PAGE_STATS_MIN_DWELL_DELTA_MS = 3_000
 type AppProps = { startupBootstrap?: Promise<BootstrapData> }
 
+/** An entry that was moved, before and after. */
+type MovedItem = { from: string; to: string }
+
 type SaveState = 'saved' | 'saving' | 'error'
 /** How long a toast with an undo button stays; the removed file is deleted after the same time. */
 /** A PDF waiting for the "PDF einfügen" dialog: where it goes and what the dialog may offer. */
@@ -7272,6 +7275,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [refreshTree, saveContent, takeNewPath])
 
+  const showMovedRef = useRef<(items: MovedItem[], folder: string) => void>(() => undefined)
   const beginChangeRef = useRef<() => EntryChange>(() => { throw new Error('not rendered yet') })
   const renameEntry = useCallback(async (path: string, nextName: string) => {
     if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Vault. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
@@ -7449,7 +7453,8 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => treeShown(tree), [tree, treeShown])
 
   /** `change`: one of several that are moved in one go. */
-  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current()): Promise<string | undefined> => {
+  /** `moved`: takes the entry instead of a message of its own (several in one go, or the way back). */
+  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), moved?: (item: MovedItem) => void): Promise<string | undefined> => {
     const { session } = change
     const active = activePathRef.current
     const split = splitPathRef.current
@@ -7469,14 +7474,14 @@ export default function App({ startupBootstrap }: AppProps) {
       let nextPath: string
       let failure: Error | null = null
       try {
-        const moved = await whileNoteMoves(path, async () => {
+        const done = await whileNoteMoves(path, async () => {
           const ready = await change.before(syncPath, inside)
           if (!ready) return null
           return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId), ready }
-        }, (done) => done?.to || undefined)
-        if (!moved) { left(true); return }
-        const { ready } = moved
-        nextPath = moved.to
+        }, (result) => result?.to || undefined)
+        if (!done) { left(true); return }
+        const { ready } = done
+        nextPath = done.to
         // As in `renameEntry`: nothing may keep the tabs from following.
         if (nextPath && nextPath !== path) {
           const goneWith = await filesGoneWith(path).catch(() => null)
@@ -7497,13 +7502,8 @@ export default function App({ startupBootstrap }: AppProps) {
         await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
       }
       if (failure) { toast(failure.message, 'error'); return nextPath }
-      const label = stripExtension(fileName(nextPath))
-      toast(
-        destFolder
-          ? `„${label}“ nach „${destFolder.split('/').pop()}“ verschoben.`
-          : `„${label}“ in die oberste Ebene verschoben.`,
-        'success',
-      )
+      if (moved) moved({ from: path, to: nextPath })
+      else showMovedRef.current([{ from: path, to: nextPath }], destFolder)
       return nextPath
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
@@ -7516,7 +7516,18 @@ export default function App({ startupBootstrap }: AppProps) {
   const moveEntries = useCallback((paths: string[]) => {
     const change = beginChangeRef.current()
     change.ahead(paths.map((path) => ({ file: syncPathOfEntry(treeRef.current, path), inside: filesInFolder(treeRef.current, path) })))
-    return async (path: string, folder: string) => (change.here() ? moveEntry(path, folder, change) : undefined)
+    if (paths.length < 2) return async (path: string, folder: string) => (change.here() ? moveEntry(path, folder, change) : undefined)
+    // One message for all of them, after the last one.
+    const done: MovedItem[] = []
+    let left = paths.length
+    return async (path: string, folder: string) => {
+      try {
+        return change.here() ? await moveEntry(path, folder, change, (item) => { done.push(item) }) : undefined
+      } finally {
+        left -= 1
+        if (!left && done.length && change.here()) showMovedRef.current(done, folder)
+      }
+    }
   }, [moveEntry])
   const moveEntriesTo = useCallback(async (paths: string[], folder: string) => {
     setMoveToPaths(null)
@@ -7524,7 +7535,7 @@ export default function App({ startupBootstrap }: AppProps) {
     for (const path of paths) await move(path, folder)
   }, [moveEntries])
 
-  /** The newest trash with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
+  /** The newest trash or move with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
   const trashUndoRef = useRef<{ id: number; run: () => void } | null>(null)
   const showTrashUndo = useCallback((items: TrashedItem[]) => {
     const restoreTrashed = window.fanotes.restoreTrashed
@@ -7583,6 +7594,42 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     arm(undoable)
   }, [refreshTree, toast, updatePinnedNotes])
+
+  /** Says where the entries went and offers the way back; Ctrl+Z outside a text does the same as long as the message stands. */
+  showMovedRef.current = (items, folder) => {
+    const label = stripExtension(fileName(items[0].to))
+    const target = folder.split('/').pop() ?? ''
+    const message = items.length > 1
+      ? folder
+        ? uiFormat('{p1} Einträge nach „{p2}“ verschoben.', 'Moved {p1} items to “{p2}”.', { p1: items.length, p2: target })
+        : uiFormat('{p1} Einträge in die oberste Ebene verschoben.', 'Moved {p1} items to the top level.', { p1: items.length })
+      : folder ? `„${label}“ nach „${target}“ verschoben.` : `„${label}“ in die oberste Ebene verschoben.`
+    // One that got another name, because its own was taken there, would not come back under its old one.
+    if (items.some((item) => fileName(item.from) !== fileName(item.to))) { toast(message, 'success'); return }
+    const session = vaultSessionGenerationRef.current
+    const undoId = ++trashUndoCounter.current
+    let used = false
+    const run = () => {
+      if (used) return
+      used = true
+      if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
+      if (session !== vaultSessionGenerationRef.current) return
+      setToasts((current) => current.filter((item) => item.action?.run !== run))
+      void (async () => {
+        const change = beginChangeRef.current()
+        let back = 0
+        // The last one first. What cannot go back says why itself.
+        for (const item of [...items].reverse()) {
+          if (!change.here()) return
+          await moveEntry(item.to, item.from.slice(0, Math.max(0, item.from.lastIndexOf('/'))), change, () => { back += 1 })
+        }
+        if (back === items.length) toast('Wieder am alten Ort.', 'success')
+      })()
+    }
+    trashUndoRef.current = { id: undoId, run }
+    window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
+    toast(message, 'success', { label: 'Rückgängig', run })
+  }
 
   /** `batch`: one of several that are deleted in one go. */
   const trashEntry = useCallback(async (path: string, batch?: { items: TrashedItem[]; change: EntryChange }) => {
