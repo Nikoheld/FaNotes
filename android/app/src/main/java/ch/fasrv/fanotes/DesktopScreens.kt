@@ -863,6 +863,19 @@ fun SearchScreen(
         model.openSearchHit(hit)
         onOpen(hit.path)
     }
+    // Enter without a chosen hit opens the first one, as soon as the hits are those of the words in the field.
+    var enterFor by remember { mutableStateOf<String?>(null) }
+    val hitsFor by model.searchHitsFor.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(enterFor, query, hitsFor) {
+        val wanted = enterFor ?: return@LaunchedEffect
+        if (wanted == query && hitsFor != query) return@LaunchedEffect
+        enterFor = null
+        val first = if (wanted == query) model.searchHits.value.firstOrNull() else null
+        if (first != null) {
+            model.openSearchHit(first)
+            onOpen(first.path)
+        }
+    }
     val searchRule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val focusToken by model.searchFocus.collectAsStateWithLifecycle()
     val searchFocus = remember { FocusRequester() }
@@ -908,8 +921,9 @@ fun SearchScreen(
                     true
                 }
                 Key.Enter, Key.NumPadEnter -> {
-                    if (selected in hits.indices) openSelected()
-                    selected in hits.indices
+                    val typed = query.trim().length >= 2
+                    if (selected in hits.indices) openSelected() else if (typed && event.nativeKeyEvent.repeatCount == 0) enterFor = query
+                    selected in hits.indices || typed
                 }
                 else -> false
             }

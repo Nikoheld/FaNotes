@@ -5172,6 +5172,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val closedTabs = MutableStateFlow<List<String>>(emptyList())
     val searchQuery = MutableStateFlow("")
     val searchHits = MutableStateFlow<List<SearchHit>>(emptyList())
+
+    /** The words [searchHits] belongs to: right after typing they are still those of the words before. */
+    val searchHitsFor = MutableStateFlow("")
     val homework = MutableStateFlow(HomeworkDocument(emptyList()))
     private val typedTasks = HashMap<String, TypedTask>()
 
@@ -6673,6 +6676,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         searchJob?.cancel()
         if (query.isBlank()) {
             searchHits.value = emptyList()
+            searchHitsFor.value = query
             return
         }
         searchJob = viewModelScope.launch {
@@ -6681,6 +6685,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val job = kotlinx.coroutines.currentCoroutineContext()[Job]
                 graph.docIndex.search(query) { job?.isActive == false }
             }
+            searchHitsFor.value = query
         }
     }
 

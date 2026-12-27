@@ -1509,4 +1509,36 @@ class TabletPanelsTest {
         settle("the event") { model.calendar.value.events.size == 1 }
         assertEquals("2099-01-05T09:00", model.calendar.value.events.single().start)
     }
+
+    // ---- finding and filing with few steps ----
+
+    @Test
+    fun enterInTheSearchOpensTheFirstHitOfTheWordsInTheField() {
+        put("Obst.md", "# Obst\n\nEin Kirschbaum.\n")
+        put("Gemuese.md", "# Gemuese\n\nTomaten.\n")
+        put("Notiz.md", "# Notiz\n")
+        start("Notiz.md")
+        model.refreshDocIndex()
+        tap("Suchen")
+        type("kirschbaum")
+        settle("the hit") { model.searchHits.value.any { it.path == "Obst.md" } }
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the note of the hit") { model.open.value?.path == "Obst.md" }
+        // Other words and Enter at once: the hits are still those of the words before.
+        tap("Suchen")
+        tap("Suchbegriff löschen")
+        type("kirschbaum")
+        settle("the hit again") { model.searchHits.value.any { it.path == "Obst.md" } }
+        repeat("kirschbaum".length) { key(KeyEvent.KEYCODE_DEL) }
+        type("tomaten")
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the note of the new words") { model.open.value?.path == "Gemuese.md" }
+        tap("Suchen")
+        tap("Suchbegriff löschen")
+        type("xyzxyz")
+        key(KeyEvent.KEYCODE_ENTER)
+        rest()
+        assertEquals("nothing found, nothing opened", "Gemuese.md", model.open.value?.path)
+        assertEquals("xyzxyz", model.searchQuery.value)
+    }
 }
