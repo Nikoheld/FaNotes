@@ -19,6 +19,7 @@ check-bug-right-shrink.mjs
 check-bug-right-squish.mjs
 check-bug-text-shift.mjs
 check-bug-upper-third.mjs
+check-cache-stays-local.mjs
 check-calendar.mjs
 check-canvas-text-stay.mjs
 check-chrome-compact.mjs
