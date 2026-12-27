@@ -1121,7 +1121,8 @@ function Editor({
 }) {
   const event = state.event
   const formRef = useRef<HTMLFormElement>(null)
-  const closeUntouched = () => { if (!state.opened || sameTyped(state.opened, event)) onClose() }
+  const changed = Boolean(state.opened) && !sameTyped(state.opened, event)
+  const closeUntouched = () => { if (!changed) onClose() }
   useModalFocus(formRef)
   const escape = useRef(closeUntouched)
   escape.current = closeUntouched
@@ -1219,7 +1220,8 @@ function Editor({
         )}
         {problem && <p className="cal-error" role="alert">{problem}</p>}
         <div className="cal-editor-actions">
-          {state.key && <button type="button" onClick={onDuplicate}><Copy size={13} />{copy.duplicate}</button>}
+          {/* Copies the saved event: what was typed goes first, by saving or cancelling. */}
+          {state.key && <button type="button" disabled={changed} onClick={onDuplicate}><Copy size={13} />{copy.duplicate}</button>}
           {onOpenNote && <button type="button" onClick={onOpenNote}><CalendarDays size={13} />{copy.openNote}</button>}
           {state.key && <button type="button" className="is-danger" onClick={onDeleteOne}><Trash2 size={13} />{copy.deleteOne}</button>}
           {state.key && event.recurrence !== 'none' && <button type="button" className="is-danger" onClick={onDeleteSeries}>{copy.deleteSeries}</button>}

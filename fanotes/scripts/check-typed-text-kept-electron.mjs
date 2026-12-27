@@ -171,6 +171,15 @@ try {
     await dialog.getByRole('button', { name: 'Speichern' }).click()
     await settled('3 the event is saved', () => read('Kalender.md', 'events').filter((event) => event.title === 'Orchesterprobe').length === 1)
 
+    await openTaskEvent('Orchesterprobe')
+    const copyIt = dialog.getByRole('button', { name: 'Duplizieren' })
+    ok('3 an unchanged entry can be copied', await copyIt.isEnabled())
+    await page.locator('.cal-editor-title').press('End')
+    await page.keyboard.type(' mit Chor')
+    ok('3 a changed one cannot: the copy is made of the saved one and would drop what was typed', await copyIt.isDisabled())
+    await cancel()
+    await openCalendar('Woche')
+
     // The answer of a save is late and says it failed: the person has opened the next dialog by then. The entry did arrive.
     await answersGetLost(true)
     await page.locator('.cal-toolbar .cal-primary').click()
