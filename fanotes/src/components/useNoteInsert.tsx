@@ -58,6 +58,8 @@ export type NoteInsertApp = {
   reopenPdf: (path: string, page: number) => Promise<void>
   /** The step is written and the sheet stands still: strokes drawn meanwhile join the new board. */
   joinCarried: () => void
+  /** Waits for the running step (`step`). False: it takes too long. */
+  stepDone: () => Promise<boolean>
   /** The pictures and documents of the open note are read; until then nothing on the sheet says that they are still to come. */
   worksheetsRead: () => boolean
   openFile: (file: File) => void
@@ -106,6 +108,8 @@ export function useNoteInsert(app: NoteInsertApp): {
   newWork: (path: string) => void
   /** Settled once the running step is through, with what was drawn meanwhile on the new board. Null: no step. */
   step: () => Promise<void> | null
+  /** Other work that rewrites the open note's file, as a step of its own: never together with another step or an insertion. */
+  alone: <T>(work: () => Promise<T>) => Promise<T>
   element: ReactNode
 } {
   const appRef = useRef(app)
@@ -264,7 +268,10 @@ export function useNoteInsert(app: NoteInsertApp): {
   /** Takes the inserted part back or brings it back (`undo`, `redo` of the whole note). */
   const change = useCallback(async (step: InsertStep, direction: 'undo' | 'redo') => {
     const api = window.fanotes.noteInsert
-    if (!api || steppingRef.current) return
+    if (!api) return
+    // The button of the message, pressed while another step runs. A key waits in `historyStep`.
+    while (steppingRef.current) if (!await appRef.current.stepDone()) { appRef.current.toast(noteInsertMessage('unsaved'), 'info'); return }
+    if (step.state !== (direction === 'undo' ? 'in' : 'out')) return
     if (isTogether(step)) { appRef.current.toast(noteInsertMessage('live'), 'info'); return }
     beginStep()
     let release: (() => void) | null = null
@@ -394,6 +401,7 @@ export function useNoteInsert(app: NoteInsertApp): {
     const held = { release: () => {} }
     const letJoin = holdLive()
     try {
+      while (steppingRef.current) if (!await appRef.current.stepDone()) throw new NoteInsertProblem('unsaved')
       if (appRef.current.path !== target.path) throw new NoteInsertProblem('switched')
       // Opened by the other person while the dialog was there.
       if (appRef.current.locked === 'live') throw new NoteInsertProblem('live')
@@ -489,6 +497,12 @@ export function useNoteInsert(app: NoteInsertApp): {
     </Suspense>
   )
   const step = useCallback(() => steppingRef.current?.done ?? null, [])
+  const alone = useCallback(async <T,>(work: () => Promise<T>): Promise<T> => {
+    while (steppingRef.current && !runRef.current) if (!await appRef.current.stepDone()) break
+    if (steppingRef.current || runRef.current) throw new Error('Diese Notiz ist gerade gesperrt. Versuche es gleich noch einmal.')
+    beginStep()
+    try { return await work() } finally { finishStep() }
+  }, [beginStep, finishStep])
   const newWork = useCallback((path: string) => endRedo(stepsRef.current, path), [])
-  return { start, drop, historyStep, newWork, step, element }
+  return { start, drop, historyStep, newWork, step, alone, element }
 }

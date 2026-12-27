@@ -71,6 +71,7 @@ import {
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
 import { listTabCommand } from '../lib/listIndent'
 import { HeldTyping } from '../lib/heldTyping'
+import { typeHeldKeys } from '../lib/heldKeys'
 import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
@@ -151,7 +152,7 @@ import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type 
 import { hydrateVaultImages } from '../lib/study/imageTools'
 import { readStudyBlock, renderStudyBlockHtml } from '../lib/study/registry'
 import { keyOf } from '../lib/shortcutGuards'
-import { focusIsAtTabOrBody, guardEditorFocus, textEditorArrived, traceHandoff } from '../lib/editorHandoff'
+import { guardEditorFocus, personIsInField, textEditorArrived, traceHandoff, typingNotTaken, type HeldKey } from '../lib/editorHandoff'
 
 const LazyMarkdownPreview = lazy(() => import('./MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
@@ -1772,11 +1773,24 @@ function lineNumberExtensions(enabled: boolean): Extension {
   return [lineNumbers(), highlightActiveLineGutter()]
 }
 
+/** How far a pressed pointer moves before the press counts as a drag, in px. */
+const SELECTION_DRAG_START_PX = 4
+
+/**
+ * Scrolls the page along while a text selection is dragged to its upper or lower edge. A press alone never does
+ * anything here: near the edge it used to scroll the page away under the pointer and select text, which the next
+ * letter then replaced.
+ */
 const selectionDragAutoScroll = ViewPlugin.fromClass(class {
   private activePointer: number | null = null
+  /** Where the selection starts when the press was beside the text; null: the editor's own selection counts. */
   private anchor: number | null = null
+  private pressed: EditorSelection | null = null
+  private startX = 0
+  private startY = 0
   private clientX = 0
   private clientY = 0
+  private dragging = false
   private animationFrame = 0
   private readonly pointerSurface: HTMLElement
 
@@ -1790,21 +1804,26 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
   }
 
   private pointerDown = (event: PointerEvent) => {
-    if (event.button !== 0 || this.view.state.readOnly) return
-    // A press on a text box (its move and resize handles) belongs to the box:
-    // dragging it across the typed text must not start a selection there.
-    if (event.target instanceof Element && event.target.closest('.note-text-field')) return
+    if (event.button !== 0 || this.view.state.readOnly || !(event.target instanceof Element)) return
+    const inText = this.view.contentDOM.contains(event.target)
+    // Only the text itself or the empty paper around it. What lies on the paper (text boxes, pictures, the ink
+    // board with its section buttons) and what stands in the text as an element (tick, picture, table, link
+    // button) keeps its press. A finger beside the text moves the page.
+    if (!inText && (event.pointerType === 'touch' || !event.target.contains(this.view.dom))) return
+    if (inText && event.target.closest('[contenteditable="false"], button, input, select, textarea')) return
+    this.stop()
     this.activePointer = event.pointerId
-    this.clientX = event.clientX
-    this.clientY = event.clientY
-    this.anchor = this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
-      ?? this.view.state.selection.main.anchor
+    this.startX = this.clientX = event.clientX
+    this.startY = this.clientY = event.clientY
+    this.pressed = this.view.state.selection
+    this.anchor = inText ? null : this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
     window.addEventListener('pointermove', this.pointerMove, { passive: true })
     // Not `once`: another pointer's release (a palm, a second finger) would consume the listener and the
     // tracked pointer's own release would never arrive. `stop` removes both.
     window.addEventListener('pointerup', this.pointerUp)
     window.addEventListener('pointercancel', this.pointerUp)
-    this.schedule()
+    // The window loses the pointer without a release (another window comes up).
+    window.addEventListener('blur', this.stop)
   }
 
   private pointerMove = (event: PointerEvent) => {
@@ -1815,7 +1834,8 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
     }
     this.clientX = event.clientX
     this.clientY = event.clientY
-    this.schedule()
+    this.dragging ||= Math.hypot(this.clientX - this.startX, this.clientY - this.startY) >= SELECTION_DRAG_START_PX
+    if (this.dragging) this.schedule()
   }
 
   private pointerUp = (event: PointerEvent) => {
@@ -1844,6 +1864,12 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
   private tick = () => {
     this.animationFrame = 0
     if (this.activePointer === null) return
+    // A press in the text: only once the editor has begun a selection with this drag (a finger that moves the page has not).
+    const { main } = this.view.state.selection
+    if (this.anchor === null && (main.empty || (this.pressed && this.view.state.selection.eq(this.pressed)))) {
+      this.schedule()
+      return
+    }
     const scroller = this.scrollContainer()
     const bounds = scroller.getBoundingClientRect()
     const edge = Math.min(84, Math.max(38, bounds.height * 0.14))
@@ -1860,9 +1886,8 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
           x: Math.max(bounds.left + 3, Math.min(bounds.right - 3, this.clientX)),
           y: direction < 0 ? bounds.top + 3 : bounds.bottom - 3,
         }, false)
-        const selection = this.view.state.selection.main
-        const anchor = this.anchor ?? selection.anchor
-        if (head !== null && head !== selection.head) {
+        const anchor = this.anchor ?? main.anchor
+        if (head !== null && head !== main.head) {
           this.view.dispatch({ selection: EditorSelection.single(anchor, head) })
         }
       }
@@ -1873,9 +1898,12 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
   private stop = () => {
     this.activePointer = null
     this.anchor = null
+    this.pressed = null
+    this.dragging = false
     window.removeEventListener('pointermove', this.pointerMove)
     window.removeEventListener('pointerup', this.pointerUp)
     window.removeEventListener('pointercancel', this.pointerUp)
+    window.removeEventListener('blur', this.stop)
     if (this.animationFrame) window.cancelAnimationFrame(this.animationFrame)
     this.animationFrame = 0
   }
@@ -2117,6 +2145,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const unsentRef = useRef<ChangeSet | null>(null)
   const initialConfigurationAppliedRef = useRef(false)
   const heldTyping = useMemo(() => new HeldTyping(), [])
+  /** The person is in a field when this note appears: it does not take the keyboard from there. */
+  const leaveFocusRef = useRef(false)
   useLayoutEffect(() => { heldTyping.onHeld = onTypingHeld ?? null }, [heldTyping, onTypingHeld])
   // Before the editor mounts: keys held during a note switch arrive with the mount.
   useLayoutEffect(() => { if (joining) heldTyping.holding = true }, [heldTyping, joining])
@@ -2615,18 +2645,20 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
     foldView = view
-    // The editor is rebuilt for every note it shows. A user who typed on while the next note's editor was being mounted (a tab
-    // switch, a slow machine) had focus dropped to the page body with the old editor; the keys held meanwhile (lib/editorHandoff)
-    // are typed here, and the new editor takes the focus.
-    const heldKeys = box ? null : textEditorArrived()
-    traceHandoff(`mount active=${document.activeElement?.tagName} held=${heldKeys === null ? 'none' : heldKeys.join('')}`)
-    if (heldKeys !== null) {
-      const typeHere = (text: string) => { if (heldTyping.holding) heldTyping.hold(view, text); else if (view.dom.isConnected && !view.state.readOnly) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }) }
-      if (focusIsAtTabOrBody()) {
-        view.focus()
-        if (heldKeys.length > 0 && view.contentDOM.contains(document.activeElement)) typeHere(heldKeys.join(''))
+    // What was typed since this note was chosen waited for its editor (lib/editorHandoff): it goes in at the caret the note opens
+    // with, as one step for undo, and the editor takes the focus unless the person went to a field meanwhile.
+    const arrived = box ? null : textEditorArrived(notePath)
+    leaveFocusRef.current = !box && personIsInField()
+    traceHandoff(`mount active=${document.activeElement?.tagName} held=${arrived ? arrived.keys.length : 'none'}`)
+    if (arrived) {
+      const typeHere = (keys: HeldKey[]) => {
+        if (heldTyping.holding) { for (const key of keys) { if (typeof key === 'string') heldTyping.hold(view, key); else heldTyping.holdKey(view, key) } }
+        else if (!view.dom.isConnected || view.state.readOnly) typingNotTaken(keys)
+        else typeHeldKeys(view, keys)
       }
-      guardEditorFocus(() => { if (view.dom.isConnected) view.focus() }, typeHere, () => view.dom.isConnected)
+      if (arrived.focus) view.focus()
+      if (arrived.keys.length > 0) typeHere(arrived.keys)
+      if (arrived.focus) guardEditorFocus(() => { if (view.dom.isConnected) view.focus() }, typeHere, () => view.dom.isConnected)
     }
     // A note that already holds a damaged ink anchor is repaired once on open (same link, never doubled); the
     // change travels the normal way, so the repaired text is what autosave writes.
@@ -2858,7 +2890,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
   useEffect(() => {
     if (focusToken === undefined) return
-    const frame = window.requestAnimationFrame(() => viewRef.current?.focus())
+    if (leaveFocusRef.current) { leaveFocusRef.current = false; return }
+    const frame = window.requestAnimationFrame(() => { if (!personIsInField()) viewRef.current?.focus() })
     return () => window.cancelAnimationFrame(frame)
   }, [focusToken])
 
