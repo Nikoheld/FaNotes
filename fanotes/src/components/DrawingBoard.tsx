@@ -1165,8 +1165,8 @@ export type DrawingSaveResult =
 
 export type DrawingBoardHandle = {
   flush: () => Promise<void>
-  /** The strokes of a board whose page is still not read, as the save it may not make. Null when nothing is held back. */
-  unsavedInk: () => DrawingSavePayload | null
+  /** The strokes of a board whose page is still not read, as the save it may not make. Null when nothing is held back. `closing`: the page of a read board, too. */
+  unsavedInk: (closing?: boolean) => DrawingSavePayload | null
   refreshTraining: () => Promise<void>
   supportSnapshot?: () => { tool: string; inkMode: string }
   applySupportTool?: (tool: string) => void
@@ -11076,8 +11076,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       throw new Error('Die Handschrift ändert sich noch – bitte kurz warten und erneut speichern.')
     },
-    unsavedInk: () => {
-      if (!inkPendingRef.current) return null
+    unsavedInk: (closing = false) => {
+      if (!inkPendingRef.current) return closing && !inkLoadBlocksSave() && inkPagePersists(strokesRef.current.length, inkRecordExists()) ? drawingPayload() : null
       // Strokes that still wait for the page go on the board now: from there they can be kept.
       if (pendingInkPointerRef.current.length) {
         inkReadyRef.current = true

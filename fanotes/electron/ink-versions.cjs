@@ -47,6 +47,14 @@ function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) 
       const lost = gone.get(name)
       return { source: '', identity: lost?.target === target ? lost.identity : null, apart: true }
     },
+    /** The file a page comes from, while it holds exactly that page; null when nobody can say. `''`: there was no page. */
+    fileOf(name) {
+      if (name === '') return ''
+      const version = versions.get(name)
+      return version?.identity && !version.apart ? version.source : null
+    },
+    /** A page this window wrote itself, not one it was given: its date is of this computer's clock. */
+    isOwn: (name) => versions.get(name)?.loaded === false,
     /** After an ink save: `source` is the board's page now. `identity` null: the file holds more than that. */
     saved(name, target, identity, source) {
       // A board that did not say where its page comes from gets no name either: nobody would give it back.
