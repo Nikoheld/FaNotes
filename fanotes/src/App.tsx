@@ -11910,7 +11910,7 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div className="sidebar-search" role="search" title="Notizen und Handschrift durchsuchen">
               <Search aria-hidden="true" size={14} />
-              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchFocus((current) => ({ token: current.token + 1, select: false })); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={(event) => { if (tagFilter) setSearchOpen(false); else openSearch(event.relatedTarget) }} />
+              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); if (!searchOpen) setSearchFocus((current) => ({ token: current.token + 1, select: false })); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={(event) => { if (tagFilter) setSearchOpen(false); else if (!searchOpen) openSearch(event.relatedTarget) }} />
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>

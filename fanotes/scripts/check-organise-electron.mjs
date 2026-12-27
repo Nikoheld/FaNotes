@@ -69,6 +69,12 @@ await uiFlow('organise electron', {
     await field.fill(''); await page.keyboard.press('Escape'); await panel.waitFor({ state: 'detached' })
     await page.keyboard.press('Control+Shift+F'); await field.waitFor()
     ok('words that were cleared do not come back', await field.inputValue() === '', await field.inputValue())
+    // The open search lies over the sidebar field; the keyboard still gets there and stays, for a #tag filters the list from it.
+    await box.focus(); await sleep(300)
+    ok('with the search open, the sidebar field keeps the cursor it was given', await box.evaluate((input) => document.activeElement === input))
+    await page.keyboard.type('Satz')
+    ok('and what is typed there stays there, in order', await box.inputValue() === 'Satz' && await box.evaluate((input) => document.activeElement === input), await box.inputValue())
+    await field.fill(''); await field.focus()
     await page.keyboard.press('Escape'); await panel.waitFor({ state: 'detached' })
   })
 
