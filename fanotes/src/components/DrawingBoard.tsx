@@ -8068,20 +8068,34 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inline, inputActive, markPenContact, tool])
 
-  /** Paper and section room around ink that lands with one tap: a figure at the edge was cut off until the next stroke. */
+  /**
+   * Paper and section room around ink that lands with one tap: a figure at the edge was cut off until the next stroke.
+   * Only what reaches past the sheet grows it. The margin a pen gets near an edge is for writing on, a figure is finished.
+   */
   const makeRoomForPlaced = useCallback((strokes: readonly InkStroke[]) => {
+    const extentOf = (stroke: InkStroke) => {
+      const drawn = inkExtentOf(stroke)
+      if (drawn) return drawn
+      const line = strokePointBounds(stroke.points)
+      const x = stroke.baseWidth / 2 / Math.max(1, sourceWidthRef.current)
+      const y = stroke.baseWidth / 2 / Math.max(1, sourceHeightRef.current)
+      return { minX: line.minX - x, minY: line.minY - y, maxX: line.maxX + x, maxY: line.maxY + y }
+    }
     const box = () => {
-      const all = strokes.map((stroke) => inkExtentOf(stroke) ?? strokePointBounds(stroke.points))
+      const all = strokes.map(extentOf)
       return {
         minX: Math.min(...all.map((extent) => extent.minX)), minY: Math.min(...all.map((extent) => extent.minY)),
         maxX: Math.max(...all.map((extent) => extent.maxX)), maxY: Math.max(...all.map((extent) => extent.maxY)),
       }
     }
-    // Far corner first, then the near one: the sheet can grow to the left and up too, and moves the ink along.
+    const over = (value: number) => value > 1 ? value : undefined
+    // Far corner first, then the near one: the sheet can grow to the left too, and moves the ink along.
     const far = box()
-    ensureWriteRoom(far.maxY + 0.01, far.maxX + 0.01)
+    ensureWriteRoom(over(far.maxY), over(far.maxX))
+    // To the left only by what sticks out: ensureWriteRoom adds the pen's margin, and that much more paper pushed pictures
+    // on the right against the end of the writing column. Not up: growing there shifts ink and sections against the text.
     const near = box()
-    ensureWriteRoom(near.minY - 0.01, near.minX - 0.01)
+    if (near.minX < 0) ensureWriteRoom(undefined, near.minX + WRITE_MARGIN_X / Math.max(1, sourceWidthRef.current))
     const now = box()
     const corner = strokes[0].points[0]
     ensureSectionRoom({ ...strokes[0], points: [{ ...corner, y: Math.max(corner.y, now.minY) }, { ...corner, y: now.maxY }] })

@@ -85,6 +85,7 @@ on:
       - 'fanotes/scripts/check-select-lasso.mjs'
       - 'fanotes/scripts/check-lasso-electron.mjs'
       - 'fanotes/scripts/check-figure-resize-electron.mjs'
+      - 'fanotes/scripts/check-figure-room-electron.mjs'
       - 'fanotes/src/lib/inkStamp.ts'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
       - 'fanotes/scripts/check-pen-escape-electron.mjs'
