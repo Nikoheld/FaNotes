@@ -7,6 +7,9 @@
 //   FANOTES_LATENCY_REPORT=1                               print every click and the memory table
 //   FANOTES_LATENCY_PROFILE=<dir>                          save a CPU profile for every click above 300 ms
 //   FANOTES_LATENCY_HEAP=<dir>                             save heap snapshots (after warm-up, after opening notes, after rebuild)
+//   FANOTES_LATENCY_SLOW_MS=600                            counter-test: a note's editor takes that much longer to appear, must go red
+// A click over the limit is measured once more in a fresh app, and only both together are red: the runner may have been slow.
+// The first run over the limit always leaves a warning in the job summary.
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
@@ -110,6 +113,14 @@ await page.evaluate(() => {
   window.__long = []
   new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__long.push({ at: entry.startTime, ms: entry.duration }) }).observe({ type: 'longtask', buffered: false })
 })
+const SLOW_MS = Number(process.env.FANOTES_LATENCY_SLOW_MS || 0)
+// Runs at the end of the very task that puts the editor there, so that task gets longer.
+if (SLOW_MS) await page.evaluate((ms) => {
+  new MutationObserver((records) => {
+    if (!records.some((record) => [...record.addedNodes].some((node) => node.nodeType === 1 && (node.matches('.cm-editor') || node.querySelector('.cm-editor'))))) return
+    for (const until = performance.now() + ms; performance.now() < until;);
+  }).observe(document.body, { childList: true, subtree: true })
+}, SLOW_MS)
 const cdp = await page.context().newCDPSession(page)
 await cdp.send('Profiler.enable')
 await cdp.send('HeapProfiler.enable')
@@ -267,9 +278,20 @@ console.log(JSON.stringify({ ...summary, clicks: undefined, over: heaviest.map((
 clearTimeout(watchdog)
 cleanup()
 assert.equal(clicks.filter((click) => click.error && !/ERROR_OK/.test(click.error)).length, 0, `clicks failed: ${clicks.filter((click) => click.error).map((click) => `${click.name}: ${click.error}`).join('; ')}`)
-assert.deepEqual(heaviest.map((click) => `${click.name} ${click.blockMs} ms`), [], `clicks block the main thread for more than ${MAX_CLICK_BLOCK_MS} ms`)
 const settled = memory.at(-1).heapMb
 const startHeap = memory[0].heapMb
 assert.ok(settled <= startHeap + MAX_HEAP_GROWTH_MB, `renderer heap grew from ${startHeap} MB to ${settled} MB after opening ${opened} notes, 12 PDFs and rebuilding the index (limit +${MAX_HEAP_GROWTH_MB} MB)`)
 assert.ok(peakHeap <= MAX_HEAP_MB, `renderer heap peaked at ${peakHeap} MB (limit ${MAX_HEAP_MB} MB)`)
+
+const over = heaviest.map((click) => `${click.name} ${click.blockMs} ms`).join(', ')
+const first = process.env.FANOTES_LATENCY_FIRST
+const figures = clicks.filter((click) => (first ? JSON.parse(first) : heaviest.map((item) => item.name)).includes(click.name)).map((click) => `${click.name} ${click.blockMs} ms`).join(', ')
+if (first) console.log(`second run, limit ${MAX_CLICK_BLOCK_MS} ms: ${figures}${over && over !== figures ? `; over: ${over}` : ''}`)
+else if (over) {
+  const warning = `The window was blocked for longer than ${MAX_CLICK_BLOCK_MS} ms: ${figures}. Measured once more in a fresh app.`
+  console.log(`first run, limit ${MAX_CLICK_BLOCK_MS} ms: ${figures}\n::warning title=Large vault, first run over the limit::${warning}`)
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n> [!WARNING]\n> ${warning}\n\n`)
+  process.exit(spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { stdio: 'inherit', env: { ...process.env, FANOTES_LATENCY_FIRST: JSON.stringify(heaviest.map((click) => click.name)) } }).status ?? 1)
+}
+assert.equal(over, '', `clicks block the main thread for more than ${MAX_CLICK_BLOCK_MS} ms, in both runs`)
 console.log('desktop latency: ok')
