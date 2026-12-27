@@ -211,6 +211,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
             // Every connection: show it, rename it, sign in again or remove it; add another one.
             item(key = "connections-head") { SectionLabel(t(R.string.school_connections)) }
             item(key = "connections") {
+                LaunchedEffect(model.connections.active?.id, model.demo) { model.refreshListCopies() }
                 Group {
                     if (model.connections.connections.size > 1) {
                         ToggleRow(t(R.string.connections_together_setting), t(R.string.connections_together_body), model.connections.showsAll) { on ->
@@ -231,6 +232,10 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                     if (model.connections.connections.isNotEmpty()) FineDivider()
                     SettingRow(Icons.Outlined.Add, t(R.string.add_connection), t(R.string.connection_add_body)) { addConnection = true }
                 }
+            }
+            if (!model.demo && (model.hasLists || model.listCopies.isNotEmpty())) {
+                item(key = "lists-head") { SectionLabel(t(R.string.lists_section)) }
+                item(key = "lists") { SchoolListsSettings(model) }
             }
             item(key = "school-head") { SectionLabel(model.connections.active?.label ?: t(R.string.school_connection)) }
             item(key = "school") {
