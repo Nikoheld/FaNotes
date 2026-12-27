@@ -1541,4 +1541,22 @@ class TabletPanelsTest {
         assertEquals("nothing found, nothing opened", "Gemuese.md", model.open.value?.path)
         assertEquals("xyzxyz", model.searchQuery.value)
     }
+
+    @Test
+    fun aMovedNoteGoesBackWithTheButtonOfTheNotice() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n\nLiebe Anna\n")
+        start("Brief.md")
+        showTree()
+        longPress(treeRow("Brief"))
+        tap("Verschieben")
+        tap("Garten")
+        settle("the note in the folder") { file("Garten/Brief.md").exists() && !file("Brief.md").exists() }
+        settle("the open note follows") { model.open.value?.path == "Garten/Brief.md" }
+        settle("the notice") { "„Brief“ nach „Garten“ verschoben." in texts() }
+        tap("Rückgängig")
+        settle("the note back") { file("Brief.md").exists() && !file("Garten/Brief.md").exists() }
+        assertEquals("# Brief\n\nLiebe Anna\n", file("Brief.md").readText())
+        settle("the open note back too") { model.open.value?.path == "Brief.md" }
+    }
 }
