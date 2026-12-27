@@ -49,9 +49,7 @@ export type HomeworkBoardProps = {
 const HOMEWORK_COPY = {
   de: {
     aria: 'Hausaufgaben und Termine',
-    eyebrow: 'Schule & Organisation',
     title: 'Hausaufgaben & Termine',
-    intro: 'Trage Hausaufgaben und Termine mit Fälligkeit ein. Alles bleibt lokal in deinem Vault.',
     openNote: 'Als Notiz öffnen',
     close: 'Schließen',
     openStat: 'offen',
@@ -62,7 +60,7 @@ const HOMEWORK_COPY = {
     saving: 'Speichert …',
     taskLabel: 'Aufgabe / Termin',
     taskPlaceholder: 'z. B. Mathe S. 42, Nr. 3–5 oder Elternabend',
-    kind: 'Art',
+    kind: 'Typ',
     homework: 'Hausaufgabe',
     appointment: 'Termin',
     subject: 'Fach',
@@ -117,9 +115,7 @@ const HOMEWORK_COPY = {
   },
   en: {
     aria: 'Homework and appointments',
-    eyebrow: 'School & organisation',
     title: 'Homework & appointments',
-    intro: 'Add homework and appointments with due dates. Everything stays local in your vault.',
     openNote: 'Open as note',
     close: 'Close',
     openStat: 'open',
@@ -606,23 +602,17 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   return (
     <section ref={boardRef} className="homework-board" data-hand-gesture-root="" aria-label={copy.aria} lang={getUiDateLocale()} data-i18n-ignore>
       <style>{homeworkStyles}</style>
+      <header className="page-head">
+        <h1>{copy.title}</h1>
+        <span className="page-head__spacer" />
+        {onOpenNote && (
+          <button type="button" className="secondary-button" onClick={() => void onOpenNote(HOMEWORK_NOTE_PATH)}>
+            {copy.openNote}
+          </button>
+        )}
+        <button type="button" className="icon-button homework-close" title={copy.close} aria-label={copy.close} onClick={onClose}><X size={16} /></button>
+      </header>
       <div className="homework-shell">
-        <header className="homework-header">
-          <div className="homework-heading">
-            <span className="homework-eyebrow"><ClipboardList size={14} /> {copy.eyebrow}</span>
-            <h1>{copy.title}</h1>
-            <p>{copy.intro}</p>
-          </div>
-          <div className="homework-header-actions">
-            {onOpenNote && (
-              <button type="button" className="homework-secondary" onClick={() => void onOpenNote(HOMEWORK_NOTE_PATH)}>
-                {copy.openNote}
-              </button>
-            )}
-            <button type="button" className="homework-close" aria-label={copy.close} onClick={onClose}><X size={17} /></button>
-          </div>
-        </header>
-
         <div className="homework-stats" aria-live="polite">
           <span className="homework-stat"><strong>{stats.open}</strong> {copy.openStat}</span>
           <span className={`homework-stat${stats.overdue > 0 ? ' is-warn' : ''}`}><strong>{stats.overdue}</strong> {copy.overdueStat}</span>
@@ -841,36 +831,28 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
 }
 
 const homeworkStyles = `
-.homework-board{position:absolute;inset:0;overflow:auto;background:radial-gradient(circle at 12% -10%,rgba(var(--accent-rgb),.12),transparent 34%),radial-gradient(circle at 88% 0,rgba(var(--accent-rgb),.08),transparent 28%),var(--bg)}
-.homework-shell{width:min(1080px,calc(100% - 48px));margin:0 auto;padding:30px 0 56px;animation:homework-enter .34s cubic-bezier(.22,1,.36,1) both}
+.homework-board{--page-inset:max(24px,calc((100% - 1080px)/2));position:absolute;inset:0;overflow:auto;background:var(--bg)}
+.homework-shell{width:min(1080px,calc(100% - 48px));margin:0 auto;padding:16px 0 56px;animation:homework-enter .34s cubic-bezier(.22,1,.36,1) both}
 @keyframes homework-enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-.homework-header{display:flex;align-items:flex-start;gap:18px;margin-bottom:16px}
-.homework-heading{min-width:0;flex:1}
-.homework-eyebrow{display:inline-flex;align-items:center;gap:7px;margin-bottom:8px;color:var(--accent-readable);font-size: 12px;font-weight:720;letter-spacing:.08em;text-transform:uppercase}
-.homework-heading h1{margin:0;font-size:clamp(24px,3vw,34px);font-weight:720;letter-spacing:-.04em}
-.homework-heading p{max-width:560px;margin:8px 0 0;color:var(--text-muted);font-size:12px;line-height:1.6}
-.homework-heading code{padding:1px 5px;border-radius:var(--radius-sm);background:color-mix(in srgb,var(--panel-strong) 80%,transparent);font-size: 12px}
-.homework-header-actions{display:flex;align-items:center;gap:8px}
-.homework-secondary,.homework-close,.homework-primary,.homework-check,.homework-delete,.homework-filters>button,.homework-views>button,.homework-linkish{border:1px solid var(--border);background:color-mix(in srgb,var(--panel-strong) 88%,transparent);color:var(--text-soft);cursor:pointer}
+.homework-secondary,.homework-primary,.homework-check,.homework-delete,.homework-filters>button,.homework-views>button,.homework-linkish{border:1px solid var(--border);background:color-mix(in srgb,var(--panel-strong) 88%,transparent);color:var(--text-soft);cursor:pointer}
 .homework-secondary{height:34px;padding:0 12px;border-radius:var(--radius-sm);font-size: 12px;font-weight:650}
-.homework-close{width:34px;height:34px;display:grid;place-items:center;border-radius:var(--radius-sm)}
-.homework-secondary:hover,.homework-close:hover{color:var(--text);border-color:var(--border-strong);background:var(--panel-hover)}
+.homework-secondary:hover{color:var(--text);border-color:var(--border-strong);background:var(--panel-hover)}
 .homework-stats{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px}
 .homework-stat{display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:0 10px;border:1px solid var(--border);border-radius:var(--radius-pill);color:var(--text-muted);background:color-mix(in srgb,var(--panel) 70%,transparent);font-size: 12px}
 .homework-stat strong{color:var(--text);font-weight:700}
 .homework-stat.is-warn{color:var(--warning);border-color:color-mix(in srgb,var(--warning) 35%,var(--border))}
 .homework-stat.is-saving{color:var(--accent-readable)}
 .homework-composer{display:grid;gap:10px;margin-bottom:16px;padding:14px;border:1px solid var(--border-strong);border-radius:var(--radius-panel);background:color-mix(in srgb,var(--panel-strong) 92%,transparent);box-shadow:0 16px 40px rgba(0,0,0,.16)}
-.homework-composer-row{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,.7fr));gap:8px}
+.homework-composer-row{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(136px,.7fr));gap:8px}
 .homework-field{display:flex;min-width:0;flex-direction:column;gap:4px;color:var(--text-muted);font-size: 12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
 .homework-field.is-grow{grid-column:1/-1}
-.homework-composer-row .homework-field.is-grow{grid-column:auto}
+.homework-composer-row .homework-field.is-grow{grid-column:1/-2}
 .homework-field input,.homework-field select,.homework-field textarea{width:100%;min-height:34px;padding:7px 9px;border:1px solid var(--border);border-radius:var(--radius-sm);outline:none;color:var(--text);background:var(--bg-elevated);font:650 12px/1.35 var(--ui-font);text-transform:none;letter-spacing:0}
 .homework-field textarea{min-height:58px;resize:vertical;font-weight:500}
 .homework-field input:focus,.homework-field select:focus,.homework-field textarea:focus{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 14%,transparent)}
 .homework-composer-actions{display:flex;justify-content:flex-end}
-.homework-primary{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:0 13px;border-radius:var(--radius-sm);border-color:var(--text);color:var(--bg);background:var(--text);font-size: 12px;font-weight:500}
-.homework-primary:hover:not(:disabled){filter:none;background:color-mix(in srgb,var(--text) 88%,var(--bg))}
+.homework-primary{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:0 13px;border-radius:var(--radius-sm);border-color:var(--accent);color:var(--on-accent);background:var(--accent);font-size: 12px;font-weight:500}
+.homework-primary:hover:not(:disabled){filter:none;background:color-mix(in srgb,var(--accent) 88%,black)}
 .homework-primary:disabled{opacity:.55;cursor:not-allowed}
 .homework-views,.homework-filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .homework-views>button,.homework-filters>button{min-height:28px;padding:0 11px;border-radius:var(--radius-pill);font-size: 12px;font-weight:700}
@@ -940,8 +922,8 @@ const homeworkStyles = `
 .homework-priority{color:var(--warning);font-weight:800}
 .homework-card-body p{margin:0;color:var(--text-soft);font-size: 12px;line-height:1.5;white-space:pre-wrap}
 @media(max-width:760px){
+  .homework-board{--page-inset:12px}
   .homework-shell{width:calc(100% - 24px);padding-top:18px}
-  .homework-header{flex-direction:column}
   .homework-composer-row{grid-template-columns:1fr 1fr}
 }
 @media(prefers-reduced-motion:reduce){

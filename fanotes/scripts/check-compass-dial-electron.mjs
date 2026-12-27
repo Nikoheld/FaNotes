@@ -249,7 +249,7 @@ try {
       await page.mouse.move(here.x, here.y)
       await page.keyboard.down('Control')
       for (let i = 0; i < 400; i += 1) {
-        const now = Number((await page.locator('button', { hasText: /^\d+%$/ }).first().textContent()).replace('%', ''))
+        const now = Number((await page.locator('button', { hasText: /^\d+\s?%$/u }).first().textContent()).replace('%', ''))
         if (percent > 100 ? now >= percent : now <= percent) break
         await page.mouse.wheel(0, percent > now ? -24 : 24)
         await sleep(120)

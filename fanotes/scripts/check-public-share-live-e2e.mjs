@@ -93,7 +93,7 @@ try {
   ok('a name that is too short is refused', await dialog.getByRole('button', { name: 'Festlegen' }).isDisabled())
   await dialog.locator('input').fill('anna')
   await dialog.getByRole('button', { name: 'Festlegen' }).click()
-  await joinerPage.getByRole('button', { name: 'Vault-Wurzel' }).click({ timeout: 15_000 })
+  await joinerPage.getByRole('button', { name: 'Oberste Ebene' }).click({ timeout: 15_000 })
   const joinedFile = () => fs.readdirSync(joiner.vault).find((name) => /r.servation.*\.md$/u.test(name))
   await until(() => Boolean(joinedFile()), 'joined file', 20_000).catch(() => undefined)
   const joinedPath = path.join(joiner.vault, joinedFile() ?? 'missing.md')
