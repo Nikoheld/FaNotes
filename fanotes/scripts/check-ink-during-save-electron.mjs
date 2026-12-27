@@ -16,7 +16,7 @@ import { connect, createProfile, dismissNotices, launch, openFile, quit, root, s
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : ''
-if (skip) { console.log(`ink during save electron: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`ink during save electron: skipped (${skip})`); process.exit(77) }
 const baseline = process.env.FANOTES_INK_SAVE_BASELINE === '1'
 const SECONDS = Number(process.env.FANOTES_INK_SAVE_SECONDS || 40)
 const STROKES = 2500

@@ -5,13 +5,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
+import { headlessPage } from './lib/headless-page.mjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.resolve(appRoot, '..')
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-drawing-input-'))
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
-const port = 9457
 let chromium
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
@@ -41,22 +41,10 @@ try {
   chromium = spawn('chromium', [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     '--allow-file-access-from-files',
-    `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`,
+    `--user-data-dir=${profile}`, '--remote-debugging-port=0',
     pathToFileURL(path.join(output, 'index.html')).href,
   ], { stdio: ['ignore', 'ignore', 'pipe'] })
-  let stderr = ''
-  chromium.stderr.on('data', (chunk) => { stderr += chunk })
-
-  let pages
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    try {
-      pages = await fetch(`http://127.0.0.1:${port}/json`).then((response) => response.json())
-      if (pages.some((entry) => entry.type === 'page' && entry.url.includes('index.html'))) break
-    } catch {}
-    await wait(100)
-  }
-  const page = pages?.find((entry) => entry.type === 'page' && entry.url.includes('index.html'))
-  assert.ok(page?.webSocketDebuggerUrl, `Chromium-Testseite fehlt: ${stderr}`)
+  const page = await headlessPage(chromium, 'index.html')
   const socket = new WebSocket(page.webSocketDebuggerUrl)
   await new Promise((resolve, reject) => {
     socket.addEventListener('open', resolve, { once: true })

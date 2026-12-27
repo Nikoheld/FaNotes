@@ -8,7 +8,7 @@
 //         Skipped with FANOTES_SKIP_BROWSER=1 or without chromium / playwright-core.
 // Run: node scripts/check-word-format.mjs   (FANOTES_SHOT_DIR=... writes screenshots)
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -18,6 +18,7 @@ import { noFileWatcher } from './lib/vite-no-watch.mjs'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { markdown, insertNewlineContinueMarkup } from '@codemirror/lang-markdown'
 import { history, undo, redo, insertNewlineAndIndent } from '@codemirror/commands'
+import { chromium, leaveOutBrowser, playwrightEntry, runsBrowser } from './lib/browser-part.mjs'
 
 
 // Subscript, superscript and the ¶ toggle live in the toolbar's "…" menu.
@@ -52,6 +53,8 @@ const server = await createServer({
 await server.listen()
 
 let failed = 0
+/** 77 when the browser part could not run. */
+let notRun = 0
 const test = async (name, body) => {
   try { await body(); console.log(`PASS  ${name}`) } catch (error) { failed += 1; console.log(`FAIL  ${name}\n      ${String(error?.stack ?? error).split('\n').slice(0, 8).join('\n      ')}`) }
 }
@@ -485,10 +488,8 @@ try {
   })
 
   // ---- Part 2: the real editor in Chromium ---------------------------------
-  const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
-  const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
-  if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
-    console.log('SKIP  browser part (no chromium / playwright-core)')
+  if (!runsBrowser) {
+    notRun = leaveOutBrowser()
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
@@ -640,4 +641,5 @@ try {
   await server.close()
 }
 if (failed) process.exit(1)
+if (notRun) process.exit(notRun)
 console.log('word format checks ok')

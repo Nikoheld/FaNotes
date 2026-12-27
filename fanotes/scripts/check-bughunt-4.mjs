@@ -275,6 +275,7 @@ try {
     const skip = (why) => {
       if (process.env.FANOTES_CHECK_REQUIRE_ELECTRON === '1') throw new Error(`Electron part cannot run: ${why}`)
       console.log(`bughunt 4: AD1/AD2 live part skipped (${why})`)
+      process.exitCode = 77
     }
     if (typeof electronBinary !== 'string' || !fs.existsSync(electronBinary)) return skip('no Electron binary')
     if (needsDisplay && (!xvfb || xvfb.error)) return skip('no display and no xvfb-run')

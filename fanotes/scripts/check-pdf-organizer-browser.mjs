@@ -8,7 +8,7 @@ import { createServer } from 'vite'
 // FANOTES_CHROMIUM, else /usr/bin/chromium, else the browser playwright-core downloaded itself.
 const chromiumPath = process.env.FANOTES_CHROMIUM ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 let chromium
-try { ({ chromium } = createRequire(import.meta.url)(process.env.FANOTES_PLAYWRIGHT ?? 'playwright-core')) } catch { console.log('pdf-organizer-browser: skipped (no playwright-core)'); process.exit(0) }
+try { ({ chromium } = createRequire(import.meta.url)(process.env.FANOTES_PLAYWRIGHT ?? 'playwright-core')) } catch { console.log('pdf-organizer-browser: skipped (no playwright-core)'); process.exit(77) }
 
 const server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 5340) } })
 await server.listen()

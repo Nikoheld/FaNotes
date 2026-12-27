@@ -146,7 +146,7 @@ void (async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const target = `http://127.0.0.1:${server.address().port}/notes/`
   const debugPort = 20_000 + Math.floor(Math.random() * 20_000)
-  const chromium = spawn('/usr/bin/chromium', [
+  const chromium = spawn(process.env.FANOTES_CHROMIUM || '/usr/bin/chromium', [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--lang=en-US', '--accept-lang=en-US,en',
     `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, target,
   ], { stdio: ['ignore', 'ignore', 'ignore'] })

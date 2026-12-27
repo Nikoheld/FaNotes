@@ -28,6 +28,8 @@ interface Opening {
   /** The control outside the notes that has the focus because the note was chosen with it (a row of the list). */
   chosenWith: Element | null
   timer: number
+  /** The note is being made or named: its path is not known yet, and no editor may take the keys by itself (`holdTypingForNewNote`). */
+  made?: boolean
 }
 
 let opening: Opening | null = null
@@ -55,6 +57,8 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pointerdown', (event) => {
     lastInput = 'pointer'
     actedSince = true
+    // A click while a note is being made goes somewhere else: nothing waits for that note any longer.
+    if (opening?.made) typingNotTaken(endOpening())
     // Whoever draws is not typing: a letter after that is a shortcut of the pen tools.
     if (event.pointerType === 'pen') editorBlurredAt = -Infinity
   }, true)
@@ -133,7 +137,7 @@ const onKey = (event: KeyboardEvent) => {
   if (event.key === 'Delete' && !event.altKey && !event.metaKey && (waiting || place === 'text')) { keep(event, event); return }
   if (event.key === 'Tab' && !command && place === 'text') { keep(event, event); return }
   if (waiting && ((LATER_KEYS.has(event.key) && !(event.key === 'Tab' && command)) || historyKey(event))) { keep(event, event); return }
-  if (place === 'chosen' && !command && !/^(?:Shift|AltGraph|CapsLock)$/u.test(event.key)) endOpening()
+  if (place === 'chosen' && !command && !/^(?:Shift|AltGraph|CapsLock)$/u.test(event.key)) typingNotTaken(endOpening())
 }
 const onKeyPress = (event: KeyboardEvent) => {
   if (!dead || event.key.length !== 1 || !waitingPlace(event)) return
@@ -151,6 +155,8 @@ const onPaste = (event: ClipboardEvent) => {
   if (text) keep(event, text)
 }
 
+const NEW_NOTE = '\u0000new'
+
 /** Nothing waits any more. Returns what did. */
 const endOpening = (): HeldKey[] => {
   if (!opening) return []
@@ -164,6 +170,25 @@ const endOpening = (): HeldKey[] => {
   dead = false
   return keys
 }
+
+/**
+ * The person asked for a new note, or gave one its name: what they type from now on is meant for it. Until the note is made, has
+ * its name and is on the screen the keys wait here; the old note, the list and the new note's heading get none of them.
+ * `first`: keys that came before. Ended by `newNoteIs`, `takeNewNoteTyping` or `noNewNote`, and by a click.
+ */
+export const holdTypingForNewNote = (first: readonly HeldKey[] = []) => {
+  const waiting = endOpening()
+  actedSince = false
+  wentToField = null
+  beginWaiting(NEW_NOTE, true, document.activeElement, [...waiting, ...first], true)
+}
+export const newNoteWaits = () => opening?.made === true
+/** The new note is at `path`: its editor takes what waits, at the caret the note opens with. */
+export const newNoteIs = (path: string) => { if (opening?.made) { opening.path = path; opening.made = false } }
+/** What waits for the new note, for whoever puts it into the right place. */
+export const takeNewNoteTyping = (): HeldKey[] => (opening?.made ? endOpening() : [])
+/** There is no new note after all, or it takes no text. */
+export const noNewNote = () => typingNotTaken(takeNewNoteTyping())
 
 /** What was typed was meant for a note that is gone from here: the next editor takes neither the focus nor keys. */
 export const forgetTyping = () => {
@@ -182,7 +207,7 @@ export const noteChosen = (path: string, text: boolean, writing = true) => {
   startWaiting(path, text, writing)
 }
 const startWaiting = (path: string, text: boolean, writing: boolean) => {
-  if (opening?.path === path) return
+  if (opening?.path === path || opening?.made) return
   const goesOn = opening !== null
   const chosenWith = opening?.chosenWith ?? null
   typingNotTaken(endOpening())
@@ -193,9 +218,11 @@ const startWaiting = (path: string, text: boolean, writing: boolean) => {
   const typing = goesOn || inText || (writing && recent && (isTabOrBody(focused) || byPointer || focused?.closest('.command-palette')))
   traceHandoff(`chosen text=${text} typing=${Boolean(typing)} active=${focused?.tagName}.${String(focused?.className).slice(0, 14)}`)
   if (!typing) return
+  beginWaiting(path, text, byPointer && !isTabOrBody(focused) && !inText ? focused : chosenWith)
+}
+const beginWaiting = (path: string, text: boolean, chosenWith: Element | null, keys: HeldKey[] = [], made = false) => {
   opening = {
-    path, text, keys: [],
-    chosenWith: byPointer && !isTabOrBody(focused) && !inText ? focused : chosenWith,
+    path, text, keys, chosenWith, made,
     timer: window.setTimeout(() => { traceHandoff('gave up'); chosenPath = null; typingNotTaken(endOpening()) }, WAIT_MS),
   }
   window.addEventListener('keydown', onKey, true)
@@ -205,7 +232,7 @@ const startWaiting = (path: string, text: boolean, writing: boolean) => {
 }
 
 /** The note at `path` was chosen and needs no switch (it is on the screen, or it opens elsewhere): what waits for another one ends. */
-export const noSwitchTo = (path: string) => { if (opening && opening.path !== path) typingNotTaken(endOpening()) }
+export const noSwitchTo = (path: string) => { if (opening && opening.path !== path && !opening.made) typingNotTaken(endOpening()) }
 
 /** The chosen note got another name while it was being opened. */
 export const chosenNoteMoved = (from: string, to: string) => {
@@ -223,7 +250,7 @@ export const noteNotOpened = (path: string) => { if (opening?.path === path) typ
 export const expectTextEditor = (path: string, text: boolean, writing = true) => {
   const chosen = chosenPath === path
   chosenPath = null
-  if (!text) endOpening()
+  if (!text) { if (!opening?.made) endOpening() }
   else if (!chosen) startWaiting(path, true, writing)
 }
 

@@ -3208,7 +3208,7 @@ html.is-printing .pdf-form-layer { display: none !important; }
 .setting-callout > div { min-width: 0; flex: 1; }
 .setting-callout strong { font-size: 12px; }
 .setting-callout p { margin: 3px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
-.setting-callout-actions { flex: none; display: flex; align-items: center; gap: 10px; }
+.setting-callout-actions { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .setting-callout > div > .setting-callout-actions { margin-top: 10px; }
 .setting-callout > p { margin: 0; }
 .setting-callout:not(:has(> p, > div, > span)) { color: var(--text-soft); font-size: 12px; line-height: 1.45; }
@@ -3587,7 +3587,7 @@ kbd { padding: 3px 6px; border: 1px solid var(--border-strong); border-bottom-wi
   .range-setting { width: 100%; }
   .glyphenwerk-workspace-title small, .glyphenwerk-sync-state { display: none; }
   .setting-callout { align-items: flex-start; flex-wrap: wrap; }
-  .setting-callout > .setting-callout-actions { width: 100%; padding-left: 46px; }
+  .setting-callout > .setting-callout-actions { flex-basis: 100%; padding-left: 46px; }
   .lm-studio-backdrop { padding: 0; }
   .lm-studio-panel { width: 100vw; height: 100vh; min-height: 0; border: 0; border-radius: 0; }
   .lm-studio-body { display: block; overflow-y: auto; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -102,11 +102,33 @@ assert.match(homework, /bindHandGestures/)
 assert.match(cards, /bindHandGestures/)
 assert.match(workspaceHost, /glyphenwerk:sheet-zoom/)
 assert.match(glyphen, /bindHandGestures/)
-assert.match(main, /function forwardLockedSheetZoom/)
-for (const [target, what] of [['mainWindow', 'the main window'], ['subjectBookWindow', 'the book pop-out'], ['win', 'a note or PDF in its own window']]) {
-  assert.ok(main.includes(`  forwardLockedSheetZoom(${target}.webContents)`), `${what} forwards pinch`)
+{
+  // Every window a person writes or reads in locks Chromium's own zoom and hands the pinch to the page. A window is found by its
+  // creation, so a new one without it fails here, however many there are.
+  const windows = readdirSync(join(appRoot, 'electron')).filter((file) => file.endsWith('.cjs') && !file.endsWith('.test.cjs')).flatMap((file) => {
+    const source = readFileSync(join(appRoot, 'electron', file), 'utf8')
+    return [...source.matchAll(/^.*?(?:(\w+) = .*?)?new (?:\w+\.)?BrowserWindow\(/gmu)].map((match) => ({ file, name: match[1] ?? '', source }))
+  })
+  const helpers = { 'main.cjs win': 'prints a note', 'office-print.cjs win': 'prints an office file', 'ocr-host.cjs created': 'reads handwriting' }
+  assert.equal(windows.length, new Set(windows.map(({ file, name }) => `${file} ${name}`)).size, 'two windows of one name in a file cannot be told apart here')
+  const sheets = windows.filter(({ file, name }) => !helpers[`${file} ${name}`])
+  assert.ok(sheets.length >= 3, `the note window, the book window and the windows of single notes were found (${sheets.map(({ file, name }) => `${file} ${name}`)})`)
+  const prepares = /prepare: \((\w+)\) => \{[^]*?forwardLockedSheetZoom\(\1\.webContents\)[^]*?\n    \}/u.test(main)
+  for (const { file, name, source } of sheets) {
+    const forwards = source.includes(`forwardLockedSheetZoom(${name}.webContents)`) || (prepares && source.includes(`deps.prepare(${name})`))
+    assert.ok(name && forwards, `${file}: the window "${name}" forwards the pinch (or is a hidden helper, then name it in this check)`)
+  }
+
+  const source = /function forwardLockedSheetZoom\([^]*?\n\}/u.exec(main)?.[0]
+  const listeners = {}
+  const sent = []
+  let limits = null
+  const contents = { setVisualZoomLevelLimits: (...range) => { limits = range }, on: (event, listener) => { listeners[event] = listener }, isDestroyed: () => false, send: (...message) => sent.push(message) }
+  new Function(`return ${source}`)()(contents)
+  for (const direction of ['in', 'out', 'sideways']) listeners['zoom-changed']({}, direction)
+  assert.deepEqual(limits, [1, 1], "Chromium's own zoom stays at 100 %")
+  assert.deepEqual(sent, [['fanotes:sheet-zoom', 'in'], ['fanotes:sheet-zoom', 'out']], 'the page gets the pinch')
 }
-assert.equal(main.match(/(?<!function )forwardLockedSheetZoom\(/gu).length, 3, 'a new window forwards pinch too: name it above')
 assert.match(app, /onEdgeSwipe/)
 
 await server.close()

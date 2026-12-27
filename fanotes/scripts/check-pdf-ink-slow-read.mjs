@@ -25,7 +25,7 @@ const chromiumCandidates = [process.env.FANOTES_CHROMIUM, '/usr/bin/chromium', '
 const chromium = chromiumCandidates.find((path) => existsSync(path))
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !chromium) {
   console.log('pdf-ink-slow-read: browser part skipped (no chromium)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const freePort = () => new Promise((resolve, reject) => {

@@ -40,7 +40,7 @@ const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER
         : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
 if (missing) {
   console.log(`ink export: skipped (${missing})`)
-  process.exit(0)
+  process.exit(77)
 }
 const chromium = playwright.chromium ?? playwright.default.chromium
 const pdfjs = await import(path.join(root, 'node_modules/pdfjs-dist/legacy/build/pdf.mjs'))

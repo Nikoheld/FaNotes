@@ -48,7 +48,7 @@ const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER
         : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
 if (missing) {
   console.log(`zoom ink registration: skipped (${missing})`)
-  process.exit(0)
+  process.exit(77)
 }
 const dump = process.env.FANOTES_ZOOM_INK_DUMP === '1'
 // Run (sample) only the cases whose name contains this; the others still zoom.

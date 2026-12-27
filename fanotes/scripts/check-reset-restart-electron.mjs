@@ -13,8 +13,8 @@ const skipReason = process.platform !== 'linux' ? 'Linux only'
     : !spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim() ? 'no xvfb-run'
       : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
         : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skipReason) { console.log(`reset restart: skipped (${skipReason})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('reset restart: skipped (no playwright-core)'); process.exit(0) }
+if (skipReason) { console.log(`reset restart: skipped (${skipReason})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('reset restart: skipped (no playwright-core)'); process.exit(77) }
 
 const reporter = createReporter()
 const check = (name, pass, detail = '') => reporter.ok(name, pass, detail)

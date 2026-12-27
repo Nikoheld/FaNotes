@@ -19,6 +19,7 @@ on:
       - 'fanotes/src/components/usePdfMarkTools.tsx'
       - 'fanotes/src/lib/noteExport/pdfNote.ts'
       - 'fanotes/src/siteViewer/**'
+      - 'fanotes/scripts/check-pdf-highlighter-erase.mjs'
       - 'fanotes/scripts/check-pdf-mark-exact.mjs'
       - 'fanotes/scripts/check-pdf-mark-exact-electron.mjs'
       - 'fanotes/scripts/check-pdf-mark-look-electron.mjs'
@@ -55,10 +56,8 @@ jobs:
       - run: npx tsc -p tsconfig.app.json --noEmit
       - name: Exact marks, colour, stored format, older reader, export
         run: npm run check:pdf-mark-exact
-      - name: Marks of the AI highlighter and the eraser
-        run: |
-          npm run check:pdf-important-marks
-          FANOTES_SKIP_BROWSER=1 node scripts/check-pdf-highlighter-erase.mjs
+      - name: Marks of the AI highlighter
+        run: npm run check:pdf-important-marks
       - name: Website viewer bundle is current
         run: node scripts/build-site-viewer.mjs --check
       - name: Root packages the renderer imports (hershey)
@@ -71,6 +70,10 @@ jobs:
           command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Eraser on marked text (rules, and the page in Chrome)
+        run: |
+          export FANOTES_CHROMIUM="$(command -v google-chrome || command -v chromium)" PLAYWRIGHT_CORE="$PWD/node_modules/playwright-core/index.mjs"
+          node scripts/check-pdf-highlighter-erase.mjs
       - name: Desktop app (real mouse drags)
         run: |
           npm run check:pdf-mark-exact-electron

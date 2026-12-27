@@ -12,6 +12,7 @@ on:
       - 'fanotes/src/components/SplitInkEditor.tsx'
       - 'fanotes/src/components/PaperView.tsx'
       - 'fanotes/scripts/check-split-view.mjs'
+      - 'fanotes/scripts/lib/vite-thread.mjs'
       - 'fanotes/scripts/check-workspace-nav.mjs'
       - '.github/workflows/split-view.yml'
   workflow_dispatch:

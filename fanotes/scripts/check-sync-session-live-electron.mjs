@@ -4,7 +4,7 @@
 // working copy first (electron/sync.cjs aroundArchiveWrite), the write's compare-and-swap refuses, and the engine merges
 // both devices' strokes. Expected: no conflict copy on either device, all three strokes on disk on both, and the open
 // note on A shows all three strokes after the reload (read back from the committed canvas).
-// Not in CI (needs Xvfb, a vite build and playwright-core):
+// Runs nightly (nightly-flows.json; needs Xvfb, a vite build and playwright-core):
 //   npx vite build && PLAYWRIGHT_CORE=…/playwright-core/index.js node scripts/check-sync-session-live-electron.mjs
 // SYNC_LIVE_SHOTS=<dir> writes screenshots of device A before and after the merge.
 import { spawnSync } from 'node:child_process'
@@ -20,8 +20,8 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
   : !xvfb ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skipReason) { console.log(`sync session live (electron): skipped (${skipReason})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('sync session live (electron): skipped (no playwright-core)'); process.exit(0) }
+if (skipReason) { console.log(`sync session live (electron): skipped (${skipReason})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('sync session live (electron): skipped (no playwright-core)'); process.exit(77) }
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const { ok, failed } = createReporter()
 const shots = process.env.SYNC_LIVE_SHOTS || ''

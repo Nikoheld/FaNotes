@@ -31,7 +31,7 @@ const app = await startTextBoxApp({
   label: 'text box editor',
   notes: { Editor: { body: `# Editor\n\n${Array.from({ length: 24 }, (_, i) => paragraph(i + 1)).join('\n\n')}\n`, boxes } },
 })
-if (!app) process.exit(0)
+if (!app) process.exit(77)
 const { page } = app
 const shots = process.env.FANOTES_SHOT_DIR
 const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, name) }) } }

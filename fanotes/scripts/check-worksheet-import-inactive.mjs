@@ -5,9 +5,9 @@
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, sleep, stop } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, openFileTab, root, sleep, stop } from './lib/desktop-flow.mjs'
 
-const skip = (why) => { console.log(`worksheet-import-inactive: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`worksheet-import-inactive: skipped (${why})`); process.exit(77) }
 if (process.env.FANOTES_SKIP_BROWSER === '1') skip('FANOTES_SKIP_BROWSER=1')
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
@@ -42,7 +42,7 @@ try {
   await sleep(1200)
   await dismissNotices(page)
   for (let tries = 0; tries < 6 && await page.locator('.wn-backdrop').count(); tries += 1) { await page.keyboard.press('Escape'); await sleep(300) }
-  await openFile(page, 'Beta')
+  await openFileTab(page, 'Beta')
   await sleep(800)
   await openFile(page, 'Alpha')
   await sleep(1200)
@@ -70,7 +70,7 @@ try {
   const shown = await page.locator('.worksheet-layer, .worksheet-sheet, [data-worksheet-id]').count()
   ok('the worksheet shows when the note is opened again', shown > 0, `${shown} worksheet nodes`)
 
-  await openFile(page, 'Beta')
+  await openFileTab(page, 'Beta')
   await sleep(800)
   await openFile(page, 'Gamma')
   await page.locator('[data-sheet-image-file]').first().waitFor({ state: 'attached', timeout: 15_000 })

@@ -12,7 +12,7 @@ import { createServer } from 'vite'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skip) { console.log(`list arrival: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`list arrival: skipped (${skip})`); process.exit(77) }
 
 const store = createRequire(import.meta.url)('../electron/fanote-store.cjs')
 globalThis.window = Object.assign(Object.create(null), {

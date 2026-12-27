@@ -4,11 +4,12 @@
 // Part 1: logic. Part 2: real Chromium via playwright-core (skipped with
 // FANOTES_SKIP_BROWSER=1 or when no browser exists).
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { chromium, leaveOutBrowser, playwrightEntry, runsBrowser } from './lib/browser-part.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -74,12 +75,9 @@ await server.listen()
 }
 
 // ---- Part 2: browser -----------------------------------------------------
-const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
-const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
-if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
-  console.log('browser part skipped (no chromium / playwright-core)')
+if (!runsBrowser) {
   await server.close()
-  process.exit(0)
+  process.exit(leaveOutBrowser())
 }
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
 

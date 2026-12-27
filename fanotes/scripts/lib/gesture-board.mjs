@@ -10,7 +10,7 @@ const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
   console.log('live gesture checks skipped (no chromium / playwright-core)')
-  process.exit(0)
+  process.exit(77)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const vite = await createServer({ root, appType: 'spa', logLevel: 'error', cacheDir: mkdtempSync(join(tmpdir(), 'fanotes-gesture-vite-')), server: { host: '127.0.0.1', port: 0, fs: { strict: false } } })

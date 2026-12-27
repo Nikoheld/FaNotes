@@ -24,7 +24,7 @@ const app = await startTextBoxApp({
     Hoch: { body: `# Hoch\n\n${long(60)}\n`, boxes: [box('hoch', 0.02, 0.1, 0.5, Array.from({ length: 70 }, (_, i) => `Zeile ${i + 1}`).join('\n'), { aspect: 0.9 })] },
   },
 })
-if (!app) process.exit(0)
+if (!app) process.exit(77)
 const { page } = app
 const shots = process.env.FANOTES_SHOT_DIR
 const shot = async (name) => { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, name) }) } }

@@ -15,8 +15,8 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
   : !xvfb ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skipReason) { console.log(`AI menu overlap: skipped (${skipReason})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('AI menu overlap: skipped (no playwright-core; set PLAYWRIGHT_CORE)'); process.exit(0) }
+if (skipReason) { console.log(`AI menu overlap: skipped (${skipReason})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('AI menu overlap: skipped (no playwright-core; set PLAYWRIGHT_CORE)'); process.exit(77) }
 
 const shots = process.env.FANOTES_AI_SHOTS || fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'ai-menu-overlap-shots-'))
 fs.mkdirSync(shots, { recursive: true })

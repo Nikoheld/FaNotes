@@ -12,11 +12,11 @@ import { createProfile, createReporter, connect, launch, openFile, quit, root, s
 
 if (process.env.FANOTES_SKIP_BROWSER === '1') {
   console.log('spelling quality (desktop): skipped (FANOTES_SKIP_BROWSER=1)')
-  process.exit(0)
+  process.exit(77)
 }
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) {
   console.log('spelling quality (desktop): skipped (no dist/, run vite build)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const profile = createProfile('fanotes-spell-quality-', { spellcheck: true, autocorrect: true })

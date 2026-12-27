@@ -8,7 +8,7 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, electronBinary, launch, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no Electron' : ''
-if (skip) { console.log(`first run: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`first run: skipped (${skip})`); process.exit(77) }
 
 const { ok, failed, count } = createReporter()
 const SETUP = '.first-run-continue'
