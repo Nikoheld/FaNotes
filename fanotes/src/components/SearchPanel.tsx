@@ -45,8 +45,8 @@ export function SearchPanel({
   hits: SearchHit[]
   loading: boolean
   failed?: boolean
-  /** A new token puts the cursor into the field; `select` marks the words that are there, so typing replaces them. */
-  focus: { token: number; select: boolean }
+  /** A new token puts the cursor into the field; `words` were there at that moment and are selected, so typing replaces them. */
+  focus: { token: number; words: string }
   onQueryChange: (value: string) => void
   onOpen: (hit: SearchHit) => void
   onClose: () => void
@@ -65,8 +65,11 @@ export function SearchPanel({
   const [openedNotes, setOpenedNotes] = useState<ReadonlySet<string>>(() => new Set())
   const rows = useMemo(() => searchRows(hits, openedNotes), [hits, openedNotes])
   useEffect(() => {
-    inputRef.current?.focus()
-    if (focus.select) inputRef.current?.select()
+    const input = inputRef.current
+    if (!input) return
+    input.focus()
+    // Something typed since is no old text: selected, the next letter would replace it.
+    if (focus.words && input.value === focus.words) input.select()
   }, [focus])
   const [rowLimit, setRowLimit] = useState(FIRST_ROWS)
   const pendingFocus = useRef<number | null>(null)

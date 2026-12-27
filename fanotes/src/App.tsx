@@ -86,6 +86,7 @@ import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SetStateAction } from 'react'
 import { flushSync } from 'react-dom'
 import { useCallback } from './lib/useContextFreeCallback'
+import { SearchPanel } from './components/SearchPanel'
 import type { PaletteAction } from './components/CommandPalette'
 import { onPenCommandUnavailable, registerPenCommands, registerPenPaletteProvider } from './lib/penActions'
 import { detectConnectedTablet, installPenBindingsRuntime } from './lib/penBindingsRuntime'
@@ -520,7 +521,6 @@ const RightInspector = lazy(() => import('./components/RightInspector').then((mo
 const AddonStoreModal = lazy(() => import('./components/addons/AddonStoreModal').then((module) => ({ default: module.AddonStoreModal })))
 const AddonPanelDock = lazy(() => import('./components/addons/AddonPanelDock').then((module) => ({ default: module.AddonPanelDock })))
 const AddonPromptDialog = lazy(() => import('./components/addons/AddonPromptDialog').then((module) => ({ default: module.AddonPromptDialog })))
-const SearchPanel = lazy(() => import('./components/SearchPanel').then((module) => ({ default: module.SearchPanel })))
 const PenBindingsDialog = lazy(() => import('./components/PenBindingsDialog').then((module) => ({ default: module.PenBindingsDialog })))
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })))
 const WorkRequestsPanel = lazy(() => import('./components/WorkRequestsPanel').then((module) => ({ default: module.WorkRequestsPanel })))
@@ -1241,17 +1241,18 @@ export default function App({ startupBootstrap }: AppProps) {
   const lastSearchRef = useRef('')
   /** Those words, as long as the search shows them and nobody typed: closed like that, the sidebar field is empty again. */
   const recalledSearchRef = useRef('')
-  const [searchFocus, setSearchFocus] = useState({ token: 0, select: false })
+  const [searchFocus, setSearchFocus] = useState({ token: 0, words: '' })
   /** Where the cursor was when the search was opened: closed without a hit, it goes back there. */
   const searchOpenerRef = useRef<HTMLElement | null>(null)
   const openSearch = useCallback((from: Element | null = document.activeElement) => {
     // Not a control of the sidebar or of the search itself: its field would open the search again.
     if (!from?.closest('.search-panel')) searchOpenerRef.current = from instanceof HTMLElement && from !== document.body && !from.closest('.sidebar') ? from : null
-    if (!searchQueryRef.current && lastSearchRef.current) {
-      recalledSearchRef.current = lastSearchRef.current
-      setSearchQuery(lastSearchRef.current)
+    const words = searchQueryRef.current || lastSearchRef.current
+    if (words && !searchQueryRef.current) {
+      recalledSearchRef.current = words
+      setSearchQuery(words)
     }
-    setSearchFocus((current) => ({ token: current.token + 1, select: true }))
+    setSearchFocus((current) => ({ token: current.token + 1, words }))
     setSearchOpen(true)
   }, [])
   const closeSearch = useCallback(() => {
@@ -11943,7 +11944,7 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div className="sidebar-search" role="search" title="Notizen und Handschrift durchsuchen">
               <Search aria-hidden="true" size={14} />
-              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); if (!searchOpen) setSearchFocus((current) => ({ token: current.token + 1, select: false })); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={(event) => { if (tagFilter) setSearchOpen(false); else if (!searchOpen) openSearch(event.relatedTarget) }} />
+              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); if (!searchOpen) setSearchFocus((current) => ({ token: current.token + 1, words: '' })); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={(event) => { if (tagFilter) setSearchOpen(false); else if (!searchOpen) openSearch(event.relatedTarget) }} />
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>
@@ -12804,7 +12805,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
         {inspectorVisible && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
         {addonState.dockOpen && addonState.panels.length > 0 && !glyphenWerkOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Dock" fallbackTitle="Das Add-on-Dock ist abgestürzt"><AddonPanelDock panels={addonState.panels} activeKey={addonState.activePanel} runtime={addonRuntime} onClose={() => addonRuntime.setDockOpen(false)} /></SafeBoundary></Suspense>}
-        {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} focus={searchFocus} onQueryChange={(value) => { if (!value) lastSearchRef.current = ''; setSearchQuery(value) }} onOpen={(hit) => { void openSearchHit(hit) }} onClose={closeSearch} /></Suspense>}
+        {searchOpen && <SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} focus={searchFocus} onQueryChange={(value) => { if (!value) lastSearchRef.current = ''; setSearchQuery(value) }} onOpen={(hit) => { void openSearchHit(hit) }} onClose={closeSearch} />}
       </div>
 
       {exportDialog && <Suspense fallback={null}><NoteExportDialog title={exportDialog.title} kind={exportDialog.kind} sidePages={pdfSide.shown} onExport={runNoteExport} onClose={() => setExportDialog(null)} /></Suspense>}

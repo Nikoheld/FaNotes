@@ -14,6 +14,37 @@ await uiFlow('organise electron', {
   const field = panel.locator('.sidebar-search input')
   const hits = panel.locator('.search-results > button')
 
+  // First of all: the search was never open in this window, so everything it needs comes only now.
+  await step('typing in the moment the search opens', async () => {
+    const cdp = await page.context().newCDPSession(page)
+    const slow = (rate) => cdp.send('Emulation.setCPUThrottlingRate', { rate })
+    const box = page.locator('.sidebar .sidebar-search input[aria-label="Im ganzen Vault suchen"]')
+    /** The gesture and the letters go off together: nothing waits for the app in between. */
+    const atOnce = async (gesture, word) => { await Promise.all([gesture(), ...[...word].map((letter) => page.keyboard.press(letter))]) }
+    const click = async () => {
+      const { x, y, width, height } = await box.boundingBox()
+      return () => Promise.all([page.mouse.move(x + width / 2, y + height / 2), page.mouse.down(), page.mouse.up()])
+    }
+    const keys = async () => () => Promise.all([page.keyboard.down('Control'), page.keyboard.down('Shift'), page.keyboard.press('F'), page.keyboard.up('Shift'), page.keyboard.up('Control')])
+    await row('Alpha').click(); await activeIs('the note is open', 'Alpha.md')
+    await page.locator('.cm-content').click(); await page.keyboard.press('Control+End')
+    for (const [how, make] of [['Ctrl+Shift+F', keys], ['a click into the sidebar field', click]]) {
+      for (const rate of [1, 8]) {
+        const before = await editorText()
+        const gesture = await make()
+        await slow(rate)
+        await atOnce(gesture, 'kirschbaum')
+        await slow(1)
+        await until(async () => await field.count() === 1 && (await field.inputValue()).length >= 10, 'the word in the search', 5000).catch(() => undefined)
+        const got = await field.inputValue({ timeout: 2000 }).catch(() => 'no search')
+        ok(`${how}${rate > 1 ? ', slow computer' : ''}: every letter typed at once is in the search`, got === 'kirschbaum', got)
+        ok('and none in the note', await editorText() === before, await editorText())
+        await field.fill(''); await field.focus(); await page.keyboard.press('Escape'); await panel.waitFor({ state: 'detached' })
+        await page.locator('.cm-content').click(); await page.keyboard.press('Control+End')
+      }
+    }
+  })
+
   await step('Enter in the search', async () => {
     await row('Alpha').click(); await activeIs('a note is open', 'Alpha.md')
     await page.keyboard.press('Control+Shift+F')
