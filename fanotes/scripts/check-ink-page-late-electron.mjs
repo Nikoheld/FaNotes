@@ -6,6 +6,7 @@
 //   quit     the app is closed before the page is there: it asks, and after the next start old ink and stroke are in the note
 //   fails    the page cannot be read at all: a message says so, nothing is written, closing asks, the next start brings the stroke back
 //   again    the page can be read again later: the stroke is saved by itself
+//   trashed  the open note is deleted (gone: by the sync): the note that takes its place gets its page, takes the pen and can be left
 //   preview  FaNotes is in the background and makes the picture of the open note: a stroke drawn meanwhile was dropped without a word
 // It keeps its place, order, pressure and time, goes into its own note, and an eraser never works later (preview-away, preview-close: another note, the end of the app).
 // LATE_ONLY=synced,quit runs some. Real Electron under Xvfb, temp profile, made-up notes. Needs `vite build` (dist/), xvfb-run, playwright-core.
@@ -168,9 +169,9 @@ const run = async (label, body, archives = false) => {
   const BOTH = 'alt-1 alt-2 sync-1'
   try {
     await start()
-    await body({ OLD, BOTH, open, arrives, stroke, compare, close: () => { app.ending = true; return ended(30_000) }, lands, closeAndComeBack, reads, ink, says, shown, state, page: () => page, file })
+    const mine = await body({ OLD, BOTH, open, arrives, stroke, compare, close: () => { app.ending = true; return ended(30_000) }, lands, closeAndComeBack, reads, ink, says, shown, state, page: () => page, file })
     // Nothing of one note may be in another.
-    ok(`${label}: the other notes have only their own ink`, await says('Zweites') === '{"known":"zwei-1","own":0}' && await says('Start') === '{"known":"","own":0}', `${await says('Zweites')} ${await says('Start')}`)
+    ok(`${label}: the other notes have only their own ink`, await says('Zweites') === `{"known":"zwei-1","own":${mine ?? 0}}` && await says('Start') === '{"known":"","own":0}', `${await says('Zweites')} ${await says('Start')}`)
     if (app.child.exitCode === null) {
       await quit(app, page)
       ok(`${label}: with everything saved the app closes without a question`, app.child.exitCode !== null)
@@ -214,7 +215,41 @@ await run('fails', async ({ OLD, open, stroke, closeAndComeBack, page, says }) =
   const told = await until(() => page().locator('.lw-draw-notice, .toast').allInnerTexts().then((texts) => texts.some((text) => text.includes('Handschrift wird noch geladen'))), 'a message', 20_000).then(() => true, () => false)
   ok('fails: a message says that the handwriting is not there yet', told)
   ok('fails: a page nobody could read is not written over', await says('Blatt') === `{"known":"${OLD}","own":0}`, await says('Blatt'))
+  // The note cannot be left with a stroke that is written nowhere: the click on another one is answered.
+  await openFile(page(), 'Zweites')
+  const why = await until(() => page().locator('.toast').allInnerTexts().then((texts) => texts.some((text) => text.includes('Handschrift wird noch geladen'))), 'the answer', 20_000).then(() => true, () => false)
+  ok('fails: the note stays open, and a message says why', why && await page().evaluate(() => document.querySelector('.paper-view').textContent.includes('Erste Zeile.')))
   await closeAndComeBack(OLD)
+})
+// Nothing of the note that takes the place was read before: its page is asked for only now.
+for (const how of ['trashed', 'gone']) await run(how, async ({ open, stroke, shown, ink, says, state, page, file }) => {
+  await open(null)
+  // Tabs that stay.
+  for (const [name, text] of [['Zweites', 'Anderes.'], ['Blatt', 'Erste Zeile.']]) {
+    await page().locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().dblclick()
+    await shown(text)
+    await sleep(1500)
+  }
+  if (how === 'trashed') {
+    await page().locator('.file-tree__entry-button[data-path="Blatt.famd"]').first().click({ button: 'right' })
+    await page().locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().click()
+    const confirm = page().locator('[role="alertdialog"] button, [role="dialog"] button').filter({ hasText: /Papierkorb|Löschen|Verschieben/u }).first()
+    if (await confirm.waitFor({ timeout: 1500 }).then(() => true, () => false)) await confirm.click()
+  } else {
+    fs.rmSync(file('Blatt'))
+    await page().evaluate(() => window.__injectRemoteChange({ written: [], removed: ['Blatt.famd'] }))
+  }
+  await shown('Anderes.')
+  await page().waitForSelector('.lw-drawing-board.is-input-active', { timeout: 20_000 })
+  const there = await until(() => page().evaluate(() => window.__beautifyStrokes?.().length === 1), 'its page', 8_000).then(() => true, () => false)
+  ok(`${how}: the note that takes the place has its ink`, there, there ? '' : await state())
+  await stroke()
+  const saved = await until(async () => (await ink('Zweites')).own === 1, 'the stroke', 20_000).then(() => true, () => false)
+  ok(`${how}: a stroke on it is saved in it, beside its own ink`, saved && await says('Zweites') === '{"known":"zwei-1","own":1}', await says('Zweites'))
+  await openFile(page(), 'Start')
+  ok(`${how}: another note can be opened`, await shown('Hier beginnt es.').then(() => true, () => false))
+  ok(`${how}: the deleted note does not come back`, !fs.existsSync(file('Blatt')))
+  return 1
 })
 await run('again', async ({ OLD, open, stroke, lands, reads, says }) => {
   await open('fail')

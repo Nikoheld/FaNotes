@@ -1660,7 +1660,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
   useEffect(() => { tabsRef.current = tabs }, [tabs])
   useEffect(() => { pruneTabState(new Set(tabs.map((tab) => tab.path))) }, [pruneTabState, tabs])
-  useEffect(() => { activePathRef.current = activePath }, [activePath])
+  // A layout effect, before the one that reads the page of the note that opens: a deleted note leaves its place to the next one
+  // by state alone, and that read asks at once whether its note is still the open one.
+  useLayoutEffect(() => { activePathRef.current = activePath }, [activePath])
   useEffect(() => { splitPathRef.current = splitPath }, [splitPath])
   useEffect(() => { saveSplitLayout(splitLayout) }, [splitLayout])
   useEffect(() => { if (!splitPath) setFocusedPane('main') }, [splitPath])
