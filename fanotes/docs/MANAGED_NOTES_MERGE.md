@@ -97,6 +97,11 @@ The Tasks page and the calendar never write the list from memory over the file (
 reads the file, puts the change on top by the same rule (B = what the page last read, L = the edited list, R = the file),
 and writes only if the file is still the one it read; otherwise it starts again.
 
+A due task is also shown in the calendar, as the event `hw:<task id>`, made from the task list at every save of it. A change
+to that event in the calendar (title, day, time, notes, all-day, moved, deleted) is therefore a change of the task and goes
+into the task list first, by its id; the event follows. If the task was deleted meanwhile, a change stays as an ordinary
+event with an id of its own.
+
 ## The two names
 
 `Hausaufgaben.fanote` and `Kalender.fanote` in the vault's **main folder** belong to the task list and the calendar.

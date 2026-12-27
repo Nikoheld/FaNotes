@@ -262,12 +262,12 @@ function Subjects({ folders, topLevelFolders }: { folders: string[], topLevelFol
   const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
   const subjects = useMemo(() => snapshotSubjects(school.snapshot), [school.snapshot])
   const [doc, setDoc] = useState<SchoolSubjectsDoc | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<'read' | 'write' | null>(null)
   const api = typeof window === 'undefined' ? undefined : window.fanotes
   useEffect(() => {
     let live = true
     if (!api?.readSchoolSubjects) { setDoc(parseSubjectsDoc(null)); return undefined }
-    api.readSchoolSubjects().then((raw) => { if (live) setDoc(parseSubjectsDoc(raw)) }).catch(() => { if (live) { setDoc(parseSubjectsDoc(null)); setFailed(true) } })
+    api.readSchoolSubjects().then((raw) => { if (live) setDoc(parseSubjectsDoc(raw)) }).catch(() => { if (live) { setDoc(parseSubjectsDoc(null)); setFailed('read') } })
     return () => { live = false }
   }, [api])
   const sortedFolders = useMemo(() => [...folders].sort((left, right) => left.localeCompare(right, 'de', { sensitivity: 'base' })), [folders])
@@ -276,13 +276,13 @@ function Subjects({ folders, topLevelFolders }: { folders: string[], topLevelFol
     const [key, entry] = userEntryFor(subject, folder, doc)
     const next = { ...doc, subjects: { ...doc.subjects, [key]: entry } }
     setDoc(next)
-    try { setDoc(parseSubjectsDoc(await api.writeSchoolSubjects({ [key]: entry }))); setFailed(false) } catch { setFailed(true) }
+    try { setDoc(parseSubjectsDoc(await api.writeSchoolSubjects({ [key]: entry }))); setFailed(null) } catch { setFailed('write') }
   }
   if (!subjects.length) return <div className="kanti-pane"><p className="kanti-empty">Sobald Kanti+ den Stundenplan geladen hat, erscheinen hier die Fächer.</p></div>
   return (
     <div className="kanti-pane">
       <p className="kanti-hint">Notizen zu Stunden und Prüfungen landen im Ordner des Fachs. Kanti+ nutzt dieselbe Zuordnung.</p>
-      {failed ? <p className="kanti-banner is-error" role="alert"><AlertTriangle size={14} aria-hidden="true" />Die Fächerzuordnung konnte nicht gespeichert werden.</p> : null}
+      {failed ? <p className="kanti-banner is-error" role="alert"><AlertTriangle size={14} aria-hidden="true" />{failed === 'read' ? 'Die Fächerzuordnung konnte nicht gelesen werden.' : 'Die Fächerzuordnung konnte nicht gespeichert werden.'}</p> : null}
       <ul className="kanti-subjects">
         {subjects.map((subject) => {
           const entry = doc?.subjects[subject.key]

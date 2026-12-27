@@ -10,6 +10,7 @@ import {
   retargetLinks, sheetOf, withoutOther, worksheetIdsIn,
 } from './core.mjs'
 import { keepsRecord, withoutPlacedStrokes } from './record.mjs'
+import { withFittingInkHistory, withInkHistoryMark } from '../inkHistoryMark.mjs'
 import { applyPages, notePartFromPages, pagesFromNote, partFromPdf, placedPageWorksheets, planPagesInsert, removePages } from './pages.mjs'
 
 const require = createRequire(import.meta.url)
@@ -166,16 +167,21 @@ const describe = () => ({
 
 // ---- the target -----------------------------------------------------------------------------------------------------
 
-const readTarget = (target) => ({
-  body: target.text,
-  payload: withRecordPage(payloadOf(target.companion), target.record ?? null, target.innerRecord ?? null),
-  side: sideOf(target.side),
-  worksheets: target.worksheets ?? [],
-})
+const readTarget = (target) => {
+  const payload = withRecordPage(payloadOf(target.companion), target.record ?? null, target.innerRecord ?? null)
+  // Undo steps of other strokes are left out before their places are counted on.
+  const ink = withFittingInkHistory(payload.ink)
+  return {
+    body: target.text,
+    payload: ink === payload.ink ? payload : { ...payload, ink },
+    side: sideOf(target.side),
+    worksheets: target.worksheets ?? [],
+  }
+}
 
 /** The note's files as text. Read back once: what the parser would silently drop is an error here, not a loss later. */
 const writeTarget = (target, next) => {
-  const payload = { ...next.payload, updatedAt: new Date().toISOString(), worksheets: famd.worksheetIdsFromMarkdown(next.body) }
+  const payload = { ...next.payload, ...(next.payload.ink ? { ink: withInkHistoryMark(next.payload.ink) } : {}), updatedAt: new Date().toISOString(), worksheets: famd.worksheetIdsFromMarkdown(next.body) }
   if (Buffer.byteLength(next.body, 'utf8') > LIMITS.textBytes) throw new NoteInsertError('too-big')
   let companion
   try {

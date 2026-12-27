@@ -62,7 +62,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { useToolbarSurface } from '../lib/toolbar/layout'
 import { ConversionAiLine } from './ConversionAiLine'
 import { ConversionLeftOut, type ConversionExtras } from './ConversionLeftOut'
@@ -143,6 +143,7 @@ import type {
 } from '../lib/handwritingDb'
 import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
 import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
+import { fittingInkHistory, inkStrokeMark, withFittingInkHistory, withInkHistoryMark } from '../../electron/inkHistoryMark.mjs'
 import { carryStepEntries } from '../lib/inkStepCarry'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
@@ -282,7 +283,7 @@ import {
   type PdfSheetFrame,
   type PdfSheetLayoutRecord,
 } from '../lib/pdfInkSheet'
-import { drawingDocumentJson, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
+import { drawingDocumentJson, savedStrokeMark, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
 import { applyStrokeErase, applyToolErase, type EraserMode } from '../lib/toolErase'
 import { holdWasFreeze, inkSampleTime } from '../lib/shapeHold'
 import {
@@ -1145,6 +1146,8 @@ export type DrawingSaveResult =
 
 export type DrawingBoardHandle = {
   flush: () => Promise<void>
+  /** The strokes of a board whose page is still not read, as the save it may not make. Null when nothing is held back. */
+  unsavedInk: () => DrawingSavePayload | null
   refreshTraining: () => Promise<void>
   supportSnapshot?: () => { tool: string; inkMode: string }
   applySupportTool?: (tool: string) => void
@@ -1335,6 +1338,11 @@ export const INK_SAVE_RETRY_DELAY_MS = 4_000
 export const INK_FLUSH_MAX_ROUNDS = 6
 /** How long a flush waits for the page restore to replay a buffered stroke. */
 const INK_FLUSH_RESTORE_WAIT_MS = 60_000
+/** The same for the note's page that has not been read at all: then the strokes go to the recovery of unsaved work. */
+const INK_FLUSH_PAGE_WAIT_MS = 8_000
+/** A stroke that began while a picture of the sheet is made waits this long for it. */
+const SHEET_PRESS_WAIT_MS = 4_000
+const PAGE_LATE_NOTICE = 'Die Handschrift wird noch geladen – bitte kurz warten.'
 
 const BACKGROUND_RECOGNITION_CHUNK = 24
 
@@ -2058,6 +2066,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // The 10 s read fallback lets the pen draw, but the note's page has not answered: nothing is written over it.
     readOutstanding: inkPendingRef.current,
   }), [])
+  /** Drawn after the 10 s fallback, the note's page still not read: unsaved ink that cannot be written yet. */
+  const drawnBeforePage = useCallback(() => inkPendingRef.current && strokesRef.current.length > 0, [])
   const inkOpenTokenRef = useRef(0)
   /**
    * A pen or mouse stroke that began while a packed page was still restoring. Its samples are kept and replayed
@@ -2066,9 +2076,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    */
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
-  const pendingInkPointerRef = useRef<Array<KeptGesture & { target: HTMLElement }>>([])
+  const pendingInkPointerRef = useRef<Array<KeptGesture & { target: HTMLElement; plainPen?: boolean }>>([])
   const markInkReadyRef = useRef<() => void>(() => {})
   const flushPendingInkRef = useRef<() => void>(() => {})
+  const plainPenRef = useRef<() => boolean>(() => true)
+  /** Ends the borrowing of the sheet by the picture or export under way. */
+  const giveSheetBackRef = useRef<() => void>(() => {})
   const replayPointerRef = useRef<{ down: (event: ReactPointerEvent<HTMLElement>) => void; move: (event: ReactPointerEvent<HTMLElement>) => void; up: (event: ReactPointerEvent<HTMLElement> | PointerEvent) => void }>({ down: () => {}, move: () => {}, up: () => {} })
   useEffect(() => () => { for (const gesture of pendingInkPointerRef.current) gesture.stop(); pendingInkPointerRef.current = [] }, [])
   markInkReadyRef.current = () => {
@@ -2078,7 +2091,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
   flushPendingInkRef.current = () => {
     const gestures = pendingInkPointerRef.current
-    if (!gestures.length || !inkReadyRef.current) return
+    if (!gestures.length || !inkReadyRef.current || exportingCanvasRef.current || restoringCanvasRef.current) return
+    // Drawn with the pen, and the eraser or the lasso was picked while they waited: they are strokes all the same.
+    if (gestures.some((gesture) => gesture.plainPen) && tool !== 'pen') {
+      const picked = tool
+      flushSync(() => { setTool('pen'); setSelectionMode(false) })
+      flushPendingInkRef.current()
+      setTool(picked)
+      return
+    }
     pendingInkPointerRef.current = []
     for (const gesture of gestures) gesture.stop()
     if (inkLoadFailedRef.current) {
@@ -2969,8 +2990,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // page that has nothing to write (no strokes, no record: only its extent
     // followed the layout) must not keep those waiting on a save that never runs.
     // Neither may a page whose stored ink is still loading or failed to load.
-    onDirtyChange?.(dirty && inkPagePersists(strokesRef.current.length, Boolean(drawingIdRef.current) || loadedDrawingIdRef.current !== undefined) && !inkLoadBlocksSave())
-  }, [inkLoadBlocksSave, onDirtyChange])
+    onDirtyChange?.(dirty && inkPagePersists(strokesRef.current.length, Boolean(drawingIdRef.current) || loadedDrawingIdRef.current !== undefined) && (!inkLoadBlocksSave() || drawnBeforePage())
+      // A save that ends while strokes still wait for the page does not make them saved.
+      || pendingInkPointerRef.current.length > 0)
+  }, [drawnBeforePage, inkLoadBlocksSave, onDirtyChange])
 
   const bumpRevision = useCallback(() => {
     revisionRef.current += 1
@@ -4544,6 +4567,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     const token = ++inkOpenTokenRef.current
     let cancelled = false
+    /** The page the strokes drawn before this one was read are on. */
+    const pageBefore = { w: sourceWidthRef.current, h: sourceHeightRef.current, ox: sourceOriginXRef.current, oy: sourceOriginYRef.current }
     const failLoad = () => {
       if (cancelled || token !== inkOpenTokenRef.current) return
       loadedDrawingIdRef.current = sourceId
@@ -4619,7 +4644,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (cancelled || token !== inkOpenTokenRef.current) return
       // Strokes drawn on the empty board after the read fallback (the page took longer than the timeout) go on top.
       const drawnMeanwhile = loadedDrawingIdRef.current === undefined ? strokesRef.current : []
-      strokesRef.current = inkStrokesAfterSlowLoad(strokes, drawnMeanwhile)
+      let placed = drawnMeanwhile
+      if (placed.length) {
+        // They stay where they were drawn, and each is a step of its own on top of the steps of the page.
+        const page = { w: raw.sourceWidth ?? pageBefore.w, h: raw.sourceHeight ?? pageBefore.h, ox: raw.sourceOriginX ?? pageBefore.ox, oy: raw.sourceOriginY ?? pageBefore.oy }
+        placed = placed.map((stroke) => placeStroke(stroke, pageBefore, page))
+        for (let count = 0; count < placed.length; count += 1) pushInkUndoStep(history.undo, [...strokes, ...placed.slice(0, count)])
+        history = { undo: history.undo, redo: [] }
+      }
+      strokesRef.current = inkStrokesAfterSlowLoad(strokes, placed)
       // Construction layers: the saved list (missing in a note that never used layers), one for every layer id a
       // stroke uses that the list lacks, and what this device chose to show.
       layerNoteKeyRef.current = sourceId ?? ''
@@ -4682,7 +4715,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     if (!packedInk?.columns) {
       try {
-        const document: unknown = JSON.parse(initialDrawingJson)
+        // Undo steps name strokes by their place: another device may have added or erased some since.
+        const document: unknown = withFittingInkHistory(JSON.parse(initialDrawingJson))
         if (!document || typeof document !== 'object') throw new Error('Kein Zeichnungsobjekt')
         const raw = document as Partial<DrawingDocument>
         // Ink beyond the page edge stays where it is: pinned to the edge, the next save would have flattened it for good.
@@ -4721,14 +4755,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     // The restore, written once: it yields where a restore across frames
     // waits for the next frame, and an open in one pass runs straight through.
-    function* readChunk(list: unknown): Generator<void, InkStroke[]> {
+    function* readChunk(list: unknown, marks?: string[]): Generator<void, InkStroke[]> {
       if (!Array.isArray(list)) return []
       const out: InkStroke[] = []
       let points = 0
       let started = performance.now()
       let finished = 0
       for (const entry of list) {
-        const safe = safeInkStrokes([expandPackedStroke(entry, columns)], initialColorRef.current, { clampToSheet: false })
+        const stored = expandPackedStroke(entry, columns)
+        marks?.push(inkStrokeMark(stored))
+        const safe = safeInkStrokes([stored], initialColorRef.current, { clampToSheet: false })
         for (const stroke of safe) {
           out.push(stroke)
           points += stroke.points.length
@@ -4754,12 +4790,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     function* restorePacked(raw: Partial<DrawingDocument>): Generator<void, void> {
-      const strokes = yield* readChunk(raw.strokes)
+      const marks: string[] = []
+      const strokes = yield* readChunk(raw.strokes, raw.inkHistory?.page ? marks : undefined)
       yield* expandHidden(raw.sections)
       const loadedSections = deserializeSections<InkStroke>(raw.sections, (value) => (
         Array.isArray(value) ? value as InkStroke[] : []
       ))
-      const encoded = raw.inkHistory
+      const encoded = fittingInkHistory(raw, (_stroke, index) => marks[index])
       let history = { undo: [] as InkStroke[][], redo: [] as InkStroke[][] }
       if (encoded && typeof encoded === 'object' && Array.isArray(encoded.extras)) {
         const extras = yield* readChunk(encoded.extras)
@@ -4811,16 +4848,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (inkVersion && initialDrawingJson && loadedDrawingJsonRef.current === initialDrawingJson) inkVersionRef.current = inkVersion
   }, [initialDrawingJson, inkVersion])
 
+  const pageLateToldRef = useRef(false)
   // A board opened for a note switch holds no page until the note's ink is read; the pen waits for it (strokes made
   // meanwhile are kept by the pointer-down and replayed). A read with no ink makes the empty page the note's.
   useEffect(() => {
     if (inkPending) {
       // A read that never answers must not leave the pen dead.
-      const timer = window.setTimeout(() => { if (!inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current() }, 10_000)
+      const timer = window.setTimeout(() => {
+        if (!inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current()
+        pageLateToldRef.current = true
+        setNotice({ kind: 'info', text: PAGE_LATE_NOTICE })
+      }, 10_000)
       return () => window.clearTimeout(timer)
     }
+    // Only after it was shown: every other opening is spared the state change.
+    if (pageLateToldRef.current) setNotice((current) => (current?.text === PAGE_LATE_NOTICE ? null : current))
+    pageLateToldRef.current = false
     if (!initialDrawingJson && !inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current()
     if (!initialDrawingJson) joinCarriedInkRef.current()
+    // The note has no ink: what was drawn while that was not known yet is its page now.
+    if (!initialDrawingJson && dirtyRef.current) void saveLatestRef.current()
     return undefined
   }, [inkPending, initialDrawingJson])
 
@@ -8026,6 +8073,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     updateHistoryState()
   }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, setDirty, updateHistoryState])
 
+  /** The next press of the tip draws a stroke: no eraser, lasso, stamp or anything else that is placed. */
+  plainPenRef.current = () => tool === 'pen' && !selectionMode && !sectionPlacing && !tapToolRef.current
+    && !graphPanelOpenRef.current && !figureLibraryOpen && !(inkMode === 'drawing' && activeArtSymbol)
+
   const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // A packed page is still restoring strokes or painting its first slice.
     // An eraser on that partial model would delete ink the pointer never touched.
@@ -8040,19 +8091,31 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
       return
     }
-    // An export borrows the live sheet and puts the saved model back when it is done: a stroke started meanwhile
-    // would be dropped by that restore (so it is not buffered for a replay either).
-    if (exportingCanvasRef.current || restoringCanvasRef.current) return
-    if (!inkReadyRef.current) {
-      traceInkDrop('ink-not-ready')
-      // Still restoring: keep a pen or mouse stroke and replay it when the page is ready.
+    // An export borrows the live sheet and puts the saved model back when it is done, and that would drop a stroke started
+    // meanwhile. The preview of a note is made like that while FaNotes is in the background, where a pen can still write.
+    const borrowed = exportingCanvasRef.current || restoringCanvasRef.current
+    if (borrowed || !inkReadyRef.current) {
+      traceInkDrop(borrowed ? 'sheet-borrowed' : 'ink-not-ready')
       const pointerType = event.pointerType
+      if (borrowed) {
+        // Only a plain pen stroke is made up for: an eraser, a lasso or a stamp a moment later would meet a page the hand has gone on from.
+        const erases = pointerType === 'pen' && penEraserHeldFor(penEraserHoldRef.current, event.pointerId)
+        const button = tabletButtonIdentityFromPointer(event.nativeEvent, pointerType === 'pen')
+        if (erases || !plainPenRef.current() || (button && tabletButtonActionFromPointer(effectiveButtonsRef.current, event.nativeEvent, true) !== 'ink')) {
+          if (event.cancelable) event.preventDefault()
+          return
+        }
+      }
+      // Keep a pen or mouse stroke and replay it when the page is ready.
       const kept = pendingInkPointerRef.current
       if ((pointerType === 'pen' || pointerType === 'mouse') && !kept.some((gesture) => !gesture.ended) && kept.length < 500 && (pointerType === 'pen' || event.button === 0)) {
-        kept.push(Object.assign(keepGesture(event.nativeEvent), { target: event.currentTarget }))
+        kept.push(Object.assign(keepGesture(event.nativeEvent), { target: event.currentTarget, plainPen: borrowed }))
         if (tool === 'pen') lastPenStroke.at = event.timeStamp
         // The host guards note switches and the window close with its dirty flag: a buffered stroke is unsaved ink.
         onDirtyChangeRef.current?.(true)
+        // A picture that takes long, or never ends, gives the sheet back.
+        const giveBack = giveSheetBackRef.current
+        if (borrowed) window.setTimeout(() => { if (giveSheetBackRef.current === giveBack) giveBack() }, SHEET_PRESS_WAIT_MS)
       }
       return
     }
@@ -8163,8 +8226,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     // The app writes this page: only a plain pen stroke can be carried to the board that comes next, anything else does nothing.
     // The same on that board until its sheet stands still: an eraser would meet the ink beside where it is shown.
-    if ((heldRef.current || insertStep.running) && (buttonAction === 'eraser' || tool !== 'pen' || selectionMode || sectionPlacing || tapToolRef.current
-      || graphPanelOpenRef.current || figureLibraryOpen || (inkMode === 'drawing' && activeArtSymbol))) {
+    if ((heldRef.current || insertStep.running) && (buttonAction === 'eraser' || !plainPenRef.current())) {
       if (event.cancelable) event.preventDefault()
       return traceInkDrop('held')
     }
@@ -10241,7 +10303,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       id: drawingIdRef.current,
       title,
       imageData,
-      drawingJson: drawingDocumentJson(drawing),
+      drawingJson: drawingDocumentJson(withInkHistoryMark(drawing, savedStrokeMark)),
       ...(inkVersionRef.current === undefined ? {} : { inkBase: inkVersionRef.current }),
       inkSummary: summarizeInkStrokes(strokesRef.current, page.width, page.height),
       ...(boardKey === undefined ? {} : { boardKey }),
@@ -10288,7 +10350,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [])
 
   const finishCanvasExport = useCallback(() => {
-    if (!exportingCanvasRef.current && !restoringCanvasRef.current) return
+    // Only with the model back: an export that ends late must not end the one after it.
+    if (!restoringCanvasRef.current) return
     const paper = resolvePaperElement()
     const scroller = paper?.closest('.unified-note-view') as HTMLElement | null
     const plane = paper?.closest('.paper-sheet-plane') as HTMLElement | null
@@ -10319,6 +10382,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     updateHistoryState()
     redraw(true)
     syncInkWindow(true)
+    if (pendingInkPointerRef.current.length) window.setTimeout(() => flushPendingInkRef.current(), 0)
   }, [applyInkExtentStyles, redraw, resolvePaperElement, syncInkWindow, updateHistoryState])
 
   /**
@@ -10332,7 +10396,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     /** When the sheet work fails, paint the page picture instead (PDF only). */
     pictureFallback = false,
   ): Promise<T | null> => {
-    if (exportingCanvasRef.current) return null
+    // A stroke under the pen is in no copy of the page yet: putting the copy back would drop it.
+    if (exportingCanvasRef.current || activeStrokeRef.current) return null
     const paper = resolvePaperElement()
     const scroller = paper?.closest('.unified-note-view') as HTMLElement | null
     if (!paper || !scroller) return null
@@ -10385,6 +10450,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     })
     exportingCanvasRef.current = true
     restoringCanvasRef.current = false
+    let given = false
     exportScrollRef.current = { top: scroller.scrollTop, left: scroller.scrollLeft }
     const plane = paper.closest('.paper-sheet-plane') as HTMLElement | null
     exportPlaneTransformRef.current = {
@@ -10450,6 +10516,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setIsDirty(saved.dirty)
       applyInkExtentStyles(saved.height, saved.width)
     }
+    const giveBack = () => {
+      if (!given) restoreModel()
+      given = true
+      restoringCanvasRef.current = true
+    }
+    giveSheetBackRef.current = () => {
+      if (!exportingCanvasRef.current) return
+      giveBack()
+      finishCanvasExport()
+    }
     try {
       const deadline = performance.now() + 20_000
       while (!inkReadyRef.current && performance.now() < deadline) {
@@ -10495,15 +10571,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           if (!pictureFallback) throw error
           console.error('Vektor-Export fehlgeschlagen, die Seite wird als Bild exportiert.', error)
         }
+        // Strokes have come onto the sheet since: this is no picture of one state of it.
+        if (given) return null
         if (built || !pictureFallback) return built
       }
       const pages: CanvasPdfPage[] = []
       let y = 0
       while (y < cssHeight - 0.5 && pages.length < 200) {
+        if (given) return null
         const regionH = Math.min(cssHeight - y, viewBand, pixelCap)
         if (!(regionH > 0)) break
         scrollPaperTo(paper, scroller, y)
         await waitForPaperPaint()
+        if (given) return null
         const pixelW = Math.max(1, Math.round(cssWidth * scale))
         const pixelH = Math.max(1, Math.round(regionH * scale))
         const canvas = document.createElement('canvas')
@@ -10564,11 +10644,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     } catch {
       return null
     } finally {
-      restoreModel()
-      restoringCanvasRef.current = true
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => finishCanvasExport())
-      })
+      if (!given) {
+        giveBack()
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => finishCanvasExport())
+        })
+      }
     }
   }, [applyInkExtentStyles, cancelInkPaint, finishCanvasExport, paperStyle, resolvePaperElement, settings.paperSquareMm, settings.smoothing, title, toggleSection])
 
@@ -10744,6 +10825,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         for (let waited = 0; handAtWork(true) && waited < 10_000; waited += 20) await new Promise((resolve) => window.setTimeout(resolve, 20))
         await inkWriteRef.current
         await waitForCanvasExport()
+        // Strokes that waited for the sheet belong to the page that is saved here.
+        flushPendingInkRef.current()
         commitPendingSolverTap()
         await saveTextFirst()
         // Saved where they were drawn, also when the sheet changed its height since the last sample (keepStepInk).
@@ -10816,10 +10899,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       commitPendingSolverTap()
       // A stroke buffered while the page restores is not on the page yet: wait for its replay (bounded), so the
       // write below carries it. A restore that never ends fails the flush instead of reporting a save.
-      for (let waited = 0; pendingInkPointerRef.current.length > 0 && waited < INK_FLUSH_RESTORE_WAIT_MS; waited += 50) {
+      const waits = () => pendingInkPointerRef.current.length > 0 || drawnBeforePage()
+      for (let waited = 0; waits() && waited < (inkPendingRef.current ? INK_FLUSH_PAGE_WAIT_MS : INK_FLUSH_RESTORE_WAIT_MS); waited += 50) {
         await new Promise((resolve) => window.setTimeout(resolve, 50))
       }
-      if (pendingInkPointerRef.current.length > 0) throw new Error('Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.')
+      if (waits()) throw new Error('Die Handschrift wird noch geladen – bitte kurz warten und erneut speichern.')
       await waitForCanvasExport()
       await saveQueueRef.current.catch(() => {})
       await saveTextFirst()
@@ -10843,6 +10927,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         }
       }
       throw new Error('Die Handschrift ändert sich noch – bitte kurz warten und erneut speichern.')
+    },
+    unsavedInk: () => {
+      if (!inkPendingRef.current) return null
+      // Strokes that still wait for the page go on the board now: from there they can be kept.
+      if (pendingInkPointerRef.current.length) {
+        inkReadyRef.current = true
+        flushPendingInkRef.current()
+      }
+      return drawnBeforePage() ? drawingPayload() : null
     },
     refreshTraining: async () => {
       const loaded = await loadRecognitionResources()

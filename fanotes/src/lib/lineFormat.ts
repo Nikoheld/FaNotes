@@ -7,19 +7,20 @@ import { isFenceLine } from './noteEveryday'
  *
  * - The button of the kind a line already has takes it off again, like in Word.
  * - A list keeps its levels: children are indented to the text of their new parent (two columns under `-`, three under `1.`).
+ * - A task that is ticked stays ticked when lines beside it become tasks.
  * - Of several lines, empty ones, code, tables and the hidden ink anchors stay as they are.
  */
 export type LineFormat = 'heading1' | 'heading2' | 'heading3' | 'heading4' | 'heading5' | 'heading6' | 'quote' | 'bulletList' | 'numberedList' | 'checklist'
 
 const PREFIX = /^(\s*)(?:(#{1,6})[ \t]+|(>)[ \t]?|([-*+])[ \t]+\[[ xX]\](?:[ \t]+|$)|([-*+])[ \t]+|(\d{1,9}[.)])[ \t]+)/u
 
-type Parsed = { indent: string; prefix: string; kind: LineFormat | null; text: string }
+type Parsed = { indent: string; prefix: string; kind: LineFormat | null; text: string; checked: boolean }
 
 const parse = (line: string): Parsed => {
   const match = PREFIX.exec(line)
-  if (!match) return { indent: /^\s*/u.exec(line)![0], prefix: '', kind: null, text: line.trimStart() }
+  if (!match) return { indent: /^\s*/u.exec(line)![0], prefix: '', kind: null, text: line.trimStart(), checked: false }
   const kind: LineFormat = match[2] ? `heading${match[2].length}` as LineFormat : match[3] ? 'quote' : match[4] ? 'checklist' : match[5] ? 'bulletList' : 'numberedList'
-  return { indent: match[1], prefix: match[0].slice(match[1].length), kind, text: line.slice(match[0].length) }
+  return { indent: match[1], prefix: match[0].slice(match[1].length), kind, text: line.slice(match[0].length), checked: /\[[xX]\]/u.test(match[4] ? match[0] : '') }
 }
 
 const isList = (kind: LineFormat | null) => kind === 'bulletList' || kind === 'numberedList' || kind === 'checklist'
@@ -51,7 +52,7 @@ export function formatLines(lines: readonly string[], action: LineFormat, fenceO
       levels.push(level)
     }
     level.count += 1
-    const marker = action === 'bulletList' ? '- ' : action === 'checklist' ? '- [ ] ' : `${level.count}. `
+    const marker = action === 'bulletList' ? '- ' : action === 'checklist' ? `- [${entry.checked ? 'x' : ' '}] ` : `${level.count}. `
     level.children = level.indent + (action === 'numberedList' ? marker.length : 2)
     return `${' '.repeat(level.indent)}${marker}${entry.text.trimStart()}`
   })

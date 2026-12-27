@@ -7,6 +7,7 @@
 // empty side pages. Part 2 needs a built renderer (`vite build`), xvfb-run and
 // playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
 // Synthetic PDF and vault only.
+import { inkHistoryFits, withInkHistoryMark } from '../electron/inkHistoryMark.mjs'
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -85,7 +86,7 @@ for (const rotation of [0, 90, 180, 270]) {
 }
 
 // The PDF's own ink: saved without side pages on a 1154 px paper.
-const pdfDrawing = {
+const pdfDrawing = withInkHistoryMark({
   schemaVersion: 1,
   title: 'Handschrift · Blatt',
   paperStyle: 'blank',
@@ -95,7 +96,7 @@ const pdfDrawing = {
   updatedAt: '2026-11-01T10:00:00.000Z',
   strokes: [stroke([[0.4, 0.1], [0.5, 0.11], [0.6, 0.12]])],
   inkHistory: { extras: [stroke([[0.3, 0.3], [0.31, 0.31]])], undo: [[], [{ extra: 0 }]], redo: [] },
-}
+})
 
 // 1. Toggle on and off without writing: the PDF ink comes back unchanged.
 {
@@ -120,6 +121,9 @@ const pdfDrawing = {
   assert.equal(merged.drawing.inkHistory.undo.length, 2)
   assert.deepEqual(split.pdfDrawing.inkHistory.undo, [[], [{ extra: 0 }]])
   close(split.pdfDrawing.inkHistory.extras[0].points[0].x, 0.3, 'history extra round trip')
+  assert.ok(inkHistoryFits(merged.drawing) && inkHistoryFits(split.pdfDrawing), 'the steps are marked as belonging to the moved strokes')
+  const elsewhere = { ...pdfDrawing, strokes: [...pdfDrawing.strokes, stroke([[0.2, 0.2], [0.3, 0.2]])] }
+  assert.equal(side.mergePdfSideInk(elsewhere, null, layout, { title: 'x' }).drawing.inkHistory, undefined, 'a stroke of another device: no steps that name the wrong strokes')
 }
 
 // 2. Ink on side pages (mixed sizes, every rotation) saves page-local and reopens at the same spot.

@@ -101,6 +101,105 @@ class ReopenShownNoteTest {
         assertEquals(listOf("Feld"), parseNoteTextFields(note.payload.array("textFields")).map { it.text })
     }
 
+    /** The changed file waits for the eraser as it waits for the pen: until it lifts, nobody knows whether it was a palm. */
+    @Test
+    fun aChangedFileWaitsForTheEndOfAnErase() {
+        started("md")
+        write(0.2); saved()
+        model.session.beginErase()
+        File(graph.defaultRoot, "A.md").let { it.writeText(it.readText().replace("# A", "# A\n\nvon anderswo")) }
+        model.openPath("A.md", force = true)
+        repeat(50) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20)); Thread.sleep(5) }
+        assertTrue("the page stays under the eraser", "von anderswo" !in model.markdown.value)
+        model.session.cancelErase("2026-12-26T10:00:00.000Z")
+        settle("the changed file") { "von anderswo" in model.markdown.value && opened() }
+        assertEquals(1, model.session.document.strokes.size)
+    }
+
+    /** An eraser whose end never comes holds the changed file up for ten seconds, once. */
+    @Test
+    fun anEraseWithoutAnEndHoldsNothingUpForGood() {
+        started("md")
+        write(0.2); saved()
+        model.session.beginErase()
+        val file = File(graph.defaultRoot, "A.md")
+        fun elsewhere(text: String): Long {
+            file.writeText(file.readText().replace("# A", "# A\n\n$text"))
+            model.openPath("A.md", force = true)
+            val from = android.os.SystemClock.uptimeMillis()
+            settle(text) { text in model.markdown.value && opened() }
+            return android.os.SystemClock.uptimeMillis() - from
+        }
+        val first = elsewhere("von anderswo")
+        assertTrue("waited $first ms", first in 9_000L..14_000L)
+        assertEquals(false, model.session.erasing)
+        val second = elsewhere("noch einmal")
+        assertTrue("waited $second ms", second < 9_000L)
+        assertEquals(1, model.session.document.strokes.size)
+        // Work goes on meanwhile, so the page stays and no reload ends the eraser.
+        model.session.beginErase()
+        model.openPath("A.md")
+        type("Eins")
+        settle("opened again") { opened() }
+        assertTrue("the work stays", "Eins" in model.markdown.value)
+        assertEquals("the eraser is not waited for again", false, model.session.erasing)
+    }
+
+    /** Every point as the file holds it: places on its grid of 1/65535 of the page, the rest exact. */
+    private fun onGrid(strokes: List<ch.fasrv.fanotes.ink.InkStroke>) = strokes.map { stroke ->
+        stroke.points.map { listOf(Math.floor(it.x * 65535 + 0.5), Math.floor(it.y * 65535 + 0.5), it.t, it.pressure) }
+    }
+
+    /**
+     * A finger or palm rubs, an autosave writes the half-rubbed page, then the system takes the touch back (or the view goes away):
+     * the page is whole again, and so is the file. A pen's rubbing stays when the view goes away. Either way nothing waits any more.
+     */
+    @Test
+    fun whatAPalmRubbedOutIsBackInTheFileToo() {
+        started("md")
+        val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).create().start().resume().visible().get()
+        for (end in listOf("cancel", "gone", "pen, gone")) {
+            val view = InkSurfaceView(activity)
+            view.session = model.session
+            view.fingerDraws = true
+            view.onEdited = { model.inkEdited() }
+            activity.setContentView(view)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(50))
+            val tool = if (end == "pen, gone") android.view.MotionEvent.TOOL_TYPE_STYLUS else android.view.MotionEvent.TOOL_TYPE_FINGER
+            val since = android.os.SystemClock.uptimeMillis()
+            var step = 0
+            fun touch(action: Int, x: Float) {
+                val props = arrayOf(android.view.MotionEvent.PointerProperties().apply { id = 0; toolType = tool })
+                val coords = arrayOf(android.view.MotionEvent.PointerCoords().apply { this.x = x; y = view.height * 0.5f; pressure = 0.5f })
+                val event = android.view.MotionEvent.obtain(since, since + step++ * 8L, action, 1, props, coords, 0, 0, 1f, 1f, 0, 0, 0x4002, 0)
+                view.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            fun drag() { touch(android.view.MotionEvent.ACTION_DOWN, view.width * 0.3f); for (i in 1..12) touch(android.view.MotionEvent.ACTION_MOVE, view.width * (0.3f + i * 0.02f)) }
+            drag(); touch(android.view.MotionEvent.ACTION_UP, view.width * 0.54f)
+            saved()
+            val whole = model.session.document.strokes
+            assertEquals("$end: drawn", onGrid(whole), onGrid(disk("A.md").document.strokes))
+            view.inkTool = ch.fasrv.fanotes.ink.InkTool.ERASER
+            touch(android.view.MotionEvent.ACTION_DOWN, view.width * 0.4f); touch(android.view.MotionEvent.ACTION_MOVE, view.width * 0.42f)
+            val half = model.session.document.strokes
+            assertTrue("$end: something is rubbed out", half != whole)
+            assertTrue("$end: an erase runs", model.session.erasing)
+            settle("$end: the autosave under the eraser") { !model.unsaved.value }
+            assertEquals("$end: the file has the half", onGrid(half), onGrid(disk("A.md").document.strokes))
+            if (end == "cancel") touch(android.view.MotionEvent.ACTION_CANCEL, view.width * 0.42f) else (view.parent as android.view.ViewGroup).removeView(view)
+            val wanted = if (tool == android.view.MotionEvent.TOOL_TYPE_FINGER) whole else half
+            assertEquals("$end: the page", wanted, model.session.document.strokes)
+            assertEquals("$end: the ids", wanted.map { it.key }, model.session.document.strokes.map { it.key })
+            assertEquals("$end: nothing waits", false, model.session.erasing)
+            assertEquals("$end: to be saved", tool == android.view.MotionEvent.TOOL_TYPE_FINGER, model.unsaved.value)
+            // Only the ordinary autosave, nobody asks for it.
+            settle("$end: the autosave after it") { !model.unsaved.value }
+            assertEquals("$end: the file", onGrid(wanted), onGrid(disk("A.md").document.strokes))
+        }
+        assertEquals("no second copy", listOf("A.md", "B.md"), notes())
+    }
+
     @Test fun workDoneWhileTheOpenNoteIsReadAgainStaysMd() = again("md")
     @Test fun workDoneWhileTheOpenNoteIsReadAgainStaysFanote() = again("fanote")
 
