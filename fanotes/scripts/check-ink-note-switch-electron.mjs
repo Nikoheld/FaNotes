@@ -164,19 +164,20 @@ try {
     const WAITS = /ist noch nicht gespeichert\. Es kommt auf die Seite, sobald/u
     let [seen, tried] = [0, 0]
     const wrong = []
-    for (; tried < 12 && !seen && !(leaves && tried >= 4); tried += 1) {
+    for (; tried < 4 && !seen; tried += 1) {
       await page.waitForFunction(() => Number(document.documentElement.dataset.tabSnapshots) >= 2, null, { timeout: 12_000 }).catch(() => {})
       const from = await openNow()
       const target = from === 'Links' ? 'Rechts' : 'Links'
       const at = NOTES.indexOf(target)
       const before = counts()
-      // A busy computer can be through with the opening before the stroke is: the slower the window, the longer the picture stays.
-      await throttle(8 + 2 * tried)
+      await throttle(8)
+      // The other note is chosen again as soon as the pen touches the picture: after the stroke the opening is mostly through.
+      if (!leaves) await page.evaluate((title) => window.addEventListener('pointerdown', () => setTimeout(() => { [...document.querySelectorAll('.file-tree__name')].find((node) => node.textContent === title).click() }, 0), { capture: true, once: true }), from)
       await go(target)
-      if (!await page.waitForFunction(() => Boolean(document.querySelector('.tab-snapshot')), null, { timeout: 1500, polling: 'raf' }).then(() => true, () => false)) { await settle(); continue }
+      if (!await page.waitForFunction(() => Boolean(document.querySelector('.tab-snapshot')), null, { timeout: 1500, polling: 'raf' }).then(() => true, () => false)) { await settle(); if (!leaves) { await stroke(4, 1); await settle() }; continue }
       await stroke(4, 1)
       if (leaves) await page.waitForFunction((name) => document.querySelector('.file-tree__item.is-active .file-tree__name')?.textContent === name, target, { timeout: 5000, polling: 'raf' }).catch(() => {})
-      await go(from)
+      if (leaves) await go(from)
       const told = await page.waitForFunction((text) => new RegExp(text, 'u').test([...document.querySelectorAll('[class*="toast"]')].map((node) => node.innerText).join(' ')), WAITS.source, { timeout: 9000 }).then(() => true, () => false)
       if (told) seen += 1
       await throttle(1)

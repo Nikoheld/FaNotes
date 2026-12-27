@@ -327,6 +327,12 @@ const run = async (format, size) => {
     for (const { name, note } of names) {
       const say = (text) => `${label}, ${note.slice(5)}: ${text}`
       try {
+        if (name === 'away-left' || name === 'away-chosen') {
+          // Start is another tab than the next one, or none at all: then it is read when it is chosen. The next tab takes the pen as well.
+          await openFile('Start')
+          if (name === 'away-chosen') { await page.keyboard.press('Control+w'); await until(() => page.locator('.note-tab', { hasText: 'Start' }).count().then((n) => n === 0), 'the tab of Start is closed', 10_000) }
+          await clickFile(page, 'Quelle'); await sleep(1500); await pen()
+        }
         await openFile(note); if (name !== 'typing') await pen()
         const seenLines = app.output().length
         fs.rmSync(calls, { force: true })
@@ -638,12 +644,6 @@ const run = async (format, size) => {
           const others = async () => JSON.stringify([fs.existsSync(at('Start.famd')), await tally('Quelle'), ...await Promise.all(names.filter((item) => item.note !== note).map((item) => tally(item.note)))])
           const chooses = name === 'away-left' || name === 'away-chosen'
           await untilTally(note, '0/2/0', 'inserted'); await sleep(4000)
-          if (name === 'away-chosen') {
-            // Start is no tab any more: it is read when it is chosen, which goes on after the step. Quelle is the note of the next tab.
-            await openFile('Start'); await page.keyboard.press('Control+w')
-            await until(() => page.locator('.note-tab', { hasText: 'Start' }).count().then((n) => n === 0), 'the tab of Start is closed', 10_000)
-            await clickFile(page, 'Quelle'); await sleep(1500); await pen(); await openFile(note); await pen(); await sleep(4000)
-          }
           const apart = await others()
           fs.rmSync(calls, { force: true })
           // The new folder is made while the PDF note is being read again, with the note of the next tab on the screen.
@@ -666,10 +666,11 @@ const run = async (format, size) => {
             // Closing writes the reading time of more than 3 s, and that is what fails here.
             if (name === 'away-stays') { await sleep(4000); inkWrites({ fail: true }); await sleep(100); reads('0') } else await until(() => page.evaluate(() => window.__away), 'the note is closed', 5000, 20).catch(() => {})
             if (name === 'away-left') await page.evaluate(() => [...document.querySelectorAll('.note-tab')].find((tab) => tab.textContent.includes('Start')).click())
-            if (name === 'away-chosen') { await sleep(400); await page.evaluate(() => [...document.querySelectorAll('.file-tree__row')].find((row) => row.querySelector('.file-tree__name')?.textContent === 'Start').click()) }
+            if (name === 'away-chosen') { await sleep(400); await page.evaluate(() => [...document.querySelectorAll('.file-tree__entry-button')].find((button) => button.textContent.trim().startsWith('Start')).click()) }
             // What is drawn once the chosen note is there is for that one.
             const chosen = () => page.evaluate(() => Boolean(document.querySelector('.note-tab.active')?.getAttribute('title')?.startsWith('Start')))
-            for (; drawn < (name === 'away-chosen' ? 30 : 8) && !(chooses && await chosen()); drawn += 1) { const k = drawn; await drag(Array.from({ length: 6 }, (_u, step) => [x + k + step * (40 + 8 * k) / 5, y + k * 16])); await sleep(120) }
+            for (; drawn < (name === 'away-chosen' ? 60 : 8) && !(chooses && await chosen()); drawn += 1) { const k = drawn; await drag(Array.from({ length: 6 }, (_u, step) => [x + (k >> 3) * 25 + k % 8 + step * (40 + 8 * (k % 8)) / 5, y + (k % 8) * 16])); await sleep(120) }
+            if (name === 'away-chosen') ok(say('the chosen note opens, and strokes were drawn until then'), await chosen(), `${drawn} strokes; ${await page.locator('.note-tab.active').getAttribute('title').catch(() => 'nothing')} is open; ${await page.locator('.toast').allInnerTexts().catch(() => [])}`)
             await sleep(4000)
             const away = await page.evaluate(() => window.__away)
             ok(say(name === 'away-stays' ? 'its tab did not close' : 'it was closed for a moment'), away === (name !== 'away-stays'), String(away))
