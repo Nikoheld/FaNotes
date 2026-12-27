@@ -7,6 +7,7 @@
 // onnxruntime-web, which would mean the renderer fell back to WASM. Needs an X display.
 
 require('./lib/test-run.cjs')
+const { LIVE_HOST_BLOCK } = require('./lib/no-live-host.cjs')
 const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
 const fs = require('node:fs')
@@ -124,7 +125,7 @@ async function launch() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-native-ocr-home-'))
   const port = 24_000 + Math.floor(Math.random() * 4_000)
   const xauthority = process.env.XAUTHORITY || path.join(os.homedir(), '.Xauthority')
-  const app = spawn(path.join(unpacked, 'fanotes'), [`--remote-debugging-port=${port}`], {
+  const app = spawn(path.join(unpacked, 'fanotes'), [LIVE_HOST_BLOCK, `--remote-debugging-port=${port}`], {
     env: {
       ...process.env,
       HOME: home,
