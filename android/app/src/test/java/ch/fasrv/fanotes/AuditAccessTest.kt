@@ -34,6 +34,16 @@ class PlainActivity : android.app.Activity() {
     }
 }
 
+/** An app that finds a file of an earlier start: its own clearing at the start is over when that file is gone. */
+class LeftOverApplication : TestFaNotesApplication() {
+    val found get() = File(cacheDir, "${AuditProvider.READ_FOLDER}/read000.tmp")
+
+    override fun onCreate() {
+        found.apply { parentFile!!.mkdirs(); writeText("old") }
+        super.onCreate()
+    }
+}
+
 /** Who may read the report over adb: only the shell, only after the owner's yes, only while the bar is on the screen. */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = TestFaNotesApplication::class)
@@ -85,7 +95,13 @@ class AuditAccessTest {
 
     /** The start clears up in the background, so it can come while a file is being made. */
     @Test
+    @Config(application = LeftOverApplication::class)
     fun theClearingAtTheStartLeavesAReadingAlone() {
+        // The app clears up itself at its start. Two clearings of one file at a time never happen in the app, only here.
+        val found = (app as LeftOverApplication).found
+        val until = System.currentTimeMillis() + 10_000
+        while (found.exists() && System.currentTimeMillis() < until) Thread.sleep(5)
+        assertFalse("the start clears what an earlier one left", found.exists())
         val left = File(app.cacheDir, "${AuditProvider.READ_FOLDER}/read123.tmp").apply { parentFile!!.mkdirs(); writeText("old") }
         val given = provider.handOver(app) { file ->
             AuditProvider.clearEarlier(app.cacheDir)

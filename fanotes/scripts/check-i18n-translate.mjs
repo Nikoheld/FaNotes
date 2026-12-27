@@ -60,8 +60,8 @@ const CHROME = [
   'Schreibmodus',
   'Stiftmodus',
   'Werkzeuge',
-  'Vault-Wurzel',
-  'In Vault-Wurzel',
+  'Oberste Ebene',
+  'Auf der obersten Ebene',
   'Finde alles wieder',
   'Pinsel',
   'Farben',
@@ -217,7 +217,7 @@ const runOnce = async () => {
   assert.equal(i18n.translateUiText('Schreibmodus'), 'Writing mode')
   assert.equal(i18n.translateUiText('Stiftmodus'), 'Pen mode')
   assert.equal(i18n.translateUiText('Werkzeuge'), 'Tools')
-  assert.equal(i18n.translateUiText('In Vault-Wurzel'), 'In vault root')
+  assert.equal(i18n.translateUiText('Auf der obersten Ebene'), 'At the top level')
   assert.equal(
     i18n.translateUiText('Welcome.md · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben'),
     'Welcome.md · Shift+click opens on the right · Drag to move',
@@ -245,7 +245,7 @@ const runOnce = async () => {
   assert.equal(i18n.translateUiText('Welcome.md, nicht gespeicherte Änderungen'), 'Welcome.md, unsaved changes')
   assert.equal(localizeText('Blatt', 'en'), 'Sheet')
   assert.equal(localizeText('Werkzeuge', 'en'), 'Tools')
-  assert.equal(localizeText('Vault-Wurzel', 'en'), 'vault root')
+  assert.equal(localizeText('Oberste Ebene', 'en'), 'Top level')
   assert.equal(i18n.translateUiText('Finde alles wieder'), 'Find everything again')
   assert.equal(i18n.translateUiText('1 im Verlauf'), '1 in history')
   // The background "gradient" and the history of versions are one word in German, not elsewhere.

@@ -10,9 +10,10 @@ import './docSearch.css'
 const FIRST_ROWS = 16
 const MORE_ROWS = 24
 
-const markExcerpt = (text: string, ranges: Array<[number, number]>) => {
+/** The text of a hit with the found words marked, without the "# " in front of a heading. */
+const markExcerpt = (text: string, ranges: Array<[number, number]> = []) => {
   const parts: ReactNode[] = []
-  let at = 0
+  let at = /^#{1,6} /u.exec(text)?.[0].length ?? 0
   ranges.forEach(([start, end], index) => {
     if (start < at || end > text.length) return
     if (start > at) parts.push(text.slice(at, start))
@@ -109,7 +110,7 @@ export function SearchPanel({
           <button ref={(element) => { resultRefs.current[index] = element }} type="button" key={`${hit.kind ?? 'note'}:${hit.relativePath}:${hit.unit ?? ''}:${hit.page ?? ''}:${index}`} onClick={() => onOpen(hit)} onKeyDown={onArrows}>
             <span className="search-result-title">{hit.kind === 'drawing' ? <FilePenLine size={14} /> : <FileText size={14} />}<strong>{hit.title}</strong><b>{hit.matches}</b></span>
             <small>{hit.kind === 'drawing' ? uiText('Handschrift-Seite · unsichtbar transkribiert', 'Handwritten page · invisibly transcribed') : hit.unit ? <><span className="doc-hit-where">{hitLabel(hit)}</span> · {hit.relativePath}</> : hit.relativePath}</small>
-            <p>{hit.highlights?.length ? markExcerpt(hit.excerpt, hit.highlights) : hit.excerpt}</p>
+            <p>{markExcerpt(hit.excerpt, hit.highlights)}</p>
             {hit.alsoIn ? <small className="doc-hit-also">{hit.alsoIn === 1 ? uiText('Gleicher Text auch in 1 weiteren Datei', 'Same text in 1 other file') : uiFormat('Gleicher Text auch in {p1} weiteren Dateien', 'Same text in {p1} other files', { p1: hit.alsoIn })}</small> : null}
           </button>
           )

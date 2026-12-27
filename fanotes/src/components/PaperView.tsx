@@ -172,7 +172,7 @@ export function PaperZoomPercent({ controller, zoom }: { controller: PaperViewCo
   const spanRef = useRef<HTMLSpanElement | null>(null)
   const write = useCallback((value: number) => {
     const span = spanRef.current
-    const text = `${Math.round(value * 100)}%`
+    const text = `${Math.round(value * 100)}\u00a0%`
     if (span && span.textContent !== text) span.textContent = text
   }, [])
   // The host's zoom state changed: show the zoom on screen now, which is the
@@ -1678,7 +1678,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
             <button
               type="button"
               className="paper-view-hud-reset"
-              aria-label={`${Math.round(view.zoom * 100)}%${view.rotation ? ` · ${view.rotation}°` : ''}, ${uiText('Ansicht zurücksetzen', 'Reset view')}`}
+              aria-label={`${Math.round(view.zoom * 100)} %${view.rotation ? ` · ${view.rotation}°` : ''}, ${uiText('Ansicht zurücksetzen', 'Reset view')}`}
               title="Zoom und Drehung zurücksetzen (Strg+0)"
               onClick={resetView}
               disabled={!active}

@@ -611,23 +611,23 @@ const DOUBLE_CLICK_OVER_MS = 600
 const LIGHT_THEMES: string[] = ['light', 'sepia', 'snow']
 /** Shortcuts that are handled outside the command list (tabs, zoom, dialogs), so the overview is complete. */
 const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; keywords?: string }> = [
-  { label: 'Befehlspalette', shortcut: 'Ctrl P', group: 'Navigation', keywords: 'command palette befehle' },
-  { label: 'Tastenkürzel anzeigen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht' },
-  { label: 'Nächster Tab', shortcut: 'Ctrl Tab', group: 'Navigation', keywords: 'tab wechseln' },
-  { label: 'Vorheriger Tab', shortcut: 'Ctrl ⇧ Tab', group: 'Navigation', keywords: 'tab wechseln' },
-  { label: 'Tab 1 bis 8 öffnen', shortcut: 'Ctrl 1 … 8', group: 'Navigation', keywords: 'tab nummer' },
-  { label: 'Letzten Tab öffnen', shortcut: 'Ctrl 9', group: 'Navigation', keywords: 'tab letzter' },
-  { label: 'Tab schließen', shortcut: 'Ctrl W', group: 'Navigation', keywords: 'tab zumachen' },
-  { label: 'Blatt vergrößern / verkleinern', shortcut: 'Ctrl + / Ctrl −', group: 'Ansicht', keywords: 'zoom blatt seite' },
-  { label: 'Fett', shortcut: 'Ctrl B', group: 'Text', keywords: 'bold formatieren' },
-  { label: 'Kursiv', shortcut: 'Ctrl I', group: 'Text', keywords: 'italic formatieren' },
-  { label: 'Unterstrichen', shortcut: 'Ctrl U', group: 'Text', keywords: 'underline formatieren' },
-  { label: 'Text hochgestellt', shortcut: 'Ctrl ⇧ +', group: 'Text', keywords: 'superscript hochstellen exponent' },
-  { label: 'Text tiefgestellt', shortcut: 'Ctrl #', group: 'Text', keywords: 'subscript tiefstellen index' },
-  { label: 'Link einfügen', shortcut: 'Ctrl K', group: 'Text', keywords: 'link verlinken url' },
-  { label: 'Formatierungszeichen anzeigen', shortcut: 'Ctrl ⇧ 8', group: 'Text', keywords: 'markdown zeichen absatzmarke pilcrow' },
-  { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Ctrl 0', group: 'Ansicht', keywords: 'zoom blatt seite' },
-  { label: 'Einstellungen durchsuchen', shortcut: 'Ctrl F', group: 'Einstellungen', keywords: 'einstellungen suche optionen' },
+  { label: 'Befehlspalette', shortcut: 'Strg+P', group: 'Navigation', keywords: 'command palette befehle' },
+  { label: 'Tastenkürzel anzeigen', shortcut: 'Strg+/', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht' },
+  { label: 'Nächster Tab', shortcut: 'Strg+Tab', group: 'Navigation', keywords: 'tab wechseln' },
+  { label: 'Vorheriger Tab', shortcut: 'Strg+Umschalt+Tab', group: 'Navigation', keywords: 'tab wechseln' },
+  { label: 'Tab 1 bis 8 öffnen', shortcut: 'Strg+1 … 8', group: 'Navigation', keywords: 'tab nummer' },
+  { label: 'Letzten Tab öffnen', shortcut: 'Strg+9', group: 'Navigation', keywords: 'tab letzter' },
+  { label: 'Tab schließen', shortcut: 'Strg+W', group: 'Navigation', keywords: 'tab zumachen' },
+  { label: 'Blatt vergrößern / verkleinern', shortcut: 'Strg++ / Strg+−', group: 'Ansicht', keywords: 'zoom blatt seite' },
+  { label: 'Fett', shortcut: 'Strg+B', group: 'Text', keywords: 'bold formatieren' },
+  { label: 'Kursiv', shortcut: 'Strg+I', group: 'Text', keywords: 'italic formatieren' },
+  { label: 'Unterstrichen', shortcut: 'Strg+U', group: 'Text', keywords: 'underline formatieren' },
+  { label: 'Text hochgestellt', shortcut: 'Strg+Umschalt++', group: 'Text', keywords: 'superscript hochstellen exponent' },
+  { label: 'Text tiefgestellt', shortcut: 'Strg+#', group: 'Text', keywords: 'subscript tiefstellen index' },
+  { label: 'Link einfügen', shortcut: 'Strg+K', group: 'Text', keywords: 'link verlinken url' },
+  { label: 'Formatierungszeichen anzeigen', shortcut: 'Strg+Umschalt+8', group: 'Text', keywords: 'markdown zeichen absatzmarke pilcrow' },
+  { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Strg+0', group: 'Ansicht', keywords: 'zoom blatt seite' },
+  { label: 'Einstellungen durchsuchen', shortcut: 'Strg+F', group: 'Einstellungen', keywords: 'einstellungen suche optionen' },
   { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
 ]
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
@@ -10723,19 +10723,19 @@ export default function App({ startupBootstrap }: AppProps) {
   // the scope of the render that made them alive, and those scopes chain together, so the heap grew with every
   // keystroke and tab change (about 3.7 MB per minute of use) until the app was restarted.
   const buildPaletteActions = useCallback((): PaletteAction[] => [
-    { id: 'new-note', label: 'Neue Notiz', detail: 'Leere Notiz anlegen', shortcut: 'Ctrl N', group: 'Dateien', icon: <FilePlus2 size={15} />, run: () => void createNote() },
+    { id: 'new-note', label: 'Neue Notiz', detail: 'Leere Notiz anlegen', shortcut: 'Strg+N', group: 'Dateien', icon: <FilePlus2 size={15} />, run: () => void createNote() },
     // The id stays `import-pdf-note`: the Android command parity test and saved palette history know it.
     { id: 'import-pdf-note', label: 'Importieren', detail: 'PDF, Word, PowerPoint, Excel, Bilder, HTML, Markdown, Text und .fanote-Dateien', group: 'Dateien', keywords: 'import importieren pdf word docx doc rtf odt powerpoint pptx ppt odp excel xlsx xls ods bild html htm webseite markdown text fanote datei', icon: <FileInput size={15} />, run: () => void importFiles() },
     { id: 'new-folder', label: 'Neuer Ordner', detail: 'Fach auf oberster Ebene anlegen', group: 'Dateien', icon: <FolderPlus size={15} />, run: () => void createFolder() },
     { id: 'new-story', label: 'Neue Geschichte', detail: 'Schreibmodus mit Seiten, Kapiteln und Szenen', group: 'Dateien', keywords: 'geschichte roman buch schreiben story novel writing kapitel', icon: <BookOpen size={15} />, run: () => void createStory() },
     { id: 'import-story', label: 'Geschichte importieren …', detail: 'Word (.docx), Markdown oder Text als Geschichte öffnen', group: 'Dateien', keywords: 'import docx word markdown geschichte roman story', icon: <BookOpen size={15} />, run: () => setStoryImportParent('') },
-    { id: 'new-subfolder', label: 'Unterordner anlegen', detail: activeTab ? `In ${parentPath(activeTab.path) || 'Vault-Wurzel'}` : 'Rechtsklick auf einen Ordner oder hier nach dem Öffnen einer Notiz', group: 'Dateien', keywords: 'unterordner ordner verschachteln fach', icon: <FolderPlus size={15} />, run: () => void createFolder(activeTab ? parentPath(activeTab.path) || undefined : undefined) },
-    { id: 'save', label: 'Aktuelle Notiz speichern', detail: 'Text, Handschrift und Arbeitsblätter sichern', shortcut: 'Ctrl S', group: 'Dateien', icon: <Save size={15} />, run: () => { void saveCurrentWork(true) } },
+    { id: 'new-subfolder', label: 'Unterordner anlegen', detail: activeTab ? (parentPath(activeTab.path) ? uiFormat('In {p1}', 'In {p1}', { p1: parentPath(activeTab.path) }) : 'Auf der obersten Ebene') : 'Rechtsklick auf einen Ordner oder hier nach dem Öffnen einer Notiz', group: 'Dateien', keywords: 'unterordner ordner verschachteln fach', icon: <FolderPlus size={15} />, run: () => void createFolder(activeTab ? parentPath(activeTab.path) || undefined : undefined) },
+    { id: 'save', label: 'Aktuelle Notiz speichern', detail: 'Text, Handschrift und Arbeitsblätter sichern', shortcut: 'Strg+S', group: 'Dateien', icon: <Save size={15} />, run: () => { void saveCurrentWork(true) } },
     { id: 'whats-new', label: 'Was ist neu', detail: 'Neuigkeiten dieser Version ansehen', group: 'Navigation', keywords: 'neu neuigkeiten version release changelog news', icon: <Sparkles size={15} />, run: whatsNew.openManually },
-    { id: 'search', label: 'Im Vault suchen', shortcut: 'Ctrl ⇧ F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
-    { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Ctrl D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
+    { id: 'search', label: 'Im Vault suchen', shortcut: 'Strg+Umschalt+F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
+    { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Strg+D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
     { id: 'note-link', label: 'Verlinkung setzen', detail: 'Irgendwo auf der Seite eine neue Notiz verlinken', group: 'Werkzeuge', keywords: 'verlinkung link notiz pdf symbol text', icon: <Link2 size={15} />, run: startNoteLinkPlacement },
-    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt ⇧ T', run: startTextFieldPlacement },
+    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt+Umschalt+T', run: startTextFieldPlacement },
     { id: 'subject-book', label: bookOpen ? 'Buch ausblenden' : 'Buch einblenden', detail: currentBook ? 'PDF-Buch des Fachs neben der Notiz' : 'Zuerst über das Fachmenü ein Buch hinzufügen', group: 'Werkzeuge', keywords: 'buch pdf fach links rechts oben unten auspoppen', icon: <BookOpen size={15} />, run: () => {
       if (!currentBook) {
         const subject = activePath ? parentPath(activePath) : ''
@@ -10745,15 +10745,15 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       toggleBookView()
     } },
-    { id: 'worksheet', label: 'Bild oder PDF als Arbeitsblatt', detail: 'In die aktuelle oder eine neue Notiz importieren und ausfüllen', shortcut: 'Ctrl ⇧ I', group: 'Werkzeuge', keywords: 'pdf bild import arbeitsblatt ausfüllen', icon: <FileUp size={15} />, run: openWorksheetImport },
+    { id: 'worksheet', label: 'Bild oder PDF als Arbeitsblatt', detail: 'In die aktuelle oder eine neue Notiz importieren und ausfüllen', shortcut: 'Strg+Umschalt+I', group: 'Werkzeuge', keywords: 'pdf bild import arbeitsblatt ausfüllen', icon: <FileUp size={15} />, run: openWorksheetImport },
     ...(isWeb ? [] : [{ id: 'insert-pdf', label: 'PDF in Notiz einfügen', detail: 'Seiten oder einen Seitenbereich eines PDFs in die offene Notiz einfügen', group: 'Werkzeuge', keywords: 'pdf einfügen seiten anhängen notiz ausdruck arbeitsblatt', icon: <FileUp size={15} />, run: () => void startInsertPdf() },
     { id: 'insert-note', label: 'Notiz in Notiz einfügen', detail: 'Eine andere Notiz oder eine .fanote-Datei in die offene Notiz übernehmen', group: 'Werkzeuge', keywords: 'notiz einfügen fanote importieren zusammenführen anhängen datei', icon: <FileInput size={15} />, run: () => noteInsertRef.current.start() }]),
     { id: 'onenote-import', label: 'Microsoft OneNote importieren', detail: 'Seiten und Zielordner wählen, Handschrift bleibt Handschrift', group: 'Dateien', keywords: 'one onetoc2 onepkg onedrive migration', icon: <NotebookTabs size={15} />, run: () => { void importOneNote().catch((error) => toast(error instanceof Error ? error.message : 'OneNote-Import fehlgeschlagen.', 'error')) } },
-    { id: 'ai-assistant', label: 'AI-Aktionen', detail: 'Auswahl oder Notiz umschreiben, erklären, Karteikarten erstellen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai aktionen umschreiben erklären zusammenfassen übersetzen rechtschreibung lernkarten quiz', icon: <Bot size={15} />, run: () => openAiActions() },
+    { id: 'ai-assistant', label: 'AI-Aktionen', detail: 'Auswahl oder Notiz umschreiben, erklären, Karteikarten erstellen', shortcut: 'Strg+Umschalt+A', group: 'Werkzeuge', keywords: 'ki ai aktionen umschreiben erklären zusammenfassen übersetzen rechtschreibung lernkarten quiz', icon: <Bot size={15} />, run: () => openAiActions() },
     { id: 'ai-provider', label: 'AI-Anbieter und Modell', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode verbinden', group: 'Werkzeuge', keywords: 'ki ai anbieter modell lm studio ollama openai gemini anthropic grok opencode', icon: <Bot size={15} />, run: openLmStudio },
     { id: 'ai-select-area', label: 'AI: Bereich auswählen', detail: 'Einen Ausschnitt der Seite als Bild fragen, erklären oder lösen lassen', group: 'Werkzeuge', keywords: 'ki ai bereich ausschnitt bild screenshot area select picture', icon: <SquareDashedMousePointer size={15} />, run: () => openAiActions(SELECT_AREA_ACTION) },
     ...AI_ACTIONS.map((action) => ({ id: `ai-action-${action.id}`, label: `AI: ${uiText(action.title[0], action.title[1])}`, detail: uiText(action.hint[0], action.hint[1]), group: 'Werkzeuge', keywords: `ki ai ${action.title[1]} ${action.hint[1]}`, icon: <Bot size={15} />, run: () => openAiActions(action.id) })),
-    { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Ctrl ⇧ G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
+    { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Strg+Umschalt+G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
     { id: 'overview', label: 'Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
     { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: openStudy },
     ...(pdfSide.available ? [{ id: 'pdf-side-pages', label: pdfSide.shown ? 'Leere Seiten daneben ausblenden' : 'Leere Seiten daneben', detail: 'Neben jeder PDF-Seite eine leere Schreibseite gleicher Grösse', group: 'Ansicht', keywords: 'pdf leer seite daneben rechts notizen schreiben platz side blank page', icon: <SquareSplitHorizontal size={15} />, run: () => { if (isPdfActive) void pdfSide.toggle(); else toast('Öffne zuerst ein PDF.', 'info') } }] : []),
@@ -10783,38 +10783,38 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'homework', label: 'Hausaufgaben & Termine', detail: 'To-dos, Hausaufgaben und Termine mit Fälligkeit', group: 'Navigation', keywords: 'todo hausaufgaben schule termin fällig aufgabe checklist', icon: <ClipboardList size={15} />, run: openHomework },
     ...(schoolState.linked ? [{ id: 'kanti-plus', label: 'Kanti+', detail: 'Heute, Stundenplan, Noten und Prüfungen aus Kanti+', group: 'Navigation', keywords: 'kanti schule schulnetz noten stundenplan prüfungen heute grades timetable', icon: <GraduationCap size={15} />, run: () => openKanti() }] : []),
     { id: 'calendar', label: 'Kalender', detail: 'Tag, 3 Tage, Woche, Monat und Agenda', group: 'Navigation', keywords: 'kalender termin woche monat agenda notion calendar event', icon: <CalendarDays size={15} />, run: openCalendar },
-    { id: 'duplicate-note', label: 'Notiz duplizieren', detail: 'Text, Handschrift und Verlinkungen als neue Notiz', shortcut: 'Alt ⇧ D', group: 'Dateien', keywords: 'duplizieren kopie copy duplicate klonen', icon: <Files size={15} />, run: () => { if (activePath) void duplicateNote(activePath) } },
+    { id: 'duplicate-note', label: 'Notiz duplizieren', detail: 'Text, Handschrift und Verlinkungen als neue Notiz', shortcut: 'Alt+Umschalt+D', group: 'Dateien', keywords: 'duplizieren kopie copy duplicate klonen', icon: <Files size={15} />, run: () => { if (activePath) void duplicateNote(activePath) } },
     { id: 'move-note', label: 'Notiz verschieben nach …', detail: 'Zielordner suchen und die Notiz dorthin legen', group: 'Dateien', keywords: 'verschieben ordner move file ablegen', icon: <FolderInput size={15} />, run: () => { if (activePath) openMoveTo([activePath]); else toast('Öffne zuerst eine Notiz.', 'info') } },
-    { id: 'quick-capture', label: 'Schnellerfassung in den Posteingang', detail: 'Gedanken als To-do an die Notiz „Inbox“ anhängen', shortcut: 'Ctrl ⇧ N', group: 'Dateien', keywords: 'inbox posteingang capture schnell notiz idee aufgabe', icon: <Inbox size={15} />, run: () => setQuickCaptureOpen(true) },
+    { id: 'quick-capture', label: 'Schnellerfassung in den Posteingang', detail: 'Gedanken als To-do an die Notiz „Inbox“ anhängen', shortcut: 'Strg+Umschalt+N', group: 'Dateien', keywords: 'inbox posteingang capture schnell notiz idee aufgabe', icon: <Inbox size={15} />, run: () => setQuickCaptureOpen(true) },
     { id: 'copy-wiki-link', label: 'Wiki-Link kopieren', detail: '[[Titel]] in die Zwischenablage', group: 'Dateien', keywords: 'wiki link kopieren verweis', icon: <Link2 size={15} />, run: () => { if (activePath) copyWikiLink(activePath) } },
-    { id: 'insert-date', label: 'Datum einfügen', detail: 'Setzt das Datumsformat an der Schreibmarke ein', shortcut: 'Ctrl ⇧ D', group: 'Werkzeuge', keywords: 'datum date stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(false) },
+    { id: 'insert-date', label: 'Datum einfügen', detail: 'Setzt das Datumsformat an der Schreibmarke ein', shortcut: 'Strg+Umschalt+D', group: 'Werkzeuge', keywords: 'datum date stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(false) },
     { id: 'insert-date-time', label: 'Datum und Uhrzeit einfügen', detail: 'Datum plus Stunde und Minute', group: 'Werkzeuge', keywords: 'datum uhrzeit date time stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(true) },
-    { id: 'toggle-task', label: 'Aufgabe umschalten', detail: 'Die Aufgabe der aktuellen Zeile umschalten', shortcut: 'Ctrl Enter', group: 'Schreiben', keywords: 'aufgabe checkbox todo erledigt task', icon: <ListChecks size={15} />, run: toggleTask },
-    { id: 'export-note', label: 'Notiz exportieren …', detail: 'PDF, Word, LaTeX oder Markdown', shortcut: 'Ctrl ⇧ X', group: 'Dateien', keywords: 'pdf export drucken print formel word docx latex tex markdown md', icon: <FileDown size={15} />, run: () => openExportDialog() },
+    { id: 'toggle-task', label: 'Aufgabe umschalten', detail: 'Die Aufgabe der aktuellen Zeile umschalten', shortcut: 'Strg+Enter', group: 'Schreiben', keywords: 'aufgabe checkbox todo erledigt task', icon: <ListChecks size={15} />, run: toggleTask },
+    { id: 'export-note', label: 'Notiz exportieren …', detail: 'PDF, Word, LaTeX oder Markdown', shortcut: 'Strg+Umschalt+X', group: 'Dateien', keywords: 'pdf export drucken print formel word docx latex tex markdown md', icon: <FileDown size={15} />, run: () => openExportDialog() },
     { id: 'history', label: 'Versionsverlauf', detail: 'Frühere Stände dieser Notiz ansehen und wiederherstellen', group: 'Dateien', keywords: 'history version wiederherstellen', icon: <History size={15} />, run: () => void openHistory() },
     ...(!isWeb && window.fanotes.pickFanoteFiles ? [{ id: 'open-fanote-files', label: 'Notizdateien öffnen …', detail: 'Eine oder mehrere .fanote-Dateien wählen, jede in einem eigenen Tab', group: 'Dateien', keywords: 'fanote datei öffnen mehrere extern open file', icon: <FolderOpen size={15} />, run: () => { void window.fanotes.pickFanoteFiles?.().catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) } }] : []),
-    { id: 'quick-open', label: 'Notiz öffnen …', detail: 'Schnell zu einer Notiz springen', shortcut: 'Ctrl O', group: 'Navigation', keywords: 'quick open switcher wechseln springen', icon: <Files size={15} />, run: () => { setPaletteMode('notes'); setPaletteOpen(true) } },
+    { id: 'quick-open', label: 'Notiz öffnen …', detail: 'Schnell zu einer Notiz springen', shortcut: 'Strg+O', group: 'Navigation', keywords: 'quick open switcher wechseln springen', icon: <Files size={15} />, run: () => { setPaletteMode('notes'); setPaletteOpen(true) } },
     { id: 'nav-back', label: 'Zurück', detail: 'Zur zuvor geöffneten Notiz', shortcut: 'Alt ←', group: 'Navigation', keywords: 'zurück verlauf history', icon: <ArrowLeft size={15} />, run: () => void navigateHistory(-1) },
     { id: 'nav-forward', label: 'Vorwärts', detail: 'Wieder zur nächsten Notiz im Verlauf', shortcut: 'Alt →', group: 'Navigation', keywords: 'vorwärts verlauf history', icon: <ArrowRight size={15} />, run: () => void navigateHistory(1) },
-    { id: 'close-all-tabs', label: 'Alle Notizen schließen', detail: 'Schließt alle offenen Tabs außer den angehefteten', shortcut: 'Ctrl ⇧ W', group: 'Navigation', keywords: 'tabs alle zumachen schließen close all', icon: <ListX size={15} />, run: () => void closeAllTabs() },
-    { id: 'reopen-tab', label: 'Geschlossenen Tab wieder öffnen', shortcut: 'Ctrl ⇧ T', group: 'Navigation', keywords: 'tab wieder öffnen geschlossen', icon: <History size={15} />, run: () => void reopenClosedTab() },
-    ...(popouts.available ? [{ id: 'pop-out', label: 'In eigenem Fenster öffnen', detail: 'Die Notiz oder das PDF neben dem Hauptfenster lesen', shortcut: 'Ctrl ⇧ O', group: 'Ansicht', keywords: 'fenster popout pop out window pdf zweites abtrennen', icon: <SquareArrowOutUpRight size={15} />, run: popOutActive }] : []),
-    { id: 'split', label: splitPath ? 'Geteilte Ansicht schließen' : 'Geteilte Ansicht öffnen', detail: 'Zwei Notizen nebeneinander oder untereinander', shortcut: 'Ctrl \\', group: 'Ansicht', keywords: 'split teilen nebeneinander zweite spalte', icon: <Columns2 size={15} />, run: toggleSplit },
+    { id: 'close-all-tabs', label: 'Alle Notizen schließen', detail: 'Schließt alle offenen Tabs außer den angehefteten', shortcut: 'Strg+Umschalt+W', group: 'Navigation', keywords: 'tabs alle zumachen schließen close all', icon: <ListX size={15} />, run: () => void closeAllTabs() },
+    { id: 'reopen-tab', label: 'Geschlossenen Tab wieder öffnen', shortcut: 'Strg+Umschalt+T', group: 'Navigation', keywords: 'tab wieder öffnen geschlossen', icon: <History size={15} />, run: () => void reopenClosedTab() },
+    ...(popouts.available ? [{ id: 'pop-out', label: 'In eigenem Fenster öffnen', detail: 'Die Notiz oder das PDF neben dem Hauptfenster lesen', shortcut: 'Strg+Umschalt+O', group: 'Ansicht', keywords: 'fenster popout pop out window pdf zweites abtrennen', icon: <SquareArrowOutUpRight size={15} />, run: popOutActive }] : []),
+    { id: 'split', label: splitPath ? 'Geteilte Ansicht schließen' : 'Geteilte Ansicht öffnen', detail: 'Zwei Notizen nebeneinander oder untereinander', shortcut: 'Strg+\\', group: 'Ansicht', keywords: 'split teilen nebeneinander zweite spalte', icon: <Columns2 size={15} />, run: toggleSplit },
     ...(splitPath ? [
-      { id: 'split-swap', label: 'Geteilte Ansicht tauschen', detail: 'Linke und rechte Notiz wechseln die Seite', shortcut: 'Ctrl ⇧ \\', group: 'Ansicht', keywords: 'split tauschen wechseln', icon: <ArrowLeftRight size={15} />, run: () => void swapSplitPanes() },
+      { id: 'split-swap', label: 'Geteilte Ansicht tauschen', detail: 'Linke und rechte Notiz wechseln die Seite', shortcut: 'Strg+Umschalt+\\', group: 'Ansicht', keywords: 'split tauschen wechseln', icon: <ArrowLeftRight size={15} />, run: () => void swapSplitPanes() },
       { id: 'split-orientation', label: splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen', group: 'Ansicht', keywords: 'split zeilen spalten anordnung', icon: splitLayout.orientation === 'columns' ? <Rows2 size={15} /> : <Columns2 size={15} />, run: toggleSplitOrientation },
     ] : []),
     { id: 'sidebar', label: 'Dateileiste umschalten', group: 'Ansicht', icon: <PanelLeftClose size={15} />, run: () => setSidebarVisible((value) => !value) },
     { id: 'inspector', label: 'Gliederung umschalten', group: 'Ansicht', icon: <PanelRightClose size={15} />, run: () => setInspectorVisible((value) => !value) },
     ...(isWeb ? [] : [{ id: 'pen-buttons', label: 'Stift- und Tablett-Tasten belegen …', detail: '3D-Ansicht des Tabletts: Tasten, Ring und Stift mit Aktionen belegen', group: 'Werkzeuge', keywords: 'stift tablett wacom express taste knopf barrel huion xp-pen belegen konfigurieren pen buttons bindings', icon: <PenLine size={15} />, run: () => setPenDialogOpen(true) }]),
-    { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
+    { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Strg+/', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
     { id: 'toggle-theme', label: isLightTheme(effectiveTheme(settings, systemDark, desktopTheme), desktopTheme) ? 'Dunkles Design' : 'Helles Design', detail: 'Zwischen hell und dunkel wechseln', group: 'Ansicht', keywords: 'theme design dunkel hell dark light modus', icon: <Sun size={15} />, run: () => applySettings({ ...settingsRef.current, theme: isLightTheme(effectiveTheme(settingsRef.current, systemDark, desktopTheme), desktopTheme) ? 'dark' : 'light' }) },
     ...(window.fanotes.uiZoom ? [
       { id: 'ui-zoom-in', label: 'Oberfläche vergrößern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom größer schrift oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('in') } },
       { id: 'ui-zoom-out', label: 'Oberfläche verkleinern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom kleiner schrift oberfläche interface', icon: <ZoomOut size={15} />, run: () => { void window.fanotes.uiZoom?.('out') } },
       { id: 'ui-zoom-reset', label: 'Oberfläche auf 100 % zurücksetzen', group: 'Ansicht', keywords: 'zoom zurücksetzen standard oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('reset') } },
     ] : []),
-    { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
+    { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Strg+,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
     ...SETTINGS_DEEP_LINKS.filter((link) => !(isWeb && (link.desktopOnly || link.section === 'addons'))).map((link) => ({ id: `settings-${link.target}`, label: link.label, detail: link.detail, group: 'Einstellungen', keywords: `einstellungen optionen ${link.keywords}`, icon: <Settings size={15} />, run: () => openSettings(link.section, link.target) })),
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
     ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Konto & Sync' : 'Anmelden & Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login profil benutzername username', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
@@ -10822,9 +10822,9 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(isWeb ? [] : [{ id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) }]),
     ...addonPaletteActions,
     { id: 'reveal', label: isWeb ? 'Notiz herunterladen' : 'Im Dateimanager zeigen', detail: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der geöffneten Notiz öffnen', group: 'Dateien', keywords: 'ordner explorer finder dateimanager download export', icon: isWeb ? <Download size={15} /> : <FolderOpen size={15} />, run: () => { if (activePath) void (isExternalNotePath(activePath) ? window.fanotes.externalFile?.reveal(activePath) : window.fanotes.revealInFolder(activePath)) } },
-    ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
+    ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Strg+Umschalt+B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
-    { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
+    { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Strg+Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
   ], [openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
@@ -11152,7 +11152,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const shortcutOverviewActions = useMemo<PaletteAction[]>(() => [
     ...paletteActions.filter((action) => action.shortcut),
-    ...EXTRA_SHORTCUTS.map((entry) => ({ id: `extra:${entry.shortcut}`, label: entry.label, shortcut: entry.shortcut, group: entry.group, keywords: entry.keywords, run: () => {} })),
+    ...EXTRA_SHORTCUTS.map((entry) => ({ id: `extra:${entry.shortcut}`, label: entry.label, shortcut: entry.shortcut, group: entry.group, keywords: entry.keywords, icon: <Keyboard size={15} />, run: () => {} })),
   ].sort((left, right) => left.group.localeCompare(right.group, 'de')), [paletteActions])
 
   const closePalette = useCallback(() => {
@@ -11706,8 +11706,8 @@ export default function App({ startupBootstrap }: AppProps) {
       <nav className="ribbon" aria-label="Hauptnavigation">
         <button type="button" title={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} aria-label={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} onClick={() => setSidebarVisible((value) => !value)}>{sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}</button>
         <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !studyOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
-        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg ⇧ F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
-        <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Hausaufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
+        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg+Umschalt+F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
+        <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Aufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
         <button type="button" className={calendarOpen ? 'active' : ''} title="Kalender" data-tooltip="Kalender" aria-label="Kalender öffnen" onClick={openCalendar}><CalendarDays size={14} /><span className="ribbon-label">Kalender</span></button>
         {schoolState.linked && <button type="button" className={kantiOpen ? 'active' : ''} title="Kanti+" data-tooltip="Kanti+" aria-label="Kanti+ öffnen" onClick={() => openKanti()}><GraduationCap size={14} /><span className="ribbon-label">Kanti+</span></button>}
         <div className="ribbon-spacer" />
@@ -11726,7 +11726,7 @@ export default function App({ startupBootstrap }: AppProps) {
           <div className="ribbon-extras" role="group" aria-label="Weitere Werkzeuge">
             <button type="button" className={overviewOpen ? 'active' : ''} title="Übersicht" data-tooltip="Übersicht" aria-label="Übersicht öffnen" onClick={openOverview}><Network size={14} /><span className="ribbon-label">Übersicht</span></button>
             <button type="button" className={glyphenWerkOpen ? 'active' : ''} title="GlyphenWerk" data-tooltip="GlyphenWerk" aria-label="GlyphenWerk öffnen" onClick={openGlyphenWerk}><Database size={14} /><span className="ribbon-label">GlyphenWerk</span></button>
-            <button type="button" title="Befehlspalette (Strg+P)" data-tooltip="Befehle · Strg P" aria-label="Befehle: Befehlspalette öffnen" onClick={() => setPaletteOpen(true)}><Command size={14} /><span className="ribbon-label">Befehle</span></button>
+            <button type="button" title="Befehlspalette (Strg+P)" data-tooltip="Befehle · Strg+P" aria-label="Befehle: Befehlspalette öffnen" onClick={() => setPaletteOpen(true)}><Command size={14} /><span className="ribbon-label">Befehle</span></button>
           </div>
         )}
         <div className="ribbon-status">
@@ -11748,7 +11748,7 @@ export default function App({ startupBootstrap }: AppProps) {
             )
           })()}
         </div>
-        <button type="button" title="Einstellungen (Strg+,)" data-tooltip="Einstellungen · Strg ," aria-label="Einstellungen öffnen" onClick={() => openSettings()}><Settings size={14} /><span className="ribbon-label">Einstellungen</span></button>
+        <button type="button" title="Einstellungen (Strg+,)" data-tooltip="Einstellungen · Strg+," aria-label="Einstellungen öffnen" onClick={() => openSettings()}><Settings size={14} /><span className="ribbon-label">Einstellungen</span></button>
       </nav>
 
       <div className="app-body" style={{ gridTemplateColumns: `${sidebarVisible ? 'var(--sidebar-width)' : '0px'} minmax(420px, 1fr) auto` }}>
@@ -12151,22 +12151,22 @@ export default function App({ startupBootstrap }: AppProps) {
                 const closeMenu = () => setEditorMenuOpen(false)
                 const actions: Record<string, ToolbarAction | null> = {
                   linkPlace: { icon: Link2, title: 'Verlinkung setzen', short: 'Verlinkung', hint: 'Einen Bereich mit einer anderen Notiz verbinden', pressed: noteLinkPlacing, disabled: !activeTab, onClick: startNoteLinkPlacement },
-                  textField: { icon: TextCursorInput, title: textFieldPlacing ? 'Textfeld einfügen beenden (Esc)' : 'Textfeld einfügen (Alt+Umschalt+T)', aria: 'Textfeld einfügen', short: 'Textfeld', hint: 'Klicken zum Setzen, Ziehen für die Breite', kbd: '⌥⇧T', className: 'tool-text-field', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
+                  textField: { icon: TextCursorInput, title: textFieldPlacing ? 'Textfeld einfügen beenden (Esc)' : 'Textfeld einfügen (Alt+Umschalt+T)', aria: 'Textfeld einfügen', short: 'Textfeld', hint: 'Klicken zum Setzen, Ziehen für die Breite', kbd: 'Alt+Umschalt+T', className: 'tool-text-field', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
                   importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
                   ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
                   fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
                   outline: { icon: inspectorVisible ? PanelRightClose : PanelRightOpen, title: inspectorVisible ? 'Gliederung ausblenden' : 'Gliederung anzeigen', hint: 'Überschriften und Dokumentinfo', checked: inspectorVisible, switchOn: inspectorVisible, onClick: () => setInspectorVisible((value) => !value) },
-                  insertDate: { icon: CalendarDays, title: 'Datum einfügen', hint: 'Setzt das Datumsformat an der Schreibmarke ein', kbd: '⌃⇧D', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(false) },
+                  insertDate: { icon: CalendarDays, title: 'Datum einfügen', hint: 'Setzt das Datumsformat an der Schreibmarke ein', kbd: 'Strg+Umschalt+D', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(false) },
                   insertDateTime: { icon: Clock, title: 'Datum und Uhrzeit einfügen', hint: 'Datum plus Stunde und Minute', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(true) },
                   insertPdf: isWeb ? null : { icon: FileUp, title: 'PDF einfügen', hint: isPdfActive ? 'Seiten eines PDFs hinter die letzte Seite anhängen' : 'Seiten eines PDFs an der Schreibmarke einfügen', disabled: !activeTab, onClick: () => { void startInsertPdf() } },
                   insertNote: window.fanotes.noteInsert ? { icon: FileInput, title: 'Notiz einfügen', hint: 'Inhalt einer anderen Notiz oder .fanote-Datei übernehmen', disabled: !activeTab, onClick: noteInsert.start } : null,
-                  toggleTask: { icon: ListChecks, title: 'Aufgabe umschalten', hint: 'Erledigt oder offen', kbd: '⌃↵', disabled: !activeTab || isPdfActive, onClick: toggleTask },
-                  duplicate: { icon: Files, title: 'Notiz duplizieren', hint: 'Text, Handschrift, Verlinkungen und Textfelder als neue Notiz', kbd: '⌥⇧D', disabled: !activePath || isPdfActive, onClick: () => { if (activePath) void duplicateNote(activePath) } },
+                  toggleTask: { icon: ListChecks, title: 'Aufgabe umschalten', hint: 'Erledigt oder offen', kbd: 'Strg+Enter', disabled: !activeTab || isPdfActive, onClick: toggleTask },
+                  duplicate: { icon: Files, title: 'Notiz duplizieren', hint: 'Text, Handschrift, Verlinkungen und Textfelder als neue Notiz', kbd: 'Alt+Umschalt+D', disabled: !activePath || isPdfActive, onClick: () => { if (activePath) void duplicateNote(activePath) } },
                   wikiLink: { icon: Link2, title: 'Wiki-Link kopieren', hint: '[[Titel]] in die Zwischenablage', disabled: !activePath, onClick: () => { if (activePath) copyWikiLink(activePath) } },
                   export: { icon: Download, title: 'Exportieren', menuRow: <EditorExportControls disabled={!activeTab} onExport={() => { setEditorMenuOpen(false); openExportDialog() }} />, onClick: openExportDialog },
                   history: { icon: History, title: 'Versionsverlauf', hint: 'Frühere Stände wiederherstellen', disabled: !activePath, onClick: () => { void openHistory() } },
                   split: { icon: Columns2, title: splitPath ? 'Teilung schließen' : 'Geteilte Ansicht', hint: 'Zwei Notizen nebeneinander oder untereinander', onClick: toggleSplit },
-                  popOut: popouts.available ? { icon: SquareArrowOutUpRight, title: 'In eigenem Fenster öffnen', hint: 'Liest sich neben dem Hauptfenster weiter', kbd: '⌃⇧O', disabled: !canPopOut(activePath), onClick: popOutActive } : null,
+                  popOut: popouts.available ? { icon: SquareArrowOutUpRight, title: 'In eigenem Fenster öffnen', hint: 'Liest sich neben dem Hauptfenster weiter', kbd: 'Strg+Umschalt+O', disabled: !canPopOut(activePath), onClick: popOutActive } : null,
                   reveal: { icon: isWeb ? Download : FolderOpen, title: isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen', hint: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen', disabled: !activePath, onClick: () => { if (activePath) void (isExternalNotePath(activePath) ? window.fanotes.externalFile?.reveal(activePath) : window.fanotes.revealInFolder(activePath)) } },
                 }
                 const menuGroups: Array<{ section: string; ids: string[] }> = []
@@ -12195,7 +12195,7 @@ export default function App({ startupBootstrap }: AppProps) {
                       ))}
                       {toolbarProfilesAvailable() && <>
                         {menuGroups.length > 0 ? <span className="editor-menu-separator" role="separator" /> : null}
-                        <button type="button" role="menuitem" onClick={() => { setEditorMenuOpen(false); setToolbarDialog({ kind: 'customize' }) }}><span><SlidersHorizontal size={15} /></span><span><strong>Werkzeugleiste anpassen …</strong><small>Symbole ein- und ausblenden, ordnen, Profile pro Ordner</small></span></button>
+                        <button type="button" role="menuitem" title="Symbole ein- und ausblenden, ordnen, Profile pro Ordner" onClick={() => { setEditorMenuOpen(false); setToolbarDialog({ kind: 'customize' }) }}><SlidersHorizontal size={15} aria-hidden="true" /><span>Werkzeugleiste anpassen …</span></button>
                       </>}
                     </div>}
                   </div>
@@ -12633,7 +12633,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     ))}
                   </div>
                 )}
-                <button className="placeholder-command" type="button" onClick={() => setPaletteOpen(true)}><Command size={13} /> Alle Aktionen mit <kbd>Strg P</kbd></button>
+                <button className="placeholder-command" type="button" onClick={() => setPaletteOpen(true)}><Command size={13} /> Alle Aktionen mit <kbd>Strg+P</kbd></button>
               </div>
               )}
             </Suspense>
@@ -12641,7 +12641,7 @@ export default function App({ startupBootstrap }: AppProps) {
           </div>
         </main>
 
-        {inspectorVisible && settings.showOutline && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
+        {inspectorVisible && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
         {addonState.dockOpen && addonState.panels.length > 0 && !glyphenWerkOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Dock" fallbackTitle="Das Add-on-Dock ist abgestürzt"><AddonPanelDock panels={addonState.panels} activeKey={addonState.activePanel} runtime={addonRuntime} onClose={() => addonRuntime.setDockOpen(false)} /></SafeBoundary></Suspense>}
         {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} onQueryChange={setSearchQuery} onOpen={(hit) => { void openSearchHit(hit) }} onClose={() => setSearchOpen(false)} /></Suspense>}
       </div>
@@ -12731,7 +12731,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   className="secondary-button"
                   onClick={() => { void finishShareJoin(chooseShareFolder(shareJoin, folder)) }}
                 >
-                  {folder ? <span data-i18n-ignore="">{folder}</span> : 'Vault-Wurzel'}
+                  {folder ? <span data-i18n-ignore="">{folder}</span> : 'Oberste Ebene'}
                 </button>
               ))}
             </div>

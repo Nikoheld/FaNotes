@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -103,7 +103,10 @@ assert.match(cards, /bindHandGestures/)
 assert.match(workspaceHost, /glyphenwerk:sheet-zoom/)
 assert.match(glyphen, /bindHandGestures/)
 assert.match(main, /function forwardLockedSheetZoom/)
-assert.equal(main.match(/forwardLockedSheetZoom\(/gu).length, 3, 'the note window and the book pop-out both forward pinch')
+for (const [target, what] of [['mainWindow', 'the main window'], ['subjectBookWindow', 'the book pop-out'], ['win', 'a note or PDF in its own window']]) {
+  assert.ok(main.includes(`  forwardLockedSheetZoom(${target}.webContents)`), `${what} forwards pinch`)
+}
+assert.equal(main.match(/(?<!function )forwardLockedSheetZoom\(/gu).length, 3, 'a new window forwards pinch too: name it above')
 assert.match(app, /onEdgeSwipe/)
 
 await server.close()
@@ -164,7 +167,7 @@ writeFileSync(join(probeDir, 'index.html'), `<!doctype html>
   document.getElementById('out').textContent = JSON.stringify(log)
 </script>
 `)
-const chromium = spawn('chromium', [
+const chromium = spawn(process.env.FANOTES_CHROMIUM || 'chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
   '--virtual-time-budget=3000',
   '--dump-dom',
@@ -173,6 +176,7 @@ const chromium = spawn('chromium', [
 let dom = ''
 chromium.stdout.on('data', (chunk) => { dom += chunk })
 const exitCode = await new Promise((resolve) => chromium.on('close', resolve))
+rmSync(probeDir, { recursive: true, force: true })
 assert.equal(exitCode, 0, 'Chromium probe failed')
 const match = dom.match(/<pre id="out">([^<]*)<\/pre>/u)
 assert.ok(match, `probe output missing: ${dom.slice(0, 500)}`)

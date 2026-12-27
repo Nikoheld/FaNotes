@@ -32,6 +32,7 @@ on:
       - 'src/**'
       - 'package-lock.json'
       - 'fanotes/scripts/check-ink-stable.mjs'
+      - 'fanotes/scripts/check-hand-gestures.mjs'
       - 'fanotes/scripts/check-pdf-ink-reload.mjs'
       - 'fanotes/scripts/check-pdf-ink-width.mjs'
       - 'fanotes/scripts/check-pdf-ink-slow-read.mjs'
@@ -95,6 +96,11 @@ jobs:
       - name: Fast source and logic checks
         if: matrix.part == 'checks'
         run: npm run check:fast
+      - name: Hand gestures (pinch, pan, swipe, resting hand) and pinch in every window
+        if: matrix.part == 'ink'
+        env:
+          FANOTES_CHROMIUM: /usr/bin/google-chrome
+        run: npm run check:hand-gestures
       - name: Ink stays put (headless Chrome, every frame)
         if: matrix.part == 'ink'
         env:
