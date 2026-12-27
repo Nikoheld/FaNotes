@@ -350,14 +350,14 @@ fun SegmentedTabs(options: List<Pair<String, String>>, selected: String, onSelec
 }
 
 @Composable
-fun SettingRow(icon: ImageVector?, title: String, subtitle: String = "", trailing: String = "", tone: StateTone = StateTone.Neutral, trailingColor: Color? = null, chevron: Boolean = true, onClick: () -> Unit) {
+fun SettingRow(icon: ImageVector?, title: String, subtitle: String = "", trailing: String = "", tone: StateTone = StateTone.Neutral, trailingColor: Color? = null, chevron: Boolean = true, whole: Boolean = false, onClick: () -> Unit) {
     val inset = if (LocalInGroup.current) 16.dp else 0.dp
     Row(Modifier.fillMaxWidth().heightIn(min = Space.row).clickable(role = Role.Button, onClick = onClick).padding(horizontal = inset, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         if (icon != null) IconTile(icon, tone)
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = if (whole) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = if (whole) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
         }
         if (trailing.isNotBlank()) Text(trailing, style = MaterialTheme.typography.labelLarge, color = trailingColor ?: MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         if (chevron) Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
