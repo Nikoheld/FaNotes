@@ -214,8 +214,8 @@ try {
   })
   await scene('saved in the middle of the join', async () => {
     await typeAtFirstLine('A')
-    await page.evaluate(() => window.__editor.current.settleHeldTyping())
-    assert.equal(await appText(), 'TitelA\n\nErster Absatz.\n', 'the app has the text at once')
+    // What the editor reported in the very call: the page itself is drawn a moment later.
+    assert.equal(await page.evaluate(() => { window.__editor.current.settleHeldTyping(); return window.__reported }), 'TitelA\n\nErster Absatz.\n', 'the app has the text at once')
     assert.equal(await page.getAttribute('.cm-content', 'contenteditable'), 'false', 'the join goes on')
     await page.keyboard.type('B')
     await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\nBen\n'))
@@ -303,6 +303,7 @@ try {
     await page.evaluate(() => { window.__joinState({ shown: false }) })
     await page.waitForFunction(() => !document.querySelector('.cm-content'))
     await page.evaluate(() => { window.__joinState({ shown: true }) })
+    await page.waitForSelector('.cm-content')
     await page.locator('.cm-line').first().click()
     await page.keyboard.press('End')
     for (const step of ['1', '2', '3']) { await page.keyboard.type(step); await page.waitForTimeout(650) }
@@ -312,6 +313,7 @@ try {
     await page.keyboard.type('a')
     for (const key of ['Control+z', 'Control+z', 'b', 'Enter', 'c']) await page.keyboard.press(key)
     await page.evaluate(() => window.__joinState({ shown: true }))
+    await page.waitForSelector('.cm-content')
     await until('Titel12b\nc\n\nErster Absatz.\n', 'a and 3 are undone, everything typed after that is there')
   })
   await scene('a change in no history when Enter waited', async () => {

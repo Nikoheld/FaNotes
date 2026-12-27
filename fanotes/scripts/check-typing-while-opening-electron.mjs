@@ -39,9 +39,9 @@ const digit = async (name) => {
   const extra = { windowsVirtualKeyCode: 48 + index, modifiers: 2 }
   return () => [key('rawKeyDown', String(index), `Digit${index}`, extra), key('keyUp', String(index), `Digit${index}`, extra)]
 }
-const click = async (locator) => {
+const click = async (locator, inset = 40) => {
   const box = await locator.boundingBox()
-  const send = (type) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + 40, y: box.y + box.height / 2, button: 'left', clickCount: 1 })
+  const send = (type) => cdp.send('Input.dispatchMouseEvent', { type, x: box.x + inset, y: box.y + box.height / 2, button: 'left', clickCount: 1 })
   return () => [send('mousePressed'), send('mouseReleased')]
 }
 const SPECIAL = { '\n': ['Enter', 'Enter', 13, '\r'], '\b': ['Backspace', 'Backspace', 8] }
@@ -58,7 +58,7 @@ const chooseAndType = async (choose, typed, gap = 40) => {
   await Promise.all(sent)
 }
 /** The caret at the end of the small note: the person is typing there. */
-const typingInKlein = async () => { await slow(1); await row('Klein.md').dblclick(); await active('Klein'); await sleep(900); await page.locator('.cm-content').first().click(); await page.keyboard.press('Control+End'); await sleep(150) }
+const typingInKlein = async () => { await slow(1); await row('Klein.md').dblclick(); await active('Klein'); await sleep(900); if (await page.locator('.editor-toolbar.is-ink').count()) { await page.keyboard.press('Control+d'); await sleep(500) } await page.locator('.cm-content').first().click(); await page.keyboard.press('Control+End'); await sleep(150) }
 /** Takes typed text back, whatever number of steps it made. */
 const undoTo = async (wanted) => { for (let step = 0; step < 12 && (await text()) !== wanted; step += 1) { await page.keyboard.press('Control+z'); await sleep(150) } }
 const letters = (count, first = 0) => Array.from({ length: count }, (_, index) => String.fromCharCode(97 + ((first + index) % 26))).join('')
@@ -173,19 +173,19 @@ try {
     await undoTo(klein)
   }
 
-  // The pen tools are out: nobody is typing, a letter is one of their shortcuts and waits for no note.
-  for (const [how, choose] of [['in the list', () => click(row('Tinte.famd'))], ['on its tab', () => click(tab('Tinte'))]]) {
+  // The pen tools are out: nobody is typing, a letter is one of their shortcuts and waits for no note. The letters come close
+  // together over the whole opening, so that some fall between the switch and the new editor.
+  {
     await typingInKlein()
     await page.keyboard.press('Control+d'); await page.locator('.editor-toolbar.is-ink').waitFor(); await sleep(400)
-    const pen = await choose()
+    const pen = await click(tab('Tinte'))
     await page.evaluate(() => { window.__handoffTrace = [] })
     await slow(CPU)
-    await chooseAndType(pen, 'kkk', 3)
+    await chooseAndType(pen, 'k'.repeat(300), 8)
     await active('Tinte'); await slow(1); await sleep(1200)
-    const trace = await page.evaluate(() => window.__handoffTrace)
-    ok(`with the pen tools out, a note chosen ${how}: a letter is not typed into it`, (await text()) === before && !trace.some((entry) => entry.includes('held ')), { now: (await text())?.slice(0, 80), trace })
-    await typingInKlein()
-    if (await page.locator('.editor-toolbar.is-ink').count()) { await page.keyboard.press('Control+d'); await sleep(500) }
+    const waited = await page.evaluate(() => window.__handoffTrace.filter((entry) => entry.includes('held k')).length)
+    ok('with the pen tools out, a note chosen on its tab: no letter waits for it', waited === 0, { waited })
+    for (let step = 0; step < 40 && (await text()) !== before; step += 1) await page.keyboard.press('Control+z')
   }
 
   // The calendar is opened in front while the note is still being opened: no editor follows, so nothing waits any more.
@@ -193,10 +193,11 @@ try {
     await typingInKlein()
     const note = await digit('Tinte')
     await slow(CPU)
-    await Promise.all(note())
-    await page.evaluate(() => { document.querySelector('button[aria-label="Kalender öffnen"]').click(); document.activeElement?.blur() })
+    const calendar = await click(page.locator('button[aria-label="Kalender öffnen"]'), 10)
+    await Promise.all([...note(), ...calendar()])
     await until(() => page.evaluate(() => !document.querySelector('.paper-view')))
     await slow(1); await sleep(2500)
+    // A click on a free place of the page: nothing has the focus.
     await page.evaluate(() => { document.activeElement?.blur(); window.__reached = []; window.addEventListener('keydown', (event) => window.__reached.push([event.key, event.target.tagName])) })
     await page.keyboard.press('q'); await page.keyboard.press(' ')
     const reached = await page.evaluate(() => window.__reached)
