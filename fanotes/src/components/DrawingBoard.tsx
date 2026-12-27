@@ -212,7 +212,7 @@ import { formatPenWidth, penWidthShown, penWidthStored } from '../lib/penWidthSc
 import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepPenWidth } from '../lib/penShortcuts'
 import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
-import { publishSectionPictures, publishSectionTextFields, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetPictureUnitPx } from '../lib/sheetImage'
+import { publishSectionPictures, publishSectionTextFields, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetMayGrowLeft, sheetPictureUnitPx } from '../lib/sheetImage'
 import { clampProxyShift, createInkDragProxy, type InkDragProxy } from '../lib/inkDragProxy'
 import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { inkStampExtent, stampFactorRange } from '../lib/inkStamp'
@@ -489,7 +489,6 @@ import {
 import {
   continueLiveWriteStroke,
   growLiveInkAndMapNext,
-  type PendingStaleLayoutMap,
   HAS_INK_EXTENT_CLASS,
   INK_WIDTH_ANCHOR_CLASS,
   clearInkExtentStyles,
@@ -507,6 +506,7 @@ import {
   textAbsorbTargetHeight,
   textTypingRoomHeight,
   growPageAroundLiveMark,
+  minEdgeGrowOf,
 } from '../lib/paperGrow'
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import { carriedStroke, insertStep, keepGesture, lastPenStroke, withCarriedInk, type CarriedInk, type InkFrame, type KeptGesture } from '../lib/carriedInk'
@@ -2213,7 +2213,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const sourceOriginYRef = useRef(0)
   const visualGrowFrameRef = useRef<number | null>(null)
   const paintedLayoutRef = useRef({ w: 0, h: 0 })
-  const pendingStaleLayoutRef = useRef<PendingStaleLayoutMap | null>(null)
+  const leftRefusedForRef = useRef<object | null>(null)
   const inkExtentPaperRef = useRef<HTMLElement | null>(null)
   /** This page holds or held ink: the sheet below a document keeps the page's height (lib/inkSheetHeight.ts). */
   const inkHeldRef = useRef(false)
@@ -4653,7 +4653,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       inkHeldRef.current = Boolean((Array.isArray(raw.strokes) && raw.strokes.length) || (Array.isArray(raw.sections) && raw.sections.length))
       pendingGrowRemapRef.current = null
-      pendingStaleLayoutRef.current = null
       // On a PDF the saved page also names the page column its ink was placed against; the first
       // measure of the pages moves the ink from there onto the column shown now (reanchorPdfInk).
       pdfSheetFrameRef.current = null
@@ -5547,7 +5546,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const here = livePageFrameRef.current()
     if (!here) return false
     const wide = pageAround(here, strokesRef.current)
-    return wide !== here && setPageExtent(wide.h, wide.w, here.pdf ? 0 : wide.ox - here.ox, wide.oy - here.oy)
+    if (wide === here) return false
+    const padX = here.pdf ? 0 : wide.ox - here.ox
+    const paper = resolvePaperElement()
+    // A placed picture that could not follow keeps the paper: ink of the other page past the left edge stays in the note.
+    const room = padX <= 0 || !paper || sheetMayGrowLeft(paper, padX) ? padX : 0
+    return setPageExtent(wide.h, wide.w - (padX - room), room, wide.oy - here.oy)
   }
 
   // 0–1 ink follows the painted sheet: when the sheet grew (a text line, a
@@ -6154,6 +6158,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return grew
   }, [inline, inputActive, resolvePaperElement, setPageExtent])
 
+  /** No paper on the left that a placed picture could not follow. A no holds for the rest of the stroke: the look measures. */
+  const mayGrowLeft = useCallback((padX: number) => {
+    const paper = resolvePaperElement()
+    const stroke = activeStrokeRef.current
+    if (!paper) return true
+    if (stroke && leftRefusedForRef.current === stroke) return false
+    const may = sheetMayGrowLeft(paper, padX)
+    leftRefusedForRef.current = may ? null : stroke
+    return may
+  }, [resolvePaperElement])
+
   /** Grow the write page around the pen. Extra paper for pan moves with the page. */
   const ensureWriteRoom = useCallback((normalizedY?: number, normalizedX?: number) => {
     const paper = resolvePaperElement()
@@ -6167,7 +6182,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       { width: prevW, height: prevH },
       { x: normalizedX, y: normalizedY },
       { width: writePageStayExtent(prevW, painted.width), height: writePageStayExtent(prevH, painted.height) },
-      !paper?.classList.contains('is-pdf-note'),
+      minEdgeGrowOf(paper, prevH),
+      mayGrowLeft,
     )
     if (grown.height > prevH || grown.width > prevW || grown.padX > 0 || grown.padY > 0) {
       if (!setPageExtent(grown.height, grown.width, grown.padX, grown.padY)) return false
@@ -6179,7 +6195,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     return false
-  }, [resolvePaperElement, setPageExtent])
+  }, [mayGrowLeft, resolvePaperElement, setPageExtent])
 
   /** `written`: the strokes just drawn. On a PDF only they make room. */
   const fitPageToInk = useCallback((written: readonly InkStroke[] = []) => {
@@ -6854,9 +6870,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const existingCount = live?.points.length ?? 0
     // Snapshot last before grow. setPageExtent keepMarkOnPage-mutates the
     // live point; feeding that into continueStrokeAfterExtentGrow remaps it
-    // twice and the crossing sample is skipped again. Mapping stays on the
-    // pre-grow box until pointerup, so continueLiveWriteStroke also lifts
-    // later samples through that stale layout before the jump filter.
+    // twice and the crossing sample is skipped again. The next sample is read
+    // on the grown sheet (readOriginSurface measures every time), so nothing
+    // of this grow is kept for it: a sheet painted lower than its page (a
+    // note with a placed picture) never reached the page's height, stayed
+    // "not laid out yet" and moved every later stroke.
     const lastSnapshot = lastPoint ? { x: lastPoint.x, y: lastPoint.y } : null
     const scrollerForStay = originEl?.closest('.unified-note-view') as HTMLElement | null
     const continued = continueLiveWriteStroke({
@@ -6873,8 +6891,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // sample grow again until the page hit WRITE_CAP.
       painted: { width: surface.offsetWidth, height: surface.offsetHeight },
       existingCount,
-      pendingStale: pendingStaleLayoutRef.current,
-      minEdgeGrow: !originEl?.classList.contains('is-pdf-note'),
+      minEdgeGrow: minEdgeGrowOf(originEl, sourceHeightRef.current),
+      mayGrowLeft,
       stayPut: {
         paperX: 0,
         paperY: 0,
@@ -6888,7 +6906,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         editorY: 0,
       },
     })
-    pendingStaleLayoutRef.current = continued.pendingStale
     if (continued.grew) {
       setPageExtent(continued.grown.height, continued.grown.width, continued.grown.padX, continued.grown.padY)
       // The page caught up with a sheet that had grown already: the points so far move back before this one joins them. Moved
@@ -6996,7 +7013,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       livePenHintRef.current = penOnSheet
       syncInkWindow()
     }
-  }, [armShapeDwell, clearShapeDwellTimer, eraseAt, followSnappedLine, inline, keepStepInk, paintActiveStrokeNow, pointFromEvent, readOriginSurface, scheduleRedraw, setPageExtent, sourceHeight, sourceWidth, syncInkWindow, tool, undoFrozenHold])
+  }, [armShapeDwell, clearShapeDwellTimer, eraseAt, followSnappedLine, inline, keepStepInk, mayGrowLeft, paintActiveStrokeNow, pointFromEvent, readOriginSurface, scheduleRedraw, setPageExtent, sourceHeight, sourceWidth, syncInkWindow, tool, undoFrozenHold])
 
   const commitPendingSolverTap = useCallback(() => {
     const pending = pendingSolverTapRef.current

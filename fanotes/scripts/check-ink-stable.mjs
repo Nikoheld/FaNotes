@@ -42,7 +42,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
   const ssr = await createServer({ root, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
   try {
     const { classifyInkJumpAppend, isInkCorridorLeap } = await ssr.ssrLoadModule('/src/lib/inkSampleMap.ts')
-    const { continueLiveWriteStroke, growPageAroundLiveMark } = await ssr.ssrLoadModule('/src/lib/paperGrow.ts')
+    const { continueLiveWriteStroke, growPageAroundLiveMark, minEdgeGrowOf } = await ssr.ssrLoadModule('/src/lib/paperGrow.ts')
 
     // A stroke written up across the top 5 % of the page (on a long note or a
     // PDF that edge is in the middle of the writing) keeps every sample.
@@ -74,6 +74,28 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
     assert.equal(pdf.padX, 0)
     assert.equal(pdf.padY, 0)
     assert.ok(growPageAroundLiveMark(page, { x: 0.5, y: 0.99 }, painted, false).height > page.height, 'a PDF still grows down')
+    // A sheet painted lower than its page (a note with a placed picture): paper added on top moved ink and text apart.
+    const sheet = (offsetHeight, ...classes) => ({ offsetHeight, classList: { contains: (name) => classes.includes(name) } })
+    assert.equal(minEdgeGrowOf(sheet(1600), 1600), true)
+    assert.equal(minEdgeGrowOf(sheet(2400), 1600), true, 'a long text makes the sheet higher than the page')
+    assert.equal(minEdgeGrowOf(sheet(1461), 1600), 'left')
+    assert.equal(minEdgeGrowOf(sheet(1461, 'is-pdf-note'), 1600), false)
+    assert.equal(minEdgeGrowOf(null, 1600), true)
+    const low = growPageAroundLiveMark(page, { x: 0.01, y: 0.02 }, painted, 'left')
+    assert.ok(low.padX > 0 && low.padY === 0 && low.height === page.height, 'such a sheet grows to the left, not up')
+    assert.ok(growPageAroundLiveMark(page, { x: 0.5, y: 0.99 }, painted, 'left').height > page.height, 'and down')
+    // A placed picture that could not follow by all of the pad: no paper on the left, the other sides as ever, and it is asked only there.
+    const asked = []
+    const no = (padX) => { asked.push(padX); return false }
+    const refused = growPageAroundLiveMark(page, { x: 0.01, y: 0.99 }, painted, true, no)
+    assert.deepEqual([refused.padX, refused.width, refused.height > page.height, asked.length], [0, page.width, true, 1])
+    growPageAroundLiveMark(page, { x: 0.5, y: 0.5 }, painted, true, no)
+    assert.ok(growPageAroundLiveMark(page, { x: 0.99, y: 0.5 }, painted, true, no).width > page.width)
+    assert.equal(asked.length, 1, 'only for a mark that would grow the left side')
+    const { sheetImageFollowsPad } = await ssr.ssrLoadModule('/src/lib/sheetImage.ts')
+    assert.equal(sheetImageFollowsPad({ x: 0.62, y: 0, width: 0.2 }, 108, 820), true)
+    assert.equal(sheetImageFollowsPad({ x: 0.62, y: 0, width: 0.25 }, 108, 820), false, 'two px short is a no: all of the pad or none')
+    assert.equal(sheetImageFollowsPad({ x: Number.NaN, y: 0, width: 0.2 }, 108, 820), false)
   } finally {
     await ssr.close()
   }
@@ -82,7 +104,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
   const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
   assert.doesNotMatch(board, /paperSurfaceCacheRef/, 'pen samples must not reuse a paper rect kept for the stroke')
   assert.match(board, /const readOriginSurface = useCallback\(\(el: HTMLElement\) => \{[\s\S]{0,200}getBoundingClientRect\(\)/)
-  assert.match(board, /minEdgeGrow: !originEl\?\.classList\.contains\('is-pdf-note'\)/)
+  assert.match(board, /minEdgeGrow: minEdgeGrowOf\(originEl, sourceHeightRef\.current\)/)
+  assert.doesNotMatch(board, /pendingStale/, 'every sample is read on the sheet as it is now: a kept "not laid out yet" never ended on a sheet lower than its page')
   const app = readFileSync(join(root, 'src/App.tsx'), 'utf8')
   assert.match(app, /const attachNoteInk = [\s\S]{0,400}const separator = content && !content\.endsWith\('\\n'\) \? '\\n' : ''/, 'the ink marker adds no blank line to the note')
   const styles = readFileSync(join(root, 'src/styles.css'), 'utf8')

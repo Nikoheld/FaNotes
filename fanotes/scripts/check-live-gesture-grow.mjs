@@ -5,6 +5,7 @@
 //   grows    the page waits for the end of the gesture: the result is the one without a friend, and the friend's stroke has its room
 //   taller   the sheet itself got taller (text typed into it, the window): the drag ends where it is on screen and is saved there
 //   once     a drag that ended like that is one undo step, and the friend gets the finished move, never a half one
+//   picture  a friend's stroke over the left edge: the sheet grows there only if the placed picture can follow; saved either way
 //   ends     a cancelled pointer, a left window and one minute each end the waiting
 // Skipped with FANOTES_SKIP_BROWSER=1 or without a browser. Run: node scripts/check-live-gesture-grow.mjs [case,case]
 import { apart, barWhole, finish, ok, run, text, without } from './lib/gesture-board.mjs'
@@ -38,6 +39,60 @@ for (const during of ['taller', 'grows']) cases[`once-${during}`] = async () => 
   })
   const moves = both.sent.filter((change) => change.moved.includes('down'))
   ok(`a drag that ended early is sent once and undone once (${during})`, moves.length === 2 && apart(both.saved.ink, [297, 497, 503, 703]) < 1 && both.moved, `${moves.length} changes of the selected ink at the friend's (move, undo), after the undo ${text(both.saved.ink)}`)
+}
+
+for (const [name, x, pad] of [['at the end of the writing column', 0.85, 0], ['with room on its right', 0.2, 30]]) cases[`picture-${pad}`] = async () => {
+  const { left } = await run('pen', 'nothing', false, async ({ page, result }) => {
+    // The picture's layer as the board knows it: it says whether it can follow, and is told what was added.
+    const place = () => page.evaluate(async (at) => {
+      const { SHEET_LEFT_GROW_ASK_EVENT, SHEET_ORIGIN_GROW_EVENT, sheetImageFollowsPad } = await import('/src/lib/sheetImage.ts')
+      const paper = document.querySelector('.unified-paper')
+      window.__pads = []
+      paper.dataset.worksheetCount = '1'
+      paper.addEventListener(SHEET_LEFT_GROW_ASK_EVENT, ({ detail }) => { window.__asked = (window.__asked ?? 0) + 1; detail.answers.set('picture', sheetImageFollowsPad({ x: at, y: 0, width: 0.15 }, detail.padX, detail.unitPx)) })
+      paper.addEventListener(SHEET_ORIGIN_GROW_EVENT, ({ detail }) => { if (detail.padX) window.__pads.push(detail.padX) })
+    }, x)
+    /** The orange ink on screen, in px of the sheet. */
+    const orange = async () => {
+      const shot = (await page.screenshot({ clip: { x: 0, y: 700, width: 400, height: 300 } })).toString('base64')
+      return page.evaluate(async (data) => {
+        const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob())
+        const context = new OffscreenCanvas(image.width, image.height).getContext('2d')
+        context.drawImage(image, 0, 0)
+        const pixels = context.getImageData(0, 0, image.width, image.height).data
+        const found = []
+        for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > 225 && pixels[i + 1] > 100 && pixels[i + 1] < 170 && pixels[i + 2] < 60) found.push(i / 4 % image.width)
+        const edge = document.querySelector('.unified-paper').getBoundingClientRect().left
+        return found.length ? [Math.min(...found) - edge, Math.max(...found) + 1 - edge] : null
+      }, shot)
+    }
+    const saved = () => page.evaluate(() => {
+      const last = window.__saves[1].at(-1)
+      const points = last?.strokes.find((stroke) => stroke.color === '#ff8800')?.points
+      return points ? { json: JSON.stringify(last), origin: last.sourceOriginX ?? 0, count: points.length, ends: [points[0], points.at(-1)].map((point) => point.x * last.sourceWidth - (last.sourceOriginX ?? 0)) } : null
+    })
+    await place()
+    await page.evaluate(() => { window.__saves[1].length = 0; window.__friendDraws(-30, 800) })
+    await page.waitForFunction(() => window.__saves[1].some((page) => page.strokes.some((stroke) => stroke.color === '#ff8800')), null, { timeout: 12_000 })
+    await page.waitForTimeout(1500)
+    result.left = { pads: await page.evaluate(() => window.__pads), asked: await page.evaluate(() => window.__asked ?? 0), first: await saved(), seen: await orange() }
+    await page.evaluate((json) => sessionStorage.setItem('saved-page', json), result.left.first.json)
+    await page.reload()
+    await page.waitForFunction(() => window.__ready === true && window.__strokes(1) >= 5, null, { timeout: 60_000 })
+    await page.waitForTimeout(1200)
+    await place()
+    result.left.again = await orange()
+    // One more change here, so the note is saved once more after it was opened.
+    await page.evaluate(() => { window.__saves[1].length = 0; window.__friendErases('first') })
+    await page.waitForFunction(() => window.__saves[1].length > 0, null, { timeout: 12_000 })
+    result.left.second = await saved()
+  })
+  const right = (page) => page?.count === 12 && page.origin === pad && apart(page.ends, [-30, 25]) < 0.05
+  ok(`a friend's stroke over the left edge, a picture ${name}: ${pad} px added there`, left.asked > 0 && left.pads.reduce((sum, value) => sum + value, 0) === pad, `asked ${left.asked}, added ${left.pads.join(' ')}`)
+  ok(`a picture ${name}: the friend's stroke is saved whole in its place, also after opening again`, right(left.first) && right(left.second), JSON.stringify([left.first, left.second].map((page) => page && { ...page, json: undefined })))
+  // The line is 4 px wide with round ends.
+  const shown = [Math.max(0, pad - 32), pad + 27]
+  ok(`a picture ${name}: what lies on the sheet is seen there, also after opening again`, apart(left.seen, shown) < 1.6 && apart(left.again, shown) < 1.6, `${text(left.seen)}, ${text(left.again)}`)
 }
 
 await finish('live gesture grow', cases)
