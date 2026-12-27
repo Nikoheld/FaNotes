@@ -17,7 +17,7 @@ const app = await startTextBoxApp({ label: 'typing while a note opens', notes: {
   'Klein.md': '# Klein\n\nText\n', 'Zwei.md': '# Zwei\n\nText\n', 'Weg.md': '# Weg\n\nText\n', 'Buch.pdf': makePdf(Array.from({ length: 30 }, () => '[0 0 595 842]')),
   'Tinte.famd': inkNote('Tinte'), 'Liste.famd': inkNote('Liste'),
 } })
-if (!app) process.exit(0)
+if (!app) process.exit(77)
 const { page } = app
 const cdp = await page.context().newCDPSession(page)
 const CPU = Number(process.env.TYPING_CPU || 4)

@@ -10,7 +10,7 @@ import { createReporter, root, sleep, until } from './lib/desktop-flow.mjs'
 
 const dist = path.join(root, 'dist')
 // The workflow has all of it: there a missing part is a failure.
-const skip = (why) => { console.log(`web-two-tabs: skipped (${why})`); process.exit(process.env.CI ? 1 : 0) }
+const skip = (why) => { console.log(`web-two-tabs: skipped (${why})`); process.exit(77) }
 if (!fs.existsSync(path.join(dist, 'index.html'))) skip('no dist/ (run vite build)')
 const executablePath = [process.env.FANOTES_CHROMIUM, process.env.CHROMIUM_PATH, '/usr/bin/chromium', '/usr/bin/google-chrome', '/usr/bin/chromium-browser'].find((file) => file && fs.existsSync(file))
 if (!executablePath) skip('no chromium')

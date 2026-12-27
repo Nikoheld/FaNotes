@@ -14,7 +14,7 @@ const app = await startTextBoxApp({
   md: { 'Text.md': 'Ein kurzer Satz\n' },
   notes: { Blatt: { body: '# Blatt\n', boxes: [{ id: 'tf-a', page: 1, x: 0.1, y: 0.2, width: 0.6, fontSize: 16, text: 'Anfang', updatedAt: 1000 }] } },
 })
-if (!app) process.exit(0)
+if (!app) process.exit(77)
 const { page } = app
 const shots = process.env.FANOTES_SHOT_DIR
 const keys = async (...names) => { for (const name of names) await page.keyboard.press(name) }
