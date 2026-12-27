@@ -158,15 +158,21 @@ test('handwriting: in place on the same version, as a copy with its own drawing 
   assert.ok(second.vault.files['a (wiederhergestellt).md'].includes(copy.id))
 })
 
-test('handwriting on its own page: the name that page had in the last session is not given back', async () => {
+test('handwriting on its own page: the save starts from the name the page has now, not from that of the last session', async () => {
   const { io, vault } = fakeVault({ 'a.md': 'Text\n<!-- fanotes-ink:ink-1 -->\n' })
   const old = '2026-01-01T00:00:00.000Z'
-  vault.ink['a.md'] = { id: 'ink-1', updatedAt: old }
+  vault.ink['a.md'] = { id: 'ink-1', updatedAt: old, inkVersion: 'as just read' }
   const saved = []
   const item = ink('a.md', '2026-01-02T00:00:00.000Z', old)
   item.data.inkBase = 'a page of the last session'
   await restoreBatch({ id: 'x', items: [item] }, { ...io, saveInk: async (payload) => { saved.push(payload); return { id: payload.id } } })
-  assert.deepEqual(saved.map((payload) => 'inkBase' in payload), [false])
+  // A page whose name nobody knows; no page at all.
+  delete vault.ink['a.md'].inkVersion
+  const restore = (entry) => restoreBatch({ id: 'x', items: [entry] }, { ...io, saveInk: async (payload) => { saved.push(payload); return { id: payload.id } } })
+  await restore(item)
+  delete vault.ink['a.md']
+  await restore({ ...item, base: null })
+  assert.deepEqual(saved.map((payload) => payload.inkBase), ['as just read', undefined, ''])
 })
 
 test('of two pages of one note the later one is kept, and none that is in the file already', () => {

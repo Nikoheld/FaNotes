@@ -232,7 +232,7 @@ async function openParts(note, io) {
   if (note.ink && !note.ink.context) {
     const stored = await orMissing(io.readInk(note.path))
     const stamp = stored?.updatedAt ?? null
-    if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: note.ink.base !== undefined ? stamp === note.ink.base : stored === null }
+    if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: note.ink.base !== undefined ? stamp === note.ink.base : stored === null, version: stored ? stored.inkVersion : '' }
   }
   if (note.sidePages) {
     const disk = await orMissing(io.readSidePages(note.path))
@@ -256,10 +256,12 @@ async function restoreInPlace(note, parts, io) {
   if (parts.text) await io.writeText(note.path, note.text.data.content)
   if (parts.sidePages) await io.writeSidePages(note.path, note.sidePages.data.source)
   if (parts.ink) {
-    // The file is the page these strokes were drawn on (`inPlace`). The name the page had in the last session (`inkBase`) means
-    // nothing now: with it the save would bring back what was erased.
+    // The file was the page these strokes were drawn on when it was looked at (`inPlace`): the save starts from the name it has
+    // now, so what another device writes meanwhile stays, and what was erased does not come back. The name of the last session
+    // (`inkBase`) means nothing any more.
     const { inkBase: _inkBase, ...page } = note.ink.data
-    const saved = await io.saveInk({ ...page, noteRelativePath: note.path })
+    const { version } = parts.ink
+    const saved = await io.saveInk({ ...page, ...(typeof version === 'string' ? { inkBase: version } : {}), noteRelativePath: note.path })
     // The first ink of a note also adds its marker to the text, which the closing window never got to.
     if (!isPdf(note.path) && saved?.id) {
       const text = await io.readText(note.path)
