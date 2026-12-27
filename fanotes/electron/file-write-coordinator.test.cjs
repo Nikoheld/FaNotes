@@ -105,3 +105,21 @@ test('several notes at once: two that name the same ones in opposite order do no
   await tick()
   assert.equal(pendingWrites().length, 0)
 })
+
+test('a text save holds its note and then asks for the `.famd` beside it: whoever takes both at once does not block it', async () => {
+  const { queueLogicalFileWrite, queueLogicalFileWrites, pendingWrites } = createFileWriteCoordinator()
+  const order = []
+  const textSave = queueLogicalFileWrite('/v', 1, 'A/X.md', async () => {
+    order.push('text')
+    await tick()
+    await tick()
+    return queueLogicalFileWrite('/v', 1, 'A/X.famd', async () => { order.push('handwriting') })
+  })
+  const conversion = queueLogicalFileWrites('/v', 1, ['A/X.famd', 'A/X.md'], async () => { order.push('conversion') })
+  const importer = queueLogicalFileWrites('/v', 1, ['A/X.famd', 'A/X.fanote', 'A/X.md'], async () => { order.push('importer') })
+  const late = new Promise((_resolve, reject) => { setTimeout(() => reject(new Error('blocked')), 2_000).unref() })
+  await Promise.race([Promise.all([textSave, conversion, importer]), late])
+  assert.deepEqual(order.slice(0, 3), ['text', 'handwriting', 'conversion'])
+  await tick()
+  assert.equal(pendingWrites().length, 0)
+})

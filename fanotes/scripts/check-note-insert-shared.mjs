@@ -117,7 +117,7 @@ try {
     const { base, app } = failingAt('Ziel.famd')
     app.host.clearPictures = () => new Promise(() => {})
     assert.equal(await soon(insert(app)), 'refused')
-    assert.equal(await soon(app.host.queueLogicalFileWrite('Ziel.md', async () => {})), 'done', 'the note can be saved')
+    assert.equal(await soon(app.host.queueLogicalFileWrites(['Ziel.md', 'Ziel.famd'], async () => {})), 'done', 'the note can be saved')
     app.stop()
     assert.equal(text(base), TARGET)
   })

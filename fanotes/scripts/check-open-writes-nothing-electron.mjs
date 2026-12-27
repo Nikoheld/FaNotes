@@ -22,6 +22,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 import { convertFixtureVault } from './lib/fanote-fixture.mjs'
+import { holdNoteWrite } from './lib/hold-note-write.mjs'
 
 const require = createRequire(import.meta.url)
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -331,7 +332,7 @@ const marksOf = (view) => view.evaluate(() => {
 const marksApart = (left, right) => (Object.keys(left).sort().join() === Object.keys(right).sort().join() ? Math.max(...Object.entries(left).flatMap(([key, spot]) => spot.map((value, k) => Math.abs(value - right[key][k])))) : Infinity)
 
 const againPart = async () => {
-  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich', 'Dazwischen']
+  const cases = ['Mehr', 'Weg', 'Kasten', 'Neu', 'Gross', 'Wechsel', 'Teilung', 'Vorher', 'Gleich', 'Dazwischen', 'Luecke']
   const profile = createProfile('open-writes-again-', { shapeSnapSensitivity: 0, beautifyHandwriting: false })
   const at = (name) => path.join(profile.vault, `${name}.famd`)
   writeNotes(profile.vault, ['Mitte', 'Anfang'])
@@ -353,6 +354,7 @@ const againPart = async () => {
   }
   /** Another device's version, as the sync puts it there. */
   const arrive = async (name, raw) => { put(name, raw); await report(name) }
+  const held = holdNoteWrite(profile)
   const { app, browser, page: view, cdp } = await start(profile, [1040, 820])
   const stroke = async (x, y) => {
     await inkAt(view, '#010203', { x, y })
@@ -369,6 +371,21 @@ const againPart = async () => {
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: spot.x + 80, y: spot.y, buttons: 0, clickCount: 1, ...pen })
   }
   const strokesIn = (name) => inkOf(at(name)).ink.strokes.length
+  /** Where the strokes of the file begin, in px from the top of the page: says which one is missing. */
+  const heightsIn = (name) => { const { ink } = inkOf(at(name)); return ink.strokes.map((item) => Math.round(item.points[0].y * ink.sourceHeight - (ink.sourceOriginY ?? 0))) }
+  /** The stroke drawn here (700) and the other device's (900) both reach the file. */
+  const bothSaved = async (name) => {
+    const both = await until(() => strokesIn(name) === 7, 'both strokes are in the file', 20_000, 5).catch(() => false)
+    ok(`again, ${name}: the stroke drawn here and the other device's are both in the file`, Boolean(both), `strokes at ${heightsIn(name).join(' ')}`)
+  }
+  /** The other device's page: the file as it is now and one stroke more. */
+  const oneMore = (name) => {
+    const now = parseFamd(fs.readFileSync(at(name), 'utf8'))
+    const [w, h] = [now.payload.ink.sourceWidth, now.payload.ink.sourceHeight]
+    const added = line(500, 900)
+    now.payload.ink.strokes.push({ ...added, points: added.points.map((point) => ({ ...point, x: point.x * W / w, y: point.y * H / h })) })
+    return serializeFamd(now.markdown, now.payload)
+  }
   // What stands on the sheet, then after a real edit (a stroke) and opening the note anew: that is what the file says.
   const same = async (name, label, wanted, count) => {
     const now = await marksOf(view)
@@ -452,22 +469,22 @@ const againPart = async () => {
       put('Vorher', content('Vorher', { strokes: [...beyond, line(500, 900)] }))
       await stroke(300, 700)
       await report('Vorher', false)
-      await until(() => strokesIn('Vorher') === 7, 'both strokes are in the file', 20_000).catch(() => {})
+      await bothSaved('Vorher')
       await sleep(3000)
       await view.keyboard.press('Control+d')
       await same('Vorher', 'a version just before the first stroke', wanted, 7)
     })
     await run('Gleich', async () => {
       const wanted = await opened('Gleich')
+      // The first stroke lets the page grow, and the app writes the link and the boxes at once. The other version comes while such
+      // a write is under way, before the app looks at the file for the last time: it has to see it.
+      held.arm('Gleich.famd', 'look')
       await stroke(300, 700)
-      // The sync puts the other device's stroke into the file as it is at that moment.
-      const now = parseFamd(fs.readFileSync(at('Gleich'), 'utf8'))
-      const [w, h] = [now.payload.ink.sourceWidth, now.payload.ink.sourceHeight]
-      const added = line(500, 900)
-      now.payload.ink.strokes.push({ ...added, points: added.points.map((point) => ({ ...point, x: point.x * W / w, y: point.y * H / h })) })
-      put('Gleich', serializeFamd(now.markdown, now.payload))
+      await held.reached()
+      put('Gleich', oneMore('Gleich'))
+      held.release()
       await report('Gleich', false)
-      await until(() => strokesIn('Gleich') === 7, 'both strokes are in the file', 20_000).catch(() => {})
+      await bothSaved('Gleich')
       await sleep(3000)
       await view.keyboard.press('Control+d')
       await same('Gleich', 'a version right after the first stroke', wanted, 7)
@@ -479,16 +496,40 @@ const againPart = async () => {
       // is written, and the ink of that page not yet: the link stood at its old place on the grown page (215 px off). The boxes alike.
       const placesIn = () => { const { payload } = parseFamd(fs.readFileSync(at('Dazwischen'), 'utf8')); return [payload.noteLinks[0].x, payload.textFields[1].x] }
       await until(() => placesIn().every((x, k) => x < [0.6, 0.45][k]), 'the link and the boxes are written on the grown page', 20_000, 5)
+      // Both are written now, one after the other. The version comes after the last of them, not into the middle of a write.
+      for (let seen = ''; ;) { const { ino, mtimeMs } = fs.statSync(at('Dazwischen')); const now = `${ino} ${mtimeMs}`; if (now === seen) break; seen = now; await sleep(120) }
       ok('again, Dazwischen: the version comes before the ink is saved', strokesIn('Dazwischen') === 5)
       put('Dazwischen', content('Dazwischen', { strokes: [...beyond, line(500, 900)] }))
       await report('Dazwischen', false)
-      await until(() => strokesIn('Dazwischen') === 7, 'both strokes are in the file', 20_000, 5).catch(() => {})
+      await bothSaved('Dazwischen')
       // Read as soon as that ink is there: closed or stopped now, the next opening finds everything together.
       ok('again, Dazwischen: link and boxes stand right in the very write of that ink', placesIn().every((x, k) => x < [0.6, 0.45][k]), placesIn().map((x) => x.toFixed(4)).join(' '))
       await sleep(3000)
       await view.keyboard.press('Control+d')
       await same('Dazwischen', 'a version between the link and the ink', wanted, 7)
     })
+    // Known and open: another PROGRAM (a cloud folder's client, FaNotes on another computer with the same network folder) that
+    // replaces the file between the app's last look at it and the rename is not seen, and its stroke is gone. FaNotes' own sync
+    // cannot do that, both take the same lock (check-companion-lock-electron.mjs). Neither passed nor failed, it is only told.
+    // Once a save notices this too, the line below turns red: then make a real check of it.
+    if (only.has('Luecke')) {
+      await opened('Luecke')
+      held.arm('Luecke.famd', 'gap')
+      await stroke(300, 700)
+      await held.reached()
+      put('Luecke', oneMore('Luecke'))
+      held.release()
+      await report('Luecke', false)
+      await until(() => heightsIn('Luecke').some((y) => Math.abs(y - 700) < 4), 'the stroke drawn here is saved', 20_000).catch(() => {})
+      await sleep(1500)
+      const heights = heightsIn('Luecke')
+      const [own, other] = [700, 900].map((want) => heights.some((y) => Math.abs(y - want) < 4))
+      ok('again, Luecke: the stroke drawn here is in the file', own, `strokes at ${heights.join(' ')}`)
+      if (other) ok('again, Luecke: this gap is closed now, make a check of the known open item', false)
+      else console.log(`KNOWN OPEN again, Luecke: another program replaced the file between the last look and the rename; its stroke (900) is lost -> strokes at ${heights.join(' ')}`)
+      await sleep(1500)
+      await view.keyboard.press('Control+d')
+    }
     await quit(app, view)
   } finally { await stop(app, browser); profile.dispose() }
 }

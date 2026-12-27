@@ -187,8 +187,8 @@ function createNoteInsert(host) {
 
   // ---- the note that takes it ----
 
-  /** Runs `operation(target)` with the note's text and companion queues held; `target` is what is on disk now. */
-  const withNote = (notePath, operation) => host.queueLogicalFileWrite(notePath, async () => {
+  /** Runs `operation(target)` with the note, its companion and the queues of both files held; `target` is what is on disk now. */
+  const withNote = (notePath, operation) => host.queueLogicalFileWrites([notePath, host.companionNotePath(notePath, '.famd')], async () => {
     const pdf = isPdf(notePath)
     const textPath = pdf ? null : notePath
     const companionPath = host.companionNotePath(notePath, '.famd')

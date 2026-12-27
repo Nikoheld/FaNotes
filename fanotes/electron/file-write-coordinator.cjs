@@ -17,6 +17,14 @@ function isInsideRoot(root, candidate) {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
 }
 
+/**
+ * The one order for everybody who holds several notes at once (a text save, the conversion, the importer, an insertion): the
+ * notes themselves (`.md`, `.pdf`, `.fanote`) first, the `.famd` beside them after, by name within each. A text save needs that
+ * order: it writes the text at once and only then waits for the handwriting. Whoever holds a `.famd` never asks for a note.
+ */
+const isCompanion = (relativePath) => /\.famd$/iu.test(relativePath)
+const lockOrder = (left, right) => Number(isCompanion(left)) - Number(isCompanion(right)) || (left < right ? -1 : Number(left > right))
+
 function createFileWriteCoordinator() {
   const fileWriteQueues = new Map()
   const logicalFileWriteQueues = createKeyedQueue()
@@ -100,11 +108,11 @@ function createFileWriteCoordinator() {
   }
 
   /**
-   * `operation` under the keys of all `relativePaths`. Always taken in the same order, whatever order the caller names
-   * them in: two that need the same two notes never wait for each other.
+   * `operation` under the keys of all `relativePaths`. Always taken in the same order (`lockOrder`), whatever order the caller
+   * names them in: two that need the same two notes never wait for each other.
    */
   function queueLogicalFileWrites(vaultPath, vaultGeneration, relativePaths, operation) {
-    return [...new Set(relativePaths)].sort()
+    return [...new Set(relativePaths)].sort(lockOrder)
       .reduceRight((inner, relativePath) => () => queueLogicalFileWrite(vaultPath, vaultGeneration, relativePath, inner), operation)()
   }
 
