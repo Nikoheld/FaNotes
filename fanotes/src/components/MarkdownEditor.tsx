@@ -1791,9 +1791,10 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
 
   private pointerDown = (event: PointerEvent) => {
     if (event.button !== 0 || this.view.state.readOnly) return
-    // A press on a text box (its move and resize handles) belongs to the box:
-    // dragging it across the typed text must not start a selection there.
-    if (event.target instanceof Element && event.target.closest('.note-text-field')) return
+    // A press on a text box (its move and resize handles), on the ink board (section buttons, the pen) or on any
+    // button belongs to that: near the edge it would scroll the page away under the pointer and select text,
+    // and the next letter would replace it.
+    if (event.target instanceof Element && event.target.closest('.note-text-field, .lw-drawing-board, button, input, select, textarea')) return
     this.activePointer = event.pointerId
     this.clientX = event.clientX
     this.clientY = event.clientY
