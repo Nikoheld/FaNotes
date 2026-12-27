@@ -6,6 +6,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.EditText
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import ch.fasrv.fanotes.ink.InkSession
@@ -14,6 +15,7 @@ import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.StrokeStyle
 import java.io.File
 import java.time.Duration
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -40,6 +42,15 @@ class RubbingThroughPageChangeTest {
         assertTrue("timed out waiting for $what", until())
     }
 
+    private val open = ArrayList<() -> Unit>()
+
+    /** Ends the windows and view models used so far: Robolectric keeps them, and all classes of a shard share one process. */
+    @After fun closeAll() {
+        open.forEach { it() }
+        open.clear()
+        rest()
+    }
+
     private inner class Desk(val textMode: Boolean, val split: Boolean = false) {
         val model: FaNotesViewModel
         val page: NotePageView
@@ -50,6 +61,7 @@ class RubbingThroughPageChangeTest {
         val session: InkSession get() = if (split) model.splitSession else model.session
 
         init {
+            closeAll()
             graph.defaultRoot.mkdirs()
             graph.defaultRoot.listFiles()!!.filter { it.name.endsWith(".md") || it.name.endsWith(".famd") }.forEach { it.delete() }
             File(graph.defaultRoot, "A.md").writeText(text)
@@ -62,7 +74,10 @@ class RubbingThroughPageChangeTest {
             graph.writeDesk(graph.readDesk() + mapOf("last-open" to "A.md", "fanote-format" to "off"))
             model = FaNotesViewModel(ApplicationProvider.getApplicationContext())
             settle("the start") { model.open.value?.path == "A.md" && model.startupFinished && model.openJob?.isCompleted != false }
-            val activity = Robolectric.buildActivity(android.app.Activity::class.java).create().start().resume().visible().get()
+            val window = Robolectric.buildActivity(android.app.Activity::class.java).create().start().resume().visible()
+            val store = ViewModelStore().apply { put("model", model) }
+            open += { window.pause().stop().destroy(); store.clear() }
+            val activity = window.get()
             page = NotePageView(activity)
             if (split) {
                 model.openInSplit("S.md")
