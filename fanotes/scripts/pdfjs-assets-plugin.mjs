@@ -49,11 +49,13 @@ export const copyPdfjsAssets = (appRoot, outDir) => {
 export const pdfjsAssetsPlugin = () => {
   let appRoot = path.dirname(fileURLToPath(import.meta.url))
   let outDir = path.resolve(appRoot, '..', 'dist')
+  let building = false
   return {
     name: 'fanotes-pdfjs-assets',
     configResolved(config) {
       appRoot = config.root
       outDir = path.resolve(config.root, config.build.outDir)
+      building = config.command === 'build'
     },
     configureServer(server) {
       const packageRoot = pdfjsPackageRoot(appRoot)
@@ -75,6 +77,8 @@ export const pdfjsAssetsPlugin = () => {
       })
     },
     closeBundle() {
+      // Vite calls this for a dev server that closes, too.
+      if (!building) return
       copyPdfjsAssets(appRoot, outDir)
     },
   }
