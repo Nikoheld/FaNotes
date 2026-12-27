@@ -164,13 +164,14 @@ try {
     const WAITS = /ist noch nicht gespeichert\. Es kommt auf die Seite, sobald/u
     let [seen, tried] = [0, 0]
     const wrong = []
-    for (; tried < 4 && !seen; tried += 1) {
+    for (; tried < 12 && !seen && !(leaves && tried >= 4); tried += 1) {
       await page.waitForFunction(() => Number(document.documentElement.dataset.tabSnapshots) >= 2, null, { timeout: 12_000 }).catch(() => {})
       const from = await openNow()
       const target = from === 'Links' ? 'Rechts' : 'Links'
       const at = NOTES.indexOf(target)
       const before = counts()
-      await throttle(8)
+      // A busy computer can be through with the opening before the stroke is: the slower the window, the longer the picture stays.
+      await throttle(8 + 2 * tried)
       await go(target)
       if (!await page.waitForFunction(() => Boolean(document.querySelector('.tab-snapshot')), null, { timeout: 1500, polling: 'raf' }).then(() => true, () => false)) { await settle(); continue }
       await stroke(4, 1)

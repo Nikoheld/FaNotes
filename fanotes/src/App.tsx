@@ -3129,10 +3129,12 @@ export default function App({ startupBootstrap }: AppProps) {
     const view = () => unifiedPaperRef.current?.closest('.unified-note-view') ?? null
     // Without the pen layer nothing is kept, but the note that shows meanwhile gets nothing either.
     const NO_PLACE = new DOMRect(-1, -1, 0, 0)
+    /** Set by `deliver`: the app is through with the note. Until it is true the strokes still belong to it. */
+    let left: (() => boolean) | null = null
     const place = (drawingOpenRef.current ? view()?.getBoundingClientRect() : null) ?? NO_PLACE
     const { gestures, stop } = keepStrokes(() => {
       // A click beside a dialog that is over the note is no stroke.
-      if (away) return isModalOpen() ? NO_PLACE : place
+      if (away) return left?.() ? null : isModalOpen() ? NO_PLACE : place
       if ((activePathRef.current !== path && !tabSnapshotShown()) || (renderedActivePathRef.current === path && !drawingOpenRef.current)) return null
       // A PDF that asks for its password or does not open has no pages to write on.
       return pdf && view()?.querySelector('.pdf-note-password, .pdf-note-error') ? null : view()?.getBoundingClientRect() ?? null
@@ -3144,7 +3146,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const since = performance.now()
     let delivered = false
     const turn = noteMoveTurn()
-    const kept = { path, waits: () => gestures.length > 0 || performance.now() - since < KEPT_STROKES_WAIT_MS, off: () => gestures.length > 0 && !delivered && !away, end: () => { stop(); keptStrokesRef.current.delete(kept) } }
+    const kept = { path, waits: () => gestures.length > 0 || performance.now() - since < KEPT_STROKES_WAIT_MS, off: () => gestures.length > 0 && !delivered && (!away || Boolean(left)), end: () => { stop(); keptStrokesRef.current.delete(kept) } }
     keptStrokesRef.current.add(kept)
     /**
      * A board is there before the pen reaches it: it stays hidden while the pages of a PDF get their size, and lets everything
@@ -3198,9 +3200,14 @@ export default function App({ startupBootstrap }: AppProps) {
     return {
       drop: wait,
       // However long the board takes: the strokes wait for it, and only for that of their note.
-      deliver: () => {
-        away = false
-        soon()
+      deliver: (when: () => boolean = () => true) => {
+        left = when
+        const go = () => {
+          if (!when()) { window.setTimeout(go, 16); return }
+          away = false
+          soon()
+        }
+        go()
       },
     }
   }, [tabHoldsRef, toast])
@@ -10479,7 +10486,11 @@ export default function App({ startupBootstrap }: AppProps) {
     // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
     // It is kept and drawn on the reopened note, where the pen was on the screen.
     const strokes = keepStrokesFor(path, true)
-    try { await reopenPdfNote(path, page) } finally { strokes?.deliver() }
+    try { await reopenPdfNote(path, page) } finally {
+      // Another note was chosen meanwhile, and opens only now: until it is there, the one on the screen is the app's doing.
+      const shown = activePathRef.current
+      strokes?.deliver(() => shown === path || activePathRef.current !== shown || tabSnapshotShown() || !choicesRef.current.opening.size)
+    }
   }, [handOverBoard, keepStrokesFor, reloadCleanTab, reopenPdfNote])
   /** `write` rewrites the PDF of a note (pages at its end, and back). Until it is shown, the note is held as for an inserted note. */
   const holdOpenNoteRef = useRef<() => Promise<(() => void) | null>>(async () => null)
