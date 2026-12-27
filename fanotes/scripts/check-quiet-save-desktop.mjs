@@ -142,10 +142,14 @@ const run = async (format) => {
         // The tab counted as unsaved after that: the next undo or redo was written, but its text never came on the screen.
         await page.locator('.unified-paper .cm-content').first().focus()
         await page.keyboard.press(name === 'undo' ? 'Control+Shift+Z' : 'Control+z')
-        await sleep(3000)
+        // As long as it takes: a key pressed while the step before it still runs waits for that step, and a busy machine is slow.
+        await shows(PUT_TEXT, !there).catch(() => {})
         ok(say('the next key reaches the page'), (await shown()).includes(PUT_TEXT) === !there, `screen ${(await shown()).includes(PUT_TEXT)}`)
         await page.keyboard.press(name === 'undo' ? 'Control+z' : 'Control+Shift+Z')
-        await sleep(format === 'fanote' ? 8000 : 3000)
+        // It has to come, and then to stay.
+        await shows(PUT_TEXT, there).catch(() => {})
+        await until(async () => { const { text, ink } = await inFile(note); return text.includes(PUT_TEXT) === there && ink === want }, 'the step is in the file', 40_000, 100).catch(() => {})
+        await sleep(3000)
         await holds('and there and back again it is the same')
       }
       await openFile('Start'); await openFile(note)
