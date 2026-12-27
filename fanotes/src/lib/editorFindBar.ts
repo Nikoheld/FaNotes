@@ -31,11 +31,14 @@ export const findMatchStatus = (state: EditorState, query: SearchQuery): string 
   return count === 1 ? '1 Treffer' : `${count} Treffer`
 }
 
-/** Ctrl+H: opens the find bar (prefilled from the selection) and puts the cursor in the replace field. */
+/**
+ * Ctrl+H: opens the find bar (prefilled from the selection) and puts the cursor in the replace field, or in the search field
+ * while there is nothing to search for yet.
+ */
 export const openFindAndReplace = (view: EditorView): boolean => {
   openSearchPanel(view)
   const replace = view.dom.querySelector<HTMLInputElement>('.fanotes-find input[name="replace"]')
-  if (replace && !view.state.readOnly) replace.focus({ preventScroll: true })
+  if (replace && !view.state.readOnly && getSearchQuery(view.state).search) replace.focus({ preventScroll: true })
   return true
 }
 

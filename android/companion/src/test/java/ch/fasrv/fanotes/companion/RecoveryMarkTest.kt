@@ -102,6 +102,13 @@ class RecoveryMarkTest {
         return latch
     }
 
+    /** Opening a loose PDF reads its hash in the background, sooner or later: here it is as if that was still to come. */
+    private fun hashStillToCome(editor: NoteEditorController) {
+        val opened = editor.note!!.pdf!!
+        settle("hash of the opening") { opened.hash != null }
+        opened.javaClass.getDeclaredField("hash").apply { isAccessible = true }.set(opened, null)
+    }
+
     private fun hashed(editor: NoteEditorController) = runBlocking { withTimeout(30_000) { editor.pdfHashJob?.join() } }
 
     private fun copies(): List<File> = File(fixture.app.filesDir, "note-recovery").listFiles().orEmpty().sortedBy { it.name }
@@ -355,6 +362,7 @@ class RecoveryMarkTest {
         assertTrue("${editor.error}", save(editor))
 
         // Held for as long as the test likes: all of this has to happen with the hash still to come.
+        hashStillToCome(editor)
         val latch = hold(editor)
         fullDisk(editor)
         draw(editor, 0.4)

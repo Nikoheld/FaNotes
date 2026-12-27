@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UnsavedBatch, UnsavedRestoreResult } from '../types'
 import { getUiDateLocale } from '../i18n'
 import { friendlyFileError } from './fileErrors'
+import { noteTextFingerprint } from '../../electron/noteTextMark.mjs'
 
 export type UnsavedOffer = {
   ids: string[]
@@ -55,13 +56,15 @@ const mergeStories = async (stories: UnsavedRestoreResult['stories']): Promise<s
   for (const item of [...stories].sort((a, b) => Number(a.path.endsWith('/story.json')) - Number(b.path.endsWith('/story.json')))) {
     try {
       const disk = await api.storyRead(item.path)
+      // Written over exactly what was read, or not at all.
+      const guard = { expect: disk === null ? [] : [noteTextFingerprint(disk)] }
       if (disk !== null && disk !== item.content) {
         const outcome = mergeStoryFile(item.path, encoder.encode(item.content), encoder.encode(disk), { localMtimeMs: 0, remoteMtimeMs: 1 })
-        if (outcome?.kind === 'merged') await api.storyWrite(item.path, decoder.decode(outcome.bytes))
-        else if (outcome?.kind === 'pick' && outcome.keep === 'local') await api.storyWrite(item.path, item.content)
+        if (outcome?.kind === 'merged') await api.storyWrite(item.path, decoder.decode(outcome.bytes), guard)
+        else if (outcome?.kind === 'pick' && outcome.keep === 'local') await api.storyWrite(item.path, item.content, guard)
         // The file is newer or cannot be merged: it stays, and so does the stored version (a copy can be saved).
         else continue
-      } else if (disk === null) await api.storyWrite(item.path, item.content)
+      } else if (disk === null) await api.storyWrite(item.path, item.content, guard)
       done.push(item.key)
     } catch {
       // Not possible now: stays stored.

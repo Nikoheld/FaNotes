@@ -115,7 +115,8 @@ const unsavedWork = require('./unsaved-work.cjs')
 const { createRememberedState } = require('./remembered-state.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
-const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
+const { mergeAnnotations, payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
+const { LINK_PLACE_FIELDS, mergeListById } = require('./listMerge.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
 const diagnostics = require('./diagnostics.cjs')
@@ -153,6 +154,7 @@ const {
   convertFamdDirectory,
   famdEncodingForSave,
   parseFamd,
+  placeGrownMarks,
   readFamdCompanion,
   rewriteFamdText,
   parseNoteBackups,
@@ -168,6 +170,7 @@ const { createLocalPageStats } = require('./page-stats-local.cjs')
 const { createExcerpt } = require('./search-ink.cjs')
 const { toLf, stripBom } = require('./line-endings.cjs')
 const { assertHeldVersion, expectedVersions, heldVersion, rewriteAsRead, sameFileIdentity, staleNoteError, unchangedFile } = require('./note-save-guard.cjs')
+const { noteTextFingerprint } = require('./noteTextMark.mjs')
 const { composeInkSave } = require('./ink-arrival.cjs')
 const { createInkVersions } = require('./ink-versions.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, pageOnlyInRecords, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
@@ -4000,7 +4003,7 @@ async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefine
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
   if (!target) await writableNoteInkFile(markdownRelativePath)
-  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase })
+  const write = () => writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly: options.statisticsOnly === true, unedited: options.unedited === true, versions: options.versions, inkBase: options.inkBase, grownMarks: options.grownMarks })
   if (options.heldQueueTarget === target) return write()
   return queueFileWrite(target, write)
 }
@@ -4127,7 +4130,7 @@ async function mutateFamdCompanionNow(notePath, mutate) {
  * at every attempt. Returns, for an ink save, `inkVersion` (the version the window's page is now) and whether `arrivedInk` of
  * another device was put into the file beside it.
  */
-async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined } = {}) {
+async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, target, markdown, ink, inkJson, { statisticsOnly = false, unedited = false, versions = null, inkBase = undefined, grownMarks = undefined } = {}) {
   invalidateFamdCompanion(famdRelativePath)
   const paper = unedited ? null : currentSettings.paperStyle
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
@@ -4197,6 +4200,7 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
         kept = next.theirs
         console.warn('FaNotes: handwriting that arrived meanwhile could not be put together with the open page; kept beside it:', JSON.stringify({ copy, reason: next.reason }))
       }
+      if (grownMarks) next.text = placeGrownMarks(next.text, grownMarks)
       const written = await atomicWrite(target, next.text, { encoding: 'utf8', mode: 0o600, keepAttributes: true, unchangedSince: since })
       // With strokes the window has not seen, the file is not the window's page: the next save compares again.
       const arrivedInk = next.seen !== undefined
@@ -6747,6 +6751,8 @@ function registerIpcHandlers() {
             // Also when a tab is closed or the app quits: those saves carry the statistics of a note nobody typed in.
             unedited: sameText && companionInk === undefined,
             ...(expect && isFamdFile ? { versions: [...expect, heldVersion(written)] } : {}),
+            // Handwriting that arrived since the window read it stays, as for a save of the board.
+            ...(companionInk && typeof guard?.inkBase === 'string' ? { inkBase: guard.inkBase } : {}),
           })
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const info = await fsp.stat(target)
@@ -6904,7 +6910,9 @@ function registerIpcHandlers() {
     return (await readRegularFileNoFollow(resolved.target, MAX_STORY_FILE_BYTES)).toString('utf8')
   })
 
-  handle(IPC.storyWrite, async (_event, relativePath, content) => {
+  handle(IPC.storyWrite, async (_event, relativePath, content, guard) => {
+    // The versions the window merged its text with: a newer one is not replaced, the window merges again.
+    const expect = expectedVersions(guard)
     await ensureBootstrap()
     const { logical, storyRoot } = storyFile(relativePath)
     if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > MAX_STORY_FILE_BYTES) throw new Error('Der Inhalt ist ungültig oder zu gross.')
@@ -6914,7 +6922,12 @@ function registerIpcHandlers() {
     await makeFolders(path.dirname(target))
     // The folders just created are checked again: no link may lead out of the vault.
     await resolveVaultPath(logical, { allowMissing: true })
-    await atomicWrite(target, content, { encoding: 'utf8' })
+    if (!expect) return void await atomicWrite(target, content, { encoding: 'utf8' })
+    await queueFileWrite(target, async () => {
+      const since = await famdFileState(target)
+      if (since && !expect.includes(noteTextFingerprint((await readRegularFileNoFollow(target, MAX_STORY_FILE_BYTES)).toString('utf8')))) throw staleNoteError(target)
+      await atomicWrite(target, content, { encoding: 'utf8', unchangedSince: since })
+    })
   })
 
   handle(IPC.storyList, async (_event, storyPath) => {
@@ -7687,6 +7700,7 @@ function registerIpcHandlers() {
             heldQueueTarget: famdTarget,
             ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
             ...(typeof payload.inkBase === 'string' ? { inkBase: payload.inkBase } : {}),
+            ...(isPlainObject(payload.grownMarks) ? { grownMarks: payload.grownMarks } : {}),
           }))
         })
       } catch (error) {
@@ -7962,13 +7976,19 @@ function registerIpcHandlers() {
     return loaded?.noteLinks ?? []
   })
 
-  handle(IPC.writeNoteLinks, async (_event, relativePath, rawLinks) => {
+  // `rawBase`: the list the window knew. What another device or window added since stays (listMerge.mjs). Without it the list
+  // adds and changes entries, and none is removed.
+  handle(IPC.writeNoteLinks, async (_event, relativePath, rawLinks, rawBase) => {
     await ensureBootstrap()
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
-    const links = parseNoteLinks(rawLinks).map((link) => ({ ...link, sourcePath: notePath }))
-    return mutateFamdCompanion(notePath, () => ({ payload: { noteLinks: links }, result: links }))
+    const own = (list) => parseNoteLinks(list).map((link) => ({ ...link, sourcePath: notePath }))
+    const links = own(rawLinks)
+    return mutateFamdCompanion(notePath, ({ payload }) => {
+      const next = own(mergeListById(own(rawBase), links, own(payload.noteLinks), { moves: LINK_PLACE_FIELDS }))
+      return { payload: { noteLinks: next }, result: next }
+    })
   })
 
   handle(IPC.readNoteBackups, async (_event, relativePath) => {
@@ -8050,13 +8070,17 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.writeNoteBackups, async (_event, relativePath, rawBackups) => {
+  handle(IPC.writeNoteBackups, async (_event, relativePath, rawBackups, rawBase) => {
     await ensureBootstrap()
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
-    const backups = parseNoteBackups(rawBackups).map((snapshot) => ({ ...snapshot, notePath }))
-    return mutateFamdCompanion(notePath, () => ({ payload: { noteBackups: backups }, result: backups }))
+    const own = (list) => parseNoteBackups(list).map((snapshot) => ({ ...snapshot, notePath }))
+    const backups = own(rawBackups)
+    return mutateFamdCompanion(notePath, ({ payload }) => {
+      const next = own(mergeListById(own(rawBase), backups, own(payload.noteBackups)))
+      return { payload: { noteBackups: next }, result: next }
+    })
   })
 
   handle(IPC.writeNoteTextFields, async (_event, relativePath, rawFields) => {
@@ -8088,13 +8112,16 @@ function registerIpcHandlers() {
     })
   })
 
-  handle(IPC.writeNoteAnnotations, async (_event, relativePath, rawList) => {
+  handle(IPC.writeNoteAnnotations, async (_event, relativePath, rawList, rawBase) => {
     await ensureBootstrap()
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
     const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
     assertNotePath(notePath)
     const list = parseNoteAnnotations(rawList)
-    return mutateFamdCompanion(notePath, () => ({ payload: { annotations: list }, result: list }))
+    return mutateFamdCompanion(notePath, ({ payload }) => {
+      const next = parseNoteAnnotations(mergeAnnotations(parseNoteAnnotations(rawBase), list, parseNoteAnnotations(payload.annotations)))
+      return { payload: { annotations: next }, result: next }
+    })
   })
 
   handle(IPC.readSubjectBooks, async () => {

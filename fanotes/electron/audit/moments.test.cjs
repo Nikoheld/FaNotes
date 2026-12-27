@@ -256,7 +256,11 @@ test('what could not be judged stands under notChecked, never under ok', { timeo
   assert.ok((await readerOf(area).run('vault_audit', { checks: ['sync-gap'] })).data.notChecked.some((item) => item.why === 'sync-off'))
 })
 
-test('on a slow disk every call ends in time, keeps what it read, and the next one goes on', { timeout: 60_000 }, async (context) => {
+// Windows looks again for a missing file (readJson): that must not take the time the notes need. Tested on every system.
+for (const [label, swaps] of [['', process.platform === 'win32'], ...(process.platform === 'win32' ? [] : [[' (as on Windows)', true]])]) test(`on a slow disk every call ends in time, keeps what it read, and the next one goes on${label}`, { timeout: 60_000 }, async (context) => {
+  const before = parts.swaps
+  parts.swaps = swaps
+  context.after(() => { parts.swaps = before })
   const area = space(context)
   const COUNT = 36
   for (let index = 0; index < COUNT; index += 1) area.put(`O${index % 3}/N${index}.fanote`, await archive({ text: `# ${index}\n[[N${(index + 1) % COUNT}]]\n` }))

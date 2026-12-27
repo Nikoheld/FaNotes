@@ -102,6 +102,8 @@ export async function startTextBoxApp({ label, notes, md = {}, settings = {} }) 
     socket.close()
     if (answer?.result?.exceptionDetails) throw new Error(`${call}: ${answer.result.exceptionDetails.exception?.description ?? 'failed'}`)
   }
+  /** Puts text (and HTML) on the clipboard, as another program does; paste with Ctrl+V. */
+  app.copy = (text, html) => inMain(`clipboard.write(${JSON.stringify(html ? { text, html } : { text })})`)
   /** The quit of the app menu (its `quit` role calls the same). */
   app.quitFromMenu = () => inMain('app.quit()')
   /** The X of the window: Electron raises the same `close` for it. */

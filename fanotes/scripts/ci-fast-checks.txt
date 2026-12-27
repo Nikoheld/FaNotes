@@ -253,6 +253,7 @@ check-ink-external-reload.mjs
 check-typing-arrival.mjs
 check-ink-arrival.cjs
 check-ink-step-carry.mjs
+check-list-merge.mjs
 # Used to run by hand only.
 check-checks-run.mjs
 check-ai-secrets.cjs

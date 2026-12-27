@@ -2201,6 +2201,7 @@
     <string name="section_merge_menu">Fusionner…</string>
     <string name="section_dissolve">Dissoudre la section</string>
     <string name="section_dissolve_hint">L’écriture reste sur la feuille.</string>
+    <string name="section_title_no_room">Le titre serait perdu : une note contient au maximum %1$d zones de texte. Supprime d’abord l’une d’elles.</string>
     <string name="section_title_dialog">Titre de la section</string>
     <string name="section_menu_label">Menu de la section</string>
     <string name="section_subsection_blocked">Une sous-section se place dans le corps d’une section ouverte. Touche là.</string>
@@ -2235,6 +2236,10 @@
     <string name="recovery_help">Ce travail n’a pas pu être enregistré normalement. Tu peux ouvrir une copie comme nouvelle note ou nouveau fichier. Elle reste ici jusqu’à ce que tu la supprimes.</string>
     <string name="recovery_empty_title">Aucune copie de secours</string>
     <string name="recovery_empty_body">Rien n’attend ici.</string>
+    <string name="leave_unsaved_title">Note non enregistrée</string>
+    <string name="leave_unsaved_body">Cette note n’a pas pu être enregistrée. Tes modifications sont conservées comme copie non enregistrée sous « %1$s ».</string>
+    <string name="leave_unsaved_stay">Rester</string>
+    <string name="leave_unsaved_leave">Quitter</string>
     <string name="recovery_notice_title">Du travail non enregistré a été gardé</string>
     <string name="recovery_unknown_note">Note inconnue</string>
     <string name="recovery_unknown_file">Fichier inconnu</string>

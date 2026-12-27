@@ -2145,6 +2145,7 @@
     <string name="section_merge_menu">Merge…</string>
     <string name="section_dissolve">Dissolve section</string>
     <string name="section_dissolve_hint">The ink stays on the page.</string>
+    <string name="section_title_no_room">The title would be lost: a note holds at most %1$d text boxes. Delete one first.</string>
     <string name="section_title_dialog">Section title</string>
     <string name="section_menu_label">Section menu</string>
     <string name="section_subsection_blocked">A subsection goes inside the body of an open section. Tap there.</string>
@@ -2178,6 +2179,10 @@
     <string name="recovery_help">This work could not be saved normally. You can open a copy as a new note or file. It stays here until you delete it.</string>
     <string name="recovery_empty_title">No recovery copies</string>
     <string name="recovery_empty_body">Nothing is waiting here.</string>
+    <string name="leave_unsaved_title">Note not saved</string>
+    <string name="leave_unsaved_body">This note could not be saved. Your changes are kept as an unsaved copy under “%1$s”.</string>
+    <string name="leave_unsaved_stay">Stay</string>
+    <string name="leave_unsaved_leave">Leave</string>
     <string name="recovery_notice_title">Unsaved work was kept</string>
     <string name="recovery_unknown_note">Unknown note</string>
     <string name="recovery_unknown_file">Unknown file</string>

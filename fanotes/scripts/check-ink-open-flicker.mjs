@@ -335,13 +335,45 @@ try {
       const { profile } = await cdp.send('Profiler.stop')
       fs.writeFileSync(path.join(process.env.FANOTES_INK_OPEN_PROFILE_DIR || os.tmpdir(), `ink-open-${label.replace(/\W+/gu, '-')}.cpuprofile`), JSON.stringify(profile))
     }
-    const report = await page.evaluate(([start, index, own, last]) => window.__inkOpen.report(start, index, own, last), [from, pane, name, previous])
-    summarize(label, report, budget)
+    const measure = (since) => page.evaluate(([start, index, own, last]) => window.__inkOpen.report(start, index, own, last), [since, pane, name, previous])
+    const report = await measure(from)
+    if (report.settledCount >= 50 || !previous || pane > 0) {
+      summarize(label, report, budget)
+      noteWrites(label)
+      return
+    }
+    // A small window (or a high display scale) opens a note at its middle, with the ink above the view: go to the ink the
+    // way a person does, and measure the way back to the note there. The opens are the same, so are the budgets.
     noteWrites(label)
+    const shown = await scrollToInk(name)
+    if (!shown) { summarize(label, report, budget); return }
+    console.log(`    ${label}: opened beside its ink, scrolled there`)
+    await fromTree(previous, previous === 'Anfang' ? 'md' : 'famd')()
+    await sleep(1200)
+    const back = await page.evaluate(() => performance.now())
+    await click()
+    await sleep(wait)
+    summarize(`${label}, at the ink`, await measure(back), budget)
+    noteWrites(`${label}, at the ink`)
   }
-  const fromTree = (name) => async () => {
+  /** Turns the mouse wheel over the first pane (above the notices at its bottom), up to the top of the sheet, until the note's ink is in view. */
+  const scrollToInk = async (name) => {
+    const spot = await page.evaluate(() => { const box = document.querySelector('.paper-view').getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height * 0.15 } })
+    await page.mouse.move(spot.x, spot.y)
+    for (let step = 0; step < 24; step += 1) {
+      await page.mouse.wheel(0, -120)
+      await sleep(300)
+      const { settledCount } = await page.evaluate((own) => window.__inkOpen.report(performance.now() - 100, 0, own, null), name)
+      if (settledCount < 50) continue
+      // The place is remembered a moment after the last turn.
+      await sleep(700)
+      return true
+    }
+    return false
+  }
+  const fromTree = (name, kind = 'famd') => async () => {
     await showSidebar(page)
-    await page.locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().dblclick()
+    await page.locator(`.file-tree__entry-button[data-path="${name}.${kind}"]`).first().dblclick()
   }
   const fromTab = (name) => () => page.locator('.note-tab', { hasText: name }).first().click()
   const startup = async (label, name, budget, { record = true } = {}) => {

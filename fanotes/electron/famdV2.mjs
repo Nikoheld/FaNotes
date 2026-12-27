@@ -235,10 +235,15 @@ const packPoints = (points, keepPointer) => {
   }
 }
 
+/** The packed block holds places from 0 to 1 only. A stroke that reaches beyond the page would be flattened onto its edge. */
+const reachesBeyondPage = (points) => points.some((point) => point?.x < 0 || point?.x > 1 || point?.y < 0 || point?.y > 1)
+
 const packStroke = (stroke) => {
   if (!stroke || typeof stroke !== 'object' || Array.isArray(stroke) || !Array.isArray(stroke.points)) {
     return stroke
   }
+  // Such a stroke keeps its plain points, the form of v1. Every reader takes a v2 stroke without `famdPts` as it is.
+  if (reachesBeyondPage(stroke.points)) return stroke
   const next = {}
   for (const key of Object.keys(stroke)) {
     if (PACKED_STROKE_KEYS.has(key)) continue

@@ -359,6 +359,8 @@ data class OpenNote(
     val inkFromCopy: Boolean = false,
     /** Of a `.fanote`: when the note was made. It tells this note from another one that gets its name later ([FanoteWorkspace.saving]). */
     val created: String? = null,
+    /** Of a loose PDF note: which PDF it had when it was read. The handwriting is never written beside another one ([OpenedPdf]). */
+    val pdf: OpenedPdf? = null,
 )
 
 /** SHA-256 (hex) of a note's `.famd` sidecar and of its Markdown file; null when that file was missing. */
@@ -586,6 +588,8 @@ class NoteStore(
         }
         var tooLarge = false
         val title = titleOf(normalized)
+        // Before the handwriting: a PDF that comes between the two is then seen as another one.
+        val pdf = if (extension == ".pdf") OpenedPdf.at(io, normalized) else null
         // A sidecar over the read limit is never decoded: the phone could not hold the file and the parsed document.
         val famdSize = io.size(famdPath)
         var famdBytes = if (famdSize > allowedBytes(famdPath, famdSize, limit)) {
@@ -673,6 +677,7 @@ class NoteStore(
             inkTooLarge = tooLarge || copy === InkCopy.TooLarge,
             diskStamp = stamp,
             inkFromCopy = copy is InkCopy.Page,
+            pdf = pdf,
         )
     }
 
@@ -773,7 +778,9 @@ class NoteStore(
             val famdChanged = famdOnDiskSha != stamp.famd && !own(famdPath, famdOnDiskSha)
             val mdSha = sha256OrNull(mdOnDisk)
             val mdChanged = markdownNote && mdSha != stamp.markdown && !own(note.path, mdSha)
-            if (mdChanged || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
+            // The PDF alone can be another note's or gone, too: before the first stroke there is no handwriting that could differ.
+            val pdfReplaced = note.pdf?.isAnother(io, note.path, stamp.famd) == true
+            if (mdChanged || pdfReplaced || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
                 throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, ink, now))
             }
             // Only boxes or statistics changed there: merge the boxes against the version this edit started from.
@@ -847,7 +854,7 @@ class NoteStore(
         }
         return workspaceFor().editing(path) { session ->
             val opened = session.store.readNote(session.mainTreePath, limit, exact)
-            opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN, created = session.meta.created)
+            opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN, created = session.meta.created, pdf = null)
         }
     }
 
@@ -943,16 +950,21 @@ class NoteStore(
      */
     private fun writeConflictCopy(note: OpenNote, withMarker: String, payload: JsonValue.Obj, ink: InkDocument, now: String): String {
         val at = runCatching { java.time.Instant.parse(now) }.getOrElse { java.time.Instant.now() }
-        val copyPath = freeConflictCopyPath(note.path, at)
+        // An editor whose note is gone saves again and again: its work goes on in the copy it has, unless somebody changed that one.
+        val had = note.pdf?.copy?.takeIf { io.exists(it.path) && sha256OrNull(io.read(companionPath(it.path, FAMD_EXTENSION))) == it.famd }
+        val copyPath = had?.path ?: freeConflictCopyPath(note.path, at)
         val copyFamd = if (copyPath.endsWith(FAMD_EXTENSION)) copyPath else companionPath(copyPath, FAMD_EXTENSION)
-        val body = withFreshInkId(withMarker, UUID.randomUUID().toString())
+        val inkId = had?.inkId ?: UUID.randomUUID().toString()
+        val body = withFreshInkId(withMarker, inkId)
         val famdBytes = writeFamdFile(body, payload, ink, "v2").bytes
         requireIntact(copyFamd, famdBytes)
-        if (note.kind == NoteKind.PDF) {
-            val pdf = io.read(note.path) ?: throw IllegalStateException("The PDF of this note is missing.")
+        if (note.kind == NoteKind.PDF && had == null) {
+            // Only the PDF this was drawn on. Without it nothing is written: the caller keeps the work in a recovery copy.
+            val pdf = (if (note.pdf != null) note.pdf.find(io, note) else io.read(note.path)) ?: throw IllegalStateException("The PDF of this note is missing.")
             io.write(copyPath, pdf)
         }
         io.write(copyFamd, famdBytes)
+        note.pdf?.copy = OpenedPdf.Copy(copyPath, inkId, sha256OrNull(famdBytes)!!)
         if (note.kind == NoteKind.MARKDOWN && !copyPath.endsWith(FAMD_EXTENSION)) {
             io.write(copyPath, markdownFileText(null, markdownFileBody(body)).encodeToByteArray())
         }
@@ -960,9 +972,18 @@ class NoteStore(
         return copyPath
     }
 
+    /** [text] as a conflict copy beside the task list or calendar [path], for an edit that cannot be merged. Returns its path. */
+    fun keepListCopy(path: String, text: String): String {
+        val copy = freeConflictCopyPath(path, java.time.Instant.now())
+        io.write(copy, text.encodeToByteArray())
+        onSaved(copy)
+        return copy
+    }
+
     private fun freeConflictCopyPath(path: String, at: java.time.Instant): String {
         val first = ch.fasrv.fanotes.sync.conflictCopyPath(path, deviceName(), at)
-        fun free(candidate: String) = !io.exists(candidate) && !io.exists(companionPath(candidate, FAMD_EXTENSION))
+        val names = namesBeside(first)
+        fun free(candidate: String) = !nameTaken(candidate, names)
         if (free(first)) return first
         val leaf = first.substringAfterLast('/')
         val dot = leaf.lastIndexOf('.')
@@ -1065,7 +1086,7 @@ class NoteStore(
         val name = safeNoteName(title)
         val folder = directory.trim('/')
         val path = if (folder.isEmpty()) "$name.md" else "$folder/$name.md"
-        if (io.exists(path) || io.exists(companionPath(path, FAMD_EXTENSION)) || io.exists(fanoteTwinOf(path))) {
+        if (nameTaken(path)) {
             throw IllegalStateException("A note named $name already exists")
         }
         val body = "# $name\n"
@@ -1104,30 +1125,19 @@ class NoteStore(
         createFolder(directory, stem)
     }
 
-    /**
-     * A note stem is one family: `.md`/`.markdown` text, a `.pdf` and the shared `.famd` sidecar.
-     * A plain Markdown note may have no `.famd` yet (it is only written once ink or boxes exist), so
-     * the text file itself must also block a PDF of the same name, and the other way round.
-     */
-    private fun noteFamilyTaken(path: String): Boolean =
-        listOf(FAMD_EXTENSION, ".md", ".markdown", ".pdf", ch.fasrv.fanotes.fanote.FANOTE_EXTENSION).any { extension ->
-            val sibling = companionPath(path, extension)
-            sibling != path && io.exists(sibling)
-        }
+    /** The names in the folder of [path], as [nameKey] compares them. */
+    private fun namesBeside(path: String): Set<String> = io.namesBeside(path)
+
+    private fun nameTaken(path: String, names: Set<String> = namesBeside(path), own: Set<String> = emptySet()): Boolean = io.nameTaken(path, names, own)
 
     /** Any file of the note family [archive] would belong to. */
     private fun archiveNameTaken(archive: String): Boolean =
-        listOf(ch.fasrv.fanotes.fanote.FANOTE_EXTENSION, ".md", ".markdown", ".pdf", FAMD_EXTENSION).any { io.exists(fanoteStem(archive) + it) }
+        namesBeside(archive).let { names -> FAMILY_ENDINGS.any { io.standsIn(names, fanoteStem(archive) + it) } }
 
     private fun nextFreeLeaf(directory: String, stem: String, extension: String): String {
-        fun taken(name: String): Boolean {
-            val leaf = name + extension
-            val folder = directory.trim('/')
-            val path = if (folder.isEmpty()) leaf else "$folder/$leaf"
-            if (io.exists(path)) return true
-            // A PDF and a Markdown note of one name would share one .famd (desktop `companionNameTaken`).
-            return (extension == ".md" || extension == ".pdf" || extension == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) && noteFamilyTaken(path)
-        }
+        val names = namesBeside(joinLeaf(directory, stem + extension))
+        // A PDF and a Markdown note of one name would share one .famd (desktop `stemGroupTaken`).
+        fun taken(name: String): Boolean = nameTaken(joinLeaf(directory, name + extension), names)
         if (!taken(stem)) return stem
         var index = 2
         while (taken("$stem $index")) index += 1
@@ -1143,11 +1153,10 @@ class NoteStore(
         val (stem, extension) = uploadNameParts(fileName)
         if (extension.equals(".tmp", ignoreCase = true)) throw IllegalArgumentException("A .tmp file cannot be uploaded")
         val folder = directory.trim('/')
-        val taken = io.list(folder).map { it.path.substringAfterLast('/').lowercase() }.toHashSet()
         fun path(leaf: String) = if (folder.isEmpty()) leaf else "$folder/$leaf"
+        val taken = namesBeside(path(stem + extension))
         val listName = extension.equals(ch.fasrv.fanotes.fanote.FANOTE_EXTENSION, ignoreCase = true) && takesManagedPlace(path(stem + extension))
-        fun clash(leaf: String) = leaf.lowercase() in taken ||
-            (extension.lowercase() in NOTE_FAMILY_EXTENSIONS && noteFamilyTaken(path(leaf))) ||
+        fun clash(leaf: String) = nameTaken(path(leaf), taken) ||
             // What it is shows once it is here: it may have the name of a list only when it is one.
             (listName && takesManagedPlace(path(leaf)))
         var leaf = stem + extension
@@ -1163,7 +1172,7 @@ class NoteStore(
             val target = openVaultFanote(io, path(leaf))?.use { archive ->
                 if (archive.readOnly || archive.kind == null) null
                 else if (wrongAtManagedPlace(wanted, archive)) labelledArchive(wanted, archive.kind, ::archiveNameTaken)
-                else wanted.takeIf { (stem + extension).lowercase() !in taken && !archiveNameTaken(wanted) }
+                else wanted.takeIf { nameKey(wanted) !in taken && !archiveNameTaken(wanted) }
             }
             if (target != null) {
                 io.move(path(leaf), target)
@@ -1232,7 +1241,7 @@ class NoteStore(
         val path = if (folder.isEmpty()) "$stem.pdf" else "$folder/$stem.pdf"
         val generator = newNoteArchiveGenerator(folder)
         val labelled = generator != null && takesManagedPlace(path)
-        if (io.exists(path) || noteFamilyTaken(path)) {
+        if (nameTaken(path)) {
             if (!labelled) throw IllegalStateException("A note named $stem already exists")
         }
         val now = isoNow()
@@ -1347,7 +1356,7 @@ class NoteStore(
         val folder = directory.trim('/')
         fun taken(name: String): Boolean {
             val path = if (folder.isEmpty()) "$name.md" else "$folder/$name.md"
-            return io.exists(path) || noteFamilyTaken(path)
+            return nameTaken(path)
         }
         var name = stem
         var index = 2
@@ -1361,7 +1370,10 @@ class NoteStore(
         val folder = io.list(parent).any { it.directory && it.path.trim('/') == path.trim('/') }
         val next = besideTheLists(path, renamedVaultPath(path, title, folder), folder)
         if (next == path) return path
-        if (io.exists(next) || (!folder && companionDestinationTaken(path, next))) {
+        // Its own files go along: `blatt` may become `Blatt`.
+        val own = if (folder) setOf(nameKey(path)) else (listOf(path) + companionFiles(path)).mapTo(HashSet(), ::nameKey)
+        val others = namesBeside(next) - own
+        if (io.exists(next) || (if (folder) nameKey(next) in others else nameTaken(next, others, own))) {
             throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
         }
         takeTo(path, next, folder)
@@ -1395,14 +1407,6 @@ class NoteStore(
         }
     }
 
-    /** A taken `.famd` or `.md` beside the new name would split one note across two files. */
-    private fun companionDestinationTaken(path: String, next: String): Boolean {
-        val extension = extensionOf(path).ifBlank { ".md" }
-        val companionExts = if (extension == FAMD_EXTENSION) listOf(".md", ".markdown") else listOf(FAMD_EXTENSION)
-        if (companionExts.any { io.exists(companionPath(next, it)) }) return true
-        return extension == ".pdf" && io.exists(companionPath(next, ".md"))
-    }
-
     fun moveEntry(path: String, destFolder: String): String {
         fanote?.closeUnder(normalize(path))
         val dest = destFolder.trim('/').replace('\\', '/')
@@ -1411,7 +1415,9 @@ class NoteStore(
         }
         val folder = isDirectory(path)
         val wanted = joinLeaf(dest, path.trim('/').substringAfterLast('/'))
-        val next = besideTheLists(path, wanted, folder).takeIf { it != wanted } ?: movedVaultPath(path, dest) { io.exists(it) }
+        val next = besideTheLists(path, wanted, folder).takeIf { it != wanted } ?: namesBeside(wanted).let { names ->
+            movedVaultPath(path, dest) { if (folder) io.standsIn(names, it) else nameTaken(it, names) }
+        }
         if (next == path) return path
         takeTo(path, next, folder)
         return next
@@ -1910,6 +1916,32 @@ class NoteStore(
 
 /** Extensions that take part in a note family (prose, PDF, `.famd` sidecar). */
 private val NOTE_FAMILY_EXTENSIONS = setOf(".md", ".markdown", ".pdf", FAMD_EXTENSION)
+private val FAMILY_ENDINGS = NOTE_FAMILY_EXTENSIONS + ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
+
+/**
+ * A file name as notes compare it: capitals and the two ways to write an umlaut make no other name. Windows, macOS and the
+ * shared storage of a tablet keep only one of them, and the desktop holds them for one (`lowerName` in note-companions.cjs).
+ */
+internal fun nameKey(path: String): String =
+    java.text.Normalizer.normalize(path.trimEnd('/').substringAfterLast('/'), java.text.Normalizer.Form.NFC).lowercase(java.util.Locale.GERMAN)
+
+/** The names in the folder of [path], as [nameKey] compares them. */
+internal fun VaultIo.namesBeside(path: String): Set<String> =
+    list(path.trim('/').substringBeforeLast('/', "")).mapTo(HashSet()) { nameKey(it.path) }
+
+internal fun VaultIo.standsIn(names: Set<String>, path: String): Boolean = nameKey(path) in names || exists(path)
+
+/**
+ * Whether a new file at [path] would take the name of another one, or the handwriting of another note. A note stem is one
+ * family: `.md`/`.markdown` text, a `.pdf` and the shared `.famd` (or the `.fanote` with all of it). A PDF or a text nobody has
+ * written on has no `.famd` yet, so the files themselves block each other (desktop `entryNameBlocked`, `stemGroupTaken`).
+ * [own]: the note's own files, as keys, which go along.
+ */
+internal fun VaultIo.nameTaken(path: String, names: Set<String> = namesBeside(path), own: Set<String> = emptySet()): Boolean {
+    if (nameKey(path) !in own && standsIn(names, path)) return true
+    if (extensionOf(path) !in FAMILY_ENDINGS) return false
+    return FAMILY_ENDINGS.map { companionPath(fanoteStem(path), it) }.any { nameKey(it) != nameKey(path) && nameKey(it) !in own && standsIn(names, it) }
+}
 
 /** Notes whose handwriting lives in a `.famd` of the same name. */
 private val FAMD_SIBLING_EXTENSIONS = listOf(".md", ".markdown", ".pdf")

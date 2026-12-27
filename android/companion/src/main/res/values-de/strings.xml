@@ -2145,6 +2145,7 @@
     <string name="section_merge_menu">Zusammenführen…</string>
     <string name="section_dissolve">Abschnitt auflösen</string>
     <string name="section_dissolve_hint">Die Schrift bleibt auf dem Blatt.</string>
+    <string name="section_title_no_room">Der Titel würde verloren gehen: Auf eine Notiz passen höchstens %1$d Textfelder. Lösche zuerst eines.</string>
     <string name="section_title_dialog">Abschnittstitel</string>
     <string name="section_menu_label">Abschnittsmenü</string>
     <string name="section_subsection_blocked">Ein Unterabschnitt gehört in den Inhalt eines offenen Abschnitts. Dort antippen.</string>
@@ -2178,6 +2179,10 @@
     <string name="recovery_help">Das konnte nicht normal gespeichert werden. Du kannst eine Kopie als neue Notiz oder Datei öffnen. Sie bleibt hier, bis du sie löschst.</string>
     <string name="recovery_empty_title">Keine Sicherungskopien</string>
     <string name="recovery_empty_body">Hier wartet nichts.</string>
+    <string name="leave_unsaved_title">Notiz nicht gespeichert</string>
+    <string name="leave_unsaved_body">Diese Notiz konnte nicht gespeichert werden. Deine Änderungen sind als ungespeicherte Kopie unter «%1$s» gesichert.</string>
+    <string name="leave_unsaved_stay">Bleiben</string>
+    <string name="leave_unsaved_leave">Verlassen</string>
     <string name="recovery_notice_title">Nicht gespeicherte Arbeit wurde gesichert</string>
     <string name="recovery_unknown_note">Unbekannte Notiz</string>
     <string name="recovery_unknown_file">Unbekannte Datei</string>

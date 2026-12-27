@@ -239,7 +239,8 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
 
 /**
  * Pen and finger input on the pad. After the first pen sample, fingers and palms are ignored
- * (the same pen-first rule as the page). Historical samples keep fast strokes smooth. Times are the event's own.
+ * (the same pen-first rule as the page). A palm that lies there before the pen or lands beside it changes nothing in the pen's
+ * stroke. Historical samples keep fast strokes smooth. Times are the event's own.
  */
 internal fun handlePad(
     event: MotionEvent,
@@ -249,11 +250,11 @@ internal fun handlePad(
     redraw: () -> Unit,
     finish: (List<PadPoint>) -> Unit,
 ): Boolean {
-    val tool = event.getToolType(0)
-    val pen = tool == MotionEvent.TOOL_TYPE_STYLUS
+    val penIndex = (0 until event.pointerCount).firstOrNull { event.getToolType(it) == MotionEvent.TOOL_TYPE_STYLUS }
+    val pen = penIndex != null
     if (pen && !penSeen) markPen()
-    if (!pen && (penSeen || tool == MotionEvent.TOOL_TYPE_ERASER)) return true
-    if (event.pointerCount > 1) return true
+    if (!pen && (penSeen || event.pointerCount > 1 || event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER)) return true
+    val index = penIndex ?: 0
     fun point(x: Float, y: Float, t: Long, pressure: Float, tilt: Float, orientation: Float) = PadPoint(
         x.toDouble(), y.toDouble(), t.toDouble(),
         if (pen) pressure.toDouble() else 0.5,
@@ -261,25 +262,34 @@ internal fun handlePad(
         Math.toDegrees(tilt.toDouble() * kotlin.math.cos(orientation.toDouble())),
         if (pen) "pen" else "touch",
     )
-    when (event.actionMasked) {
-        MotionEvent.ACTION_DOWN -> {
+    fun now() = point(event.getX(index), event.getY(index), event.eventTime, event.getPressure(index), event.getAxisValue(MotionEvent.AXIS_TILT, index), event.getOrientation(index))
+    fun done() {
+        finish(live.toList())
+        live.clear()
+    }
+    val action = event.actionMasked
+    // Another finger lands or lifts beside the one that writes.
+    if ((action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) && event.actionIndex != index) return true
+    when (action) {
+        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
             live.clear()
-            live += point(event.x, event.y, event.eventTime, event.pressure, event.getAxisValue(MotionEvent.AXIS_TILT), event.orientation)
+            live += now()
         }
         MotionEvent.ACTION_MOVE -> {
             if (live.isEmpty()) return true
-            for (index in 0 until event.historySize) {
-                live += point(event.getHistoricalX(index), event.getHistoricalY(index), event.getHistoricalEventTime(index), event.getHistoricalPressure(index), event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, index), event.getHistoricalOrientation(index))
+            for (step in 0 until event.historySize) {
+                live += point(event.getHistoricalX(index, step), event.getHistoricalY(index, step), event.getHistoricalEventTime(step), event.getHistoricalPressure(index, step), event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, index, step), event.getHistoricalOrientation(index, step))
             }
-            live += point(event.x, event.y, event.eventTime, event.pressure, event.getAxisValue(MotionEvent.AXIS_TILT), event.orientation)
+            live += now()
         }
-        MotionEvent.ACTION_UP -> {
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
             if (live.isEmpty()) return true
-            live += point(event.x, event.y, event.eventTime, event.pressure, event.getAxisValue(MotionEvent.AXIS_TILT), event.orientation)
-            finish(live.toList())
-            live.clear()
+            val revoked = android.os.Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0
+            if (!revoked) live += now()
+            if (pen && live.size > 1 || !revoked) done() else live.clear()
         }
-        MotionEvent.ACTION_CANCEL -> live.clear()
+        // The system took the gesture (notification shade, a call): what the pen wrote stays, a finger's stroke goes.
+        MotionEvent.ACTION_CANCEL -> if (pen && live.size > 1) done() else live.clear()
     }
     redraw()
     return true

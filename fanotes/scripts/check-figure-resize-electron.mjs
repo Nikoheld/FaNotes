@@ -167,12 +167,18 @@ try {
   check('the figure grows away from the fixed top-left corner', Math.abs(grown.figure.x - start.figure.x) < start.figure.w * 0.25 && Math.abs(grown.figure.y - start.figure.y) < start.figure.h * 0.25, JSON.stringify({ start: start.figure, grown: grown.figure }))
   const afterBox = await selectionBox()
   check('the box follows the bigger figure', Boolean(afterBox) && afterBox.w >= grown.figure.w - 1 && afterBox.w <= grown.figure.w + 60, JSON.stringify({ afterBox, figure: grown.figure }))
-  check('other ink stays put', JSON.stringify(grown.cyan) === JSON.stringify(start.cyan))
+  // Its edges, not its pixel count: the page can grow with the first change here, and its canvas has a whole number of rows.
+  check('other ink stays put', ['x', 'y', 'w', 'h'].every((key) => Math.abs(grown.cyan[key] - start.cyan[key]) < 0.7), JSON.stringify({ start: start.cyan, grown: grown.cyan }))
   strokes = await readStrokes((list) => list.some((stroke) => stroke.figureId && stroke.baseWidth > placed.baseWidth * 1.3))
   const saved = strokes.find((stroke) => typeof stroke.figureId === 'string')
   check('the saved figure is bigger (baseWidth) with a thicker line (figureLineWidth)',
     Boolean(saved) && saved.baseWidth > placed.baseWidth * 1.3 && saved.figureLineWidth > placed.figureLineWidth && saved.points.length === 1 && saved.figureId === placed.figureId,
     JSON.stringify(saved && [saved.baseWidth, saved.figureLineWidth, placed.baseWidth, placed.figureLineWidth]))
+
+  const savedInk = parseFamd(fs.readFileSync(notePath, 'utf8')).payload.ink
+  const savedBar = savedInk.strokes.find((stroke) => stroke.color === bar.color)
+  const drift = Math.max(...bar.points.map((point, k) => Math.hypot(savedBar.points[k].x * savedInk.sourceWidth - point.x * 900, savedBar.points[k].y * savedInk.sourceHeight - point.y * 1273)))
+  check('other ink is saved on its old spot', drift < 0.05, `${drift.toFixed(4)} px, page ${savedInk.sourceWidth} x ${savedInk.sourceHeight}`)
 
   // ---- Undo -----------------------------------------------------------------------------------------------
   await press('Control+z')

@@ -8,7 +8,11 @@ on:
       - 'fanotes/src/lib/homework*.ts'
       - 'fanotes/src/lib/collab/**'
       - 'fanotes/src/lib/heldTyping.ts'
+      - 'fanotes/src/lib/heldInk.ts'
       - 'fanotes/scripts/check-live-collab-*.mjs'
+      - 'fanotes/scripts/check-live-gesture-grow.mjs'
+      - 'fanotes/scripts/check-live-held-ink.mjs'
+      - 'fanotes/scripts/lib/gesture-board.mjs'
       - 'fanotes/src/lib/sync/api.ts'
       - 'fanotes/src/lib/sync/engine.ts'
       - 'fanotes/src/lib/managedNoteStore.ts'
@@ -29,7 +33,7 @@ concurrency:
 jobs:
   components:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: fanotes
@@ -56,6 +60,8 @@ jobs:
       # Two people in one note: text, cursors and ink. In writing-mode.yml they had no browser and skipped every time.
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-live-collab-ink.mjs
+      - run: node scripts/check-live-gesture-grow.mjs
+      - run: node scripts/check-live-held-ink.mjs
       - run: npm run check:homework-board-browser
       - run: npm run check:share-settings-browser
       - run: npm run check:deleted-cloud-notes-browser

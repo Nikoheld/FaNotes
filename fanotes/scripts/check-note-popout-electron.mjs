@@ -276,10 +276,15 @@ try {
 
   await check('a tab dragged out of the window (the real mouse)', async () => {
     await openTab('Dritte')
-    // Not by its title: that changes to the new note some 0.2 to 0.6 s after the tab, and a mouse on a window that did not move misses the tab.
-    command('main-bounds', 0, 0, 900, 900)
-    const main = async () => (await windows()).find((win) => !win.url.includes('#')).bounds
-    const placed = await until(async () => { const at = await main(); return at.x === 0 && at.y === 0 && at.height === 900 && at }, 'the main window is in the corner')
+    // A window is placed by its title, and that of the main window changes to the new note some 0.2 to 0.6 s after its tab is there.
+    // Asked for with the old one the window stays where it is and the mouse misses the tab: so until it stands in the corner.
+    const placed = await until(async () => {
+      const { title, bounds } = (await windows()).find((win) => !win.url.includes('#'))
+      if (bounds.x === 0 && bounds.y === 0 && bounds.height === 900) return bounds
+      command('bounds', title, 0, 0, 900, 900)
+      await sleep(200)
+      return null
+    }, 'the main window is in the corner')
     await until(() => page.evaluate(({ width, height }) => innerWidth === width && innerHeight === height, placed), 'the page has the size of its window')
     await sleep(300)
     const box = await page.locator('.note-tab', { hasText: 'Dritte' }).boundingBox()

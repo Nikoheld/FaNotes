@@ -218,7 +218,7 @@ try {
   assert.match(read('src/components/SyncConflictsPage.tsx'), /Diese Fassung behalten/)
   assert.match(read('src/components/SyncConflictsPage.tsx'), /Beide behalten/)
   assert.match(read('src/components/CalendarView.tsx'), /exportIcs/)
-  assert.match(read('src/components/HomeworkBoard.tsx'), /calendarMarkdownWithHomework/)
+  assert.match(read('src/lib/homeworkNote.ts'), /calendarMarkdownWithHomework/)
   // A list whose file cannot be read right now is never written: not by its page, not by a change made on top of it.
   {
     const { createManagedNoteStore, rewriteManagedNote } = await load('/src/lib/managedNoteStore.ts')
@@ -238,7 +238,7 @@ try {
   // Quick edits build on the latest requested list, not on the one of the last finished save (C2).
   {
     const board = read('src/components/HomeworkBoard.tsx')
-    assert.equal(board.match(/store\.pending\(\)/gu)?.length, 3, 'add, update and remove start from the pending list')
+    assert.equal(board.match(/store\.pending\(\)/gu)?.length, 4, 'add, update, remove and the edit form start from the pending list')
     assert.doesNotMatch(board, /\.\.\.document,\s*version/u)
     assert.doesNotMatch(board, /tasks: document\.tasks\.(filter|map)/u)
   }

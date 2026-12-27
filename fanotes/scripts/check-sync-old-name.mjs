@@ -207,12 +207,11 @@ const fillNote = (path) => async (d) => { await d.put(path, longNote('Alt')); aw
 const fillPdf = (path) => async (d) => { await d.put(path, pdf('alt')); await d.put(path.replace(/pdf$/u, 'famd'), ink('Tinte alt')); await d.put(`.fanotes/pdf-side/${path}.famd`, ink('Seite alt')); await d.put(pageText(path), JSON.stringify({ path, pages: ['alt'] })) }
 let born = Date.now() - 1e9
 /** An archive made now is a later note than every one before it. */
-const archive = async (body, created = new Date(born += 60_000).toISOString(), file = null) => {
+const archive = async (body, created = new Date(born += 60_000).toISOString(), file = null, now = new Date().toISOString()) => {
   const text = new TextEncoder().encode(body)
   const attached = file === null ? null : new TextEncoder().encode(file)
   const facts = (bytes) => ({ sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length })
   const source = await fanoteStore.core.fanoteContentHash({ 'note.md': facts(text), ...(attached ? { 'assets/daten.txt': facts(attached) } : {}) })
-  const now = new Date().toISOString()
   return Buffer.from((await fanoteStore.core.writeFanote({ kind: 'markdown', title: 'Heft', created, modified: now, generator: fanoteStore.generatorFor('0.0.0'), entries: new Map([['note.md', text], ...(attached ? [['assets/daten.txt', attached]] : []), ['preview.pdf', fanoteStore.placeholderPreviewPdf()]]), preview: { source } })).bytes)
 }
 const archiveText = async (d, path) => Buffer.from(await fanoteStore.core.openFanote(new Uint8Array(await fsp.readFile(join(d.root, path)))).read('note.md')).toString()
@@ -781,6 +780,83 @@ try {
       await Promise.all(['Zwei.pdf', 'Drei.pdf'].map((path) => goneFiles.during(path, async () => { await sleep(5); goneFiles.note(path.replace('pdf', 'famd')) })))
       assert.deepEqual([goneFiles.take('Zwei.pdf'), goneFiles.take('Drei.pdf'), goneFiles.take('Zwei.pdf')], [['Zwei.famd'], ['Drei.famd'], null])
     })
+  // Two notes of one size and time change names on a drive without a change time (it then says the same as the time of the file).
+  const DATES = ['2026-12-01T08:00:00.000Z', '2026-11-01T08:00:00.000Z']
+  const ONE = 'eins\n\nMilch und Brot\n'
+  const sameSize = async (date) => {
+    // Written at a moment of its own: a date that stands in the manifest twice takes less room.
+    const now = '2026-12-05T09:17:43.216Z'
+    const first = await archive(ONE, DATES[0], null, now)
+    for (let number = 1; number < 1e9; number = Math.ceil(number * 1.01)) {
+      const text = `eins\n\nBrot ${number.toString(36)}\n`
+      const second = await archive(text, date, null, now)
+      if (second.length === first.length) return { first, second, text }
+    }
+    throw new Error('no two notes of one size')
+  }
+  const withoutChangeTime = (d) => {
+    d.reads = []
+    const cut = (entry) => (entry && 'ctimeMs' in entry ? { ...entry, ctimeMs: entry.mtimeMs } : entry)
+    for (const name of ['scan', 'stat', 'write']) {
+      const real = d.host[name].bind(d.host)
+      d.host[name] = async (...args) => { const got = await real(...args); return Array.isArray(got) ? got.map(cut) : cut(got) }
+    }
+    const read = d.host.read.bind(d.host)
+    d.host.read = async (path, ...args) => { d.reads.push(path); if (path === d.locked) throw new Error('EBUSY'); return read(path, ...args) }
+  }
+  const twoOfOneSize = async (date) => {
+    const { first, second, text } = await sameSize(date)
+    const devices = await pair(async (d) => {
+      withoutChangeTime(d)
+      await d.put('Heft.fanote', first)
+      await d.put('Alt.fanote', second)
+      const time = Math.floor(Date.now() / 2000) * 2 - 600
+      for (const name of ['Heft.fanote', 'Alt.fanote']) await fsp.utimes(join(d.root, name), time, time)
+    }, true)
+    return [...devices, text]
+  }
+  const swapNames = async (d, full) => { await change(d, 'Heft.fanote', 'Weg.fanote'); await change(d, 'Alt.fanote', 'Heft.fanote'); if (full) await change(d, 'Weg.fanote', 'Alt.fanote') }
+  const notesOf = async (d) => Object.fromEntries(await Promise.all((await d.files()).filter((path) => path.endsWith('.fanote')).map(async (path) => [path, await archiveText(d, path)])))
+  for (const date of DATES) for (const full of [false, true]) for (const editor of ['nobody', 'here', 'there']) {
+    await check(`two notes of the same size and time ${full ? 'swap names' : 'move up one name'}, no change time, ${date === DATES[0] ? 'same' : 'other'} date, edited ${editor}: each text under its name`, async () => {
+      const [one, two, text] = await twoOfOneSize(date)
+      await swapNames(one, full)
+      await one.sync()
+      await two.sync()
+      const other = full ? 'Alt.fanote' : 'Weg.fanote'
+      assert.deepEqual(await notesOf(two), { [other]: ONE, 'Heft.fanote': text }, 'the other device after the swap')
+      const edited = text.replace('eins', 'eins neu')
+      if (editor !== 'nobody') { const d = editor === 'here' ? one : two; await d.put('Heft.fanote', await sameNote(d, 'Heft.fanote', edited)) }
+      await settle(one, two)
+      for (const d of [one, two]) assert.deepEqual(await notesOf(d), { [other]: ONE, 'Heft.fanote': editor === 'nobody' ? text : edited }, d.name)
+      assert.equal(one.engine.state.replaced, undefined)
+      one.reads.length = 0
+      await one.sync()
+      assert.deepEqual(one.reads.filter((path) => !path.startsWith('.fanotes/')), [], 'nothing changed: no file is read')
+    })
+  }
+  await check('a note that took the name cannot be read just now: nothing is overwritten, and it goes up later', async () => {
+    const [one, two, text] = await twoOfOneSize(DATES[1])
+    await swapNames(one, true)
+    one.locked = 'Heft.fanote'
+    await one.sync()
+    await two.sync()
+    await one.sync()
+    assert.equal(await archiveText(one, 'Heft.fanote'), text)
+    one.locked = null
+    await settle(one, two)
+    for (const d of [one, two]) assert.deepEqual(await notesOf(d), { 'Alt.fanote': ONE, 'Heft.fanote': text }, d.name)
+    assert.deepEqual([one.engine.state.gone, one.engine.state.replaced], [undefined, undefined])
+  })
+  await check('a note taken away and put back as it was, no change time: read once, nothing is sent', async () => {
+    const [one] = await twoOfOneSize(DATES[1])
+    await change(one, 'Heft.fanote', 'Weg.fanote')
+    await change(one, 'Weg.fanote', 'Heft.fanote')
+    const sent = one.uploads
+    await one.sync()
+    assert.equal(one.uploads, sent)
+    assert.deepEqual([one.engine.state.gone, one.engine.state.replaced], [undefined, undefined])
+  })
 } finally {
   await vite.close()
   httpServer.closeAllConnections?.()

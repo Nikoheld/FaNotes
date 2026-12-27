@@ -191,6 +191,12 @@ fun <T> planManagedNoteWrite(
     return ManagedNoteWrite.Write(merged)
 }
 
+/** True when a managed note read back is the text that was saved: only its line endings and its last line may differ. */
+fun sameManagedText(read: String?, saved: String): Boolean {
+    fun plain(text: String) = text.removePrefix("\uFEFF").replace("\r\n", "\n").trimEnd('\n')
+    return read != null && plain(read) == plain(saved)
+}
+
 /**
  * [local], computed from [base], united with [disk] entry by entry ([ch.fasrv.fanotes.sync.mergeManagedText]): what a
  * screen saves over a file that changed meanwhile. Null when that is not certain.

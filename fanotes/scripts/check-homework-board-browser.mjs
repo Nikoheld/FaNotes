@@ -2,14 +2,18 @@
 // that arrives from another device while the page is open is shown and survives the next edit here.
 // Usage: node scripts/check-homework-board-browser.mjs   Env: FANOTES_PLAYWRIGHT, FANOTES_CHROMIUM, FANOTES_CHECK_PORT.
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createServer } from 'vite'
 
 const chromiumPath = process.env.FANOTES_CHROMIUM ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 let chromium
 try { ({ chromium } = createRequire(import.meta.url)(process.env.FANOTES_PLAYWRIGHT ?? 'playwright-core')) } catch { console.log('homework-board-browser: skipped (no playwright-core)'); process.exit(77) }
-const server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 5354) } })
+// Its own package cache: a check that ran before leaves a half one, and the page then loads with two copies of React.
+const cacheDir = mkdtempSync(join(tmpdir(), 'fanotes-homework-vite-'))
+const server = await createServer({ cacheDir, logLevel: 'error', server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 5354) } })
 await server.listen()
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`
 const browser = await chromium.launch({ ...(chromiumPath ? { executablePath: chromiumPath } : {}), args: ['--no-sandbox', '--disable-gpu'] })
@@ -67,9 +71,24 @@ try {
   await page.waitForFunction(() => /"deletedTasks"/.test(window.__files.get('Hausaufgaben.md')))
   const after = await listed()
   assert.deepEqual([after.tasks.length, after.deletedTasks.length], [4, 1])
+
+  // Opened again after a restart: the filter is remembered, what was typed and not saved is not, and every task is there.
+  const title = page.locator('.homework-composer input[required]')
+  const filter = (name) => page.locator('.homework-filters button', { hasText: name })
+  await filter(/^(Erledigt|Done)$/).click()
+  await title.fill('Halb getippt')
+  await page.reload()
+  await title.waitFor()
+  assert.equal(await title.inputValue(), '', 'the form starts empty')
+  assert.match(await filter(/^(Erledigt|Done)$/).getAttribute('class') ?? '', /is-active/, 'the filter is remembered')
+  assert.equal(await done.count(), 0, 'no open task under "done"')
+  await filter(/^(Offen|Open)$/).click()
+  await done.first().waitFor({ timeout: 5000 })
+  assert.equal(await done.count(), 3, 'every open task is shown')
   assert.deepEqual(errors, [])
   console.log('homework-board-browser: ok')
 } finally {
   await browser.close()
   await server.close()
+  rmSync(cacheDir, { recursive: true, force: true })
 }

@@ -699,7 +699,7 @@ private fun NoteTabChip(
                 Box(
                     Modifier
                         .size(LocalTouch.current.tabCloseHitDp.dp)
-                        .alpha(if (showClose) 1f else 0f)
+                        .alpha(if (showClose) 1f else 0.5f)
                         .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.NOTE_TAB_CLOSE_RADIUS_DP).dp))
                         .background(
                             if (showClose && (closeHovered || closePressed)) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
@@ -787,7 +787,7 @@ private fun VaultSearchField(query: String, onQuery: (String) -> Unit, keys: Mod
             .fillMaxWidth()
             .padding(horizontal = ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_MARGIN_X_DP.dp)
             .padding(bottom = ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_MARGIN_BOTTOM_DP.dp)
-            .height(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_DP.dp)
+            .height(textDp(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_DP))
             .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_RADIUS_DP).dp))
             .background(if (hot) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
             .hoverable(interaction)
@@ -1068,23 +1068,25 @@ fun SearchScreen(
 fun HomeworkScreen(model: FaNotesViewModel) {
     val document by model.homework.collectAsStateWithLifecycle()
     val settings by model.deskSettings.collectAsStateWithLifecycle()
-    val status by model.message.collectAsStateWithLifecycle()
     val tree by model.tree.collectAsStateWithLifecycle()
     val subjectChoices = ch.fasrv.fanotes.desk.homeworkSubjectOptions(
         tree.filter { it.kind == ch.fasrv.fanotes.vault.NoteKind.FOLDER && ch.fasrv.fanotes.desk.isSubjectFolderName(it.name) }.map { it.name },
         document.tasks,
     )
-    var title by remember { mutableStateOf("") }
-    var subject by remember { mutableStateOf("") }
-    var due by remember { mutableStateOf(ch.fasrv.fanotes.desk.HOMEWORK_DEFAULT_DUE) }
+    // Stays while the app runs: a look at another page took what was typed.
+    remember { model.openTaskForm() }
+    val typed = model.typedTask()
+    var title by typed.title
+    var subject by typed.subject
+    var due by typed.due
     var planner by remember { mutableStateOf("list") }
     var filter by remember { mutableStateOf("open") }
     var showDone by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(LocalDate.now()) }
-    var dueTime by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf(ch.fasrv.fanotes.desk.HOMEWORK_DEFAULT_KIND) }
-    var priority by remember { mutableStateOf(ch.fasrv.fanotes.desk.HOMEWORK_DEFAULT_PRIORITY) }
+    var dueTime by typed.dueTime
+    var notes by typed.notes
+    var kind by typed.kind
+    var priority by typed.priority
     val stats = ch.fasrv.fanotes.desk.homeworkStats(document.tasks)
     val shownTasks = ch.fasrv.fanotes.desk.visibleHomeworkTasks(document.tasks, filter)
     val offered = subjectChoices.filter { choice ->
@@ -1171,37 +1173,6 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                 ),
                 filter,
             ) { filter = it }
-            Text(ui("Freigabe"), modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
-            Text(
-                ui("Teilt die Aufgabenliste mit dem Desktop und per Link. Die Zugangsdaten bleiben auf diesem Tablet."),
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-            )
-            var accessOpen by remember { mutableStateOf(settings["homework-channel"].orEmpty().isBlank()) }
-            if (settings["homework-channel"].orEmpty().isNotBlank()) {
-                TextButton(onClick = { accessOpen = !accessOpen }) { Text(ui(if (accessOpen) "Zugangsdaten ausblenden" else "Zugangsdaten anzeigen")) }
-            }
-            if (accessOpen) {
-                OutlinedTextField(
-                    settings["homework-channel"].orEmpty(),
-                    { model.updateDesk("homework-channel", it.trim()) },
-                    label = { Text(ui("Kanal-ID")) },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                )
-                OutlinedTextField(
-                    settings["homework-secret"].orEmpty(),
-                    { model.updateDesk("homework-secret", it.trim()) },
-                    label = { Text(ui("Geheimnis")) },
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    keyboardOptions = PasswordKeyboard,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Row {
-                TextButton(onClick = { model.generateHomeworkAccess() }) { Text(ui("Kanal erzeugen")) }
-                TextButton(onClick = { model.publishHomework() }) { Text(ui("Veröffentlichen")) }
-            }
-            if (!status.isNullOrBlank()) Text(ui(status.orEmpty()), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
             if (planner != "list") {
                 val days = ch.fasrv.fanotes.desk.homeworkPlannerDays(cursor, planner)
                 val byDate = shownTasks.filter { it.dueDate != null }.groupBy { it.dueDate }
@@ -1318,12 +1289,17 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                 }
             }
             val ordered = ch.fasrv.fanotes.desk.sortHomeworkTasks(shownTasks)
+            val doneShown = ch.fasrv.fanotes.desk.homeworkDoneBucketVisible(filter, showDone)
+            // The task went away under its form (another device, the filter): what was typed stays in reach.
+            model.editedTasksBeside(ordered.filter { doneShown || ch.fasrv.fanotes.desk.classifyHomeworkTask(it) != "done" }.map { it.id }.toSet()).forEach { (id, edited) ->
+                androidx.compose.runtime.key(id) { Box(Modifier.padding(top = 16.dp)) { HomeworkEditor(model, id, edited, columns) } }
+            }
             if (ordered.isEmpty()) {
                 HomeworkEmpty()
             }
             listOf("overdue", "today", "upcoming", "undated").forEach { bucket ->
                 val items = ordered.filter { ch.fasrv.fanotes.desk.classifyHomeworkTask(it) == bucket }
-                if (items.isNotEmpty()) HomeworkBucket(bucket, items, model)
+                if (items.isNotEmpty()) HomeworkBucket(bucket, items, model, columns)
             }
             if (ch.fasrv.fanotes.desk.homeworkDoneBucketVisible(filter, showDone)) {
                 val finished = ordered.filter { ch.fasrv.fanotes.desk.classifyHomeworkTask(it) == "done" }
@@ -1332,10 +1308,39 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                         "done",
                         finished,
                         model,
+                        columns,
                         toggle = ch.fasrv.fanotes.desk.homeworkDoneToggleLabel(filter, showDone),
                         onToggle = { showDone = !showDone },
                     )
                 }
+            }
+            Text(ui("Freigabe"), modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+            Text(
+                ui("Teilt die Aufgabenliste mit dem Desktop und per Link. Die Zugangsdaten bleiben auf diesem Tablet."),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+            )
+            var accessOpen by remember { mutableStateOf(false) }
+            TextButton(onClick = { accessOpen = !accessOpen }) { Text(ui(if (accessOpen) "Zugangsdaten ausblenden" else "Zugangsdaten anzeigen")) }
+            if (accessOpen) {
+                OutlinedTextField(
+                    settings["homework-channel"].orEmpty(),
+                    { model.updateDesk("homework-channel", it.trim()) },
+                    label = { Text(ui("Kanal-ID")) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                )
+                OutlinedTextField(
+                    settings["homework-secret"].orEmpty(),
+                    { model.updateDesk("homework-secret", it.trim()) },
+                    label = { Text(ui("Geheimnis")) },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = PasswordKeyboard,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (accessOpen || settings["homework-channel"].orEmpty().isNotBlank()) Row {
+                TextButton(onClick = { model.generateHomeworkAccess() }) { Text(ui("Kanal erzeugen")) }
+                TextButton(onClick = { model.publishHomework() }) { Text(ui("Veröffentlichen")) }
             }
         }
     }
@@ -1495,6 +1500,9 @@ private fun HomeworkHeaderActions(onOpen: () -> Unit, onClose: () -> Unit) {
     }
 }
 
+/** "Art" stands for a species in the catalogs. */
+private fun homeworkKindField() = if (ch.fasrv.fanotes.desk.ChromeText.language == "de") ch.fasrv.fanotes.desk.HOMEWORK_KIND_FIELD else "Typ"
+
 @Composable
 private fun HomeworkStatsRow(stats: ch.fasrv.fanotes.desk.HomeworkStats) {
     FlowRow(
@@ -1503,7 +1511,7 @@ private fun HomeworkStatsRow(stats: ch.fasrv.fanotes.desk.HomeworkStats) {
         verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.HOMEWORK_STATS_GAP_DP.dp),
     ) {
         HomeworkStat(stats.open, ch.fasrv.fanotes.desk.HOMEWORK_STAT_OPEN, warn = false)
-        HomeworkStat(stats.overdue, ch.fasrv.fanotes.desk.HOMEWORK_STAT_OVERDUE, warn = true)
+        HomeworkStat(stats.overdue, ch.fasrv.fanotes.desk.HOMEWORK_STAT_OVERDUE, warn = stats.overdue > 0)
         HomeworkStat(stats.today, ch.fasrv.fanotes.desk.HOMEWORK_STAT_TODAY, warn = false)
         HomeworkStat(stats.appointments, ch.fasrv.fanotes.desk.HOMEWORK_STAT_APPOINTMENTS, warn = false)
         HomeworkStat(stats.done, ch.fasrv.fanotes.desk.HOMEWORK_STAT_DONE, warn = false)
@@ -1558,6 +1566,7 @@ private fun HomeworkComposer(
     onPriority: (String) -> Unit,
     notes: String,
     onNotes: (String) -> Unit,
+    onCancel: (() -> Unit)? = null,
     onSubmit: () -> Unit,
 ) {
     val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_COMPOSER_RADIUS_DP).dp)
@@ -1600,8 +1609,10 @@ private fun HomeworkComposer(
             textWeight = ch.fasrv.fanotes.desk.HOMEWORK_NOTES_WEIGHT,
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            HomeworkAddButton(enabled = title.isNotBlank(), onClick = onSubmit)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+            if (onCancel != null) PromptButton("Abbrechen", primary = false, onClick = onCancel)
+            if (onCancel != null) PromptButton("Speichern", primary = true, enabled = title.isNotBlank(), onClick = onSubmit)
+            else HomeworkAddButton(enabled = title.isNotBlank(), onClick = onSubmit)
         }
     }
 }
@@ -1633,7 +1644,7 @@ private fun HomeworkComposerFields(
                 modifier = Modifier.weight(ch.fasrv.fanotes.desk.HOMEWORK_GROW_FR),
             )
             HomeworkSelect(
-                ch.fasrv.fanotes.desk.HOMEWORK_KIND_FIELD,
+                homeworkKindField(),
                 kind,
                 listOf(
                     "homework" to ch.fasrv.fanotes.desk.HOMEWORK_KIND_HOMEWORK,
@@ -1663,7 +1674,7 @@ private fun HomeworkComposerFields(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
                 HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_TASK_LABEL, title, onTitle, ch.fasrv.fanotes.desk.HOMEWORK_TASK_PLACEHOLDER, modifier = Modifier.weight(1f))
                 HomeworkSelect(
-                    ch.fasrv.fanotes.desk.HOMEWORK_KIND_FIELD,
+                    homeworkKindField(),
                     kind,
                     listOf(
                         "homework" to ch.fasrv.fanotes.desk.HOMEWORK_KIND_HOMEWORK,
@@ -1695,7 +1706,7 @@ private fun HomeworkComposerFields(
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
             HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_TASK_LABEL, title, onTitle, ch.fasrv.fanotes.desk.HOMEWORK_TASK_PLACEHOLDER, modifier = Modifier.fillMaxWidth())
             HomeworkSelect(
-                ch.fasrv.fanotes.desk.HOMEWORK_KIND_FIELD,
+                homeworkKindField(),
                 kind,
                 listOf(
                     "homework" to ch.fasrv.fanotes.desk.HOMEWORK_KIND_HOMEWORK,
@@ -1998,6 +2009,7 @@ private fun HomeworkBucket(
     bucket: String,
     items: List<ch.fasrv.fanotes.desk.HomeworkTask>,
     model: FaNotesViewModel,
+    columns: Int,
     toggle: String? = null,
     onToggle: () -> Unit = {},
 ) {
@@ -2040,17 +2052,51 @@ private fun HomeworkBucket(
         }
         Column(verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.HOMEWORK_CARDS_GAP_DP.dp)) {
             items.forEach { task ->
-                HomeworkTaskCard(task, bucket, { model.toggleHomework(task.id) }, { model.removeHomework(task.id) })
+                val typed = model.editedTask(task.id)
+                if (typed == null) HomeworkTaskCard(task, bucket, { model.toggleHomework(task.id) }, { model.editTask(task) }, { model.removeHomework(task.id) })
+                else HomeworkEditor(model, task.id, typed, columns)
             }
         }
     }
 }
+
+/** The form of a new task, filled with one that is there. */
+@Composable
+private fun HomeworkEditor(model: FaNotesViewModel, id: String, typed: TypedTask, columns: Int) = HomeworkComposer(
+    columns = columns,
+    title = typed.title.value,
+    onTitle = { typed.title.value = it.take(ch.fasrv.fanotes.desk.HOMEWORK_TITLE_LIMIT) },
+    kind = typed.kind.value,
+    onKind = { typed.kind.value = it },
+    subject = typed.subject.value,
+    onSubject = { typed.subject.value = it.take(ch.fasrv.fanotes.desk.HOMEWORK_SUBJECT_LIMIT) },
+    suggestions = emptyList(),
+    due = typed.due.value,
+    onDue = { typed.due.value = it },
+    dueTime = typed.dueTime.value,
+    onDueTime = { typed.dueTime.value = it },
+    priority = typed.priority.value,
+    onPriority = { typed.priority.value = it },
+    notes = typed.notes.value,
+    onNotes = { typed.notes.value = it.take(ch.fasrv.fanotes.desk.HOMEWORK_NOTES_LIMIT) },
+    onCancel = { model.closeEditedTask(id) },
+    onSubmit = {
+        val date = ch.fasrv.fanotes.desk.homeworkDueValue(typed.due.value)
+        val clock = ch.fasrv.fanotes.desk.homeworkTimeValue(typed.dueTime.value)
+        if (date == null || clock == null) model.message.value = "Datum als JJJJ-MM-TT und Uhrzeit als HH:MM eingeben."
+        else {
+            model.updateHomework(id, typed.title.value, typed.subject.value, date, typed.kind.value, clock, typed.notes.value, typed.priority.value)
+            model.closeEditedTask(id)
+        }
+    },
+)
 
 @Composable
 private fun HomeworkTaskCard(
     task: ch.fasrv.fanotes.desk.HomeworkTask,
     bucket: String,
     onToggle: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val ink = LocalStatusInk.current
@@ -2104,7 +2150,7 @@ private fun HomeworkTaskCard(
                     tint = accent,
                 )
             }
-            Column(Modifier.weight(1f).padding(top = 4.dp)) {
+            Column(Modifier.weight(1f).clickable(onClickLabel = ui("Bearbeiten"), onClick = onEdit).padding(top = 4.dp)) {
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2168,6 +2214,16 @@ private fun HomeworkTaskCard(
                     .size(ch.fasrv.fanotes.desk.HOMEWORK_CARD_ACTION_DP.dp)
                     .clip(actionShape)
                     .border(1.dp, rule, actionShape)
+                    .clickable(onClick = onEdit),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Edit, contentDescription = ui("Bearbeiten"), modifier = Modifier.size(15.dp), tint = ink.muted)
+            }
+            Box(
+                Modifier
+                    .size(ch.fasrv.fanotes.desk.HOMEWORK_CARD_ACTION_DP.dp)
+                    .clip(actionShape)
+                    .border(1.dp, rule, actionShape)
                     .hoverable(deleteHover)
                     .background(if (deleteHovered) danger.copy(alpha = 0.10f) else Color.Transparent)
                     .clickable(interactionSource = deleteHover, indication = null, onClick = onDelete),
@@ -2198,7 +2254,6 @@ private fun homeworkMix(base: Color, tint: Color, tintShare: Float): Color {
 @Composable
 fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImportIcs: () -> Unit = {}, onExportIcs: () -> Unit = {}) {
     val document by model.calendar.collectAsStateWithLifecycle()
-    val status by model.message.collectAsStateWithLifecycle()
     var dismissedReminders by remember { mutableStateOf(setOf<String>()) }
     val reminder = ch.fasrv.fanotes.desk.dueReminders(document, java.time.ZonedDateTime.now()).firstOrNull { it.key !in dismissedReminders }
     var month by remember { mutableStateOf(YearMonth.now()) }
@@ -2361,7 +2416,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.height(ch.fasrv.fanotes.desk.CAL_TOOL_DP.dp).clip(calShape).border(1.dp, calRule, calShape).background(MaterialTheme.colorScheme.surface).clickable {
+                Modifier.height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP)).clip(calShape).border(1.dp, calRule, calShape).background(MaterialTheme.colorScheme.surface).clickable {
                     anchor = LocalDate.now()
                     month = YearMonth.now()
                 }.padding(horizontal = 10.dp),
@@ -2398,7 +2453,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 }
             }
             Row(
-                Modifier.weight(1f).height(ch.fasrv.fanotes.desk.CAL_TOOL_DP.dp).widthIn(min = ch.fasrv.fanotes.desk.CAL_SEARCH_MIN_DP.dp).clip(calShape).border(1.dp, calRule, calShape).padding(horizontal = 8.dp),
+                Modifier.weight(1f).height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP)).widthIn(min = ch.fasrv.fanotes.desk.CAL_SEARCH_MIN_DP.dp).clip(calShape).border(1.dp, calRule, calShape).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -2424,7 +2479,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 listOf("day" to "Tag", "three" to "3 Tage", "week" to "Woche", "month" to "Monat", "agenda" to "Agenda").forEach { (id, label) ->
                     val active = view == id
                     Box(
-                        Modifier.height(ch.fasrv.fanotes.desk.CAL_TOOL_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent).clickable {
+                        Modifier.height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP)).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent).clickable {
                             view = id
                             if (id == "month") month = YearMonth.from(anchor)
                         }.padding(horizontal = 10.dp),
@@ -2436,7 +2491,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
             }
             Row(
                 Modifier
-                    .height(ch.fasrv.fanotes.desk.CAL_TOOL_DP.dp)
+                    .height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP))
                     .clip(calShape)
                     .background(MaterialTheme.colorScheme.primary)
                     .clickable { openNewEvent() }
@@ -2449,7 +2504,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
             }
             ch.fasrv.fanotes.desk.CAL_TOOLBAR_FILE_ACTIONS.zip(listOf(onExportIcs, onImportIcs)).forEach { (label, action) ->
                 Box(
-                    Modifier.height(ch.fasrv.fanotes.desk.CAL_TOOL_DP.dp).clip(calShape).border(1.dp, calRule, calShape).background(MaterialTheme.colorScheme.surface).clickable(onClick = action).padding(horizontal = 10.dp),
+                    Modifier.height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP)).clip(calShape).border(1.dp, calRule, calShape).background(MaterialTheme.colorScheme.surface).clickable(onClick = action).padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) { Text(ui(label), fontSize = 12.sp) }
             }
@@ -2465,7 +2520,6 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 TextButton(onClick = { dismissedReminders = dismissedReminders + reminder.key }) { Text(ui("Schliessen")) }
             }
         }
-        if (!status.isNullOrBlank()) Text(ui(status.orEmpty()), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
             }
             val calendarTail: @Composable () -> Unit = {
         Text("${ui("Am")} ${ch.fasrv.fanotes.desk.calendarDayLabel(anchor)}", modifier = Modifier.padding(top = 8.dp), fontWeight = FontWeight.SemiBold)
@@ -2477,7 +2531,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 onChange = { editor = it },
                 onDismiss = { editor = null },
                 onSave = {
-                    model.saveCalendarOccurrence(if (current.creating) null else current.key, current.toEvent())
+                    model.saveCalendarOccurrence(if (current.creating) null else current.key, current.opened ?: current.toEvent(), current.toEvent())
                     editor = null
                 },
                 onDuplicate = {
@@ -2509,10 +2563,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
             OutlinedTextField(title, { title = it }, label = { Text(ui("Neuer Termin")) }, modifier = Modifier.weight(1f))
             OutlinedTextField(time, { time = it }, label = { Text(ui("Uhrzeit")) }, modifier = Modifier.weight(0.5f))
             TextButton(onClick = {
-                if (title.isNotBlank()) {
-                    model.addCalendarEvent(title, day, calendarId, recurrence, time)
-                    title = ""
-                }
+                if (title.isNotBlank() && model.addCalendarEvent(title, day, calendarId, recurrence, time)) title = ""
             }) { Text(ui("Eintragen")) }
         }
             }
@@ -2696,8 +2747,10 @@ private fun CalendarMini(
         Text(ui(label), modifier = Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 12.sp, fontWeight = FontWeight(650))
         Text(ui("›"), modifier = Modifier.clickable(onClickLabel = ui("Nächster Zeitraum")) { onShift(1) }.padding(4.dp))
     }
+    // More than one letter of a large font does not fit into a column.
+    val letters = if (LocalDensity.current.fontScale > 1.3f) 1 else 3
     Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-        ch.fasrv.fanotes.desk.calendarRange("week", anchor).map { ch.fasrv.fanotes.desk.calendarWeekdayShort(it) }.forEach { day ->
+        ch.fasrv.fanotes.desk.calendarRange("week", anchor).map { ch.fasrv.fanotes.desk.calendarWeekdayShort(it).take(letters) }.forEach { day ->
             Text(day.uppercase(ch.fasrv.fanotes.desk.calendarLocale()), modifier = Modifier.weight(1f), textAlign = TextAlign.Center, fontSize = 12.sp, fontWeight = FontWeight(700), letterSpacing = 0.04.em, color = LocalStatusInk.current.muted)
         }
     }
@@ -2711,7 +2764,7 @@ private fun CalendarMini(
                 Box(
                     Modifier
                         .weight(1f)
-                        .height(ch.fasrv.fanotes.desk.CAL_MINI_CELL_DP.dp)
+                        .height(textDp(ch.fasrv.fanotes.desk.CAL_MINI_CELL_DP))
                         .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
                         .background(if (selected) LocalStatusInk.current.panelActive else Color.Transparent)
                         .clickable { onSelect(date) },
@@ -2772,7 +2825,7 @@ private fun MonthGrid(
     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
         val rowCount = weeks.size.coerceAtLeast(1)
         val availableDp = maxHeight.value.roundToInt().coerceAtLeast(0)
-        val rowDp = ch.fasrv.fanotes.desk.monthRowHeightDp(availableDp, rowCount, ch.fasrv.fanotes.desk.CAL_MONTH_CELL_MIN_DP)
+        val rowDp = ch.fasrv.fanotes.desk.monthRowHeightDp(availableDp, rowCount, textDp(ch.fasrv.fanotes.desk.CAL_MONTH_CELL_MIN_DP).value.roundToInt())
         val scrolls = with(LocalDensity.current) { (rowDp * rowCount).dp.roundToPx() > maxHeight.roundToPx() }
         val rowScroll = rememberScrollState()
         Column(
@@ -2805,7 +2858,7 @@ private fun MonthGrid(
                 ) {
                     Box(
                         Modifier
-                            .size(ch.fasrv.fanotes.desk.CAL_MONTH_DAY_DP.dp)
+                            .size(textDp(ch.fasrv.fanotes.desk.CAL_MONTH_DAY_DP))
                             .clip(CircleShape)
                             .clickable { onSelect(date) },
                         contentAlignment = Alignment.Center,
@@ -3095,7 +3148,8 @@ private fun TimedBlock(
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    val resizing = down.position.y >= size.height - handlePx
+                    // A task has no length.
+                    val resizing = down.position.y >= size.height - handlePx && !ch.fasrv.fanotes.desk.isHomeworkEventId(slice.event.id)
                     var total = Offset.Zero
                     var moved = false
                     val finished = drag(down.id) { change ->
@@ -3127,12 +3181,13 @@ private fun TimedBlock(
             }
             .padding(horizontal = ch.fasrv.fanotes.desk.CAL_EVENT_PAD_X_DP.dp, vertical = ch.fasrv.fanotes.desk.CAL_EVENT_PAD_Y_DP.dp),
     ) {
-        Text(slice.event.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, fontWeight = FontWeight(650), maxLines = 2)
-        Text(
-            "%02d:%02d".format(slice.originStart.hour, slice.originStart.minute),
-            color = LocalStatusInk.current.muted,
-            fontSize = 12.sp,
-        )
+        // A short one has room for its title only.
+        val clock = "%02d:%02d".format(slice.originStart.hour, slice.originStart.minute)
+        if (height < 48f) Text(slice.event.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight(650), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        else Column {
+            Text(slice.event.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight(650), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(clock, color = LocalStatusInk.current.muted, fontSize = 12.sp, lineHeight = 15.sp)
+        }
     }
 }
 
@@ -3283,12 +3338,12 @@ private fun EventsOn(
 ) {
     document.events.filter { ch.fasrv.fanotes.desk.occurrencesOn(it, day) }.forEach { event ->
         val repeat = when (event.recurrence) {
-            "daily" -> " · täglich"
-            "weekly" -> " · wöchentlich"
-            "monthly" -> " · monatlich"
-            "yearly" -> " · jährlich"
-            else -> ""
-        }
+            "daily" -> "Täglich"
+            "weekly" -> "Wöchentlich"
+            "monthly" -> "Monatlich"
+            "yearly" -> "Jährlich"
+            else -> null
+        }?.let { " · " + ui(it).replaceFirstChar(Char::lowercase) }.orEmpty()
         val clock = ch.fasrv.fanotes.desk.eventClock(event)?.let { "$it " }.orEmpty()
         val swatch = document.calendars.find { it.id == event.calendarId }?.color
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -3303,18 +3358,19 @@ private fun EventsOn(
             }
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton(onClick = { onEdit(event) }) { Text(ui("Bearbeiten")) }
-                TextButton(onClick = { model.shiftCalendarEvent(event.id, 1) }) { Text(ui("+1 Tag")) }
+                val series = event.recurrence != "none" && event.recurrence.isNotBlank()
+                TextButton(onClick = { model.shiftCalendarEvent(event.id, 1) }) { Text(ui(if (series) "Serie +1 Tag" else "+1 Tag")) }
                 TextButton(onClick = { model.duplicateCalendarEvent(event.id) }) { Text(ui("Kopie")) }
-                if (event.recurrence != "none" && event.recurrence.isNotBlank()) {
+                if (series) {
                     TextButton(onClick = { model.skipCalendarOccurrence(event.id, day.toString()) }) { Text(ui("Auslassen")) }
                 }
-                TextButton(onClick = { model.deleteCalendarEvent(event.id) }) { Text(ui("Löschen")) }
+                TextButton(onClick = { model.deleteCalendarEvent(event.id) }) { Text(ui(if (series) ch.fasrv.fanotes.desk.CAL_EDITOR_DELETE_SERIES else "Löschen")) }
             }
         }
     }
 }
 
-private data class CalendarDraft(
+internal data class CalendarDraft(
     val key: String,
     val id: String,
     val calendarId: String,
@@ -3334,9 +3390,14 @@ private data class CalendarDraft(
     val creating: Boolean = false,
     /** The stored event: what this form does not show (interval, weekdays, fields of a newer app) stays as it is. */
     val source: CalendarEvent? = null,
-)
+    /** What [toEvent] gave when the form opened: the difference to it is what the user changed. */
+    val opened: CalendarEvent? = null,
+) {
+    /** Stands for a due task: only what a task has can be changed here. */
+    val ofTask get() = source?.let { ch.fasrv.fanotes.desk.isHomeworkEventId(it.id) } == true
+}
 
-private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
+internal fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
     val window = calendarOccurrenceWindow(event, day)
     val start = window.first
     val end = window.second
@@ -3346,7 +3407,7 @@ private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
         key = "${event.id}@$day",
         id = event.id,
         calendarId = event.calendarId,
-        title = event.title,
+        title = if (ch.fasrv.fanotes.desk.isHomeworkEventId(event.id)) event.title.removePrefix(TASK_DONE_MARK) else event.title,
         startDate = start.take(10),
         endDate = end.take(10),
         startTime = if (allDay) "09:00" else start.substringAfter('T').take(5).ifBlank { "09:00" },
@@ -3360,7 +3421,7 @@ private fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
         exceptionDates = event.exceptionDates,
         detaches = repeating && day.toString() != event.start.take(10),
         source = event,
-    )
+    ).let { it.copy(opened = it.toEvent()) }
 }
 
 private fun draftForCreate(
@@ -3376,7 +3437,7 @@ private fun draftForCreate(
         key = "$id@$day",
         id = id,
         calendarId = calendarId,
-        title = "Neuer Termin",
+        title = "",
         startDate = if (allDay) day.toString() else start.toLocalDate().toString(),
         endDate = if (allDay) day.toString() else end.toLocalDate().toString(),
         startTime = "%02d:%02d".format(start.hour, start.minute),
@@ -3420,8 +3481,8 @@ private fun coversSlice(
     }
 }
 
-private fun CalendarDraft.toEvent(): CalendarEvent {
-    val cleanTitle = title.replace(Regex("""\s+"""), " ").trim().ifEmpty { "Neuer Termin" }
+internal fun CalendarDraft.toEvent(): CalendarEvent {
+    val cleanTitle = title.replace(Regex("""\s+"""), " ").trim().ifEmpty { if (ofTask) source!!.title.removePrefix(TASK_DONE_MARK) else ui(ch.fasrv.fanotes.desk.CAL_EDITOR_TITLE) }
     return (source ?: CalendarEvent(id = id, calendarId = calendarId, title = cleanTitle, start = "", end = "")).copy(
         id = id,
         calendarId = calendarId,
@@ -3451,19 +3512,27 @@ private fun CalendarEventEditor(
     onOpenNote: () -> Unit,
 ) {
     var error by remember(draft.key) { mutableStateOf("") }
+    // A tap beside the dialog or Back closes it only while nothing was changed; "Abbrechen" drops what was typed.
+    val untouched = remember(draft.key) { draft }
+    val closeUntouched = { if (draft == untouched) onDismiss() }
     val calendarName = document.calendars.find { it.id == draft.calendarId }?.name ?: ch.fasrv.fanotes.desk.CAL_EDITOR_CALENDAR
     val save = {
         val dates = runCatching {
             LocalDate.parse(draft.startDate.trim())
-            LocalDate.parse(draft.endDate.trim())
+            if (!draft.ofTask) LocalDate.parse(draft.endDate.trim())
+            if (!draft.ofTask && draft.recurrence != "none" && draft.recurrenceUntil.isNotBlank()) LocalDate.parse(draft.recurrenceUntil.trim())
             if (!draft.allDay) {
                 java.time.LocalTime.parse(draft.startTime.trim())
-                java.time.LocalTime.parse(draft.endTime.trim())
+                if (!draft.ofTask) java.time.LocalTime.parse(draft.endTime.trim())
             }
         }
-        if (dates.isFailure) error = ch.fasrv.fanotes.desk.CAL_EDITOR_DATE_ERROR else onSave()
+        val backwards = dates.isSuccess && !draft.ofTask && (draft.endDate.trim() < draft.startDate.trim() ||
+            !draft.allDay && draft.endDate.trim() == draft.startDate.trim() && draft.endTime.trim() < draft.startTime.trim())
+        if (dates.isFailure) error = ch.fasrv.fanotes.desk.CAL_EDITOR_DATE_ERROR
+        else if (backwards) error = "Das Ende liegt vor dem Beginn."
+        else onSave()
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = closeUntouched, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
         val card = remember { MutableInteractionSource() }
         val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_EDITOR_RADIUS_DP).dp)
@@ -3475,7 +3544,7 @@ private fun CalendarEventEditor(
             Modifier
                 .fillMaxSize()
                 .background(Color(ch.fasrv.fanotes.desk.CAL_EDITOR_SCRIM))
-                .clickable(interactionSource = scrim, indication = null, onClick = onDismiss),
+                .clickable(interactionSource = scrim, indication = null, onClick = closeUntouched),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -3503,10 +3572,11 @@ private fun CalendarEventEditor(
                 CalEditorInput(
                     draft.title,
                     { onChange(draft.copy(title = it.take(240))) },
+                    placeholder = ch.fasrv.fanotes.desk.CAL_EDITOR_TITLE,
                     contentDescription = ui(ch.fasrv.fanotes.desk.CAL_EDITOR_TITLE),
                     title = true,
                 )
-                CalEditorMenu(ch.fasrv.fanotes.desk.CAL_EDITOR_CALENDAR, calendarName, document.calendars.map { it.id to it.name }) {
+                if (!draft.ofTask) CalEditorMenu(ch.fasrv.fanotes.desk.CAL_EDITOR_CALENDAR, calendarName, document.calendars.map { it.id to it.name }) {
                     onChange(draft.copy(calendarId = it))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3515,7 +3585,7 @@ private fun CalendarEventEditor(
                 }
                 if (draft.allDay) {
                     CalEditorField(ch.fasrv.fanotes.desk.CAL_EDITOR_START, draft.startDate, { onChange(draft.copy(startDate = it.take(10))) })
-                    CalEditorField(ch.fasrv.fanotes.desk.CAL_EDITOR_END, draft.endDate, { onChange(draft.copy(endDate = it.take(10))) })
+                    if (!draft.ofTask) CalEditorField(ch.fasrv.fanotes.desk.CAL_EDITOR_END, draft.endDate, { onChange(draft.copy(endDate = it.take(10))) })
                 } else {
                     CalEditorWhen(
                         ch.fasrv.fanotes.desk.CAL_EDITOR_START,
@@ -3524,7 +3594,7 @@ private fun CalendarEventEditor(
                         draft.startTime,
                         { onChange(draft.copy(startTime = it.take(5))) },
                     )
-                    CalEditorWhen(
+                    if (!draft.ofTask) CalEditorWhen(
                         ch.fasrv.fanotes.desk.CAL_EDITOR_END,
                         draft.endDate,
                         { onChange(draft.copy(endDate = it.take(10))) },
@@ -3532,23 +3602,23 @@ private fun CalendarEventEditor(
                         { onChange(draft.copy(endTime = it.take(5))) },
                     )
                 }
-                if (!draft.detaches) {
-                    CalEditorMenu(ch.fasrv.fanotes.desk.CAL_EDITOR_REPEAT, ch.fasrv.fanotes.desk.calEditorRepeatLabel(draft.recurrence), ch.fasrv.fanotes.desk.CAL_EDITOR_REPEATS) {
+                if (!draft.detaches && !draft.ofTask) {
+                    CalEditorMenu("Wiederholung", ui(ch.fasrv.fanotes.desk.calEditorRepeatLabel(draft.recurrence)), ch.fasrv.fanotes.desk.CAL_EDITOR_REPEATS.map { (id, label) -> id to ui(label) }) {
                         onChange(draft.copy(recurrence = it))
                     }
                     if (draft.recurrence != "none") {
                         CalEditorField(ch.fasrv.fanotes.desk.CAL_EDITOR_UNTIL, draft.recurrenceUntil, { onChange(draft.copy(recurrenceUntil = it.take(10))) })
                     }
                 }
-                CalEditorField(ch.fasrv.fanotes.desk.CAL_EDITOR_LOCATION, draft.location, { onChange(draft.copy(location = it.take(160))) })
+                if (!draft.ofTask) CalEditorField(ch.fasrv.fanotes.desk.CAL_EDITOR_LOCATION, draft.location, { onChange(draft.copy(location = it.take(160))) })
                 CalEditorField(ch.fasrv.fanotes.desk.CAL_EDITOR_NOTES, draft.notes, { onChange(draft.copy(notes = it.take(4000))) }, singleLine = false)
-                CalEditorField(
+                if (!draft.ofTask) CalEditorField(
                     ch.fasrv.fanotes.desk.CAL_EDITOR_NOTE,
                     draft.notePath,
                     { onChange(draft.copy(notePath = it.take(400))) },
                     placeholder = ch.fasrv.fanotes.desk.CAL_EDITOR_NOTE_HINT,
                 )
-                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                if (error.isNotEmpty()) Text(ui(error), color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.CAL_EDITOR_ACTION_GAP_DP.dp),
@@ -3559,7 +3629,7 @@ private fun CalendarEventEditor(
                         if (draft.notePath.isNotBlank()) {
                             CalEditorAction(ch.fasrv.fanotes.desk.CAL_EDITOR_OPEN_NOTE, Icons.Filled.CalendarMonth, onClick = onOpenNote)
                         }
-                        CalEditorAction(ch.fasrv.fanotes.desk.CAL_EDITOR_DELETE_ONE, Icons.Filled.Delete, danger = true, onClick = onDeleteOne)
+                        CalEditorAction(if (draft.recurrence == "none") "Löschen" else ch.fasrv.fanotes.desk.CAL_EDITOR_DELETE_ONE, Icons.Filled.Delete, danger = true, onClick = onDeleteOne)
                         if (draft.recurrence != "none") {
                             CalEditorAction(ch.fasrv.fanotes.desk.CAL_EDITOR_DELETE_SERIES, danger = true, onClick = onDeleteSeries)
                         }
@@ -3604,7 +3674,7 @@ private fun CalEditorWhen(
             Text(ui(label), fontSize = ch.fasrv.fanotes.desk.CAL_EDITOR_LABEL_SP.sp, color = LocalStatusInk.current.muted)
             CalEditorInput(date, onDate)
         }
-        Box(Modifier.widthIn(min = 88.dp)) { CalEditorInput(time, onTime, contentDescription = ui(label)) }
+        Box(Modifier.weight(0.5f)) { CalEditorInput(time, onTime, contentDescription = ui(label)) }
     }
 }
 
@@ -3652,7 +3722,7 @@ private fun CalEditorInput(
             .then(if (contentDescription.isNotEmpty()) Modifier.semantics { this.contentDescription = contentDescription } else Modifier),
     ) {
         if (value.isEmpty() && placeholder.isNotEmpty()) {
-            Text(ui(placeholder), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+            Text(ui(placeholder), fontSize = if (title) ch.fasrv.fanotes.desk.CAL_EDITOR_TITLE_SP.sp else 12.sp, color = LocalStatusInk.current.muted)
         }
         BasicTextField(
             value = value,
@@ -3685,7 +3755,7 @@ private fun CalEditorAction(
     val border = if (primary) MaterialTheme.colorScheme.onSurface else rule
     Row(
         Modifier
-            .height(ch.fasrv.fanotes.desk.CAL_EDITOR_ACTION_DP.dp)
+            .height(textDp(ch.fasrv.fanotes.desk.CAL_EDITOR_ACTION_DP))
             .clip(shape)
             .background(fill)
             .border(1.dp, border, shape)
@@ -4039,6 +4109,9 @@ fun FaNotesConfirmDialog(request: PendingConfirm, onConfirm: () -> Unit, onDismi
     }
 }
 
+private fun overviewDay(modifiedMs: Long): String = if (modifiedMs <= 0L) "—"
+else java.time.format.DateTimeFormatter.ofPattern("dd. MMM", ch.fasrv.fanotes.desk.calendarLocale()).format(java.time.Instant.ofEpochMilli(modifiedMs).atZone(java.time.ZoneId.systemDefault()))
+
 @Composable
 fun OverviewScreen(
     model: FaNotesViewModel,
@@ -4070,7 +4143,7 @@ fun OverviewScreen(
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.weight(1.6f)) {
                 Text(ui("Deine Ordner"), fontWeight = FontWeight.SemiBold)
-                Text(ch.fasrv.fanotes.desk.overviewFolderCountLabel(picture.folders.size), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                Text(ui(if (picture.folders.size == 1) "1 Eintrag" else ch.fasrv.fanotes.desk.overviewFolderCountLabel(picture.folders.size)), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
                 if (picture.folders.isEmpty()) {
                     Text(ui("Noch keine Ordner"), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
                     Text(ui("Lege einen Fachordner an oder schreibe eine Notiz. Die Übersicht füllt sich automatisch."), fontSize = 13.sp)
@@ -4094,9 +4167,9 @@ fun OverviewScreen(
                             )
                             Text("${folder.noteCount}", fontSize = 13.sp)
                         }
-                        ch.fasrv.fanotes.desk.overviewSubfolderLabel(folder.subfolders)?.let { Text(ui(it), fontSize = 12.sp) }
-                        Text(ch.fasrv.fanotes.desk.overviewLatestLabel(folder), fontSize = 13.sp)
-                        Text(ch.fasrv.fanotes.desk.overviewModifiedLabel(folder.latestModifiedMs), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        if (folder.subfolders > 0) Text("${folder.subfolders} ${ui("Unterordner")}", fontSize = 12.sp)
+                        Text(folder.latestTitle ?: ui("Erste Notiz anlegen"), fontSize = 13.sp)
+                        Text(overviewDay(folder.latestModifiedMs), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
                     }
                 }
             }
@@ -4197,9 +4270,9 @@ fun CardsScreen(model: FaNotesViewModel) {
             }
         } else "${queue.size} Karten in dieser Notiz"
         Text(ch.fasrv.fanotes.desk.ChromeText.ui(summary), fontSize = 13.sp)
-        Text(ui("Fragen stehen unter ## Lernfragen, der Plan in fanotes-cards-v1. Definitionskarten und Bildtafeln zählen mit."), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+        Text(ui("Fragen stehen in der Notiz unter ## Lernfragen. Definitionskarten und Bildtafeln zählen mit."), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
         if (current == null) {
-            Text(ui(if (wholeDeck && deck.loading) "Einen Moment …" else if (wholeDeck && deck.cards.isEmpty()) "Noch keine Karten. Schreibe in einer Notiz unter ## Lernfragen Frage-Antwort-Paare, oder öffne eine Notiz und tippe auf Karten erstellen (braucht ein KI-Modell)." else if (wholeDeck) "Alles gelernt: In keiner Notiz ist heute eine Karte fällig." else "In dieser Notiz sind keine Karten fällig."), modifier = Modifier.padding(vertical = 24.dp))
+            Text(ui(if (wholeDeck && deck.loading) "Einen Moment …" else if (wholeDeck && deck.cards.isEmpty()) "Noch keine Karten. Schreibe in einer Notiz unter ## Lernfragen Fragen mit Antworten." else if (wholeDeck) "Alles gelernt: In keiner Notiz ist heute eine Karte fällig." else "In dieser Notiz sind keine Karten fällig."), modifier = Modifier.padding(vertical = 24.dp))
         } else {
             val card = current.card
             val picture by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, card.frontImage) {
@@ -5635,20 +5708,20 @@ fun StudyScreen(model: FaNotesViewModel) {
         if (overview == null) {
             Text(ui("Wird gelesen …"), modifier = Modifier.padding(top = 12.dp))
         } else {
-            Text("${overview.notes} Seiten", modifier = Modifier.padding(top = 12.dp))
-            Text("Auf Seiten  ${ch.fasrv.fanotes.desk.formatStudyDuration(overview.dwellMs)}", modifier = Modifier.padding(top = 8.dp))
-            Text("Tippen  ${ch.fasrv.fanotes.desk.formatStudyDuration(overview.typingMs)}")
-            Text("Handschrift  ${ch.fasrv.fanotes.desk.formatStudyDuration(overview.inkMs)}")
-            Text("Tinte  ${kotlin.math.round(overview.inkMm).toInt()} mm")
+            Text(if (overview.notes == 1) ui("1 Seite") else ch.fasrv.fanotes.desk.chromeFormat("{1} Seiten", overview.notes.toString()) { ui(it) }, modifier = Modifier.padding(top = 12.dp))
+            Text("${ui("Auf Seiten")}  ${ch.fasrv.fanotes.desk.formatStudyDuration(overview.dwellMs)}", modifier = Modifier.padding(top = 8.dp))
+            Text("${ui("Tippen")}  ${ch.fasrv.fanotes.desk.formatStudyDuration(overview.typingMs)}")
+            Text("${ui("Handschrift")}  ${ch.fasrv.fanotes.desk.formatStudyDuration(overview.inkMs)}")
+            Text("${ui("Tinte")}  ${kotlin.math.round(overview.inkMm).toInt()} mm")
             val peak = overview.dwellByWeekday.maxOrNull()?.coerceAtLeast(1) ?: 1L
             Row(Modifier.fillMaxWidth().padding(top = 16.dp).height(120.dp), verticalAlignment = Alignment.Bottom) {
                 // dwellByWeekday is indexed from Sunday (0); the week reads Monday first like the calendar.
-                ch.fasrv.fanotes.desk.STUDY_WEEKDAY_ORDER.forEach { (index, label) ->
+                ch.fasrv.fanotes.desk.STUDY_WEEKDAY_ORDER.forEach { (index, _) ->
                     val value = overview.dwellByWeekday.getOrElse(index) { 0L }
                     val bar = (4 + (value.toFloat() / peak.toFloat()) * 88).dp
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(bar).background(MaterialTheme.colorScheme.primary))
-                        Text(ui(label), fontSize = 11.sp)
+                        Text(ch.fasrv.fanotes.desk.calendarWeekdayShort(LocalDate.of(2026, 12, 27).plusDays(index.toLong())), fontSize = 11.sp)
                     }
                 }
             }
@@ -7321,7 +7394,7 @@ private fun SettingCopy(
 @Composable
 private fun ThemeChoiceGrid(settings: Map<String, String>, onPick: (String) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val columns = if (maxWidth >= 640.dp) 4 else 2
+        val columns = if (maxWidth >= 640.dp) 4 else 3
         Column(verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.THEME_CHOICE_GAP_DP.dp)) {
             ch.fasrv.fanotes.desk.THEME_CHOICES.chunked(columns).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.THEME_CHOICE_GAP_DP.dp)) {
@@ -8115,7 +8188,7 @@ private fun SettingsPage(
                             SettingSegments(listOf("system" to "System", "de" to "Deutsch", "en" to "English", "fr" to "Français", "it" to "Italiano"), current) { model.updateDesk("ui-language", it) }
                         }
                         SettingRow("Arbeitsflächen-Design", "Dekoriert den Hintergrund dezent, ohne vom Inhalt abzulenken.") {
-                            SettingSegments(ch.fasrv.fanotes.desk.WORKSPACE_BACKGROUNDS, background) { model.updateDesk("background", it) }
+                            SettingSegments(ch.fasrv.fanotes.desk.WORKSPACE_BACKGROUNDS.map { (id, label) -> id to if (id == "gradient" && ch.fasrv.fanotes.desk.ChromeText.language != "de") "Farbverlauf" else label }, background) { model.updateDesk("background", it) }
                         }
                         SettingRow("Akzentfarbe", "Färbt Auswahl, Fokus und interaktive Elemente.", modifier = Modifier.settingsAnchor("appearance", "settings-accent", anchorY)) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -8634,7 +8707,7 @@ private fun SettingsPage(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(ch.fasrv.fanotes.desk.SETTINGS_FOOTER_DP.dp)
+                    .height(textDp(ch.fasrv.fanotes.desk.SETTINGS_FOOTER_DP))
                     .padding(start = 25.dp, end = 19.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -8646,7 +8719,7 @@ private fun SettingsPage(
                 )
                 Box(
                     Modifier
-                        .height(31.dp)
+                        .height(textDp(31))
                         .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
                         .background(MaterialTheme.colorScheme.onSurface)
                         .clickable(onClick = onClose)
