@@ -4,7 +4,7 @@ import { getUiLanguage } from '../i18n'
 import type { AppSettings, BootstrapData, DrawingLibraryDocument, FaNotesApi, PaperStyle, ServerBackupState, UpdateState, VaultEntry, WorksheetDocument } from '../types'
 import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, type TrashSnapshot } from './browserTrash'
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
-import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd } from './famd'
+import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd, stripFamdPayload } from './famd'
 import { famdWithText } from './webNoteRecord'
 import { archivedNoteInk, noteContentLinkedToInk, noteInkMarkerId } from './noteInkLink'
 import {
@@ -32,6 +32,7 @@ import { askBrowserAi, chatWithBrowserAi, listBrowserAiModels, transformWithBrow
 import { entriesBelowFolder, uniqueVaultPath } from './webVaultPaths'
 import { createBrowserAddonsApi } from './addons/browserAddonsApi'
 import { createBrowserSyncHost } from './sync/browserSyncHost'
+import { noteTextFingerprint } from '../../electron/noteTextMark.mjs'
 import { LINK_PLACE_FIELDS, mergeListById } from '../../electron/listMerge.mjs'
 import { WEB_ARCHIVE_READ_ONLY_MESSAGE, WebArchiveStore, dropRestoredShadows, type WebArchiveInfo } from './fanote/webArchives'
 import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from './spellingResources'
@@ -123,9 +124,11 @@ const requestResult = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, re
 
 // Set while the page is hidden or closing: its last text box save has to issue the IndexedDB write synchronously.
 let pageClosing = false
+// Closing for good: nothing that has to be read first gets written any more.
+let pageGone = false
 if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', () => { pageClosing = true })
-  window.addEventListener('pageshow', () => { pageClosing = false })
+  window.addEventListener('pagehide', () => { pageClosing = true; pageGone = true })
+  window.addEventListener('pageshow', () => { pageClosing = false; pageGone = false })
   // A hidden tab may be frozen or discarded without another event, so its saves take the same path.
   document.addEventListener('visibilitychange', () => { pageClosing = document.visibilityState === 'hidden' })
 }
@@ -367,15 +370,18 @@ export function createBrowserApi(): FaNotesApi {
   /**
    * Changes one note record. It is read and written back inside one transaction, so two saves of the same note that
    * overlap (a text box and the page statistics, or another tab) both stay. `change` gives the new text, null leaves it.
+   * `expect`: the versions of the note's text the record may hold (`writeFile`); another one refuses the save with NOTE_STALE,
+   * and the next read of the note gives that one. Such a save reads the record also in a tab that is only hidden: going to
+   * another tab is what hides it, and that one may have saved the note since.
    */
-  const rewriteRecord = async (path: string, change: (stored: string | undefined) => string | null): Promise<FileRecord | undefined> => {
+  const rewriteRecord = async (path: string, change: (stored: string | undefined) => string | null, expect?: readonly string[]): Promise<FileRecord | undefined> => {
     const transaction = database.transaction('files', 'readwrite')
     const done = transactionDone(transaction)
     // Awaited below; a read that fails first reports its own error.
     done.catch(() => undefined)
     const store = transaction.objectStore('files')
     // While the page is closing a read round trip would outlive it, and the write must be queued at once.
-    const stored = pageClosing && !rewrites.has(path) ? undefined : await (() => {
+    const stored = (expect ? pageGone : pageClosing) && !rewrites.has(path) ? undefined : await (() => {
       const read = new Promise<FileRecord | undefined>((resolve, reject) => {
         const request = store.get(path)
         request.onsuccess = () => resolve(request.result as FileRecord | undefined)
@@ -387,6 +393,12 @@ export function createBrowserApi(): FaNotesApi {
       void read.then(() => queueMicrotask(forget), forget)
       return read
     })()
+    if (expect && stored && !expect.includes(noteTextFingerprint(stripFamdPayload(stored.content)))) {
+      files.set(path, stored)
+      cachedTree = null
+      await done
+      throw new Error(`NOTE_STALE: ${fileName(path)} holds a version this tab has not seen.`)
+    }
     const existing = stored ?? files.get(path)
     const content = change(existing?.content)
     if (content === null) {
@@ -1149,7 +1161,7 @@ export function createBrowserApi(): FaNotesApi {
       pageText.set(path, record)
       return record
     },
-    writeFile: async (rawPath, content) => {
+    writeFile: async (rawPath, content, guard) => {
       await ready
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, true)
@@ -1183,15 +1195,8 @@ export function createBrowserApi(): FaNotesApi {
         noteHistory.set(logical, next)
       }
       // A `.famd` holds more than the text that is saved here.
-      if (/\.famd$/iu.test(path)) {
-        const saved = await rewriteRecord(path, (stored = '') => famdWithText(stored, content))
-        return { modifiedAt: saved!.modifiedAt }
-      }
-      const record = { path, content, modifiedAt: new Date().toISOString() }
-      await write('files', (store) => { store.put(record) })
-      files.set(path, record)
-      cachedTree = null
-      return { modifiedAt: record.modifiedAt }
+      const saved = await rewriteRecord(path, /\.famd$/iu.test(path) ? (stored = '') => famdWithText(stored, content) : () => content, guard?.expect)
+      return { modifiedAt: saved!.modifiedAt }
     },
     listNoteHistory: async (rawPath) => {
       await ready

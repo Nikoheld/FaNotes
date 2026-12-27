@@ -978,10 +978,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun awaitPenUp(ink: ch.fasrv.fanotes.ink.InkSession, edited: () -> Unit) {
         var waited = 0L
-        while (ink.livePoints.isNotEmpty() && waited < PEN_UP_WAIT_MS) {
+        while ((ink.livePoints.isNotEmpty() || ink.erasing) && waited < PEN_UP_WAIT_MS) {
             kotlinx.coroutines.delay(PEN_UP_STEP_MS)
             waited += PEN_UP_STEP_MS
         }
+        // An eraser whose end never came: what it took stays taken, and nothing waits for it again.
+        if (ink.erasing) ink.endErase()
         if (ink.livePoints.isNotEmpty() && ink.endStroke(style.value, isoNow()) != null) edited()
     }
 

@@ -897,7 +897,7 @@ class SyncEngine(
         if (table.foreignVault != null) return FileSyncStatus.Waiting(FileSyncWait.PAUSED)
         val base = table.files[path]
         // The record of an upload the server answered (or of a version taken from it) names exactly this file.
-        if (base != null && base.revision > 0 && base.sha256.isNotEmpty() && base.size == local.size && base.mtimeMs == local.mtimeMs) {
+        if (base != null && base.revision > 0 && base.sha256.isNotEmpty() && base.size == local.size && base.mtimeMs == local.mtimeMs && path !in table.replaced) {
             return FileSyncStatus.Done(base.revision)
         }
         unicodeTwins[path]?.let { return FileSyncStatus.Failed(FileSyncProblem.DUPLICATE_NAME, unicodeTwinReason(it)) }
@@ -1052,15 +1052,37 @@ class SyncEngine(
      * A file that is the known one (never gone, or put back unchanged) is none. The marks of a conversion do not count.
      * The task list and the calendar, loose or as an archive, are never one: the app writes them anew by itself, and a short or
      * empty list must not go up over the full one. They keep the rules they have.
+     * Another note can have the size and the time of the old one (two of one template, written at once or on a drive that keeps
+     * times in steps of two seconds), so under a mark an equal file is read as well: there are few of them.
      */
-    private fun noteReplaced(table: EngineState, entries: List<SyncScanEntry>) {
+    private suspend fun noteReplaced(table: EngineState, entries: List<SyncScanEntry>, currentHost: SyncHost) {
         if (table.replaced.isNotEmpty()) entries.mapTo(HashSet()) { it.path }.let { present -> table.replaced.removeAll { it !in present || it !in table.files || managedKindOfPath(it) != null } }
         if (table.pendingDeletes.isEmpty()) return
         for (entry in entries) {
             val base = table.files[entry.path] ?: continue
             if (managedKindOfPath(entry.path) != null) continue
-            if ((base.size != entry.size || base.mtimeMs != entry.mtimeMs) && isPendingDelete(table, entry.path)) table.replaced += entry.path
+            if (entry.path in table.replaced || !isPendingDelete(table, entry.path)) continue
+            if (base.size != entry.size || base.mtimeMs != entry.mtimeMs || holdsAnotherFile(entry, base, currentHost)) table.replaced += entry.path
         }
+    }
+
+    /** Whether the file here is not the one [base] tells of, by what is in it. One that cannot be read counts as another: the upload looks again. */
+    private suspend fun holdsAnotherFile(entry: SyncScanEntry, base: LocalBase, currentHost: SyncHost): Boolean = try {
+        val here = if (currentHost.streams) localStreamHash(entry.path, currentHost)?.first else sha256Hex(currentHost.read(entry.path))
+        when {
+            here == null || base.sha256.isEmpty() || here == base.sha256 -> false
+            entry.size > MAX_FANOTE_MERGE_BYTES -> true
+            else -> currentHost.read(entry.path).let { bytes ->
+                // Converted on two devices, packed by another writer or with other line endings the same note has other bytes than the common version.
+                identitySyncBytes(entry.path, bytes)?.let { sha256Hex(it) } != base.contentSha256 ||
+                    // A record of an older build knows no date: the same content is then the same note.
+                    (base.created.isNotEmpty() && dateHere(entry.path, bytes) != base.created)
+            }
+        }
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        true
     }
 
     /**
@@ -1823,7 +1845,7 @@ class SyncEngine(
         settleLeaving(table, currentHost)
         markGone(table, takeGone())
         if (table.pendingDeletes.isNotEmpty()) {
-            noteReplaced(table, currentHost.scan().filter { acceptsPath(it.path) })
+            noteReplaced(table, currentHost.scan().filter { acceptsPath(it.path) }, currentHost)
             persistState()
         }
         val pending = mutableListOf<SyncRemoteEntry>()
@@ -2442,7 +2464,7 @@ class SyncEngine(
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         markGone(table, takeGone())
         val consideredDeletes = table.pendingDeletes.associateWith { goneCounts[it] }
-        noteReplaced(table, entries)
+        noteReplaced(table, entries, currentHost)
         if (consideredDeletes.isNotEmpty()) persistState()
         // A refusal is forgotten once its file changed or is gone; the new version is tried again.
         val byPath = entries.associateBy { it.path }
@@ -2467,7 +2489,7 @@ class SyncEngine(
             if (entry.size > syncMaxFileBytes || pathBusy(entry.path) || refusedAsTooLarge(entry)) return@filter false
             if (entry.path in awaitingDownload) return@filter false
             val base = table.files[entry.path]
-            base == null || base.size != entry.size || base.mtimeMs != entry.mtimeMs || entry.mtimeMs == 0L || base.sha256.isEmpty()
+            base == null || base.size != entry.size || base.mtimeMs != entry.mtimeMs || entry.mtimeMs == 0L || base.sha256.isEmpty() || entry.path in table.replaced
         }
         val missing = table.files.keys.filter { acceptsPath(it) && it !in present && !pathBusy(it) }
         // A conversion mark of a file the server no longer has (deleted elsewhere) has nothing left to do.
@@ -2517,7 +2539,7 @@ class SyncEngine(
                 express.await()
                 if (stopRequested) return@send
                 val sent = table.files[entry.path]
-                if (sent != null && sent.size == entry.size && sent.mtimeMs == entry.mtimeMs) {
+                if (sent != null && sent.size == entry.size && sent.mtimeMs == entry.mtimeMs && entry.path !in table.replaced) {
                     uploads += 1
                     done += 1
                     return@send

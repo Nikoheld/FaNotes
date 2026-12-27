@@ -85,7 +85,7 @@ try {
   // calendar mapping
   const events = calendar.schoolCalendarEvents(base)
   assert.equal(events.length, 3)
-  assert.ok(events.every((event) => event.id.startsWith('school:') && event.calendarId === 'school'))
+  assert.ok(events.every((event) => event.id.startsWith('school:') && event.calendarId === 'school-timetable'), 'not the id of the own calendar Schule')
   const cancelledEvent = calendar.schoolCalendarEvents({ ...base, events: [lesson('l1', '2026-12-08', '08:00', '08:45', 'Mathe', { marker: 'cancelled' })], exams: [] })[0]
   assert.equal(calendar.schoolInfo(cancelledEvent).state, 'cancelled')
   assert.equal(calendar.schoolInfo(events.find((event) => event.id.includes('e1'))).kind, 'exam')
