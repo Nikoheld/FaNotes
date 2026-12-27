@@ -204,6 +204,8 @@ await uiFlow('ui dialogs electron', {
     await rule.selectOption('daily'); await save.click()
     ok('the first event of a series asks as well', await choice.waitFor({ timeout: 4000 }).then(() => true, () => false) && /"id": "turnen"[^}]*"recurrence": "weekly"/u.test(fs.readFileSync(file('Kalender.md'), 'utf8')))
     await page.keyboard.press('Escape')
+    // The changed event stays open on Escape.
+    if (await editor.count()) await editor.getByRole('button', { name: 'Abbrechen' }).click()
     await page.locator('.cal-side-head button').click({ timeout: 3000 }).catch(() => undefined)
   })
 })
