@@ -13,7 +13,7 @@ import { createServer } from 'vite'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const FORMS = ['md', 'fanote']
-const PER_FORM = ['line', 'ink', 'together', 'twice', 'first-start', 'unreadable', 'older-file', 'offline-join', 'late-room', 'deleted', 'crash', 'normal', 'unknown-origin', 'reader', 'typed-on', 'server-lost', 'unsent', 'slow-room', 'window-behind', 'no-memory']
+const PER_FORM = ['line', 'ink', 'together', 'twice', 'first-start', 'unreadable', 'older-file', 'offline-join', 'late-room', 'deleted', 'crash', 'normal', 'unknown-origin', 'reader', 'typed-on', 'server-lost', 'unsent', 'slow-room', 'window-behind', 'no-memory', 'taken-for-me', 'taken-ink']
 const SCENES = ['rules', 'rename', 'two-shares', ...FORMS.flatMap((form) => PER_FORM.map((name) => `${name}:${form}`))]
 const wanted = process.argv.includes('--scene') ? process.argv[process.argv.indexOf('--scene') + 1] : null
 
@@ -71,7 +71,7 @@ const finish = async (code) => { await vite.close(); rmSync(directory, { recursi
 if (scene === 'rules') {
   const Y = await import('yjs')
   const { fileUpdate, spanUpdate } = await vite.ssrLoadModule('/src/lib/collab/fileIntoLive.ts')
-  const { lineEdits, mergeFileText } = await vite.ssrLoadModule('/src/lib/sync/liveText.ts')
+  const { holdsChanges, lineEdits, mergeFileText } = await vite.ssrLoadModule('/src/lib/sync/liveText.ts')
   const { applyTextEdits } = await vite.ssrLoadModule('/src/lib/sync/shareMerge.mjs')
   let seed = 7
   const random = (below) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 2147483648 * below) }
@@ -106,6 +106,9 @@ if (scene === 'rules') {
   assert.equal(spanUpdate(Y.encodeStateAsUpdate(doc), `a\n${INK}\nb`, `a\n${INK2}\nb`), null, 'an anchor is never changed letter by letter')
   assert.equal(spanUpdate(Y.encodeStateAsUpdate(doc), 'a\n<!-- x\n{"k":1}\n-->', 'a\n<!-- x\n{"k":2}\n-->'), null, 'nor data inside a comment')
   assert.equal(mergeFileText(null, 'eins zwei\ndrei', 'eins\ndrei'), 'eins zwei\ndrei', 'a line that was only typed on is not there twice')
+  assert.equal(holdsChanges('a\nb', 'a\nb\nneu', 'a\nb\nneu'), true, 'the room has the line')
+  assert.equal(holdsChanges('a\nneu', 'a\nneu', 'a\nneu\nneu'), false, 'the same line typed once more is a line of its own')
+  assert.equal(holdsChanges('a\nb', 'a\nb\nneu', 'a\nneu'), false, 'a line taken out here does not come back')
   await finish(0)
 }
 
@@ -536,6 +539,26 @@ const scenes = {
     ben.slow = null
     await both('von Anna', 'Als Datei getippt', 'Aus der Sitzung')
   },
+  // Anna is in the session. Ben's line, typed in it without a connection, reaches her by his file first; then he comes back with the
+  // same line still unsent in his live document.
+  async 'taken-for-me'(line = 'LOKAL') {
+    await session()
+    await anna.open(apath)
+    await ben.open(bpath)
+    ben.offline = true
+    ben.type(`${line}\n`)
+    await sleep(1_300)
+    await ben.leave()
+    anna.type('Anna tippt weiter\n')
+    await online(ben)
+    if (form === 'md') await until(() => has(anna.note.ytext.toString(), line), 'Anna has it from his file')
+    else await sleep(5_000)
+    await ben.open(bpath)
+    await sleep(2_000)
+    await both(line, 'Anna tippt weiter', 'Aus der Sitzung', 'Skalarprodukt')
+    assert.equal(ben.note.ytext.toString(), anna.note.ytext.toString())
+  },
+  async 'taken-ink'() { await scenes['taken-for-me'](INK) },
   // A line Ben typed into the plain file goes into the session, but his file never reaches the share before Anna's does.
   async unsent() {
     await session()

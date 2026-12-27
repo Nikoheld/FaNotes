@@ -18,7 +18,7 @@ import { decryptBytes, encryptBytes, fromBase64, toBase64, type SyncKeys } from 
 import { sameEditAt } from '../sameEdit'
 import { minimalReplacement } from '../textReplacement'
 import { plainLines } from '../sync/liveText'
-import { fileUpdate, spanUpdate } from './fileIntoLive'
+import { fileUpdate, spanUpdate, unsentText } from './fileIntoLive'
 import { LiveAwareness, type LivePresenceState } from './liveAwareness'
 
 export type LiveSendBody = { k: 'u' | 'p' | 'i' | 's'; d: string; upTo?: number }
@@ -101,6 +101,8 @@ const COMPACT_AFTER_BYTES = 200 * 1024
 const COMPACT_IDLE_MS = 4_000
 const SNAPSHOT_INSTEAD_OF_UPDATE_BYTES = 180 * 1024
 const SAVE_DEBOUNCE_MS = 1_000
+/** How long after the opening somebody else may still be taking in what this device typed without a connection. */
+const UNSENT_WATCH_MS = 10_000
 
 const aad = (channel: string, kind: 'u' | 'p') => `live:${channel}:${kind}`
 const nextFrame = (task: () => void) => {
@@ -264,6 +266,12 @@ export class LiveChannel {
       this.status = 'connecting'
       return { ok: false, reason: 'idle' }
     }
+    if (online && cached?.pending && baseState && baseDocText !== null && this.options.canWrite && this.atServer.length) {
+      // Typed here without a connection, and in the room already by way of this person's file: once is enough.
+      this.unsent = unsentText(Y.mergeUpdates(this.atServer), baseState, baseDocText)
+      this.unsentUntil = Date.now() + UNSENT_WATCH_MS
+      this.dropTaken()
+    }
     let diverged: string | null = null
     let rebuilt = false
     const noHistory = Y.encodeStateVector(this.doc).length <= 1
@@ -318,6 +326,15 @@ export class LiveChannel {
     if (!this.options.canWrite) return text
     Y.applyUpdate(this.doc, update, LOCAL_ORIGIN)
     return null
+  }
+
+  /** What was typed here without a connection, watched for a moment after the opening (see `unsentText`). */
+  private unsent: ReturnType<typeof unsentText> | null = null
+  private unsentUntil = 0
+
+  private dropTaken() {
+    if (!this.unsent) return
+    if (Date.now() > this.unsentUntil || this.unsent.drop(this.doc, LOCAL_ORIGIN)) this.unsent = null
   }
 
   /** The join was given up: whatever this open put into the document stays out of the room, the outbox and the cache. */
@@ -467,6 +484,7 @@ export class LiveChannel {
     // An update that depends on one we never saw waits in Yjs; fetch the full history once.
     const store = this.doc.store as unknown as { pendingStructs: unknown; pendingDs: unknown }
     if (store.pendingStructs || store.pendingDs) void this.catchUp(true)
+    this.dropTaken()
     this.uncompactedUpdates += 1
     for (const listener of [...this.docListeners]) listener()
     this.scheduleCompaction()

@@ -66,6 +66,20 @@ const holdsAdded = (base: string, shared: string, file: string) => {
   return added.length > 0 && added.every(([line, count]) => (now.get(line) ?? 0) - (before.get(line) ?? 0) >= count)
 }
 
+/** Every line `own` added to or took out of `base` was added or taken out in `shared` too, by another way. */
+export const holdsChanges = (base: string, shared: string, own: string) => {
+  const [before, there, here] = [countLines(base), countLines(shared), countLines(own)]
+  let added = false
+  for (const line of new Set([...before.keys(), ...here.keys()])) {
+    const was = before.get(line) ?? 0
+    const mine = (here.get(line) ?? 0) - was
+    const theirs = (there.get(line) ?? 0) - was
+    if (mine > 0) added = true
+    if (mine > 0 ? theirs < mine : mine < 0 && theirs > mine) return false
+  }
+  return added
+}
+
 /** The live text with the file's text in it. `base`: the text both had last, null when that is not known (then lines of both stay). */
 export const mergeFileText = (base: string | null, shared: string, incoming: string) => {
   const file = plainLines(incoming)

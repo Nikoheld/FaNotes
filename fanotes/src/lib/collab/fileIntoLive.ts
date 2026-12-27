@@ -2,7 +2,7 @@
 // (a tablet, a closed note, an older app). When the note is opened together, that text is merged into the live document,
 // line by line. Whole lines only: a handwriting anchor or an embedded block is taken as it is or not at all.
 import * as Y from 'yjs'
-import { lineEdits, mergeFileText, shortHash } from '../sync/liveText'
+import { holdsChanges, lineEdits, mergeFileText, shortHash } from '../sync/liveText'
 import type { ShareTextEdit } from '../sync/shareMerge.mjs'
 import { minimalReplacement } from '../textReplacement'
 
@@ -58,6 +58,53 @@ export const spanUpdate = (state: Uint8Array, before: string, file: string): { u
   const span = minimalReplacement(before, file)
   if (machineLines(before, span.from, span.to) || machineLines(file, span.from, span.from + span.insert.length)) return null
   return { update: sameEverywhere(state, [span]) }
+}
+
+/**
+ * What was typed here without a connection can reach the room a second time: somebody in the session took it in from this person's file.
+ * Then this device's own copy is not needed. Looked at when the note is opened, and for a moment after it (`drop`), because both can
+ * happen at once. `cached`: the live document as this device left it, `own` its text, `server`: what the room had without it.
+ */
+export const unsentText = (server: Uint8Array, cached: Uint8Array, own: string) => {
+  const room = new Y.Doc()
+  Y.applyUpdate(room, server)
+  const there = Y.decodeStateVector(Y.encodeStateVector(room))
+  const left = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(cached))
+  /** The pieces of a text, told apart: known to both, only typed here before, and everything newer. */
+  const pieces = (doc: Y.Doc) => {
+    const out: { text: string; kind: 'both' | 'unsent' | 'new' }[] = []
+    for (let item = doc.getText('text')._start; item; item = item.right) {
+      if (item.deleted || !(item.content instanceof Y.ContentString)) continue
+      const { client, clock } = item.id
+      const { str } = item.content
+      const inRoom = Math.max(0, Math.min(str.length, (there.get(client) ?? 0) - clock))
+      const here = Math.max(0, Math.min(str.length, (left.get(client) ?? 0) - clock))
+      const both = Math.min(inRoom, here)
+      if (both) out.push({ text: str.slice(0, both), kind: 'both' })
+      if (here > both) out.push({ text: str.slice(both, here), kind: 'unsent' })
+      if (str.length > here) out.push({ text: str.slice(here), kind: 'new' })
+    }
+    return out
+  }
+  const base = pieces(room).filter(({ kind }) => kind === 'both').map(({ text }) => text).join('')
+  room.destroy()
+  return {
+    /** Takes this device's copy out of the document when the rest of it holds every change made here. Returns whether it did. */
+    drop: (doc: Y.Doc, origin: unknown) => {
+      const now = pieces(doc)
+      if (!now.some(({ kind }) => kind === 'unsent')) return false
+      if (!holdsChanges(base, now.filter(({ kind }) => kind !== 'unsent').map(({ text }) => text).join(''), own)) return false
+      doc.transact(() => {
+        const text = doc.getText('text')
+        let at = 0
+        for (const piece of now) {
+          if (piece.kind === 'unsent') text.delete(at, piece.text.length)
+          else at += piece.text.length
+        }
+      }, origin)
+      return true
+    },
+  }
 }
 
 const lineCounts = (text: string) => JSON.stringify(text.split('\n').filter((line) => line.trim()).sort())
