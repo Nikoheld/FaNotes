@@ -10483,22 +10483,15 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [handOverBoard, keepStrokesFor, reloadCleanTab, reopenPdfNote])
   /** `write` rewrites the PDF of a note (pages at its end, and back). Until it is shown, the note is held as for an inserted note. */
   const holdOpenNoteRef = useRef<() => Promise<(() => void) | null>>(async () => null)
-  const pdfRewriteRef = useRef<Promise<void> | null>(null)
-  const rewritePdfNote = useCallback(async <T,>(path: string, page: number, write: () => Promise<T>): Promise<T> => {
-    let end = () => {}
-    pdfRewriteRef.current = new Promise<void>((resolve) => { end = resolve })
+  const rewritePdfNote = useCallback(<T,>(path: string, page: number, write: () => Promise<T>): Promise<T> => noteInsertRef.current.alone(async () => {
     let release: (() => void) | null = null
     try {
       if (activePathRef.current === path && !(release = await holdOpenNoteRef.current())) throw new Error('Die Notiz ließ sich nicht speichern. Es wurde nichts verändert.')
       const written = await write()
       await showRewrittenPdf(path, page)
       return written
-    } finally {
-      release?.()
-      pdfRewriteRef.current = null
-      end()
-    }
-  }, [showRewrittenPdf])
+    } finally { release?.() }
+  }), [showRewrittenPdf])
 
   /**
    * A PDF note: the pages go behind its last page. The note's PDF is read, extended in a worker and written back only
@@ -10582,6 +10575,7 @@ export default function App({ startupBootstrap }: AppProps) {
     paperRef: unifiedPaperRef, editorRef, boardRef: drawingBoardRef,
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
+    stepDone: insertStepDone,
     hold: holdOpenNoteRef.current = async () => {
       // A gesture under way is let finish: that save would cut it off. With nothing to save it does not touch a pen stroke,
       // which then belongs to the time after the step.
@@ -10635,7 +10629,7 @@ export default function App({ startupBootstrap }: AppProps) {
   ), [noteInsert.historyStep])
   const noteInsertRef = useRef(noteInsert)
   noteInsertRef.current = noteInsert
-  insertStepRef.current = () => pdfRewriteRef.current ?? noteInsert.step()
+  insertStepRef.current = noteInsert.step
 
   /** Opens the OneNote page picker; the dialog asks for the file, converts it and imports the chosen pages. */
   const importOneNote = useCallback(async (): Promise<null> => {
