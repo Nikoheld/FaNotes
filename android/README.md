@@ -40,6 +40,18 @@ export ANDROID_HOME="$HOME/Android/Sdk"
 
 The debug APK is `android/app/build/outputs/apk/github/debug/app-github-debug.apk`. The phone companion is `android/companion/build/outputs/apk/debug/companion-debug.apk`. Install either with `adb install -r`. Android Studio can open the `android/` directory directly; the Gradle wrapper is 9.6 and the Android Gradle Plugin is 9.4 (built-in Kotlin 2.2.10).
 
+### Local tests without waiting for the disk
+
+Many tests write small files and wait for the disk after each one. On Linux, a developer machine can skip that wait for the test processes:
+
+```bash
+printf 'int fsync(int fd){(void)fd;return 0;}\nint fdatasync(int fd){(void)fd;return 0;}\n' > /tmp/nosync.c
+sudo cc -shared -fPIC -O2 -o /usr/local/lib/test-nosync.so /tmp/nosync.c
+FANOTES_TEST_NOSYNC=/usr/local/lib/test-nosync.so ./gradlew :core:test
+```
+
+Every test task then prints `tests run WITHOUT waiting for the disk (FANOTES_TEST_NOSYNC)`, also with `-q`. Unset, or naming no file, nothing changes. Never set it in a GitHub workflow or a release build. No test looks at the wait itself (crashes and power cuts are simulated with damaged files and hooks), but before a release the tests about saving, crash and recovery run once without the variable.
+
 `:core:test` does not need a device. It checks the FAMD codec, the ink JSON shape, palm rejection, vault round-trips, the WebCrypto sync vectors, and a two-device sync against an in-memory server.
 
 ### Core tests in groups
