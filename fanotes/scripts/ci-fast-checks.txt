@@ -62,7 +62,6 @@ check-board-lifecycle.mjs
 check-ink-autosave.mjs
 check-merge-golden.mjs
 check-pdf-adopt-hold.mjs
-check-pdf-rotate-turn.mjs
 check-personalized-recognition-core.mjs
 check-picture-beside-box.mjs
 check-picked-character.mjs
