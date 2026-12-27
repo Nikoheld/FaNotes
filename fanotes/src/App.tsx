@@ -436,7 +436,7 @@ import { templatesToSeed, localizeTemplate, startNoteAfterOnboarding, templatesF
 import { backlinksFor } from './lib/backlinks'
 import { highlightPdfImportantMarks } from './lib/pdfImportantMarks'
 import { readPdfMarks } from './lib/pdfTextMarks'
-import { applyPdfMarkEdit } from './lib/pdfMarkEdit'
+import { pdfMarkHistory } from './lib/pdfMarkHistory'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
 import { useBackgroundReading } from './lib/useBackgroundReading'
@@ -12394,8 +12394,9 @@ export default function App({ startupBootstrap }: AppProps) {
                           quotes={readPdfMarks(activeTab.content)}
                           onEditMarks={(edit) => {
                             const content = latestNoteContent(activeTab.path) ?? activeTab.content
-                            const next = applyPdfMarkEdit(content, edit)
+                            const next = pdfMarkHistory.apply(activeTab.path, content, edit)
                             if (next !== null) updateContentFor(activeTab.path, next)
+                            return next !== null
                           }}
                           sidePages={pdfSide.shown}
                           onPagesOrganized={isWeb ? undefined : (created) => { void (async () => { try { await refreshTree() } catch { /* tree refresh is best effort */ } await openNote(created); toast('Neue PDF-Notiz mit den gewählten Seiten angelegt.', 'success') })() }}
@@ -12611,8 +12612,9 @@ export default function App({ startupBootstrap }: AppProps) {
                             quotes={readPdfMarks(splitTab.content)}
                             onEditMarks={(edit) => {
                               const content = latestNoteContent(splitTab.path) ?? splitTab.content
-                              const next = applyPdfMarkEdit(content, edit)
+                              const next = pdfMarkHistory.apply(splitTab.path, content, edit)
                               if (next !== null) updateContentFor(splitTab.path, next)
+                              return next !== null
                             }}
                           />
                         </SafeBoundary>

@@ -60,7 +60,7 @@ import { markSegmentsForQuotes, type PdfQuoteRef, type PdfTextMark } from '../li
 import { paintPdfMarks, pdfTextLeafSpans } from '../lib/pdfMarkErase'
 import { drawPdfMarkLayers, pdfHostTones } from '../lib/pdfMarkLayer'
 import type { PdfPageTones } from '../lib/pdfMarkPaint'
-import type { PdfNoteMarkEdit } from '../lib/pdfMarkEdit'
+import type { PdfNoteMarkRequest } from '../lib/pdfMarkHistory'
 import { usePdfMarkTools } from './usePdfMarkTools'
 import { bindPdfTextSelection, releasePdfTextSelection } from '../lib/pdfTextSelection'
 import {
@@ -127,8 +127,9 @@ type PdfNoteViewProps = {
   /**
    * Marks the user made: the exact selected characters in a colour, a mark taken off, or a mark recoloured.
    * "Markieren" on text that is already marked in the chosen colour takes the mark off.
+   * Undo and redo of these edits come the same way; false means there was no step to take.
    */
-  onEditMarks?: (edit: PdfNoteMarkEdit) => void
+  onEditMarks?: (edit: PdfNoteMarkRequest) => boolean | void
   /** Blank writing pages beside every PDF page ("Leere Seiten daneben"). */
   sidePages?: boolean
   /** Shows the toolbar toggle; desktop only. */
@@ -931,6 +932,7 @@ export function PdfNoteView({
   const currentPageRef = useRef(1)
   const jumpHistoryRef = useRef<PdfJumpHistory>(EMPTY_PDF_JUMP_HISTORY)
   const markSelectionRef = useRef<() => void>(() => {})
+  const markStepRef = useRef<(direction: 'undo' | 'redo') => boolean>(() => false)
   const zoomKeyRef = useRef<(action: 'in' | 'out' | 'reset') => void>(() => {})
   const [zoomMenu, setZoomMenu] = useState<{ left: number; top: number } | null>(null)
 
@@ -1619,6 +1621,11 @@ export function PdfNoteView({
       markSelectionRef.current()
       return
     }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && ['z', 'y'].includes(keyOf(event).toLowerCase())) {
+      const direction = keyOf(event).toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo'
+      if (markStepRef.current(direction)) event.preventDefault()
+      return
+    }
     if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
       // Back / forward through page jumps (outline, thumbnail, go to page, search result, link).
       // With no jump left, the key goes on to the note history.
@@ -1754,9 +1761,16 @@ export function PdfNoteView({
       window.removeEventListener('blur', close)
     }
   }, [zoomMenu])
-  const markTools = usePdfMarkTools({ rootRef: viewRef, quotes, onEditMarks, enabled: !inputDisabled })
+  const markTools = usePdfMarkTools({
+    rootRef: viewRef,
+    quotes,
+    onEditMarks,
+    enabled: !inputDisabled,
+    onShowPage: (page) => { if (page !== currentPageRef.current) scrollToPage(page) },
+  })
   const markSelection = () => markTools.markSelection()
   markSelectionRef.current = markSelection
+  markStepRef.current = markTools.step
   zoomKeyRef.current = (action) => { if (action === 'in') zoomIn(); else if (action === 'out') zoomOut(); else fitWidth() }
   const zoomPresets = pdfZoomPresetsWithin(cameraHosted ? VIEW_ZOOM_MIN : MIN_SCALE, cameraHosted ? readSharedZoomMax() : MAX_SCALE)
   const currentZoomValue = cameraHosted ? cameraZoom : appliedScale

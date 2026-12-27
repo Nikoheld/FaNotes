@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Trash2 } from 'lucide-react'
-import { selectionIsMarkedIn, type PdfNoteMarkEdit } from '../lib/pdfMarkEdit'
+import { selectionIsMarkedIn } from '../lib/pdfMarkEdit'
+import type { PdfNoteMarkRequest } from '../lib/pdfMarkHistory'
 import { pageSelections } from '../lib/pdfSelectionMarks'
 import { PDF_MARK_COLORS, PDF_MARK_DEFAULT_COLOR, effectiveMarkColor, pdfMarksHaveRoom, type PdfTextMark } from '../lib/pdfTextMarks'
 import { windowTop } from '../lib/windowTop'
@@ -28,16 +29,20 @@ type PaletteState =
 /**
  * Colours for PDF text marks. After a selection a small row of colours appears at its end; the highlighter button
  * and its shortcut use the colour picked last. A click on a mark opens the same row for that mark, with a button
- * that takes the mark off.
+ * that takes the mark off; Delete does the same. `step` undoes and redoes these edits.
  */
-export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled }: {
+export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled, onShowPage }: {
   rootRef: RefObject<HTMLElement | null>
   quotes: readonly PdfTextMark[]
-  onEditMarks?: (edit: PdfNoteMarkEdit) => void
+  onEditMarks?: (edit: PdfNoteMarkRequest) => boolean | void
   enabled: boolean
+  /** An undone or redone mark is on this page. */
+  onShowPage?: (page: number) => void
 }) {
   const [color, setColor] = useState(readColor)
   const [palette, setPalette] = useState<PaletteState | null>(null)
+  const paletteRef = useRef(palette)
+  paletteRef.current = palette
   const [notice, setNotice] = useState(false)
   useEffect(() => {
     if (!notice) return undefined
@@ -88,6 +93,30 @@ export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled }: {
     setPalette(null)
   }, [rootRef])
 
+  const showPageRef = useRef(onShowPage)
+  showPageRef.current = onShowPage
+  /** The marks before a step back or forward, until the changed ones arrive. */
+  const steppedRef = useRef<{ marks: readonly PdfTextMark[]; until: number } | null>(null)
+  const step = useCallback((direction: 'undo' | 'redo') => {
+    if (!editRef.current) return false
+    steppedRef.current = { marks: quotesRef.current, until: Date.now() + 2000 }
+    const done = editRef.current({ kind: direction }) !== false
+    if (done) setPalette(null)
+    else steppedRef.current = null
+    return done
+  }, [])
+  // What came back or went is brought into view: it may be many pages away.
+  useEffect(() => {
+    const stepped = steppedRef.current
+    if (!stepped) return
+    const known = (marks: readonly PdfTextMark[]) => new Set(marks.map((mark) => `${mark.id} ${mark.color ?? ''} ${mark.quote}`))
+    const [before, after] = [known(stepped.marks), known(quotes)]
+    const changed = quotes.find((mark) => !before.has(`${mark.id} ${mark.color ?? ''} ${mark.quote}`))
+      ?? stepped.marks.find((mark) => !after.has(`${mark.id} ${mark.color ?? ''} ${mark.quote}`))
+    if (changed || Date.now() > stepped.until) steppedRef.current = null
+    if (changed && Date.now() <= stepped.until) showPageRef.current?.(changed.page)
+  }, [quotes])
+
   useEffect(() => {
     const root = rootRef.current
     if (!root || !enabled) return undefined
@@ -135,7 +164,16 @@ export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled }: {
       const selection = window.getSelection()
       if (!selection || selection.isCollapsed) setPalette((current) => (current?.kind === 'selection' ? null : current))
     }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setPalette(null) }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { setPalette(null); return }
+      const open = paletteRef.current
+      if (open?.kind !== 'mark' || (event.key !== 'Delete' && event.key !== 'Backspace') || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable="true"]')) return
+      event.preventDefault()
+      event.stopPropagation()
+      editRef.current?.({ kind: 'change', id: open.id, change: { remove: true } })
+      setPalette(null)
+    }
     const onScroll = () => setPalette(null)
     root.addEventListener('pointerdown', onDown, true)
     root.addEventListener('pointerup', onUp, true)
@@ -213,5 +251,5 @@ export function usePdfMarkTools({ rootRef, quotes, onEditMarks, enabled }: {
   const message = notice && typeof document !== 'undefined'
     ? createPortal(<div className="pdf-mark-notice" role="status">In einer Notiz sind höchstens 300 Markierungen möglich. Entferne zuerst einige.</div>, document.body)
     : null
-  return { color, markSelection, palette: <>{element}{message}</> }
+  return { color, markSelection, step, palette: <>{element}{message}</> }
 }

@@ -3,7 +3,7 @@ import { uiText } from '../i18n'
 import type { AppSettings, NoteTab, PaperStyle } from '../types'
 import { isPdfNotePath } from './famd'
 import { applyTextChanges, canPopOut, popoutSettings, touchesNoteLayers, type NotePopoutIncoming, type NotePopoutState } from './notePopout'
-import { applyPdfMarkEdit } from './pdfMarkEdit'
+import { pdfMarkHistory } from './pdfMarkHistory'
 import type { TabHolds } from './useExternalTabChanges'
 
 /** Typing in the main window reaches the pop-out at most this often; long notes less often. */
@@ -255,7 +255,7 @@ export const useNotePopouts = (host: Host) => {
     if (holdsRef.current[path]) return
     const content = currentText(path)
     let next: string | null = null
-    if (request.type === 'mark-pdf') next = applyPdfMarkEdit(content, request.edit)
+    if (request.type === 'mark-pdf') next = pdfMarkHistory.apply(path, content, request.edit)
     else if (request.type === 'mark-text') {
       // The positions belong to the text the pop-out showed. A newer state with the same text (a moved file, a layer
       // read again) leaves them valid: the mark is taken. Another text: say so instead of marking the wrong words.
