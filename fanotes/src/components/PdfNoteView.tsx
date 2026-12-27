@@ -598,7 +598,7 @@ const PdfPage = memo(function PdfPage({
           setMounted(false)
         }, HIDE_DEBOUNCE_MS)
       },
-      { root: host.closest('.unified-note-view') as Element | null, rootMargin: VIEWPORT_ROOT_MARGIN, threshold: [0, 0.01] },
+      { root: host.closest('.unified-note-view') as Element | null, rootMargin: VIEWPORT_ROOT_MARGIN, threshold: [0, 0.01, 0.35, 0.6] },
     )
     observer.observe(host)
     return () => {

@@ -12194,7 +12194,7 @@ export default function App({ startupBootstrap }: AppProps) {
                       ))}
                       {toolbarProfilesAvailable() && <>
                         {menuGroups.length > 0 ? <span className="editor-menu-separator" role="separator" /> : null}
-                        <button type="button" role="menuitem" title="Symbole ein- und ausblenden, ordnen, Profile pro Ordner" onClick={() => { setEditorMenuOpen(false); setToolbarDialog({ kind: 'customize', surface: 'main' }) }}><SlidersHorizontal size={15} aria-hidden="true" /><span>Werkzeugleiste anpassen …</span></button>
+                        <button type="button" role="menuitem" title="Symbole ein- und ausblenden, ordnen, Profile pro Ordner" onClick={() => { setEditorMenuOpen(false); setToolbarDialog({ kind: 'customize' }) }}><SlidersHorizontal size={15} aria-hidden="true" /><span>Werkzeugleiste anpassen …</span></button>
                       </>}
                     </div>}
                   </div>
