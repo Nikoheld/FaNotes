@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, openFileTab, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const skip = (why) => { console.log(`late-note-writes: skipped (${why})`); process.exit(77) }
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
@@ -192,7 +192,7 @@ try {
   })
 
   await check('imported worksheet', async (title) => {
-    await openFile(page, 'Start')
+    await openFileTab(page, 'Start')
     await openFile(page, 'Blatt')
     await sleep(800)
     await page.keyboard.press('Control+Shift+I')
@@ -210,7 +210,7 @@ try {
   })
 
   const takePictureOut = async (title) => {
-    await openFile(page, 'Start')
+    await openFileTab(page, 'Start')
     await openFile(page, title)
     const picture = page.locator('[data-worksheet-id="altes-bild"], .worksheet-layer, .sheet-image').first()
     await picture.waitFor({ timeout: 10_000 })
@@ -244,7 +244,7 @@ try {
     await page.keyboard.type(text)
   }
   const typeAndClose = async (title) => {
-    if (title) { await openFile(page, 'Start'); await openFile(page, title); await sleep(900) }
+    if (title) { await openFileTab(page, 'Start'); await openFile(page, title); await sleep(900) }
     await typeLast()
     await page.keyboard.press('Control+W')
   }
@@ -262,7 +262,7 @@ try {
     await both(title, 'Deutsch.md', '# Deutsch')
   })
   await check('closing save under way, imported worksheet', async (title) => {
-    await openFile(page, 'Start')
+    await openFileTab(page, 'Start')
     await openFile(page, 'Blatt 2')
     await sleep(800)
     await page.keyboard.press('Control+Shift+I')
@@ -279,7 +279,7 @@ try {
     await both(title, 'Bild 2.md', 'altes-bild')
   })
   const typeWhileClosing = async (title, text, meanwhile = () => undefined) => {
-    await openFile(page, 'Start')
+    await openFileTab(page, 'Start')
     await openFile(page, title)
     await sleep(900)
     await page.locator('.cm-line', { hasText: 'Erste Zeile.' }).first().click()

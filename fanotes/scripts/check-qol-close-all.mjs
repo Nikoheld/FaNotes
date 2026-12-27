@@ -99,7 +99,10 @@ try {
   ok('no button with a single tab', await button.count() === 0)
   // Double clicks: a single one opens the preview tab, which the next note replaces.
   await row('Beta').dblclick()
+  // The last choice wins: Gamma chosen while Beta is still being read would leave Beta without a tab.
+  await page.locator('.note-tab', { hasText: 'Beta' }).waitFor({ timeout: 20_000 })
   await row('Gamma').dblclick()
+  await page.locator('.note-tab', { hasText: 'Gamma' }).waitFor({ timeout: 20_000 })
   await pause(500)
   ok('three tabs are open', await tabCount() === 3, await tabCount())
   ok('the button appears with 2+ tabs', await button.count() === 1)

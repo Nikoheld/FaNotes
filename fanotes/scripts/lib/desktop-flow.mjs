@@ -203,6 +203,15 @@ export const openFile = async (page, name, folder = null) => {
   await row.dblclick({ timeout: 10_000 })
 }
 
+/**
+ * `openFile`, and its tab is there. The last choice wins in the app: a note chosen while this one is still being read leaves
+ * it without a tab. Needed wherever the next step opens another note and this one's tab counts later.
+ */
+export const openFileTab = async (page, name, folder = null) => {
+  await openFile(page, name, folder)
+  await page.locator('.note-tab-main').filter({ has: page.getByText(name, { exact: true }) }).first().waitFor({ timeout: 30_000 })
+}
+
 export const waitPdfRendered = (page, pageNumber = 1) => page.waitForFunction((number) => [...document.querySelectorAll(`[data-pdf-page="${number}"] canvas`)].some((canvas) => canvas.width > 0), pageNumber, { timeout: 60_000 })
 
 /** Dismisses the first-run diagnostics notice so it never covers a click target. */
