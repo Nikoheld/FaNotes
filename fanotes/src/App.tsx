@@ -3128,9 +3128,11 @@ export default function App({ startupBootstrap }: AppProps) {
     const pdf = isPdfNotePath(path)
     const view = () => unifiedPaperRef.current?.closest('.unified-note-view') ?? null
     // Without the pen layer nothing is kept, but the note that shows meanwhile gets nothing either.
-    const place = (drawingOpenRef.current ? view()?.getBoundingClientRect() : null) ?? new DOMRect(-1, -1, 0, 0)
+    const NO_PLACE = new DOMRect(-1, -1, 0, 0)
+    const place = (drawingOpenRef.current ? view()?.getBoundingClientRect() : null) ?? NO_PLACE
     const { gestures, stop } = keepStrokes(() => {
-      if (away) return place
+      // A click beside a dialog that is over the note is no stroke.
+      if (away) return isModalOpen() ? NO_PLACE : place
       if ((activePathRef.current !== path && !tabSnapshotShown()) || (renderedActivePathRef.current === path && !drawingOpenRef.current)) return null
       // A PDF that asks for its password or does not open has no pages to write on.
       return pdf && view()?.querySelector('.pdf-note-password, .pdf-note-error') ? null : view()?.getBoundingClientRect() ?? null
@@ -10430,8 +10432,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Counts up when the PDF of the open note was rewritten but its tab could not be closed: its view reads it again. */
   const [pdfFileTurn, setPdfFileTurn] = useState(0)
-  /** A PDF note whose PDF was rewritten: closed and opened again at `page`. `stays`: what to do if its tab does not close. */
-  const reopenPdfNote = useCallback(async (path: string, page: number, stays?: () => Promise<void>) => {
+  /** Closes a PDF note whose PDF was rewritten and opens it again at `page` (`showRewrittenPdf`). */
+  const reopenPdfNote = useCallback(async (path: string, page: number) => {
     const [{ count }, session] = [choicesRef.current, vaultSessionGenerationRef.current]
     const prepare = await import('./lib/pdfPrepare')
     const { requestPdfReveal } = await import('./lib/docSearch/reveal')
@@ -10442,12 +10444,9 @@ export default function App({ startupBootstrap }: AppProps) {
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
     prepare.discardPreparedPdfDocument()
     if (tabsRef.current.some((tab) => tab.path === path) && activePathRef.current === path) {
-      // The tab would not close (a failed save keeps it): the view keeps what it has.
-      if (!stays) {
-        toast('Öffne die Notiz neu, um die angehängten Seiten zu sehen.', 'info')
-        return
-      }
-      await stays()
+      // The tab would not close (a failed save keeps it): its pages and its board are made again in it.
+      await refreshNoteTextFields()
+      await showWrittenInk(path, latestNoteContent(path) ?? '', () => setPdfFileTurn((turn) => turn + 1))
     } else {
       // The app closed it: it comes back, behind a view the user opened (`own`). Called off by something else, it is tried again,
       // but not once another note was chosen (every way to one is counted there), is shown, or another folder of notes is open.
@@ -10468,7 +10467,38 @@ export default function App({ startupBootstrap }: AppProps) {
       calm = shown && top === last ? calm + 1 : 0
       last = top
     }
-  }, [closeTabNow, openNoteUntracked, penLifted, toast])
+  }, [closeTabNow, latestNoteContent, openNoteUntracked, penLifted, refreshNoteTextFields, showWrittenInk])
+  /** A PDF note whose PDF the app rewrote, on the screen again. Every way to `reopenPdfNote` goes through here. */
+  const showRewrittenPdf = useCallback(async (path: string, page: number) => {
+    // Another note is open: what is written on that one is its own.
+    if (activePathRef.current !== path) return reopenPdfNote(path, page)
+    // A step can write the text beside the PDF: what the tab writes while it closes is made from that one. Read before the
+    // board gives way: from then on a stroke is on no board.
+    await reloadCleanTab(path, false)
+    await handOverBoard(path)
+    // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
+    // It is kept and drawn on the reopened note, where the pen was on the screen.
+    const strokes = keepStrokesFor(path, true)
+    try { await reopenPdfNote(path, page) } finally { strokes?.deliver() }
+  }, [handOverBoard, keepStrokesFor, reloadCleanTab, reopenPdfNote])
+  /** `write` rewrites the PDF of a note (pages at its end, and back). Until it is shown, the note is held as for an inserted note. */
+  const holdOpenNoteRef = useRef<() => Promise<(() => void) | null>>(async () => null)
+  const pdfRewriteRef = useRef<Promise<void> | null>(null)
+  const rewritePdfNote = useCallback(async <T,>(path: string, page: number, write: () => Promise<T>): Promise<T> => {
+    let end = () => {}
+    pdfRewriteRef.current = new Promise<void>((resolve) => { end = resolve })
+    let release: (() => void) | null = null
+    try {
+      if (activePathRef.current === path && !(release = await holdOpenNoteRef.current())) throw new Error('Die Notiz ließ sich nicht speichern. Es wurde nichts verändert.')
+      const written = await write()
+      await showRewrittenPdf(path, page)
+      return written
+    } finally {
+      release?.()
+      pdfRewriteRef.current = null
+      end()
+    }
+  }, [showRewrittenPdf])
 
   /**
    * A PDF note: the pages go behind its last page. The note's PDF is read, extended in a worker and written back only
@@ -10487,16 +10517,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const { appendPagesOffThread } = await import('./lib/pdfInsertJob')
     const { bytes, oldCount } = await appendPagesOffThread(current, request.bytes, pages)
     setInsertPdfProgress(0.7)
-    const saved = await api.appendPdfNoteBytes({ relativePath: path, expectedSha256, bytes })
-    await reopenPdfNote(path, oldCount + 1)
+    const saved = await rewritePdfNote(path, oldCount + 1, () => api.appendPdfNoteBytes!({ relativePath: path, expectedSha256, bytes }))
     toast(pages.length === 1 ? '1 Seite am Ende angehängt.' : `${pages.length} Seiten am Ende angehängt.`, 'success', {
       label: 'Rückgängig',
       run: () => {
         void (async () => {
           try {
             if (!await flushDocumentLayers()) throw new Error('Die Notiz ließ sich nicht speichern.')
-            await api.restorePdfNoteBytes!({ relativePath: path, backupId: saved.backupId, expectedSha256: saved.sha256 })
-            await reopenPdfNote(path, Math.max(1, oldCount))
+            await rewritePdfNote(path, Math.max(1, oldCount), () => api.restorePdfNoteBytes!({ relativePath: path, backupId: saved.backupId, expectedSha256: saved.sha256 }))
           } catch (error) {
             toast(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Das Anhängen ließ sich nicht zurücknehmen.', 'error')
           }
@@ -10504,7 +10532,7 @@ export default function App({ startupBootstrap }: AppProps) {
       },
     })
     return []
-  }, [flushDocumentLayers, reopenPdfNote, toast])
+  }, [flushDocumentLayers, rewritePdfNote, toast])
 
   const confirmInsertPdf = useCallback(async (choice: InsertPdfChoice) => {
     const request = insertPdf
@@ -10554,7 +10582,7 @@ export default function App({ startupBootstrap }: AppProps) {
     paperRef: unifiedPaperRef, editorRef, boardRef: drawingBoardRef,
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
-    hold: async () => {
+    hold: holdOpenNoteRef.current = async () => {
       // A gesture under way is let finish: that save would cut it off. With nothing to save it does not touch a pen stroke,
       // which then belongs to the time after the step.
       await penLifted(!drawingDirtyRef.current)
@@ -10596,21 +10624,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setNoteLinks(links)
     },
     refreshTab: (path, text) => reloadCleanTab(path, true, text, true),
-    reopenPdf: async (path, page) => {
-      // The step wrote the text beside the PDF: what the tab writes while it closes is made from that one. Read before the
-      // board gives way: from then on a stroke is on no board.
-      await reloadCleanTab(path, false)
-      await handOverBoard(path)
-      // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
-      // It is kept and drawn on the reopened note, where the pen was on the screen.
-      const strokes = keepStrokesFor(path, true)
-      try {
-        await reopenPdfNote(path, page, async () => {
-          await refreshNoteTextFields()
-          await showWrittenInk(path, latestNoteContent(path) ?? '', () => setPdfFileTurn((turn) => turn + 1))
-        })
-      } finally { strokes?.deliver() }
-    },
+    reopenPdf: showRewrittenPdf,
     joinCarried: () => drawingBoardRef.current?.joinCarried(),
     worksheetsRead: () => worksheetsReadRef.current === worksheetLoadRequestRef.current,
     openFile: (file) => { void window.fanotes.openFanoteFiles?.([file]).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) },
@@ -10621,7 +10635,7 @@ export default function App({ startupBootstrap }: AppProps) {
   ), [noteInsert.historyStep])
   const noteInsertRef = useRef(noteInsert)
   noteInsertRef.current = noteInsert
-  insertStepRef.current = noteInsert.step
+  insertStepRef.current = () => pdfRewriteRef.current ?? noteInsert.step()
 
   /** Opens the OneNote page picker; the dialog asks for the file, converts it and imports the chosen pages. */
   const importOneNote = useCallback(async (): Promise<null> => {

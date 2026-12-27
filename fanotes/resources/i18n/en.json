@@ -6310,7 +6310,6 @@
   "Offline. Gezeigt wird der Stand von {p1}.": "Offline. Showing the data from {p1}.",
   "Offline. Gezeigt wird der zuletzt geladene Stand.": "Offline. Showing the last loaded data.",
   "Offline. Konflikte lassen sich lösen, sobald die Verbindung zurück ist; die Entscheidung wird sofort hochgeladen.": "Offline. Conflicts can be resolved once the connection is back; the decision is uploaded immediately.",
-  "Öffne die Notiz neu, um die angehängten Seiten zu sehen.": "Reopen the note to see the added pages.",
   "Öffne die vollständige Web-App und beginne sofort. Markdown, Stifteingabe, Mathematik, GlyphenWerk, Arbeitsblätter und AI-Werkzeuge stehen direkt im Browser bereit.": "Open the complete web app and start immediately. Markdown, pen input, mathematics, GlyphenWerk, worksheets, and AI tools are ready directly in your browser.",
   "Öffne eine Markdown-Notiz im Editor, um ein Lernwerkzeug einzufügen.": "Open a Markdown note in the editor to insert a study tool.",
   "Öffne eine Notiz im Editor, um LaTeX einzufügen.": "Open a note in the editor to insert LaTeX.",
