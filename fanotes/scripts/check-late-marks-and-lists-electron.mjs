@@ -138,6 +138,15 @@ const secondBackup = (name) => theirNote(name, (payload) => ({ noteBackups: [...
 
 // ── Story ──
 const STORY = 'Neue Geschichte.story'
+/**
+ * The first saved file of a folder, with `text` in it. While FaNotes saves, the folder also has the file it is still writing
+ * (`.fanotes-….tmp`), which gets its real name a moment later: what "another program" wrote under that name would reach nobody.
+ */
+const savedIn = (folder, text = '') => {
+  const names = fs.existsSync(at(folder)) ? fs.readdirSync(at(folder)) : []
+  const name = names.find((entry) => /^[0-9a-z]+\.json$/u.test(entry) && fs.readFileSync(at(`${folder}/${entry}`), 'utf8').includes(text))
+  return name ? `${folder}/${name}` : null
+}
 
 try {
   app = launch(profile)
@@ -254,7 +263,7 @@ try {
     await page.locator('.wm-page').first().click({ position: { x: 200, y: 320 } })
     await page.keyboard.type('Hier geschrieben.')
     const folderOf = `Deutsch/${STORY}`
-    const file = await until(() => { const dir = at(`${folderOf}/scenes`); const [first] = fs.existsSync(dir) ? fs.readdirSync(dir) : []; return first && fs.readFileSync(path.join(dir, first), 'utf8').includes('Hier geschrieben.') ? `${folderOf}/scenes/${first}` : null }, 'the scene is saved', 20_000).catch(async (error) => { throw new Error(`${error.message}; ${await page.locator('.wm-save').innerText().catch(() => '')} ${await page.locator('.wm-save').getAttribute('title').catch(() => '')}`) })
+    const file = await until(() => savedIn(`${folderOf}/scenes`, 'Hier geschrieben.'), 'the scene is saved', 20_000).catch(async (error) => { throw new Error(`${error.message}; ${await page.locator('.wm-save').innerText().catch(() => '')} ${await page.locator('.wm-save').getAttribute('title').catch(() => '')}`) })
     await sleep(800)
     // Another device added a paragraph.
     const theirs = () => {
@@ -283,7 +292,7 @@ try {
 
     await page.locator('[role="tab"][aria-label="Figuren"]').click()
     await page.locator('.wm-bible aside button.secondary-button').click()
-    const figure = await until(() => { const dir = at(`${folderOf}/bible/characters`); const [first] = fs.existsSync(dir) ? fs.readdirSync(dir) : []; return first ? `${folderOf}/bible/characters/${first}` : null }, 'the character is saved', 10_000)
+    const figure = await until(() => savedIn(`${folderOf}/bible/characters`), 'the character is saved', 10_000)
     const role = page.locator('.wm-sheet-row input').first()
     for (const [how, number] of [['before', 1], ['right before the write', 2]]) {
       const label = `a character of a story, changed ${how}`
