@@ -125,6 +125,20 @@ try {
     await box('span:text("Stundenplan")').click()
     await own.click()
     await settled('2 hiding Schule hides its own entries only', async () => (await block('Physik').count() === 1 && await block('Eigener Schultermin').count() === 0) || [await block('Physik').count(), await block('Eigener Schultermin').count()])
+    // A choice made in an older version is stored in the same two places: 'visible' in Kalender.md and this key.
+    const afterStart = async (timetable) => {
+      await page.evaluate((value) => localStorage.setItem('fanotes.calendar.school', value), timetable)
+      await page.reload()
+      await page.waitForSelector('.note-tab', { timeout: 60_000 })
+      if (!await page.locator('.cal-views').count()) await page.getByRole('button', { name: /^Kalender/u }).first().click()
+      await view('Tag')
+      await sleep(1000)
+      return [await block('Physik').count(), await block('Eigener Schultermin').count()].join()
+    }
+    ok('2 after a restart Schule is still hidden and the timetable shown', await afterStart('on') === '1,0')
+    ok('2 a timetable hidden before the update stays hidden, Schule too', await afterStart('off') === '0,0')
+    await own.click()
+    await settled('2 and Schule comes back alone', async () => (await block('Physik').count() === 0 && await block('Eigener Schultermin').count() === 1))
   })
 
   await part('3 the tasks', async () => {
