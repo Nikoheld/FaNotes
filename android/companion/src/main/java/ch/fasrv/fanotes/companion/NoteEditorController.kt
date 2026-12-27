@@ -164,6 +164,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 
     /** Text box places of section edits, tied to their ink undo steps; starts over with every loaded page. */
     private val boxHistory = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
+    /** What dissolve and merge can still take back beside the ink history (see [SectionBandHistory]). */
+    private val bandHistory = SectionBandHistory()
     /** The text box spans of the last section edit or guide, for one box list and sheet size (see sectionBoxSpans). */
     private var spanCache: Pair<Triple<List<NoteTextField>, Double, Double>, List<ch.fasrv.fanotes.ink.SheetTextBoxSpan>>? = null
 
@@ -280,7 +282,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         document = next
         // A fold or unfold (or its undo) hides or shows the boxes its body holds.
         showBoxes()
-        canUndo = session?.canUndo == true; canRedo = session?.canRedo == true
+        showHistory()
         changed()
     }
 
@@ -330,6 +332,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private fun boxesChanged() {
         if (boxes == null) return
         showBoxes()
+        showHistory()
         changed()
     }
 
@@ -613,7 +616,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val picks = sectionMergePicks ?: return
         val ink = sectionSession() ?: return
         if (picks.size < 2) return
-        if (applySection(ink, SectionOps.merge(ink.document, picks, sheets, sectionBoxSpans(ink.document)))) sectionMergePicks = null
+        if (takeBands(ink, SectionOps.merge(ink.document, picks, sheets, sectionBoxSpans(ink.document)))) sectionMergePicks = null
     }
 
     override fun resizeSectionBody(id: String, endY: Double) {
@@ -649,7 +652,81 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun removeSection(id: String) {
         sectionMenu = null
         val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.remove(ink.document, id, sheets, sectionBoxSpans(ink.document)))
+        takeBands(ink, SectionOps.remove(ink.document, id, sheets, sectionBoxSpans(ink.document)))
+    }
+
+    /**
+     * Dissolve and merge: every typed title that goes stays on the page as a text box; no room for those boxes, nothing
+     * changes. Opening a folded band moves ink, so that is an ink undo step (none with moved pictures). Otherwise there
+     * is no step: undo takes it back only while nothing else has happened.
+     */
+    private fun takeBands(ink: InkSession, edit: SectionEdit?): Boolean {
+        if (edit == null) return applySection(ink, null)
+        val before = ink.document
+        val titles = SectionTitles.taken(before, edit.document, sheets, sectionBoxSpans(before))
+        if (!roomForTitles(titles)) return false
+        val stamp = ink.undoStamp
+        val generation = ink.generation
+        if (!applySection(ink, edit)) return false
+        val placed = placeTitles(titles)
+        if (ink.generation != generation) return true
+        val history = bandHistory()
+        if (ink.undoStamp != stamp) {
+            history.open = null
+            history.folded[ink.undoStamp] = FoldedBandStep(placed, pageState(ink))
+        } else {
+            history.open = OpenBandStep(before.extras["sections"], ink.document.extras["sections"], titles).also {
+                it.boxes = placed
+                it.state = pageState(ink)
+            }
+        }
+        showHistory()
+        return true
+    }
+
+    private fun roomForTitles(titles: List<SectionTitle>): Boolean {
+        if (titles.isEmpty() || boxes?.let { SectionTitles.fits(it, titles) } == true) return true
+        sectionSay(t(R.string.section_title_no_room, ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT))
+        return false
+    }
+
+    private fun placeTitles(titles: List<SectionTitle>): Map<String, NoteTextField> {
+        val editor = boxes ?: return emptyMap()
+        val sheet = session?.document ?: return emptyMap()
+        val placed = SectionTitles.place(editor, sheet, titles)
+        if (placed.isNotEmpty()) boxesChanged()
+        return placed
+    }
+
+    private fun pageState(ink: InkSession) = SectionPageState.of(ink, boxes?.fields.orEmpty())
+
+    private fun bandHistory(): SectionBandHistory {
+        val key = session?.let { "$path#${it.generation}#$loadGeneration" }
+        if (bandHistory.key != key) bandHistory.reset(key)
+        return bandHistory
+    }
+
+    /** The undo and redo buttons; a dissolve without an ink step ends for good with the first other change. */
+    private fun showHistory() {
+        val ink = session
+        val history = bandHistory()
+        history.open?.let { if (ink == null || it.state != pageState(ink)) history.open = null }
+        canUndo = ink?.canUndo == true || history.open?.takenBack == false
+        canRedo = ink?.canRedo == true || history.open?.takenBack == true
+    }
+
+    /** Takes a dissolve without an ink step back, or does it again: on the page as it is, and no stroke is touched. */
+    private fun switchBands(ink: InkSession, step: OpenBandStep) {
+        val history = bandHistory()
+        // Our own changes below are not "something else".
+        history.open = null
+        ink.updateDocument(SectionTitles.withStored(ink.document, if (step.takenBack) step.without else step.with))
+        if (step.takenBack) step.boxes = placeTitles(step.titles) else step.boxes.values.forEach { deleteTextField(it.id) }
+        step.takenBack = !step.takenBack
+        inkChanged(drawn = false)
+        step.state = pageState(ink)
+        history.open = step
+        showHistory()
     }
 
     /** Menu entry "Insert subsection here": arms placing for a subsection. */
@@ -674,17 +751,42 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     }
     fun undo() {
         val ink = session ?: return
+        showHistory()
+        val history = bandHistory()
+        history.open?.takeIf { !it.takenBack }?.let { switchBands(ink, it); return }
         val stamp = ink.undoStamp
+        val now = ink.document
+        val bands = history.folded[stamp]
+        val untouched = bands != null && bands.state == pageState(ink)
         if (!ink.undo()) return
         // An undone section edit puts the text boxes it moved back as well (only their places; typing stays).
         boxHistory().undo(stamp)?.let(::restoreBoxPlaces)
+        if (bands != null) ink.updateDocument(SectionTitles.retitled(ink.document, now))
         inkChanged(drawn = false)
+        // Only a title box nobody has touched goes; any other stays, and its title then stands twice.
+        if (untouched) bands?.boxes?.values?.forEach { if (boxes?.field(it.id)?.asSeen() == it.asSeen()) deleteTextField(it.id) }
     }
     fun redo() {
         val ink = session ?: return
+        showHistory()
+        val history = bandHistory()
+        history.open?.takeIf { it.takenBack }?.let { switchBands(ink, it); return }
+        val now = ink.document
         if (!ink.redo()) return
+        val bands = history.folded[ink.undoStamp]
+        // The bands go again: each typed title that has no box of its own any more gets one.
+        val titles = if (bands == null) emptyList() else SectionTitles.taken(now, ink.document, sheets, sectionBoxSpans(now))
+            .filter { title -> bands.boxes[title.band]?.let { boxes?.field(it.id)?.text } != title.text }
+        // The bands stay while a title has no place to go. Deleting a box added or changed since makes room and keeps
+        // the redo, so the strokes behind this step are not lost to it.
+        if (!roomForTitles(titles)) { ink.undo(); return }
         boxHistory().redo(ink.undoStamp)?.let(::restoreBoxPlaces)
+        if (bands != null) ink.updateDocument(SectionTitles.retitled(ink.document, now))
         inkChanged(drawn = false)
+        if (bands != null) {
+            bands.boxes = bands.boxes + placeTitles(titles)
+            bands.state = pageState(ink)
+        }
     }
 
 
