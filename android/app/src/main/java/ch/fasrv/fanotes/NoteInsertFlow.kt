@@ -34,6 +34,8 @@ interface NoteInsertHost {
     val scope: CoroutineScope
     val graph: AppGraph
     val insertTarget: InsertTarget?
+    /** Takes back what a hand on the page is just rubbing out; does nothing when none is. */
+    fun takeBackRubbing()
     /** Saves the note; false when it could not be saved. */
     suspend fun saveForInsert(): Boolean
     /** Puts the joined note on the screen in one go; false when the note changed since [stamp] (nothing happened then). */
@@ -111,6 +113,7 @@ class NoteInsertFlow(private val host: NoteInsertHost) {
     }
 
     private suspend fun insert(read: suspend (InsertTarget) -> InsertSource) {
+        host.takeBackRubbing()
         val first = host.insertTarget ?: throw NoteInsertProblem("source-gone")
         if (first.kind == NoteKind.PDF) throw NoteInsertProblem("into-pdf")
         if (first.readOnly) throw NoteInsertProblem("read-only")
@@ -123,6 +126,7 @@ class NoteInsertFlow(private val host: NoteInsertHost) {
         try {
             if (sectionsOf(source.note.document).any { it.collapsed }) throw NoteInsertProblem("folded-source")
             repeat(3) {
+                host.takeBackRubbing()
                 val target = host.insertTarget?.takeIf { it.path == first.path } ?: throw NoteInsertProblem("switched")
                 val open = target.note()
                 // A section is paired with its heading by number: a folded one would hide other text after the insertion.
