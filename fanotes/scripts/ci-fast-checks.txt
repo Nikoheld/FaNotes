@@ -292,3 +292,4 @@ check-ink-width-choice.mjs
 check-list-names.mjs
 check-vault-watch.cjs
 check-connect-app.mjs
+check-local-check.mjs
