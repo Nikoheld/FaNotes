@@ -1,8 +1,9 @@
 // The real desktop app (Electron under Xvfb, temp profile, made-up vault), real key presses without a pause, at full speed and on
 // a slowed processor: whoever makes a note, names it with Enter and types on writes into that note, below its heading. The keys
 // reached the list of notes instead: a letter searched there, and the first space opened whatever note it had found. Typed before the
-// new note was there, they went into the old one. NEW_NOTE_ONLY=<part of a name>[,…] runs only these cases.
-// Needs a built renderer (`vite build`), xvfb-run and playwright-core.
+// new note was there, they went into the old one. The auto-correction is loaded first, so that every run meets the same app; the
+// sentences typed here are ones it leaves alone. NEW_NOTE_CPU=<times> slows the processor in every case. NEW_NOTE_ONLY=<part of a name>[,…] runs only these cases.
+// Needs a built renderer with the word lists (`node scripts/build-spelling-filters.cjs`, then `vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -11,7 +12,8 @@ import { connect, createProfile, createReporter, dismissNotices, electronBinary,
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
-      : !fs.existsSync(electronBinary) ? 'no electron' : ''
+      : !fs.existsSync(path.join(root, 'dist', 'spell', 'manifest.json')) ? 'no word lists in dist/ (run scripts/build-spelling-filters.cjs before vite build)'
+        : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skip) { console.log(`new note typing: skipped (${skip})`); process.exit(77) }
 
 const { ok, failed } = createReporter()
@@ -21,11 +23,12 @@ const read = (name) => (fs.existsSync(inVault(name)) ? fs.readFileSync(inVault(n
 /** The notes that are there already: nothing of what is typed may reach them. */
 const OLD = Object.fromEntries(['Drei', 'Mappe 1', 'Mappe 2', 'Vier', 'Willkommen', 'Schule/Alt'].map((name) => [`${name}.md`, `# ${name.split('/').pop()}\n\nBleibt so.`]))
 fs.mkdirSync(inVault('Schule'))
+fs.writeFileSync(inVault('Probe.md'), '# Probe\n\nBleibt so.\n')
 for (const [name, text] of Object.entries(OLD)) fs.writeFileSync(inVault(name), `${text}\n`)
 
 const app = launch(profile)
 let browser = null
-setTimeout(async () => { console.error('new note typing: timed out'); await stop(app, browser).catch(() => undefined); process.exit(1) }, 240_000).unref()
+setTimeout(async () => { console.error('new note typing: timed out'); await stop(app, browser).catch(() => undefined); process.exit(1) }, 280_000).unref()
 const only = (process.env.NEW_NOTE_ONLY || '').split(',').filter(Boolean)
 try {
   const connected = await connect(app)
@@ -33,7 +36,8 @@ try {
   const { page } = connected
   await dismissNotices(page)
   const cdp = await page.context().newCDPSession(page)
-  const slow = (rate) => cdp.send('Emulation.setCPUThrottlingRate', { rate })
+  const base = Number(process.env.NEW_NOTE_CPU) || 1
+  const slow = (rate) => cdp.send('Emulation.setCPUThrottlingRate', { rate: Math.max(rate, base) })
   /** Real key presses, one after the other. */
   const keys = async (text, gap = 0) => {
     for (const key of text) {
@@ -70,7 +74,22 @@ try {
     await slow(1)
     if (await field.count() || await page.locator('.command-palette').count()) await page.keyboard.press('Escape')
   }
-  const BODY = 'das ist wichtig fuer morgen'
+  // Only words the auto-correction leaves as they are: no ae, oe, ue, and no noun it would write with a capital letter.
+  const BODY = 'das ist wichtig und bleibt so'
+  const LINE = 'und noch mehr'
+
+  // The word lists load some seconds after a note was opened. Until then nothing is corrected, and the cases would see one app or the other.
+  await open('Probe')
+  const asked = Date.now()
+  let corrected = false
+  while (!corrected && Date.now() - asked < 60_000) {
+    await page.keyboard.press('Control+End')
+    await keys('\ndas ist fuer ', 40)
+    await sleep(700)
+    corrected = (await page.locator('.cm-content').first().innerText()).includes('das ist f\u00fcr')
+  }
+  ok('the auto-correction is loaded and at work', corrected, `after ${((Date.now() - asked) / 1000).toFixed(1)} s`)
+  await slow(1)
 
   await run('named Sieben and typed on', async (what) => {
     await open('Willkommen')
@@ -93,16 +112,16 @@ try {
   await run('a word without a space', async (what) => {
     await newNote()
     await field.waitFor()
-    await keys('Elf\nwort')
-    await written(what, 'Elf.md', '# Elf\n\nwort')
+    await keys('Elf\ndanach')
+    await written(what, 'Elf.md', '# Elf\n\ndanach')
   })
   await run('slow computer, two lines', async (what) => {
     await open('Willkommen')
     await slow(6)
     await newNote()
     await field.waitFor()
-    await keys(`Acht\n${BODY}\nzweite zeile`)
-    await written(what, 'Acht.md', `# Acht\n\n${BODY}\nzweite zeile`)
+    await keys(`Acht\n${BODY}\n${LINE}`)
+    await written(what, 'Acht.md', `# Acht\n\n${BODY}\n${LINE}`)
   })
   await run('slow computer, typed right after the click', async (what) => {
     await open('Willkommen')
