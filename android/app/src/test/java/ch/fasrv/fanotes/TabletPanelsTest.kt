@@ -1463,6 +1463,31 @@ class TabletPanelsTest {
         assertNull(nextCalendarMatch(emptyList(), week))
     }
 
+    @Test
+    fun aTapOnATaskInTheWeekOpensItInSight() {
+        val today = java.time.LocalDate.now().toString()
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz").let { list -> list.copy(tasks = list.tasks.map { it.copy(dueDate = today) }) }))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        settle("the task") { shownTasks() == setOf("Aufsatz") }
+        // The first of the two is in the week, the second in the list.
+        reach("Woche").let { tap(it.box.center.x, it.box.center.y) }
+        rest(300)
+        val screen = activity.window.decorView.height
+        // Only what is on the screen: a box below its edge is empty.
+        fun chip() = seen().filter { "Aufsatz" in it.says() && it.box.height > 6 && it.box.bottom < screen - 20 }.minByOrNull { it.box.top }
+        for (i in 1..6) {
+            if (chip() != null) break
+            drag(Offset(900f, 600f), Offset(900f, 450f), MotionEvent.TOOL_TYPE_FINGER)
+            rest(300)
+        }
+        val at = chip()!!.box
+        tap(at.center.x, at.center.y)
+        settle("the form of the task in sight, tapped at $at") { seen().any { typed(it) == "Aufsatz" && it.box.top >= 0 && it.box.bottom <= screen && it.box.height > 6 } }
+        assertFalse("the day of a new task is not touched", model.typedTask().due.value == today)
+    }
+
     // ---- sharing in ----
 
     @Test

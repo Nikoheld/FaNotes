@@ -434,6 +434,12 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     setEditing({ id: task.id, opened: values, draft: values, ownId: crypto.randomUUID() })
   }
 
+  /** A task in the week or month: opens its form in the list below and brings it into sight. */
+  const openPlanned = async (task: HomeworkTask) => {
+    await startEdit(task)
+    if (editingRef.current?.id === task.id) window.requestAnimationFrame(() => { editTitleRef.current?.scrollIntoView({ block: 'center' }); editTitleRef.current?.focus() })
+  }
+
   /** True when nothing typed is left behind: it is saved, or there was nothing to save. Otherwise the form stays as it is. */
   const runningEdit = useRef<Promise<boolean> | null>(null)
   const saveEdit = () => {
@@ -766,12 +772,12 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
                     key={key}
                     type="button"
                     className={`homework-day ${key === todayIso ? 'is-today' : ''} ${outside ? 'is-outside' : ''}`}
-                    onClick={() => setDueDate(key)}
+                    onClick={() => { setDueDate(key); titleRef.current?.focus() }}
                   >
                     <span>{day.getDate()}</span>
                     <ul>
                       {items.slice(0, plannerView === 'week' ? 8 : 3).map((task) => (
-                        <li key={task.id} className={`${task.kind === 'appointment' ? 'is-appointment' : ''} ${task.priority === 'high' ? 'is-high' : ''} ${task.done ? 'is-done' : ''}`}>
+                        <li key={task.id} className={`${task.kind === 'appointment' ? 'is-appointment' : ''} ${task.priority === 'high' ? 'is-high' : ''} ${task.done ? 'is-done' : ''}`} title={copy.edit} onClick={(event) => { event.stopPropagation(); void openPlanned(task) }}>
                           {task.dueTime ? `${task.dueTime} · ` : ''}{task.title}
                         </li>
                       ))}
@@ -871,6 +877,7 @@ const homeworkStyles = `
 .homework-day>span{font-size: 12px;font-weight:720}
 .homework-day ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:3px}
 .homework-day li{overflow:hidden;padding:2px 5px;border-radius:var(--radius-sm);background:color-mix(in srgb,var(--accent) 14%,transparent);font-size: 12px;text-overflow:ellipsis;white-space:nowrap}
+.homework-day li:hover{background:color-mix(in srgb,var(--accent) 28%,transparent)}
 .homework-day li.is-appointment{background:color-mix(in srgb,var(--accent) 18%,transparent)}
 .homework-day li.is-high{background:color-mix(in srgb,var(--warning) 22%,transparent)}
 .homework-day li.is-done{opacity:.55;text-decoration:line-through}

@@ -2,6 +2,7 @@
 // story), with real clicks and keys.
 //   newevent  a new event is on the day that is shown
 //   search    Enter in the calendar's search goes to a match outside the days shown
+//   planner   in the week of the tasks a task opens with a click, and a click on a day leads to the title field
 // One part alone: node scripts/check-school-qol-electron.mjs newevent      SCHOOL_QOL_SHOTS=<directory> keeps pictures
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
@@ -107,6 +108,26 @@ try {
     await sleep(300)
     ok('search: with no other match the page stays where it is', (await columns()).includes(day(0)))
     await search.fill('')
+  })
+
+  const openTasks = async () => { if (await page.locator('.homework-board').count()) return; await page.getByRole('button', { name: /Aufgaben: Hausaufgaben/u }).click(); await page.waitForSelector('.homework-card') }
+  const edit = page.locator('.homework-edit')
+  await part('planner', async () => {
+    await openTasks()
+    await page.locator('.homework-views button', { hasText: 'Woche' }).click()
+    await page.locator('.homework-day li', { hasText: 'Aufsatz lesen' }).click()
+    ok('planner: a click on a task opens it', await edit.waitFor({ timeout: 2000 }).then(() => true, () => false))
+    await settled('planner: its title has the keyboard and is in sight', () => page.evaluate(() => { const node = document.activeElement; const box = node.getBoundingClientRect(); return node.matches('.homework-edit-title') && node.value === 'Aufsatz lesen' && box.top >= 0 && box.bottom <= innerHeight }))
+    await shot('planner-task')
+    ok('planner: the day for a new task is not touched', await page.locator('.homework-composer input[type=date]').inputValue() === '')
+    await page.keyboard.press('Escape')
+    await page.locator('.homework-day.is-today').click({ position: { x: 8, y: 8 } })
+    ok('planner: a click on a day fills in the day', await page.locator('.homework-composer input[type=date]').inputValue() === day(0))
+    ok('planner: and one can type at once', await focused('.homework-composer .is-grow input'))
+    await page.keyboard.type('Heft mitnehmen')
+    await page.keyboard.press('Enter')
+    await settled('planner: Enter adds it on that day', () => list('Hausaufgaben.md', 'tasks').some((entry) => entry.title === 'Heft mitnehmen' && entry.dueDate === day(0)))
+    await page.locator('.homework-views button', { hasText: 'Liste' }).click()
   })
 
 } catch (error) {

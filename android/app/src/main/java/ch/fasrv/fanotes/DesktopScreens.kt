@@ -50,6 +50,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.appendInlineContent
@@ -1083,6 +1084,8 @@ fun HomeworkScreen(model: FaNotesViewModel) {
     var filter by remember { mutableStateOf("open") }
     var showDone by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(LocalDate.now()) }
+    // The task tapped in the week or month: its form in the list below is brought into sight.
+    var tapped by remember { mutableStateOf<String?>(null) }
     var dueTime by typed.dueTime
     var notes by typed.notes
     var kind by typed.kind
@@ -1272,6 +1275,10 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                                                 .padding(top = 3.dp)
                                                 .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_CHIP_RADIUS_DP).dp))
                                                 .background(chipFill)
+                                                .clickable(onClickLabel = ui("Bearbeiten")) {
+                                                    model.editTask(task)
+                                                    tapped = task.id
+                                                }
                                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                                                 .alpha(if (task.done) 0.55f else 1f),
                                             fontSize = 12.sp,
@@ -1299,7 +1306,7 @@ fun HomeworkScreen(model: FaNotesViewModel) {
             }
             listOf("overdue", "today", "upcoming", "undated").forEach { bucket ->
                 val items = ordered.filter { ch.fasrv.fanotes.desk.classifyHomeworkTask(it) == bucket }
-                if (items.isNotEmpty()) HomeworkBucket(bucket, items, model, columns)
+                if (items.isNotEmpty()) HomeworkBucket(bucket, items, model, columns, tapped, { tapped = null })
             }
             if (ch.fasrv.fanotes.desk.homeworkDoneBucketVisible(filter, showDone)) {
                 val finished = ordered.filter { ch.fasrv.fanotes.desk.classifyHomeworkTask(it) == "done" }
@@ -1309,6 +1316,8 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                         finished,
                         model,
                         columns,
+                        tapped,
+                        { tapped = null },
                         toggle = ch.fasrv.fanotes.desk.homeworkDoneToggleLabel(filter, showDone),
                         onToggle = { showDone = !showDone },
                     )
@@ -2010,6 +2019,8 @@ private fun HomeworkBucket(
     items: List<ch.fasrv.fanotes.desk.HomeworkTask>,
     model: FaNotesViewModel,
     columns: Int,
+    bring: String?,
+    onBrought: () -> Unit,
     toggle: String? = null,
     onToggle: () -> Unit = {},
 ) {
@@ -2054,7 +2065,17 @@ private fun HomeworkBucket(
             items.forEach { task ->
                 val typed = model.editedTask(task.id)
                 if (typed == null) HomeworkTaskCard(task, bucket, { model.toggleHomework(task.id) }, { model.editTask(task) }, { model.removeHomework(task.id) })
-                else HomeworkEditor(model, task.id, typed, columns)
+                else {
+                    val place = remember(task.id) { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+                    Box(Modifier.bringIntoViewRequester(place)) { HomeworkEditor(model, task.id, typed, columns) }
+                    LaunchedEffect(bring) {
+                        if (bring != task.id) return@LaunchedEffect
+                        // The form has its height with the next frame.
+                        androidx.compose.runtime.withFrameNanos { }
+                        place.bringIntoView()
+                        onBrought()
+                    }
+                }
             }
         }
     }
