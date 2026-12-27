@@ -157,6 +157,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 
     /** Text box places of section edits, tied to their ink undo steps; starts over with every loaded page. */
     private val boxHistory = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
+    /** Dissolve and merge steps with the boxes of their titles, tied to their ink undo steps like [boxHistory]. */
+    private val bandSteps = SectionBandSteps()
     /** The text box spans of the last section edit or guide, for one box list and sheet size (see sectionBoxSpans). */
     private var spanCache: Pair<Triple<List<NoteTextField>, Double, Double>, List<ch.fasrv.fanotes.ink.SheetTextBoxSpan>>? = null
 
@@ -441,9 +443,9 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     /**
      * Puts a section edit in place. With placed pictures it replaces the page (no undo step: the pictures live in their
      * own files and an ink undo cannot put them back, as on the desktop); without, it is one undo step. The pictures'
-     * new places are written to their worksheet records.
+     * new places are written to their worksheet records. With [step] an edit that moves no ink is an undo step too.
      */
-    private fun applySection(ink: InkSession, edit: SectionEdit?, failure: String = t(R.string.section_not_available)): Boolean {
+    private fun applySection(ink: InkSession, edit: SectionEdit?, failure: String = t(R.string.section_not_available), step: Boolean = false): Boolean {
         if (edit == null) { sectionSay(failure); return false }
         // One undo step unless a picture is involved: its place lives in its own file and an ink undo could not put it
         // back (the desktop resets history for those edits too).
@@ -452,7 +454,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         // An edit of the extras only (title, edges) leaves the very same stroke list in place, so it is no undo step.
         val before = ink.document
         val next = if (edit.moves.isEmpty() && edit.document.sourceHeight == before.sourceHeight && edit.document.sourceWidth == before.sourceWidth &&
-            edit.document.strokes.size == before.strokes.size && edit.document.strokes == before.strokes) edit.document.copy(strokes = before.strokes) else edit.document
+            edit.document.strokes.size == before.strokes.size && edit.document.strokes == before.strokes) edit.document.copy(strokes = if (step) ArrayList(before.strokes) else before.strokes) else edit.document
         // Boxes keep their place on the paper through a change of the sheet size (a box without its own basis would
         // otherwise follow the sheet's height); then the edit's moves.
         val editor = boxes?.takeIf { !isPdf }
@@ -602,7 +604,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val picks = sectionMergePicks ?: return
         val ink = sectionSession() ?: return
         if (picks.size < 2) return
-        if (applySection(ink, SectionOps.merge(ink.document, picks, sheets, sectionBoxSpans(ink.document)))) sectionMergePicks = null
+        if (takeBands(ink, SectionOps.merge(ink.document, picks, sheets, sectionBoxSpans(ink.document)))) sectionMergePicks = null
     }
 
     override fun resizeSectionBody(id: String, endY: Double) {
@@ -638,7 +640,34 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun removeSection(id: String) {
         sectionMenu = null
         val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.remove(ink.document, id, sheets, sectionBoxSpans(ink.document)))
+        takeBands(ink, SectionOps.remove(ink.document, id, sheets, sectionBoxSpans(ink.document)))
+    }
+
+    /**
+     * Dissolve and merge: one undo step, and every typed title that goes stays on the page as a text box, since undo
+     * ends with the note (and with moved pictures there is none). No room for those boxes: nothing changes.
+     */
+    private fun takeBands(ink: InkSession, edit: SectionEdit?): Boolean {
+        if (edit == null) return applySection(ink, null)
+        val taken = SectionTitles.taken(ink.document, edit.document, sheets, sectionBoxSpans(ink.document))
+        if (!roomForTitles(taken.titles) || !applySection(ink, edit, step = true)) return false
+        val placed = placeTitles(taken.titles)
+        if (ink.canUndo) bandSteps().record(ink.undoStamp, taken.ids, placed)
+        return true
+    }
+
+    private fun roomForTitles(titles: List<SectionTitle>): Boolean {
+        if (titles.isEmpty() || boxes?.let { SectionTitles.fits(it, titles) } == true) return true
+        sectionSay(t(R.string.section_title_no_room, ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT))
+        return false
+    }
+
+    private fun placeTitles(titles: List<SectionTitle>): Map<String, String> {
+        val editor = boxes ?: return emptyMap()
+        val sheet = session?.document ?: return emptyMap()
+        val placed = SectionTitles.place(editor, sheet, titles)
+        if (placed.isNotEmpty()) boxesChanged()
+        return placed
     }
 
     /** Menu entry "Insert subsection here": arms placing for a subsection. */
@@ -664,18 +693,43 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun undo() {
         val ink = session ?: return
         val stamp = ink.undoStamp
+        val now = ink.document
         if (!ink.undo()) return
         // An undone section edit puts the text boxes it moved back as well (only their places; typing stays).
-        boxHistory().undo(stamp)?.let(::restoreBoxPlaces)
+        val places = boxHistory().undo(stamp)
+        places?.let(::restoreBoxPlaces)
+        val bands = bandSteps().undo(stamp)
+        if (bands != null) ink.updateDocument(SectionTitles.keptSince(now, ink.document, bands.ids, undone = true))
         inkChanged(drawn = false)
+        // The titles are back on their bands: their boxes go, but not one whose text was changed. One save writes both.
+        bands?.boxes?.forEach { (id, text) -> if (boxes?.field(id)?.text == text) deleteTextField(id) }
+        if (bands != null && boxes?.let { SectionTitles.backOnto(it, now, ink.document, places?.keys.orEmpty()) } == true) boxesChanged()
     }
     fun redo() {
         val ink = session ?: return
+        val now = ink.document
         if (!ink.redo()) return
+        val bands = bandSteps().redoing(ink.undoStamp)
+        val kept = bands?.let { SectionTitles.keptSince(now, ink.document, it.ids, undone = false) }
+        // The titles as the bands have them now: one may have been typed anew since the undo.
+        val titles = kept?.let { SectionTitles.taken(now, it, sheets, sectionBoxSpans(now)).titles }.orEmpty()
+        // The band stays while its title has no place to go.
+        if (!roomForTitles(titles)) { ink.undo(); return }
         boxHistory().redo(ink.undoStamp)?.let(::restoreBoxPlaces)
+        kept?.let(ink::updateDocument)
         inkChanged(drawn = false)
+        if (bands != null) {
+            bands.boxes = placeTitles(titles)
+            bandSteps().redone(bands)
+        }
     }
 
+
+    private fun bandSteps(): SectionBandSteps {
+        val key = session?.let { "$path#${it.generation}#$loadGeneration" }
+        if (bandSteps.key != key) bandSteps.reset(key)
+        return bandSteps
+    }
 
     private fun boxHistory(): ch.fasrv.fanotes.desk.SectionTextBoxHistory {
         val key = session?.let { "$path#${it.generation}#$loadGeneration" }
