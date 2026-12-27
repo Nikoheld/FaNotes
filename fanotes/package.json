@@ -78,6 +78,8 @@
     "check:ui-search": "node scripts/check-ui-search.mjs",
     "check:ui-search-electron": "node scripts/check-ui-search-electron.mjs",
     "check:organise-electron": "node scripts/check-organise-electron.mjs",
+    "check:move-undo-electron": "node scripts/check-move-undo-electron.mjs",
+    "check:move-undo-sync-electron": "node scripts/check-move-undo-sync-electron.mjs",
     "check:tree-sidecars": "node scripts/check-tree-sidecars.mjs",
     "check:qa-editor-files": "node scripts/check-qa-editor-files.mjs",
     "check:editor-perf": "node scripts/check-editor-perf.mjs",

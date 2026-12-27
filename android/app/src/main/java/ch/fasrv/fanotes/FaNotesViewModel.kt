@@ -594,9 +594,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun loadTree() {
+        val turn = relocations.size
+        val watched = movedEntries.takeIf { listUndo.value != null }.orEmpty().map { it to it.now(relocations) }
+        var gone = emptyList<MovedEntry>()
         val loaded = try {
             withContext(vaultIo) {
                 val nodes = graph.store.tree()
+                gone = watched.filter { (_, path) -> graph.noteGate.placeOf(graph.vault, path) == null }.map { it.first }
                 nodes to readVaultMeta<Map<String, String>>(FOLDER_COLORS_PATH, emptyMap(), ::parseFolderColors)
             }
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -608,6 +612,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         vaultUnreachableNotice = null
+        // Renamed by the app while the list was read: that says nothing.
+        if (relocations.size == turn) gone.forEach { it.lost = true }
         tree.value = loaded.first
         folderColors.value = loaded.second
         lastOwnTreeLoadMs = System.currentTimeMillis()
@@ -2754,48 +2760,86 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { moveEntryNow(path, destFolder)?.let { showMoved(listOf(it), destFolder) } }
     }
 
-    /** Says where the entries went and offers the way back. [moved]: the places before and after. */
-    private fun showMoved(moved: List<Pair<String, String>>, destFolder: String) {
-        val done = moved.filter { (from, to) -> from != to }
+    /** The entries of the last move, as long as its way back is offered. */
+    private var movedEntries: List<MovedEntry> = emptyList()
+
+    /** Says where the entries went and offers the way back. */
+    private fun showMoved(moved: List<MovedEntry>, destFolder: String) {
+        val done = moved.filter { it.from != it.to }
         val first = done.firstOrNull() ?: return
         val ui = { text: String -> ch.fasrv.fanotes.desk.ChromeText.ui(text) }
-        val name = first.second.substringAfterLast('/').let { if (File(it).extension.lowercase() in setOf("md", "pdf", "fanote")) it.substringBeforeLast('.') else it }
+        val name = shownEntryName(first.to)
         val notice = when {
             done.size > 1 -> ch.fasrv.fanotes.desk.chromeFormat("{1} Einträge verschoben.", "${done.size}", translate = ui)
             destFolder.isEmpty() -> ch.fasrv.fanotes.desk.chromeFormat("„{1}“ in die oberste Ebene verschoben.", name, translate = ui)
             else -> ch.fasrv.fanotes.desk.chromeFormat("„{1}“ nach „{2}“ verschoben.", name, destFolder.substringAfterLast('/'), translate = ui)
         }
         // One that got another name, because its own was taken there, would not come back under its old one.
-        if (done.any { (from, to) -> from.substringAfterLast('/') != to.substringAfterLast('/') }) {
+        if (done.any { it.from.substringAfterLast('/') != it.to.substringAfterLast('/') }) {
             message.value = notice
             return
         }
-        offerUndo(notice) {
-            viewModelScope.launch {
-                val vault = graph.vaultId
-                // The last one first. What cannot go back says why itself.
-                for ((from, to) in done.asReversed()) {
-                    if (graph.vaultId != vault) return@launch
-                    moveEntryNow(to, from.substringBeforeLast('/', "")) ?: return@launch
-                }
-                message.value = "Wieder am alten Ort."
+        movedEntries = done
+        offerUndo(notice) { viewModelScope.launch { takeMoveBack(done) } }
+    }
+
+    /** The way back, the last one first. One that cannot go stays where it is and is named; it keeps none of the others. */
+    private suspend fun takeMoveBack(items: List<MovedEntry>) {
+        val vault = graph.vaultId
+        val left = mutableListOf<NotBack>()
+        val renamed = mutableListOf<Pair<String, String>>()
+        var back = 0
+        // The list as it is on the disk now: the old folder can have gone meanwhile. Every move reads it again.
+        loadTree()
+        for (item in items.asReversed()) {
+            if (graph.vaultId != vault) return
+            val now = item.now(relocations)
+            val name = shownEntryName(now)
+            val at = parentOf(now)
+            val folder = item.folder(relocations)
+            if (item.lost || withContext(Dispatchers.IO) { graph.noteGate.placeOf(graph.vault, now) } == null) {
+                left += NotBack(name, at, NotBackReason.GONE)
+                continue
             }
+            if (folder == at) {
+                back += 1
+                continue
+            }
+            if (folder.isNotEmpty() && !inTree(folder)) {
+                left += NotBack(name, at, NotBackReason.FOLDER, folder)
+                continue
+            }
+            message.value = null
+            val moved = moveEntryNow(now, folder)
+            if (moved == null) {
+                left += NotBack(name, at, NotBackReason.FAILED, reason = message.value)
+                continue
+            }
+            back += 1
+            if (shownEntryName(moved.from) != shownEntryName(moved.to)) renamed += name to shownEntryName(moved.to)
         }
+        message.value = moveBackNotice(left, renamed, back)
+    }
+
+    private fun inTree(path: String): Boolean {
+        fun within(nodes: List<VaultNode>): Boolean = nodes.any { it.path == path || within(it.children) }
+        return within(tree.value)
     }
 
     /** The places before and after, or null when it did not move (a message says why). */
-    private suspend fun moveEntryNow(asked: String, destFolder: String): Pair<String, String>? {
+    private suspend fun moveEntryNow(asked: String, destFolder: String): MovedEntry? {
         val (path, next) = try {
             relocating(asked) { graph.store.moveEntry(it, destFolder) }
         } catch (error: Exception) {
             entryNotChanged(error, "Verschieben ist fehlgeschlagen.")
             return null
         }
+        val moved = MovedEntry(path, next, relocations.size)
         if (next != path) {
             moveReferences(path, next)
         }
         loadTree()
-        return path to next
+        return moved
     }
 
     /** Moves every picked entry (notes inside a picked folder travel with it) one after the other. */
@@ -2804,7 +2848,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             .filter { ch.fasrv.fanotes.desk.bulkMoveNeeded(it, destFolder) && !isSelfOrInside(destFolder, it) }
         if (roots.isEmpty()) return
         viewModelScope.launch {
-            val moved = mutableListOf<Pair<String, String>>()
+            val moved = mutableListOf<MovedEntry>()
             for (path in roots) moved += moveEntryNow(path, destFolder) ?: break
             if (moved.isNotEmpty()) {
                 if (destFolder.isNotEmpty()) {

@@ -347,6 +347,7 @@ import {
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { CLOSE_WRITING_EVENT } from './lib/closeWriting'
+import { movedItemNow, movedItemsListed, newerMoveOf, notBackMessage, oldFolderNow, renamedBackMessage, type MovedItem, type MoveUndo, type NotBack } from './lib/moveUndo'
 import { noteAfterMove, noteMoveShown, noteMoveTurn, notePathNow, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
@@ -593,7 +594,6 @@ const PAGE_STATS_MIN_DWELL_DELTA_MS = 3_000
 type AppProps = { startupBootstrap?: Promise<BootstrapData> }
 
 /** An entry that was moved, before and after. */
-type MovedItem = { from: string; to: string }
 
 type SaveState = 'saved' | 'saving' | 'error'
 /** How long a toast with an undo button stays; the removed file is deleted after the same time. */
@@ -1677,6 +1677,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const openingNotesRef = useRef(new Map<string, { sequence: number; done: Promise<boolean> }>())
   const toastCounter = useRef(0)
   const trashUndoCounter = useRef(0)
+  /** Messages of moves that can still be taken back, the newest last. */
+  const moveUndosRef = useRef<MoveUndo[]>([])
   const updateStatusRef = useRef<UpdateState['status']>('idle')
   const justUpdatedNoteRef = useRef<string | null>(null)
   const rolledBackNoteRef = useRef<string | null>(null)
@@ -2818,10 +2820,12 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     const sync = treeSyncRef.current!
     const ticket = sync.begin()
+    const turn = noteMoveTurn()
     const nextTree = await window.fanotes.getTree({ shown: true })
     if (session !== vaultSessionGenerationRef.current) return treeRef.current
     // A request issued after this one may already have been applied: keep that one.
     const applied = sync.accept(ticket, nextTree)
+    if (applied && noteMoveTurn() === turn) movedItemsListed(moveUndosRef.current, (path) => treeHasPath(nextTree, path))
     syncEngine.notifyLocalChange()
     lastOwnTreeRefreshRef.current = Date.now()
     return applied ? nextTree : treeRef.current
@@ -2849,6 +2853,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (onlyActiveChanged) return
       const sync = treeSyncRef.current!
       const ticket = sync.begin()
+      const turn = noteMoveTurn()
       void window.fanotes.getTree({ fromWatcher: true }).then((fetchedTree) => {
         // Only the tree is swapped. Open tabs, unsaved edits, selection, expanded
         // folders and scroll position live elsewhere and stay untouched.
@@ -2858,6 +2863,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const nextTree = sync.accept(ticket, fetchedTree) ? fetchedTree : treeRef.current
         syncEngine.notifyLocalChange()
         const present = new Set(collectTreePaths(nextTree))
+        if (noteMoveTurn() === turn) movedItemsListed(moveUndosRef.current, (entryPath) => present.has(entryPath))
         // Files that went away outside the app: their pins and tags go too, or a new note at the same path would inherit them.
         const openPaths = new Set(tabsRef.current.map((tab) => tab.path))
         const gone = (entryPath: string) => !present.has(entryPath) && !openPaths.has(entryPath) &&
@@ -7464,15 +7470,16 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** `change`: one of several that are moved in one go. */
   /** `moved`: takes the entry instead of a message of its own (several in one go, or the way back). */
-  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), moved?: (item: MovedItem) => void): Promise<string | undefined> => {
+  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), told?: { moved?: (item: MovedItem) => void; failed?: (reason: string) => void }): Promise<string | undefined> => {
     const { session } = change
+    const failed = told?.failed ?? ((reason: string) => toast(reason, 'error'))
     const active = activePathRef.current
     const split = splitPathRef.current
     if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.settleHeldTyping()
     if (active && (active === path || active.startsWith(`${path}/`))) {
       editorRef.current?.settleHeldTyping()
       if (!await flushDocumentLayers()) {
-        toast('Verschieben abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
+        failed('Verschieben abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.')
         return
       }
     }
@@ -7505,6 +7512,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session !== vaultSessionGenerationRef.current) { noteMoveShown(path); return }
       if (nextPath === path) return
       const movedPending = takeNewPath(path, nextPath)
+      const item = { from: path, to: nextPath, turn: noteMoveTurn() }
       if (destFolder) setRevealPath(destFolder)
       try {
         await refreshTree()
@@ -7512,12 +7520,12 @@ export default function App({ startupBootstrap }: AppProps) {
         await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
       }
       if (failure) { toast(failure.message, 'error'); return nextPath }
-      if (moved) moved({ from: path, to: nextPath })
-      else showMovedRef.current([{ from: path, to: nextPath }], destFolder)
+      if (told?.moved) told.moved(item)
+      else showMovedRef.current([item], destFolder)
       return nextPath
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
-        toast(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.', 'error')
+        failed(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.')
       }
     }
   }, [flushDocumentLayers, refreshTree, saveContent, takeNewPath, toast])
@@ -7532,7 +7540,7 @@ export default function App({ startupBootstrap }: AppProps) {
     let left = paths.length
     return async (path: string, folder: string) => {
       try {
-        return change.here() ? await moveEntry(path, folder, change, (item) => { done.push(item) }) : undefined
+        return change.here() ? await moveEntry(path, folder, change, { moved: (item) => { done.push(item) } }) : undefined
       } finally {
         left -= 1
         if (!left && done.length && change.here()) showMovedRef.current(done, folder)
@@ -7618,30 +7626,57 @@ export default function App({ startupBootstrap }: AppProps) {
         : uiFormat('{p1} Einträge in die oberste Ebene verschoben.', 'Moved {p1} items to the top level.', { p1: items.length })
       : folder ? `„${label}“ nach „${target}“ verschoben.` : `„${label}“ in die oberste Ebene verschoben.`
     // One that got another name, because its own was taken there, would not come back under its old one.
-    if (items.some((item) => fileName(item.from) !== fileName(item.to))) { toast(message, 'success'); return }
+    const offered = items.every((item) => fileName(item.from) === fileName(item.to))
     const session = vaultSessionGenerationRef.current
     const undoId = ++trashUndoCounter.current
     let used = false
-    const run = () => {
-      if (used) return
+    const drop = () => {
       used = true
       if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
-      if (session !== vaultSessionGenerationRef.current) return
       setToasts((current) => current.filter((item) => item.action?.run !== run))
-      void (async () => {
-        const change = beginChangeRef.current()
-        let back = 0
-        // The last one first. What cannot go back says why itself.
-        for (const item of [...items].reverse()) {
-          if (!change.here()) return
-          await moveEntry(item.to, item.from.slice(0, Math.max(0, item.from.lastIndexOf('/'))), change, () => { back += 1 })
-        }
-        if (back === items.length) toast('Wieder am alten Ort.', 'success')
-      })()
     }
+    const undo: MoveUndo = { items, lost: new Set(), drop }
+    const run = () => {
+      if (used) return
+      drop()
+      if (session === vaultSessionGenerationRef.current) void takeMoveBack(undo)
+    }
+    moveUndosRef.current = newerMoveOf(moveUndosRef.current, items)
+    if (!offered) { toast(message, 'success'); return }
+    moveUndosRef.current = [...moveUndosRef.current.slice(-19), undo]
     trashUndoRef.current = { id: undoId, run }
     window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
     toast(message, 'success', { label: 'Rückgängig', run })
+  }
+
+  /** The way back, the last one first. One that cannot go stays where it is and is named; it keeps none of the others. */
+  const takeMoveBack = async (undo: MoveUndo) => {
+    const change = beginChangeRef.current()
+    const left: NotBack[] = []
+    const renamed: Array<{ name: string; now: string }> = []
+    let back = 0
+    // The list as it is on the disk now: the old folder can have gone meanwhile. Every move reads it again.
+    await refreshTree().catch(() => undefined)
+    moveUndosRef.current = moveUndosRef.current.filter((other) => other !== undo)
+    if (!change.here()) return
+    for (const item of [...undo.items].reverse()) {
+      const now = movedItemNow(undo, item)
+      const name = stripExtension(fileName(now ?? item.to))
+      const at = (now ?? item.to).split('/').slice(0, -1).join('/')
+      const folder = oldFolderNow(item)
+      if (now === null) { left.push({ name, at, why: 'gone' }); continue }
+      if (folder === at) { back += 1; continue }
+      if (folder && !treeHasPath(treeRef.current, folder)) { left.push({ name, at, why: treeHasPath(treeRef.current, now) ? 'folder' : 'gone', folder }); continue }
+      let reason = ''
+      const next = await moveEntry(now, folder, change, { moved: () => undefined, failed: (text) => { reason = sanitizeToastMessage(text) } })
+      if (!change.here()) return
+      if (!next) { left.push({ name, at, why: treeHasPath(await refreshTree().catch(() => treeRef.current), now) ? 'failed' : 'gone', reason }); continue }
+      back += 1
+      if (fileName(next) !== fileName(now)) renamed.push({ name, now: stripExtension(fileName(next)) })
+    }
+    if (renamed.length) toast(renamedBackMessage(renamed), 'info')
+    if (left.length) toast(notBackMessage(left, back > 0), 'error')
+    else if (!renamed.length) toast('Wieder am alten Ort.', 'success')
   }
 
   /** `batch`: one of several that are deleted in one go. */
