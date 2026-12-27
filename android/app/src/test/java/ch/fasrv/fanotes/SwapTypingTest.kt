@@ -148,7 +148,12 @@ class SwapTypingTest {
         }
         fun file(name: String, shown: String, y: Double) = NoteStore(graph.vault, fanote = graph.fanoteWorkspace).peekNote(name).let { compare("in the file", name, it.markdown, it.document.strokes, shown, y) }
         // On leaving the app nothing else may have to follow: the split is looked at before any autosave.
-        if (then == Then.BACKGROUND) { file(a, shownA, 0.2); file(b, shownB, 0.4) }
+        if (then == Then.BACKGROUND) {
+            file(a, shownA, 0.2)
+            file(b, shownB, 0.4)
+            // Back in front: in the background an edit is saved at once, and the next round could not see it unsaved.
+            model.appResumed()
+        }
         settle("the main pane is saved") { !model.unsaved.value && !model.splitUnsaved.value }
         model.closeSplit()
         settle("no split") { model.splitPath.value == null }
