@@ -7,7 +7,6 @@ import ch.fasrv.fanotes.desk.NoteTextFieldEditor
 import ch.fasrv.fanotes.desk.NoteTextFieldSurface
 import ch.fasrv.fanotes.desk.PlacedSheet
 import ch.fasrv.fanotes.ink.InkDocument
-import ch.fasrv.fanotes.ink.InkSection
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.SheetTextBoxSpan
@@ -62,19 +61,6 @@ object SectionTitles {
         return placed
     }
 
-    /** The ids of every band of [document], also of those a folded one holds. */
-    fun bandIds(document: InkDocument): Set<String> {
-        val ids = HashSet<String>()
-        fun add(sections: List<InkSection>) {
-            for (section in sections) {
-                ids += section.id
-                section.hidden?.let { add(it.sections) }
-            }
-        }
-        add(sectionsOf(document))
-        return ids
-    }
-
     /** [document] with the bands as [stored] has them (its `sections` entry at another time). No ink moves. */
     fun withStored(document: InkDocument, stored: JsonValue?): InkDocument {
         // A new map with the same values: every edit copies them first, none changes them in place.
@@ -126,7 +112,7 @@ data class SectionPageState(
  * A dissolve or merge that moved no ink. It is no ink undo step: it can only be taken back (and then done again) while
  * [state] still holds. [with] and [without] are the page's `sections` entry before and after it.
  */
-class OpenBandStep(val with: JsonValue?, val without: JsonValue?, val titles: List<SectionTitle>, val ids: Set<String>) {
+class OpenBandStep(val with: JsonValue?, val without: JsonValue?, val titles: List<SectionTitle>) {
     var boxes: Map<String, NoteTextField> = emptyMap()
     var state: SectionPageState? = null
     var takenBack = false
@@ -141,8 +127,6 @@ class SectionBandHistory {
     var open: OpenBandStep? = null
     /** The ink steps among them, by their undo stamp. */
     val folded = HashMap<Long, FoldedBandStep>()
-    /** Bands taken off without an ink step: an older ink redo must not bring one of them back. */
-    val gone = HashSet<String>()
 
     var key: String? = null
         private set
@@ -151,6 +135,5 @@ class SectionBandHistory {
         this.key = key
         open = null
         folded.clear()
-        gone.clear()
     }
 }

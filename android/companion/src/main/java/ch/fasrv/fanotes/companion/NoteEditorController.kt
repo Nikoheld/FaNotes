@@ -664,9 +664,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             history.open = null
             history.folded[ink.undoStamp] = FoldedBandStep(placed, pageState(ink))
         } else {
-            val ids = SectionTitles.bandIds(before) - SectionTitles.bandIds(ink.document)
-            history.gone += ids
-            history.open = OpenBandStep(before.extras["sections"], ink.document.extras["sections"], titles, ids).also {
+            history.open = OpenBandStep(before.extras["sections"], ink.document.extras["sections"], titles).also {
                 it.boxes = placed
                 it.state = pageState(ink)
             }
@@ -712,13 +710,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         // Our own changes below are not "something else".
         history.open = null
         ink.updateDocument(SectionTitles.withStored(ink.document, if (step.takenBack) step.without else step.with))
-        if (step.takenBack) {
-            history.gone += step.ids
-            step.boxes = placeTitles(step.titles)
-        } else {
-            history.gone -= step.ids
-            step.boxes.values.forEach { deleteTextField(it.id) }
-        }
+        if (step.takenBack) step.boxes = placeTitles(step.titles) else step.boxes.values.forEach { deleteTextField(it.id) }
         step.takenBack = !step.takenBack
         inkChanged(drawn = false)
         step.state = pageState(ink)
@@ -770,17 +762,12 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         history.open?.takeIf { it.takenBack }?.let { switchBands(ink, it); return }
         val now = ink.document
         if (!ink.redo()) return
-        // A redo left over from before a dissolve would bring its band back beside the box with its title.
-        if (history.gone.isNotEmpty() && (SectionTitles.bandIds(ink.document) - SectionTitles.bandIds(now)).any { it in history.gone }) {
-            ink.undo()
-            canRedo = false
-            return
-        }
         val bands = history.folded[ink.undoStamp]
         // The bands go again: each typed title that has no box of its own any more gets one.
         val titles = if (bands == null) emptyList() else SectionTitles.taken(now, ink.document, sheets, sectionBoxSpans(now))
             .filter { title -> bands.boxes[title.band]?.let { boxes?.field(it.id)?.text } != title.text }
-        // The bands stay while a title has no place to go.
+        // The bands stay while a title has no place to go. Deleting a box added or changed since makes room and keeps
+        // the redo, so the strokes behind this step are not lost to it.
         if (!roomForTitles(titles)) { ink.undo(); return }
         boxHistory().redo(ink.undoStamp)?.let(::restoreBoxPlaces)
         if (bands != null) ink.updateDocument(SectionTitles.retitled(ink.document, now))

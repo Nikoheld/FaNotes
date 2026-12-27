@@ -453,21 +453,6 @@ class SectionTitleTest {
         assertEquals(emptyList<String>(), editor.boxTexts())
     }
 
-    @Test fun aRedoFromBeforeADissolveDoesNotBringTheBandBackBesideItsBox() {
-        val editor = open("OldRedo", titled())
-        editor.toggleSection("a")
-        editor.undo()
-        editor.removeSection("b")
-        val ink = editor.ink()
-        editor.redo()
-        assertEquals(listOf("a"), editor.ids())
-        assertEquals(listOf("Teilung"), editor.boxTexts())
-        assertEquals(ink, editor.ink())
-        // Taken back, the old redo is as good as before.
-        editor.undo()
-        assertEquals(listOf("a", "b"), editor.ids())
-    }
-
     @Test fun aStrokeUndoneBeforeADissolveCanStillBeRedone() {
         val editor = open("OldStroke", titled())
         editor.draw(0.3)
@@ -479,6 +464,108 @@ class SectionTitleTest {
         assertEquals(drawn, editor.ink())
         assertEquals(listOf("b"), editor.ids())
         assertEquals(listOf("Zellen"), editor.boxTexts())
+    }
+
+    // ---- redo is never refused for a band: every stroke comes back ------------------------------------------------
+
+    /** A step between the two inserts and the dissolve, still applied when the title is dissolved. */
+    private enum class Then { INSERT, FOLD, EDGE }
+
+    /** A stroke of its own length, so each one is told apart (the page's ink is compared stroke for stroke). */
+    private fun NoteEditorController.stroke(y: Double, points: Int) = line(0.3, 0.02, y, 0.001, points)
+
+    private fun NoteEditorController.insert(y: Double, title: String): String {
+        val old = ids().toSet()
+        placeSection(y, false)
+        val id = ids().single { it !in old }
+        setSectionTitle(id, title)
+        return id
+    }
+
+    private fun page() = withSections(
+        SectionFixtures.base(listOf(SectionFixtures.strokeOf(0.05, 3), SectionFixtures.strokeOf(0.9, 4))),
+        listOf(InkSection("z", 0.8, 0.84, title = "Unten", left = 0.1, width = 0.8)),
+    )
+
+    private fun NoteEditorController.then(step: Then, a: String) {
+        val before = doc().sourceHeight
+        when (step) {
+            Then.INSERT -> insert(0.6, "Bb")
+            Then.FOLD -> toggleSection("z")
+            Then.EDGE -> resizeSectionBody(a, 0.7)
+        }
+        assertTrue("$step is no ink step", before != doc().sourceHeight)
+    }
+
+    private fun NoteEditorController.allBackAndForth() {
+        var steps = 0
+        while (canUndo && steps++ < 20) undo()
+        steps = 0
+        while (canRedo && steps++ < 20) redo()
+    }
+
+    private fun assertAllBack(editor: NoteEditorController, name: String, ink: List<List<Pair<Long, Long>>>, title: String, boxes: List<String> = emptyList()) {
+        fun check(page: NoteEditorController, at: String) {
+            assertEquals("$at: strokes", ink.map { it.size }, page.ink().map { it.size })
+            assertEquals("$at: ink", ink, page.ink())
+            assertTrue("$at: $title is gone", title in bandTitles(sectionsOf(page.doc())) + page.boxTexts())
+            assertTrue("$at: ${page.boxTexts()}", page.boxTexts().containsAll(boxes))
+        }
+        check(editor, name)
+        check(reopen(editor, name), "$name, reopened")
+    }
+
+    private fun strokesAfterTheDissolve(then: Then) {
+        val name = "Later$then"
+        val editor = open(name, page())
+        val a = editor.insert(0.2, "Aa")
+        editor.then(then, a)
+        editor.removeSection(a)
+        repeat(3) { editor.stroke(0.3 + it * 0.05, 6 + it) }
+        val ink = editor.ink()
+        editor.allBackAndForth()
+        assertAllBack(editor, name, ink, "Aa")
+    }
+
+    @Test fun strokesWrittenAfterADissolveAllComeBackAfterAnInsert() = strokesAfterTheDissolve(Then.INSERT)
+    @Test fun strokesWrittenAfterADissolveAllComeBackAfterAFold() = strokesAfterTheDissolve(Then.FOLD)
+    @Test fun strokesWrittenAfterADissolveAllComeBackAfterADraggedEdge() = strokesAfterTheDissolve(Then.EDGE)
+
+    private fun strokesBeforeTheDissolve(then: Then) {
+        val name = "Earlier$then"
+        val editor = open(name, page())
+        val a = editor.insert(0.2, "Aa")
+        editor.stroke(0.4, 6)
+        editor.then(then, a)
+        editor.removeSection(a)
+        editor.type("own", 300.0, 200.0)
+        val ink = editor.ink()
+        editor.allBackAndForth()
+        assertAllBack(editor, name, ink, "Aa", listOf("own"))
+    }
+
+    @Test fun strokesWrittenBeforeADissolveAllComeBackAfterAnInsert() = strokesBeforeTheDissolve(Then.INSERT)
+    @Test fun strokesWrittenBeforeADissolveAllComeBackAfterAFold() = strokesBeforeTheDissolve(Then.FOLD)
+    @Test fun strokesWrittenBeforeADissolveAllComeBackAfterADraggedEdge() = strokesBeforeTheDissolve(Then.EDGE)
+
+    /** Something is undone, then a title is dissolved, then redo: the old step comes back whole. */
+    @Test fun aRedoFromBeforeADissolveBringsEverythingBack() {
+        val olds = listOf<Pair<String, NoteEditorController.() -> Unit>>(
+            "stroke" to { stroke(0.3, 6) },
+            "fold" to { toggleSection("b") },
+            "insert" to { insert(0.3, "Neu") },
+        )
+        for ((what, old) in olds) {
+            val name = "Leftover$what"
+            val editor = open(name, titled())
+            editor.old()
+            val ink = editor.ink()
+            editor.undo()
+            editor.removeSection("a")
+            assertTrue(what, editor.canRedo)
+            editor.redo()
+            assertAllBack(editor, name, ink, "Zellen")
+        }
     }
 
     // ---- folded: main's ink step, with the title boxes beside it -------------------------------------------------
@@ -586,17 +673,22 @@ class SectionTitleTest {
     @Test fun aRedoWithoutRoomForTheBoxKeepsTheBandAndItsTitle() {
         val editor = open("RedoFull", folded(), many(199))
         editor.removeSection("c")
-        editor.undo()
+        editor.stroke(0.4, 6)
+        val written = editor.ink()
+        repeat(2) { editor.undo() }
+        // The stroke was something that happened, so the box of "Alt" stayed; without it the redo needs a new one.
+        editor.deleteTextField(editor.field("Alt").id)
         editor.type("the two hundredth", 300.0, 1600.0)
         val bands = editor.stored()
         editor.redo()
         assertEquals(bands, editor.stored())
         assertEquals(200, editor.textFields.size)
         assertTrue("200" in editor.sectionNotice.orEmpty())
-        // With room again the redo goes through.
-        editor.deleteTextField(editor.field("n0").id)
-        editor.redo()
+        // With room again the redo goes through, and the stroke behind it too.
+        editor.deleteTextField(editor.field("the two hundredth").id)
+        repeat(2) { editor.redo() }
         assertEquals(listOf("d"), editor.ids())
+        assertEquals(written, editor.ink())
         editor.field("Alt")
     }
 }
