@@ -37,7 +37,8 @@ const pdfBytes = (fontName, text) => {
   return new Uint8Array(Buffer.from(body))
 }
 
-const darkPixels = async (bytes, options) => {
+/** The dark pixels of the page, and the size of the box around them. */
+const painted = async (bytes, options) => {
   const task = getDocument({
     data: bytes.slice(),
     disableFontFace: true,
@@ -54,13 +55,17 @@ const darkPixels = async (bytes, options) => {
   await page.render({ canvasContext: context, viewport }).promise
   const image = context.getImageData(0, 0, canvas.width, canvas.height)
   let dark = 0
+  const box = { left: canvas.width, top: canvas.height, right: -1, bottom: -1 }
   for (let index = 0; index < image.data.length; index += 4) {
     if (image.data[index] < 40 && image.data[index + 1] < 40 && image.data[index + 2] < 40 && image.data[index + 3] > 200) {
       dark += 1
+      const [x, y] = [(index / 4) % canvas.width, Math.floor(index / 4 / canvas.width)]
+      box.left = Math.min(box.left, x); box.right = Math.max(box.right, x)
+      box.top = Math.min(box.top, y); box.bottom = Math.max(box.bottom, y)
     }
   }
   await task.destroy()
-  return dark
+  return { dark, width: box.right - box.left + 1, height: box.bottom - box.top + 1 }
 }
 
 const assetOptions = {
@@ -73,16 +78,17 @@ const assetOptions = {
 }
 
 const dingbats = pdfBytes('ZapfDingbats', 'l')
-const withAssets = await darkPixels(dingbats, assetOptions)
-const withoutAssets = await darkPixels(dingbats, {})
+const disc = await painted(dingbats, assetOptions)
+const withAssets = disc.dark
+const withoutAssets = (await painted(dingbats, {})).dark
 assert.ok(withAssets > 400, `ZapfDingbats must paint with the bundled font, got ${withAssets} dark pixels`)
-assert.ok(
-  withAssets > withoutAssets * 2,
-  `the bundled ZapfDingbats glyph must be larger than the missing-font fallback, got ${withAssets} vs ${withoutAssets}`,
-)
+// "l" is a full disc there. Without the bundled font the machine puts in one of its own: a thin letter, or another disc. Only that
+// it is not the bundled one can be told on every machine.
+assert.ok(Math.abs(disc.width - disc.height) <= 3 && Math.abs(withAssets / (disc.width * disc.height) - Math.PI / 4) < 0.04, `the bundled glyph is a full disc: ${JSON.stringify(disc)}`)
+assert.notEqual(withAssets, withoutAssets, 'the bundled font is used, not the one the machine puts in')
 
 const helvetica = pdfBytes('Helvetica', 'Ag')
-const helveticaInk = await darkPixels(helvetica, assetOptions)
+const helveticaInk = (await painted(helvetica, assetOptions)).dark
 assert.ok(helveticaInk > 400, `Helvetica must paint with the bundled font, got ${helveticaInk} dark pixels`)
 
 const copied = mkdtempSync(join(tmpdir(), 'fanotes-pdfjs-'))
