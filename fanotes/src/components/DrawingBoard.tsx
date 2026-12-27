@@ -209,7 +209,7 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
   console.groupEnd()
 }
 import { formatPenWidth, penWidthShown, penWidthStored } from '../lib/penWidthScale'
-import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepPenWidth } from '../lib/penShortcuts'
+import { brushWidthPresets, cycleInkColor, ERASER_SIZE_PRESETS, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepBrushWidth, stepEraserSize, stepPenWidth } from '../lib/penShortcuts'
 import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
 import { publishSectionPictures, publishSectionTextFields, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetMayGrowLeft, sheetPictureUnitPx } from '../lib/sheetImage'
@@ -13745,17 +13745,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       // L (lasso) and V (the old "Verschieben" key) pick the one selection tool; L again goes back to the pen.
       if (toolKey === 'l') { event.preventDefault(); toggleLasso(); return }
-      if (!hasInkSelection && tool === 'pen' && inkMode === 'writing' && (toolKey === 'c' || toolKey === 'x')) {
+      if (!hasInkSelection && tool === 'pen' && (toolKey === 'c' || toolKey === 'x')) {
         event.preventDefault()
-        choosePenColor(cycleInkColor(colorChoices, penColor, toolKey === 'c' ? 1 : -1))
+        cycleToolColor(toolKey === 'c' ? 1 : -1)
         return
       }
       if (hasInkSelection && toolKey === 'r') { event.preventDefault(); recolorSelectedInk(); return }
-      if (tool === 'pen' && inkMode === 'writing' && (event.key === ',' || event.key === '.')) {
+      if ((tool === 'pen' || tool === 'eraser') && (event.key === ',' || event.key === '.')) {
         event.preventDefault()
-        const next = stepPenWidth(penWidth, event.key === '.' ? 1 : -1)
-        setPenWidth(next)
-        onSettingsChange?.({ penWidth: next })
+        stepToolWidth(event.key === '.' ? 1 : -1)
         return
       }
       if (toolKey === 'v') { event.preventDefault(); beginInkEdit(); return }
@@ -13769,6 +13767,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         event.preventDefault()
         setPenWidth(widthPreset)
         onSettingsChange?.({ penWidth: widthPreset })
+        return
+      }
+      const toolPreset = toolWidthPresets()?.[Number(toolKey) - 1]
+      if (toolPreset) {
+        event.preventDefault()
+        setToolWidth(toolPreset)
         return
       }
     }
@@ -13927,6 +13931,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     else setArtColor(color)
   }
 
+  // The width and colour keys (and the pen buttons with the same commands) act on the tool in hand: pen, brush or eraser.
+  /** Thin, medium and thick of the brush or eraser in hand; null for the writing pen (it has PEN_WIDTH_PRESETS) and other tools. */
+  const toolWidthPresets = () => (tool === 'eraser'
+    ? ERASER_SIZE_PRESETS
+    : tool === 'pen' && inkMode === 'drawing' && !activeArtSymbol ? brushWidthPresets(activeArtBrush.defaultWidth) : null)
+  const setToolWidth = (width: number) => (tool === 'eraser' ? setEraserSize(width) : setArtWidth(width))
+  const stepToolWidth = (direction: 1 | -1) => {
+    if (tool === 'eraser') setEraserSize((size) => stepEraserSize(size, direction))
+    else if (tool === 'pen' && inkMode === 'drawing') {
+      if (activeArtSymbol) setArtSymbolSize((size) => Math.max(20, Math.min(180, size + direction * 4)))
+      else setArtWidth((width) => stepBrushWidth(width, direction))
+    } else {
+      const next = stepPenWidth(penWidth, direction)
+      setPenWidth(next)
+      onSettingsChange?.({ penWidth: next })
+    }
+  }
+  const cycleToolColor = (direction: 1 | -1) => {
+    if (tool === 'pen' && inkMode === 'drawing') chooseStripColor(cycleInkColor(stripPalette, stripColor, direction))
+    else choosePenColor(cycleInkColor(colorChoices, penColor, direction))
+  }
+
   // Wacom quick menu (pan button + tip): the same actions as the toolbar.
   openPenQuickMenuRef.current = (x, y, pointerId) => {
     setArtPanelOpen(false)
@@ -14032,17 +14058,23 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     'view.panMode': () => { stickyPanRef.current = !stickyPanRef.current; setNotice({ kind: 'info', text: stickyPanRef.current ? 'Schwenkmodus an: der Stift verschiebt das Blatt.' : 'Schwenkmodus aus.' }) },
     'view.rotateCw': () => rotateBy(VIEW_ROTATE_STEP),
     'view.rotateCcw': () => rotateBy(-VIEW_ROTATE_STEP),
-    'color.next': () => choosePenColor(cycleInkColor(colorChoices, penColor, 1)),
-    'color.prev': () => choosePenColor(cycleInkColor(colorChoices, penColor, -1)),
+    'color.next': () => cycleToolColor(1),
+    'color.prev': () => cycleToolColor(-1),
     ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((slot) => [`color.slot${slot}`, () => { const color = colorChoices[slot - 1]; if (color) choosePenColor(color) }])),
     'width.cycle': () => {
+      const own = toolWidthPresets()
+      if (own) {
+        const current = tool === 'eraser' ? eraserSize : artWidth
+        setToolWidth(own.find((width) => width > current + 1e-6) ?? own[0])
+        return
+      }
       const presets = Object.values(PEN_WIDTH_PRESETS)
       const next = presets.find((width) => width > penWidth + 1e-6) ?? presets[0]
       setPenWidth(next)
       onSettingsChange?.({ penWidth: next })
     },
-    'width.thicker': () => { const next = stepPenWidth(penWidth, 1); setPenWidth(next); onSettingsChange?.({ penWidth: next }) },
-    'width.thinner': () => { const next = stepPenWidth(penWidth, -1); setPenWidth(next); onSettingsChange?.({ penWidth: next }) },
+    'width.thicker': () => stepToolWidth(1),
+    'width.thinner': () => stepToolWidth(-1),
     'page.next': () => scrollSheetByPage(1),
     'page.prev': () => scrollSheetByPage(-1),
   }
@@ -14618,7 +14650,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             </div>
             {sizeChip(
               activeArtSymbol ? 'Größe' : 'Breite',
-              activeArtSymbol ? 'Piktogrammgröße' : 'Pinselbreite und Deckkraft',
+              activeArtSymbol ? 'Piktogrammgröße' : 'Pinselbreite und Deckkraft (Tasten 1, 2, 3 für dünn, mittel, dick; , und . feiner und breiter; C und X wechseln die Farbe)',
               activeArtSymbol ? artSymbolSize : artWidth,
               activeArtSymbol ? 20 : PEN_WIDTH_MIN, activeArtSymbol ? 180 : 42, activeArtSymbol ? 2 : PEN_WIDTH_FINE_STEP,
               (value) => activeArtSymbol ? setArtSymbolSize(value) : setArtWidth(value),
@@ -14674,7 +14706,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               <Circle size={15} /> <span>Bereichsradierer</span>
             </button>
           </div>
-          {sizeChip('Größe', 'Radiergröße', eraserSize, 1, 72, 1, setEraserSize, String(eraserSize), Math.max(3, Math.min(12, eraserSize / 5)))}
+          {sizeChip('Größe', 'Radiergröße (Tasten 1, 2, 3 für klein, mittel, groß; , und . kleiner und größer)', eraserSize, 1, 72, 1, setEraserSize, String(eraserSize), Math.max(3, Math.min(12, eraserSize / 5)))}
         </> : tool === 'laser' ? (
           <div className="lw-draw-toolgroup lw-colors" role="radiogroup" aria-label="Laserfarbe">
             {LASER_COLORS.map((color) => (

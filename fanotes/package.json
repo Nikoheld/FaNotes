@@ -228,6 +228,7 @@
     "check:section-dissolve-undo-electron": "node scripts/check-section-dissolve-undo-electron.mjs",
     "check:page-sideways-electron": "node scripts/check-page-sideways-electron.mjs",
     "check:pdf-zoom-kept-electron": "node scripts/check-pdf-zoom-kept-electron.mjs",
+    "check:tool-width-keys-electron": "node scripts/check-tool-width-keys-electron.mjs",
     "check:pen-escape-electron": "node scripts/check-pen-escape-electron.mjs",
     "check:picture-note-ink-electron": "node scripts/check-picture-note-ink-electron.mjs",
     "check:pen-menus-pdf-page-electron": "node scripts/check-pen-menus-pdf-page-electron.mjs",
