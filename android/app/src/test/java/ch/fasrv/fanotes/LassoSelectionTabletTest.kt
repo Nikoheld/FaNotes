@@ -114,4 +114,17 @@ class LassoSelectionTabletTest {
         assertEquals(setOf(1), page.ink.session!!.selection)
         assertEquals(0.2, left(page, 0), 0.0)
     }
+
+    @Test fun aCopyStaysSelectedAndCanBeDragged() {
+        val page = page(bar(0.2, 0.1), bar(0.2, 0.13))
+        circle(page)
+        button(page, "Kopieren")!!.performClick()
+        idle()
+        assertEquals(4, page.ink.session!!.document.strokes.size)
+        assertEquals("the copies are selected", setOf(2, 3), page.ink.session!!.selection)
+        val from = left(page, 2)
+        pen(page, from + 0.05 to 0.155, from + 0.25 to 0.255)
+        assertEquals("the copy moves", from + 0.2, left(page, 2), 0.005)
+        assertEquals("the original stays", 0.2, left(page, 0), 0.0)
+    }
 }

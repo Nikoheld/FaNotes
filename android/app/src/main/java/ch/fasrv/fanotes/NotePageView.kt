@@ -2934,7 +2934,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
             listOf("move" to "Verschieben", "copy" to "Kopieren", "recolor" to "Färben", "delete" to "Löschen").forEach { (action, label) ->
                 tools.addView(chip(label) {
                     val session = ink.session ?: return@chip
-                    if (session.commitLasso(action, java.time.Instant.now().toString(), style.color)) {
+                    // The copies stay selected, ready to be dragged to their place.
+                    val copied = action == "copy" && session.selection.isNotEmpty()
+                    if (copied) session.duplicateSelection(java.time.Instant.now().toString())
+                    if (copied || session.commitLasso(action, java.time.Instant.now().toString(), style.color)) {
                         ink.refresh()
                         ink.onChanged()
                         ink.onInkNotice(ch.fasrv.fanotes.ink.InkNotice("success", ch.fasrv.fanotes.ink.lassoActionNotice(action)))
