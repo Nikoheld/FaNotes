@@ -1321,6 +1321,8 @@ export type DrawingBoardProps = {
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
   onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces, page?: { width: number; height: number }) => void
+  /** The page grew: how the places in the undo steps of the boxes move. `held`: on screen only so far. */
+  onBoxStepsExtent?: (place: (fields: readonly NoteTextField[]) => readonly NoteTextField[], held: boolean) => void
   /** The typed title of a section that is dissolved becomes a text box in its place. Hands back how to take it out again; null: it cannot. */
   onSectionTitleOut?: (title: string, place: { x: number; y: number; aspect: number }) => (() => void) | null
   /** A page was loaded, or this board goes: held places (HeldPlaces) end. Hands back the boxes and links as the note's file has them. */
@@ -1958,6 +1960,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onNoteLinksExtent,
   textFields,
   onTextFieldsExtent,
+  onBoxStepsExtent,
   onSectionTitleOut,
   onPlacesOfFile,
   onPageBoxApplied,
@@ -4213,6 +4216,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const onPageBoxAppliedRef = useRef(onPageBoxApplied)
   onPageBoxAppliedRef.current = onPageBoxApplied
   onTextFieldsExtentRef.current = onTextFieldsExtent
+  const onBoxStepsExtentRef = useRef(onBoxStepsExtent)
+  onBoxStepsExtentRef.current = onBoxStepsExtent
   const onSectionTitleOutRef = useRef(onSectionTitleOut)
   onSectionTitleOutRef.current = onSectionTitleOut
   /** Text boxes of titles that are back on their band. They go once a save has the band in it: a file holds the title at every moment. */
@@ -6035,6 +6040,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       noteLinksRef.current = remappedLinks
       onNoteLinksExtentRef.current?.(remappedLinks, held, { width: sourceWidthRef.current, height: sourceHeightRef.current })
     }
+    if (placedFollowInk && !exportingCanvasRef.current) onBoxStepsExtentRef.current?.((fields) => noteTextFieldsAfterOriginGrow(fields, placedFrom, placedTo), Boolean(held))
     const remappedFields = placedFollowInk ? noteTextFieldsAfterOriginGrow(textFieldsRef.current, placedFrom, placedTo) : textFieldsRef.current
     if (remappedFields !== textFieldsRef.current || held) {
       textFieldsRef.current = remappedFields

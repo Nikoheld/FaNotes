@@ -293,6 +293,7 @@ import {
   parseNoteTextFields,
   patchNoteTextField,
   placeNoteTextField,
+  noteTextFieldsWithBasis,
   takeNoteTextFieldPlaces,
   grownPlaces,
   rememberGrownPlaces,
@@ -437,6 +438,7 @@ import { backlinksFor } from './lib/backlinks'
 import { highlightPdfImportantMarks } from './lib/pdfImportantMarks'
 import { readPdfMarks } from './lib/pdfTextMarks'
 import { pdfMarkHistory } from './lib/pdfMarkHistory'
+import { createBoxHistory, type BoxStepFrom } from './lib/boxHistory'
 import { canPopOut, tabsAfterClose, visibleTabs } from './lib/notePopout'
 import { useNotePopouts } from './lib/useNotePopouts'
 import { useBackgroundReading } from './lib/useBackgroundReading'
@@ -1496,6 +1498,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const noteLinksPathRef = useRef<string | null>(null)
   const noteLinkWriterRef = useRef<ListWriter<NoteLinkRecord> | null>(null)
   const noteTextFieldsRef = useRef<NoteTextField[]>([])
+  const boxHistoryRef = useRef(createBoxHistory())
+  /** Undo and redo keys pressed while a box is on its way back. */
+  const boxKeysRef = useRef<Array<'undo' | 'redo'> | null>(null)
+  const boxStepRef = useRef<(direction: 'undo' | 'redo', from: BoxStepFrom) => boolean>(() => false)
   /** The boxes as last read from or written to disk, per note: the common ground of the next per-box merge. */
   /** Per note the boxes on disk as this window last saw them. None for a note whose boxes are not read yet, or could not be read. */
   const textFieldBasesRef = useRef(new Map<string, NoteTextField[]>())
@@ -2264,6 +2270,7 @@ export default function App({ startupBootstrap }: AppProps) {
     textFieldSessionRef.current += 1
     // A remap queued for the last note (or an earlier load of this one) never applies to this load.
     pendingTextFieldPlacesRef.current = null
+    boxHistoryRef.current.clear()
     heldFieldPlacesRef.current = null
     heldLinkPlacesRef.current = null
     grownLinksRef.current = null
@@ -5933,15 +5940,22 @@ export default function App({ startupBootstrap }: AppProps) {
     // taken, by id, onto the newest boxes: a remap built from a list a keystroke older cannot undo that keystroke,
     // and a box added meanwhile neither blocks it nor is touched.
     const next = takeNoteTextFieldPlaces(noteTextFieldsRef.current, fields)
+    if (!page && next !== noteTextFieldsRef.current) boxHistoryRef.current.dropPlaces()
     if (page) rememberGrownPlaces(grownMarksOf(path, page).fields, heldFieldPlacesRef.current ? textFieldBasesRef.current.get(path) ?? [] : noteTextFieldsRef.current, next)
     if (next !== noteTextFieldsRef.current || heldFieldPlacesRef.current) rememberNoteTextFields(path, next, true, true)
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
+  const growBoxSteps = useCallback((place: (fields: readonly NoteTextField[]) => readonly NoteTextField[], held: boolean) => {
+    // Held places end with the first change; what is held now begins anew.
+    if (!heldFieldPlacesRef.current) boxHistoryRef.current.endHeld(true)
+    boxHistoryRef.current.grow(place, held)
+  }, [])
   /** The ink board loaded a page (or goes): places that were only on screen end, the boxes and links stand as in the file. */
   const placesOfFile = useCallback(() => {
     const path = activeTab?.path
     if (isPdfActive || !path || textFieldSavePathRef.current !== path) return null
     if (heldFieldPlacesRef.current) {
       heldFieldPlacesRef.current = null
+      boxHistoryRef.current.endHeld(false)
       noteTextFieldsRef.current = [...takeNoteTextFieldPlaces(noteTextFieldsRef.current, textFieldBasesRef.current.get(path) ?? [])]
       setNoteTextFields(noteTextFieldsRef.current)
     }
@@ -6563,6 +6577,46 @@ export default function App({ startupBootstrap }: AppProps) {
     rememberNoteTextFields(path, patchNoteTextField(noteTextFieldsRef.current, id, patch), true)
   }, [rememberNoteTextFields])
 
+  // Strg+Z for what happens to a whole box: taken off, moved, made wider (lib/boxHistory.ts).
+  const noteDepths = useCallback(() => ({ text: editorRef.current?.historyDepth() ?? null, ink: drawingBoardRef.current?.historyDepth() ?? null }), [])
+  /** With the sheet its height was measured against: a sheet that grows before the step is taken back moves the box right. */
+  const onSheetNow = useCallback((field: NoteTextField) => {
+    const paper = isPdfActive ? null : unifiedPaperRef.current
+    return paper?.offsetWidth ? noteTextFieldsWithBasis([field], paper.offsetHeight / paper.offsetWidth)[0] : field
+  }, [isPdfActive])
+  const rememberTextFieldMove = useCallback((id: string, before: Partial<NoteTextField>) => {
+    const field = noteTextFieldsRef.current.find((entry) => entry.id === id)
+    if (!field) return
+    boxHistoryRef.current.add(onSheetNow({ ...field, ...before }), field, noteDepths())
+    if (activePathRef.current) pdfMarkHistory.endRedo(activePathRef.current)
+  }, [noteDepths, onSheetNow])
+  const boxStep = useCallback((direction: 'undo' | 'redo', from: BoxStepFrom, limit: { only?: string; than?: number } = {}): boolean => {
+    const path = activePathRef.current
+    // An inserted note is being taken back or brought back: its files are written, the key waits there.
+    if (!path || textFieldsReadOnlyRef.current || insertStepRef.current()) return false
+    const waiting = boxKeysRef.current
+    if (waiting) { waiting.push(direction); return true }
+    const fields = noteTextFieldsRef.current
+    const next = boxHistoryRef.current.step(direction, { fields, from, depths: noteDepths(), ...limit })
+    if (!next) return false
+    if (next.length <= fields.length) { rememberNoteTextFields(path, next, true); return true }
+    // A box comes back: the file is read first. Another device or window may have typed in it, which keeps it there (with that text).
+    const back = next[next.length - 1]
+    const session = textFieldSessionRef.current
+    boxKeysRef.current = []
+    void Promise.resolve(refreshNoteTextFieldsRef.current()).finally(() => {
+      const keys = boxKeysRef.current ?? []
+      boxKeysRef.current = null
+      if (session !== textFieldSessionRef.current || activePathRef.current !== path) return
+      if (!noteTextFieldsRef.current.some((field) => field.id === back.id)) rememberNoteTextFields(path, [...noteTextFieldsRef.current, back], true)
+      // Pressed meanwhile: now, in their order.
+      for (const key of keys) (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: key === 'undo' ? 'z' : 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: key === 'redo', bubbles: true, cancelable: true }))
+    })
+    return true
+  }, [noteDepths, rememberNoteTextFields])
+  boxStepRef.current = boxStep
+  const stepMoveOfTextField = useCallback((id: string, direction: 'undo' | 'redo') => boxStep(direction, 'page', { only: id }), [boxStep])
+
   const finishTextFieldEdit = useCallback(() => { void flushNoteTextFieldsRef.current() }, [])
 
   const clearTextFieldFocus = useCallback(() => setTextFieldFocusId(null), [])
@@ -6570,9 +6624,14 @@ export default function App({ startupBootstrap }: AppProps) {
   const removePlacedTextField = useCallback((id: string) => {
     const path = activePathRef.current
     if (!path) return
+    const removed = noteTextFieldsRef.current.find((field) => field.id === id)
+    if (removed?.text.trim()) {
+      boxHistoryRef.current.add(onSheetNow(removed), null, noteDepths())
+      pdfMarkHistory.endRedo(path)
+    }
     rememberNoteTextFields(path, noteTextFieldsRef.current.filter((field) => field.id !== id), true)
     setTextFieldFocusId((current) => current === id ? null : current)
-  }, [rememberNoteTextFields])
+  }, [noteDepths, onSheetNow, rememberNoteTextFields])
 
   const applyNoteLinkStyle = useCallback(async (style: NoteLinkStyleId) => {
     setNoteLinkStyle(style)
@@ -10713,8 +10772,13 @@ export default function App({ startupBootstrap }: AppProps) {
   })
   /** Before the editor's own step: an inserted note, then a conversion the pen layer put into the text (nothing typed since). */
   const textHistoryStep = useCallback((direction: 'undo' | 'redo') => (
-    noteInsert.historyStep(direction) || (drawingBoardRef.current?.stepConversion(direction) ?? false)
+    boxStepRef.current(direction, 'text') || noteInsert.historyStep(direction) || (drawingBoardRef.current?.stepConversion(direction) ?? false)
   ), [noteInsert.historyStep])
+  const inkHistoryStep = useCallback((direction: 'undo' | 'redo') => boxStepRef.current(direction, 'ink') || noteInsert.historyStep(direction), [noteInsert.historyStep])
+  const newNoteWork = useCallback(() => {
+    boxHistoryRef.current.endRedo()
+    if (activePathRef.current) noteInsert.newWork(activePathRef.current)
+  }, [noteInsert.newWork])
   const noteInsertRef = useRef(noteInsert)
   noteInsertRef.current = noteInsert
   insertStepRef.current = noteInsert.step
@@ -11439,6 +11503,14 @@ export default function App({ startupBootstrap }: AppProps) {
           return
         }
       }
+      if (mod && !event.altKey && (letterKey === 'z' || letterKey === 'y') && !event.defaultPrevented && !drawingOpenRef.current && !isModalOpen()) {
+        const target = event.target instanceof Element ? event.target : null
+        // Same places as above: whoever has the keyboard keeps its own undo.
+        if (unifiedPaperRef.current?.getClientRects().length && !isTextEntryTarget(target) && !target?.closest('canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field, .worksheet-page') && boxStep(letterKey === 'y' || event.shiftKey ? 'redo' : 'undo', 'page')) {
+          event.preventDefault()
+          return
+        }
+      }
       if (mod && !event.altKey && event.key === '/' && !event.defaultPrevented) { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
       if (mod && event.shiftKey && !event.altKey && letterKey === 'x') { event.preventDefault(); if (!exportOpenRef.current && !isModalOpen()) openExportDialog() }
       if (mod && event.shiftKey && !event.altKey && letterKey === 'd') {
@@ -11510,7 +11582,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, boxStep, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -12394,6 +12466,9 @@ export default function App({ startupBootstrap }: AppProps) {
                           quotes={readPdfMarks(activeTab.content)}
                           onEditMarks={(edit) => {
                             const content = latestNoteContent(activeTab.path) ?? activeTab.content
+                            // Marks and text boxes in the order they were made: back from the newest, forward from the oldest.
+                            if (edit.kind !== 'undo' && edit.kind !== 'redo') boxHistoryRef.current.endRedo()
+                            else if (boxStep(edit.kind, 'page', { than: pdfMarkHistory.nextAt(activeTab.path, edit.kind) })) return true
                             const next = pdfMarkHistory.apply(activeTab.path, content, edit)
                             if (next !== null) updateContentFor(activeTab.path, next)
                             return next !== null
@@ -12422,7 +12497,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
                       {/* While a story is open in the writing mode the note editor behind it never takes the keyboard: a note opened meanwhile (e.g. the
                           startup scan's "Erste Notiz") focused itself and swallowed the typing. Closing the story hands the focus back to the note. */}
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath || quietNoteRef.current === activeTab.path ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={() => noteInsert.newWork(activeTab.path)} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={writingPath || quietNoteRef.current === activeTab.path ? undefined : focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} joining={(live.joining || noteLockHoldsKeys(activeEntryMutating, tabHolds[activeTab.path])) && !(drawingOpen && focusedPane === 'main')} mayWrite={live.mayWrite} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} onLiveTypedAside={keepTypedAside} onTypingHeld={typingHeld} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} onHistoryStep={textHistoryStep} onNewStep={newNoteWork} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -12484,14 +12559,15 @@ export default function App({ startupBootstrap }: AppProps) {
                         onNoteLinksExtent={remapPlacedNoteLinks}
                         textFields={noteTextFields}
                         onTextFieldsExtent={remapPlacedTextFields}
+                        onBoxStepsExtent={isPdfActive ? undefined : growBoxSteps}
                         onSectionTitleOut={sectionTitleToTextBox}
                         onPlacesOfFile={placesOfFile}
                         onPageBoxApplied={() => setInkPagePath(activeTab.path)}
                         onInkActivity={handleInkActivity}
                         onTrainingChanged={handleTrainingChanged}
                         foreignErase={isPdfActive ? pdfMarkEraseHost : undefined}
-                        onHistoryStep={noteInsert.historyStep}
-                        onNewStep={() => noteInsert.newWork(activeTab.path)}
+                        onHistoryStep={inkHistoryStep}
+                        onNewStep={newNoteWork}
                         liveNote={live.kind === 'user' || (live.kind === 'link' && live.note?.inkLive && !pdfSide.board) ? live.note : null}
                         onOpenGlyphenWerk={openGlyphenWerk}
                         onSectionFold={(index, collapsed) => {
@@ -12539,6 +12615,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     onStyle={changeTextFieldStyle}
                     onFinish={finishTextFieldEdit}
                     onRemove={removePlacedTextField}
+                    onMoved={rememberTextFieldMove}
+                    onStepMove={stepMoveOfTextField}
                     onFocusHandled={clearTextFieldFocus}
                     onRemap={remapPlacedTextFields}
                     onSelectedChange={setSelectedTextFieldId}

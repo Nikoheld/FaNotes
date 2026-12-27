@@ -23,6 +23,7 @@ import {
   noteTextFieldMoveTarget,
   type NoteTextFieldGrab,
   type NoteTextField,
+  type NoteTextFieldForm,
   type NoteTextFieldPageRect,
   adjacentNoteTextField,
 } from '../lib/noteTextField'
@@ -96,6 +97,10 @@ type NoteTextFieldLayerProps = {
   onStyle: (id: string, patch: StylePatch) => void
   onFinish?: () => void
   onRemove: (id: string) => void
+  /** A box was moved or made wider; `before` is where it stood. */
+  onMoved?: (id: string, before: GeometryPatch & { form?: NoteTextFieldForm }) => void
+  /** Strg+Z / Strg+Umschalt+Z in a box: takes its last move back (or makes it again) when nothing was typed in it since. */
+  onStepMove?: (id: string, direction: 'undo' | 'redo') => boolean
   onFocusHandled?: () => void
   /** Boxes moved along with the sheet (not by the owner): same page position, new fractions. */
   onRemap?: (fields: readonly NoteTextField[]) => void
@@ -110,8 +115,8 @@ type NoteTextFieldLayerProps = {
 }
 
 type Gesture =
-  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; startX: number; startY: number; moved: boolean; origin: GeometryPatch }
-  | { kind: 'resize'; id: string; startX: number; startWidth: number; pageWidth: number; origin: GeometryPatch }
+  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; startX: number; startY: number; moved: boolean; origin: GeometryPatch; form?: NoteTextFieldForm }
+  | { kind: 'resize'; id: string; startX: number; startWidth: number; pageWidth: number; origin: GeometryPatch; form?: NoteTextFieldForm }
 
 /**
  * While a box is moved or resized nothing under the pointer may be selected.
@@ -310,6 +315,8 @@ export function NoteTextFieldLayer({
   onStyle,
   onFinish,
   onRemove,
+  onMoved,
+  onStepMove,
   onFocusHandled,
   onRemap,
   onSelectedChange,
@@ -801,7 +808,7 @@ export function NoteTextFieldLayer({
     event.stopPropagation()
     setSelectedId(field.id)
     beginSelectionLock(event.currentTarget)
-    gestureRef.current = { kind: 'move', id: field.id, grab, startX: event.clientX, startY: event.clientY, moved: false, origin: { page: field.page, side: Boolean(field.side), x: field.x, y: field.y, aspect: field.aspect } }
+    gestureRef.current = { kind: 'move', id: field.id, grab, startX: event.clientX, startY: event.clientY, moved: false, origin: { page: field.page, side: Boolean(field.side), x: field.x, y: field.y, aspect: field.aspect }, form: field.form }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
@@ -819,6 +826,7 @@ export function NoteTextFieldLayer({
       startWidth: field.width,
       pageWidth: box?.pageWidth ?? 1,
       origin: { width: field.width },
+      form: field.form,
     }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
@@ -854,6 +862,7 @@ export function NoteTextFieldLayer({
     gestureRef.current = null
     endSelectionLock()
     if (!gesture) return
+    if (gesture.kind === 'move' ? gesture.moved : event.clientX !== gesture.startX) onMoved?.(gesture.id, { ...gesture.origin, form: gesture.form })
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     const open = noteTextFieldEditor(gesture.id)
     // A table cell that has the keyboard keeps it.
@@ -879,6 +888,15 @@ export function NoteTextFieldLayer({
   const finish = (textarea: HTMLTextAreaElement) => {
     textarea.blur()
     setSelectedId(null)
+  }
+
+  /** Strg+Z right after a box was moved or made wider puts it back; the text typed before that is the step after. */
+  const onBoxKeyCapture = (field: NoteTextField, event: ReactKeyboardEvent<HTMLElement>) => {
+    const key = keyOf(event).toLowerCase()
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || (key !== 'z' && key !== 'y')) return
+    if (!onStepMove?.(field.id, key === 'y' || event.shiftKey ? 'redo' : 'undo')) return
+    event.preventDefault()
+    event.stopPropagation()
   }
 
   const onKeyDown = (field: NoteTextField, event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -1039,6 +1057,7 @@ export function NoteTextFieldLayer({
               key={field.id}
               className={`note-text-field is-form is-form-${form.kind} ${selected ? 'is-selected' : ''} ${empty ? 'is-empty' : ''}`}
               style={{ left: laid.left, top: laid.top, width: laid.width, '--tf-inv': inverse, '--tf-ink': field.color ?? '#20222b' } as CSSProperties}
+              onKeyDownCapture={(event) => onBoxKeyCapture(field, event)}
               onFocus={() => setSelectedId(field.id)}
               onBlur={(event) => {
                 const next = event.relatedTarget
@@ -1111,6 +1130,7 @@ export function NoteTextFieldLayer({
             data-fold-key={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
             className={`note-text-field ${selected ? 'is-selected' : ''} ${empty ? 'is-empty' : ''} ${rendered ? 'is-rendered' : ''}`}
             style={style}
+            onKeyDownCapture={(event) => onBoxKeyCapture(field, event)}
             onFocus={(event) => {
               // Tabbing to a link or checkbox of the rendered text does not start an edit.
               if (event.target instanceof Element && event.target.closest('.note-text-field-render')) return
