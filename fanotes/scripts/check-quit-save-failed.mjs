@@ -13,8 +13,8 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, describeApp, dismissNotices, launch, makePdf, NO_REAL_SYNC_HOST, openFile, root, routeSyncTo, sleep, startSite, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
-const { parseFamd } = require('../electron/famd.cjs')
-const { convertFixtureVault, readNoteText } = await import('./lib/fanote-fixture.mjs')
+const { parseFamd, serializeFamd } = require('../electron/famd.cjs')
+const { convertFixtureVault, readNoteBytes, readNoteText } = await import('./lib/fanote-fixture.mjs')
 const { ok, failed, count } = createReporter()
 const only = new Set((process.env.QUIT_ONLY || '').split(',').filter(Boolean))
 const shots = process.env.QUIT_SHOTS || ''
@@ -367,6 +367,107 @@ const inkSection = (name, note, target, companion) => section(name, () => withPr
 inkSection('ink', 'Notiz.md', '.unified-paper', 'Notiz.famd')
 inkSection('pdf', 'Blatt.pdf', '[data-pdf-page="1"]', 'Blatt.famd')
 
+// ---- The save of a stroke hangs, more is drawn, and the app is left without waiting ----
+// `hanging`: .md, then what the vault may hold at the next start: the page from before, the page of the save that hung (it went
+// through after all), a page of another device (also one that comes between the look at the file and the
+// restoring save), no such note, the note under another name. `hanging-pdf`, `hanging-fanote`: only the first of these.
+const hangingSection = (name, note, target, companion, { variants = [], undo = false } = {}) => section(name, () => withProfile(name, { [note]: note.endsWith('.pdf') ? makePdf() : ORIGINAL }, async (profile, open) => {
+  const archive = name === 'hanging-fanote'
+  if (archive) await convertFixtureVault(profile.vault)
+  const options = process.env.NODE_OPTIONS
+  Object.assign(process.env, { FANOTES_TEST_INK_WRITES: '1', NODE_OPTIONS: `${options ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim() })
+  const order = path.join(profile.configHome, 'ink-writes.json')
+  const strokesOf = async (file) => { const source = await readNoteBytes(profile.vault, file).then((bytes) => bytes?.toString('utf8'), () => null); return source ? parseFamd(source)?.payload?.ink?.strokes?.length ?? 0 : 0 }
+  const holds = async (file, want) => { for (const end = Date.now() + 12_000; Date.now() < end; await sleep(200)) if (await strokesOf(file) === want) return true; return false }
+  const restored = () => fs.readdirSync(profile.vault).filter((entry) => /wiederhergestellt|Konflikt/u.test(entry))
+  const temporaries = () => fs.readdirSync(path.join(profile.vault, '.fanotes'), { recursive: true }).map((entry) => path.join(profile.vault, '.fanotes', String(entry))).filter((file) => file.endsWith('.tmp'))
+  /** The page with one more stroke, as another device saves it. */
+  const ofOther = (markdown, payload) => serializeFamd(markdown, { ...payload, ink: { ...payload.ink, updatedAt: new Date().toISOString(), strokes: [...payload.ink.strokes, { ...payload.ink.strokes[0], points: payload.ink.strokes[0].points.map((point) => ({ ...point, y: point.y / 2 })) }] } })
+  const typed = !note.endsWith('.pdf') && !undo
+  try {
+    const first = await open()
+    if (typed) await openNotiz(first.page); else await openFile(first.page, note.replace(/\.\w+$/u, ''))
+    if (note.endsWith('.pdf')) { await waitPdfRendered(first.page); await sleep(1200) }
+    await draw(first.page, target)
+    if (undo) await draw(first.page, target, 1)
+    const saved = undo ? 2 : 1
+    ok(`${name}: what was drawn first is saved`, await holds(companion, saved), await strokesOf(companion))
+    await sleep(2500)
+    fs.writeFileSync(order, JSON.stringify({ delay: true, most: 90_000 }))
+    await draw(first.page, target, saved)
+    // The autosave of this stroke is on its way now, and does not come back.
+    await sleep(2000)
+    if (undo) for (let step = 0; step < 2; step += 1) { await first.page.keyboard.press('Control+z'); await sleep(300) }
+    else await draw(first.page, target, saved + 1)
+    if (typed) { await first.page.locator('button[aria-label="Tastatur"]').first().click(); await type(first.page, ADDED) }
+    const want = undo ? 1 : 3
+    profile.answerDialogs({ message: [1] })
+    command(profile, 'close')
+    // 12 s until the question; an open archive gets 15 s more to be packed.
+    ok(`${name}: after a while FaNotes asks, and it can be left`, await gone(first.app, 40_000))
+    ok(`${name}: the file is still the old one`, await strokesOf(companion) === saved, await strokesOf(companion))
+    const held = temporaries()[0]
+    const page = held && JSON.parse(fs.readFileSync(held, 'utf8'))
+    const [vault, store] = [`${profile.vault}-danach`, path.join(profile.userData, 'unsaved')]
+    fs.cpSync(profile.vault, vault, { recursive: true })
+    fs.cpSync(store, `${store}-danach`, { recursive: true })
+    fs.rmSync(order)
+    profile.answerDialogs({})
+    for (const now of ['before', ...variants]) {
+      if (now !== 'before') {
+        fs.rmSync(profile.vault, { recursive: true })
+        fs.cpSync(vault, profile.vault, { recursive: true })
+        fs.rmSync(store, { recursive: true, force: true })
+        fs.cpSync(`${store}-danach`, store, { recursive: true })
+        const file = path.join(profile.vault, companion)
+        const { markdown, payload } = parseFamd(fs.readFileSync(file, 'utf8'))
+        if (now === 'through') fs.writeFileSync(file, serializeFamd(markdown, { ...payload, ink: page }))
+        if (now === 'other') fs.writeFileSync(file, ofOther(markdown, payload))
+        if (now === 'deleted') for (const gonePath of [note, companion]) fs.rmSync(path.join(profile.vault, gonePath))
+        if (now === 'renamed') for (const old of [note, companion]) fs.renameSync(path.join(profile.vault, old), path.join(profile.vault, old.replace('Notiz', 'Umbenannt')))
+      }
+      const say = `${name}, ${{ before: 'the note as it was', through: 'the hanging save went through after all', other: 'another device wrote on the page', deleted: 'the note is gone', renamed: 'the note has another name', meanwhile: 'another device writes while it is restored' }[now]}`
+      const [before, other] = [companion, 'Umbenannt.famd'].map((entry) => read(profile, entry))
+      const next = await open()
+      if (now === 'meanwhile') {
+        fs.writeFileSync(order, JSON.stringify({ delay: true, most: 90_000 }))
+        const known = new Set(temporaries())
+        const done = restoreAll(next.page)
+        // The file was looked at; the first write of the page waits, before the save reads the file again.
+        ok(`${say}: the restoring save is under way`, await soon(() => temporaries().some((file) => !known.has(file)), 'the held write'))
+        const { markdown, payload } = parseFamd(read(profile, companion))
+        fs.writeFileSync(path.join(profile.vault, companion), ofOther(markdown, payload))
+        fs.rmSync(order)
+        ok(`${say}: restoring finishes`, await done)
+        ok(`${say}: its stroke and all of the note's own are on the page`, await holds(companion, want + 1), `${await strokesOf(companion)} of ${want + 1}`)
+      } else ok(`${say}: restoring finishes`, await restoreAll(next.page))
+      if (now === 'meanwhile') ok(`${say}: no second note is made`, restored().length === 0, restored().join())
+      else if (now === 'before') {
+        ok(`${say}: every stroke is on its page`, await holds(companion, want), `${await strokesOf(companion)} of ${want}`)
+        ok(`${say}: no second note is made`, restored().length === 0, restored().join())
+        const text = typed ? await readNoteText(profile.vault, 'Notiz.md') : ''
+        if (typed) ok(`${say}: the typed words are there`, text.replace(/<!-- fanotes-ink:[^>]*-->|\n/gu, '') === EXPECTED.replace(/\n/gu, ''), JSON.stringify(text))
+      } else {
+        const copy = restored().find((entry) => entry.endsWith('.famd'))
+        ok(`${say}: every stroke is in one copy beside it`, Boolean(copy) && await holds(copy, want) && restored().filter((entry) => entry.endsWith('.famd')).length === 1, `${restored().join()}: ${copy ? await strokesOf(copy) : 0} of ${want}`)
+        ok(`${say}: the typed words are in the copy`, Boolean(copy) && read(profile, copy.replace(/famd$/u, 'md')).includes(ADDED))
+        ok(`${say}: ${before === null ? 'it is not made again' : 'its page is not touched'}`, read(profile, companion) === before && read(profile, 'Umbenannt.famd') === other)
+      }
+      ok(`${say}: the store is empty`, batches(profile).length === 0)
+      command(profile, 'close')
+      ok(`${say}: closing afterwards asks nothing`, await gone(next.app, 25_000))
+      ok(`${say}: closing keeps nothing for later`, batches(profile).length === 0)
+    }
+  } finally {
+    delete process.env.FANOTES_TEST_INK_WRITES
+    if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options
+  }
+}, name === 'hanging-fanote' ? { experimentalFanoteFormat: true } : {}))
+hangingSection('hanging', 'Notiz.md', '.unified-paper', 'Notiz.famd', { variants: ['through', 'other', 'meanwhile', 'deleted', 'renamed'] })
+hangingSection('hanging-pdf', 'Blatt.pdf', '[data-pdf-page="1"]', 'Blatt.famd')
+hangingSection('hanging-fanote', 'Notiz.md', '.unified-paper', 'Notiz.famd')
+hangingSection('hanging-undo', 'Notiz.md', '.unified-paper', 'Notiz.famd', { undo: true })
+
 // ---- The note's file goes away while the pen is on the sheet ----
 section('midstroke', () => withProfile('midstroke', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const { app, page } = await open()
@@ -692,6 +793,17 @@ section('normal', () => withProfile('normal', { 'Notiz.md': ORIGINAL }, async (p
   command(profile, 'close')
   ok('a note that was only read closes without a question even with the vault gone', await gone(second.app))
   ok('nothing is stored then', batches(profile).length === 0)
+}))
+
+section('normal-ink', () => withProfile('normal-ink', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const strokes = () => { const source = read(profile, 'Notiz.famd'); return source ? parseFamd(source)?.payload?.ink?.strokes?.length ?? 0 : 0 }
+  const { app, page } = await open()
+  await openNotiz(page)
+  for (const row of [0, 1]) await draw(page, '.unified-paper', row)
+  command(profile, 'close')
+  const took = await gone(app)
+  ok('normal close right after a stroke: the app ends', took, `${took} ms`)
+  ok('normal close right after a stroke: it is saved, nothing is stored', strokes() === 2 && batches(profile).length === 0, `${strokes()} of 2, ${batches(profile).length} stored`)
 }))
 
 let broken = 0

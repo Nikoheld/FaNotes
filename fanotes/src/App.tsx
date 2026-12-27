@@ -887,6 +887,9 @@ const readCompanionFields = async (path: string): Promise<NoteCompanionFields> =
  */
 const noteLockHoldsKeys = (mutating: boolean, hold: TabHold | undefined) => mutating || (hold !== undefined && hold.kind !== 'archive')
 
+/** A page of ink that could not be sent, as a save would send it. */
+const unsentInk = ({ inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...ink }: DrawingSavePayload, note: string) => ({ ...ink, noteRelativePath: note })
+
 const attachNoteInk = (content: string, id: string) => {
   if (noteInkId(content)) return content
   // The marker line is hidden in the editor; a blank line before it is not.
@@ -2710,8 +2713,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const payload = drawingBoardRef.current?.unsavedInk()
     const note = payload?.notePath ?? activePathRef.current
     if (!payload || !note) return
-    const { inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...held } = payload
-    heldInkRef.current.set(note, { ...held, noteRelativePath: note })
+    heldInkRef.current.set(note, unsentInk(payload, note))
   }, [])
   /** `withPen`: the page goes now, so the stroke under the pen is unsaved ink as well; else it is finished first and saved then. */
   const flushDrawing = useCallback(async (withPen = false) => {
@@ -8916,7 +8918,11 @@ export default function App({ startupBootstrap }: AppProps) {
     // Under the name of the copy: the shared note itself is not this text's place.
     for (const copy of asideCopies.unwritten()) notes.push({ path: copy.name, content: copy.text, unsaved: true })
     holdBlockedInk()
-    return { activePath: activePathRef.current, notes, ink: [...heldInkRef.current.values()], stories: unsavedStoryFiles() }
+    const ink = new Map(heldInkRef.current)
+    // The app closes while a save of the open page hangs or fails: what was drawn since is only on the board.
+    const page = closeInProgressRef.current && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) : null
+    if (page?.notePath) ink.set(page.notePath, unsentInk(page, page.notePath))
+    return { activePath: activePathRef.current, notes, ink: [...ink.values()], stories: unsavedStoryFiles() }
   }, [asideCopies, holdBlockedInk, tabHoldsRef])
 
   // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
@@ -8982,7 +8988,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return {
       ...unsaved,
       notes: notesSaved ? unsaved.notes.map((note) => ({ ...note, unsaved: false })) : unsaved.notes,
-      ink: parts.ink ? [] : [...heldInkRef.current.values()],
+      ink: parts.ink ? [] : unsaved.ink,
       failed: [...failed, ...(layersFailed && active ? [{ path: active, message: gone }] : [])],
       settings: settingsLost,
     }
@@ -9517,8 +9523,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     // The note's file is gone: saving the strokes would create its handwriting file again as a note of its own.
     if (notePath && tabHoldsRef.current[notePath]?.kind === 'deleted') {
-      const { inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...held } = payload
-      heldInkRef.current.set(notePath, { ...held, noteRelativePath: notePath })
+      heldInkRef.current.set(notePath, unsentInk(payload, notePath))
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
     const { inkSummary, boardKey, notePath: _boardNote, noteTurn: _boardTurn, ...drawing } = payload
