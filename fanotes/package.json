@@ -697,6 +697,7 @@
     "check:account-share": "node scripts/check-account-share.mjs",
     "check:share-vault": "node scripts/check-share-vault.mjs",
     "check:share-sync-safety": "node scripts/check-share-sync-safety.mjs",
+    "check:share-file-into-live": "node scripts/check-share-file-into-live.mjs",
     "check:username": "node scripts/check-username.mjs",
     "check:qol-night-sharing": "node scripts/check-qol-night-sharing.mjs",
     "check:share-link-ink-adopt": "node scripts/check-share-link-ink-adopt.mjs",
