@@ -1285,6 +1285,8 @@ export type DrawingBoardProps = {
   inline?: boolean
   /** Enables pointer input without replacing or hiding the keyboard editor. */
   inputActive?: boolean
+  /** Split view: this board stands in the pane in use. The other pane becomes the one in use as soon as something in it has the focus. */
+  paneActive?: boolean
   /** The note's saved page has not been read yet: a stroke drawn now is kept and replayed once it is in (it would be overwritten otherwise). */
   inkPending?: boolean
   onSaveDrawing: (payload: DrawingSavePayload) => Promise<DrawingSaveResult>
@@ -1937,6 +1939,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   className = '',
   inline = false,
   inputActive = true,
+  paneActive = true,
   inkPending = false,
   onSaveDrawing,
   onInsertMarkdown,
@@ -10107,6 +10110,25 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (lastUsedBoard === board) lastUsedBoard = null
     }
   }, [inputActive])
+
+  // The pen was just put in hand (the pen button, Ctrl+D): its keys work at once, not only after the first stroke. The board
+  // takes the focus only from the pen button and from the page itself; a field, a dialog or the other pane keeps it. The text
+  // editor gives it up a moment after it was locked for the pen.
+  useEffect(() => {
+    if (!inputActive || !paneActive) return
+    let frame = 0
+    let left = 20
+    const take = () => {
+      const board = boardRef.current
+      const active = document.activeElement
+      if (!board || board.contains(active) || isModalOpen()) return
+      if (!active || active === document.body || active.matches('[data-pen-mode]')) { board.focus({ preventScroll: true }); return }
+      left -= 1
+      if (left > 0 && active.closest('.cm-editor')) frame = window.requestAnimationFrame(take)
+    }
+    frame = window.requestAnimationFrame(take)
+    return () => window.cancelAnimationFrame(frame)
+  }, [inputActive, paneActive])
 
   /** The step an undo (or redo) entry stands for moves to the entry on the other stack; its text leaves the note or comes back. */
   const stepConversionText = (from: InkStroke[], to: InkStroke[], direction: 'undo' | 'redo') => {
