@@ -4883,11 +4883,12 @@ label.cal-icon { position: relative; }
   color: var(--text);
 }
 /* Ink panels are portaled to the page and fixed: keep them beside the rail instead of on top of it.
-   Without a vertical rail the anchor is missing and the fallbacks give the old positions. */
-body .lw-figure-library.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); right: 14px; width: auto; max-width: 360px; margin-right: auto; top: calc(anchor(--note-toolbar bottom, 70px) + 8px); }
-body .lw-art-studio.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 900px; top: calc(anchor(--note-toolbar bottom, 70px) + 8px); }
-body .lw-drafting-panel.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 420px; margin-left: auto; top: calc(anchor(--note-toolbar bottom, 70px) + 8px); }
-body .lw-conversion-panel.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 370px; margin-left: auto; top: calc(anchor(--note-toolbar bottom, 70px) + 8px); }
+   Without a vertical rail the anchor is missing and the fallbacks give the old positions.
+   The toolbar has already moved down with the audit bar, so the panels that hang on it take no translate there. */
+body .lw-figure-library.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); right: 14px; width: auto; max-width: 360px; margin-right: auto; top: calc(anchor(--note-toolbar bottom, calc(70px + var(--audit-bar))) + 8px); }
+body .lw-art-studio.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 900px; top: calc(anchor(--note-toolbar bottom, calc(70px + var(--audit-bar))) + 8px); }
+body .lw-drafting-panel.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 420px; margin-left: auto; top: calc(anchor(--note-toolbar bottom, calc(70px + var(--audit-bar))) + 8px); }
+body .lw-conversion-panel.is-viewport-chrome { left: calc(anchor(--side-toolbar right, 6px) + 8px); width: auto; max-width: 370px; margin-left: auto; top: calc(anchor(--note-toolbar bottom, calc(70px + var(--audit-bar))) + 8px); }
 .editor-toolbar:not(.is-vertical) { anchor-name: --note-toolbar; }
 /* Title, modes and the main action are always whole; only the panel itself scrolls. */
 .lw-conversion-panel > * { flex: none; }

@@ -90,6 +90,17 @@ try {
   await sleep(500)
   const room = await page.evaluate(() => document.querySelector('.lw-figure-library').getBoundingClientRect().top - document.querySelector('.editor-toolbar').getBoundingClientRect().bottom)
   ok('the figures leave the toolbar free', room >= 0, Math.round(room))
+  // The audit bar moves the toolbar down, and the panel once with it (it moved twice).
+  const roomUnderBar = await page.evaluate(() => {
+    const bar = document.querySelector('#audit-bar-root') ?? document.body.insertBefore(Object.assign(document.createElement('div'), { id: 'audit-bar-root' }), document.body.firstChild)
+    document.documentElement.classList.add('has-audit-bar')
+    const toolbar = document.querySelector('.editor-toolbar').getBoundingClientRect()
+    const gap = document.querySelector('.lw-figure-library').getBoundingClientRect().top - toolbar.bottom
+    document.documentElement.classList.remove('has-audit-bar')
+    if (!bar.childElementCount) bar.remove()
+    return { gap, moved: toolbar.top }
+  })
+  ok('with the audit bar the figures keep that distance', Math.abs(roomUnderBar.gap - room) < 1.5, JSON.stringify({ room, ...roomUnderBar }))
   await shot('figures')
   await page.keyboard.press('Escape')
   await page.keyboard.press('Control+d')
