@@ -812,7 +812,7 @@ const homeworkStyles = `
 .homework-stat.is-warn{color:var(--warning);border-color:color-mix(in srgb,var(--warning) 35%,var(--border))}
 .homework-stat.is-saving{color:var(--accent-readable)}
 .homework-composer{display:grid;gap:10px;margin-bottom:16px;padding:14px;border:1px solid var(--border-strong);border-radius:var(--radius-panel);background:color-mix(in srgb,var(--panel-strong) 92%,transparent);box-shadow:0 16px 40px rgba(0,0,0,.16)}
-.homework-composer-row{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(118px,.7fr));gap:8px}
+.homework-composer-row{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(136px,.7fr));gap:8px}
 .homework-field{display:flex;min-width:0;flex-direction:column;gap:4px;color:var(--text-muted);font-size: 12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
 .homework-field.is-grow{grid-column:1/-1}
 .homework-composer-row .homework-field.is-grow{grid-column:auto}

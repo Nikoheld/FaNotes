@@ -498,6 +498,8 @@ body:has(.wm-root) .snow-layer { display: none; }
 }
 /* The button already carries its name: a second one under it only covers the sidebar. */
 @media (min-width: 1181px) { .ribbon button[data-tooltip]:has(> .ribbon-label)::after { content: none; } }
+/* After a tap the browser keeps :hover until the next one: the name would stay over the tabs. */
+html.is-touch-input .ribbon button[data-tooltip]::after { content: none; }
 @keyframes ribbon-extras-in {
   from { opacity: 0; transform: translateY(-5px) scale(.98); }
   to { opacity: 1; transform: none; }

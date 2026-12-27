@@ -56,6 +56,7 @@
     "check:note-scroll": "node scripts/check-note-scroll-restore-electron.mjs",
     "check:open-note-twice": "node scripts/check-open-note-twice.mjs",
     "check:dialog-typing-electron": "node scripts/check-dialog-typing-electron.mjs",
+    "check:look-narrow-electron": "node scripts/check-look-narrow-electron.mjs",
     "check:look-screens-electron": "node scripts/check-look-screens-electron.mjs",
     "check:live-host-blocked": "node scripts/check-live-host-blocked.mjs",
     "check:open-writes-nothing-electron": "node scripts/check-open-writes-nothing-electron.mjs",
