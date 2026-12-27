@@ -26,6 +26,8 @@ internal class ShownPage {
     var left: LeftNote? = null
     var changes = 0
     var saving = false
+    /** Done once the pane shows another page. */
+    val turned = kotlinx.coroutines.CompletableDeferred<Unit>()
 }
 
 internal data class LeftNote(
