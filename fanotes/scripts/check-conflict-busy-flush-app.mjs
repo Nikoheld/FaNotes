@@ -120,7 +120,15 @@ const syncNow = async (page) => {
 }
 const drawOn = async (page, yFraction) => {
   const cdp = await page.context().newCDPSession(page)
-  const box = await page.evaluate(() => { const r = document.querySelector('.paper-view .lw-tablet-canvas-committed').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
+  const place = () => page.evaluate(() => { const r = document.querySelector('.paper-view .lw-tablet-canvas-committed').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, window: innerHeight } })
+  let box = await place()
+  // The note does not always stand at the same place of its sheet: a press below the window reaches no app, and looked like a lost stroke.
+  const away = box.y + box.h * yFraction - box.window / 2
+  if (Math.abs(away) > box.window / 2 - 150) {
+    await page.evaluate((by) => { document.querySelector('.paper-view .lw-tablet-canvas-committed').closest('.unified-note-view').scrollTop += by }, away)
+    await sleep(800)
+    box = await place()
+  }
   const points = Array.from({ length: 24 }, (_, k) => ({ x: box.x + box.w * (0.1 + 0.5 * k / 23), y: box.y + box.h * yFraction }))
   const common = { button: 'left', pointerType: 'pen', force: 0.5 }
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: points[0].x, y: points[0].y, pointerType: 'pen' })

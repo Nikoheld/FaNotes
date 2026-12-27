@@ -131,7 +131,7 @@ const run = async (label, body, archives = false) => {
     })
   }
   const board = () => page.evaluate(() => window.__beautifyStrokes?.().length ?? null).catch(() => null)
-  const state = async () => `file ${await says('Blatt')}, board ${await board()}, saves ${await page.evaluate(() => window.__inkSaveTrace.length).catch(() => '?')}, presses ${JSON.stringify(await page.evaluate(() => window.__inkDropTrace?.slice(-6)).catch(() => null))}, notices ${JSON.stringify(await page.locator('.toast, .lw-draw-notice').allInnerTexts().catch(() => []))}`
+  const state = async () => `file ${await says('Blatt').catch(() => 'gone')}, board ${await board()}, saves ${await page.evaluate(() => window.__inkSaveTrace.length).catch(() => '?')}, presses ${JSON.stringify(await page.evaluate(() => window.__inkDropTrace?.slice(-6)).catch(() => null))}, notices ${JSON.stringify(await page.locator('.toast, .lw-draw-notice').allInnerTexts().catch(() => []))}`
   const lands = async (what, known, own = 1, timeout = 30_000) => {
     const right = async () => { const now = await ink('Blatt'); return now.known === known && now.own === own }
     const done = await until(right, what, timeout).then(() => true, () => false)
@@ -224,12 +224,19 @@ await run('fails', async ({ OLD, open, stroke, closeAndComeBack, page, says }) =
 // Nothing of the note that takes the place was read before: its page is asked for only now.
 for (const how of ['trashed', 'gone']) await run(how, async ({ open, stroke, shown, ink, says, state, page, file }) => {
   await open(null)
-  // Tabs that stay.
-  for (const [name, text] of [['Zweites', 'Anderes.'], ['Blatt', 'Erste Zeile.']]) {
+  // Only the two notes have a tab: 'Zweites' is the one that takes the place.
+  const names = () => page().evaluate(() => [...document.querySelectorAll('.note-tab')].map((tab) => tab.textContent.trim()).sort().join())
+  const choose = async (name, text) => {
     await page().locator(`.file-tree__entry-button[data-path="${name}.famd"]`).first().dblclick()
     await shown(text)
     await sleep(1500)
   }
+  await choose('Zweites', 'Anderes.')
+  await choose('Start', 'Hier beginnt es.')
+  await page().keyboard.press('Control+w')
+  await until(async () => !(await names()).includes('Start'), 'the tab "Start" is closed', 15_000)
+  await choose('Blatt', 'Erste Zeile.')
+  ok(`${how}: the two notes are open`, await names() === 'Blatt,Zweites', await names())
   if (how === 'trashed') {
     await page().locator('.file-tree__entry-button[data-path="Blatt.famd"]').first().click({ button: 'right' })
     await page().locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().click()
