@@ -106,7 +106,12 @@ const openSettings = async (page, section = 'Konto & Sync') => {
   await page.locator(`.settings-nav nav button[aria-label^="${section}"]`).first().click()
   await sleep(400)
 }
-const closeSettings = async (page) => { await page.locator('.settings-modal button[aria-label="Schließen"]').first().click({ timeout: 5000 }).catch(() => undefined); await page.locator('.settings-nav').waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined); await sleep(300) }
+const closeSettings = async (page) => {
+  // Said loudly: a stroke on a settings window that is still open is no stroke, and looks like a lost one.
+  await page.locator('.settings-modal button[aria-label="Schließen"]').first().click({ timeout: 15_000 })
+  await page.locator('.settings-nav').waitFor({ state: 'detached', timeout: 15_000 })
+  await sleep(300)
+}
 const syncNow = async (page) => {
   await openSettings(page)
   await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click()
@@ -123,6 +128,8 @@ const drawOn = async (page, yFraction) => {
   for (const point of points.slice(1)) { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, buttons: 1, ...common }); await sleep(16) }
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: points.at(-1).x, y: points.at(-1).y, buttons: 0, clickCount: 1, ...common })
   await sleep(500)
+  const hit = await page.evaluate(() => window.__penDowns.at(-1) ?? 'nothing')
+  if (!/^pen .*lw-canvas-surface/u.test(hit)) throw new Error(`the pen did not come down on the sheet but on: ${hit}`)
 }
 /**
  * Dismisses the notices of earlier resolutions. They stay on the conflicts page until dismissed; a stale "gilt jetzt"
