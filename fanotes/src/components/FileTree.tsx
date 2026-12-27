@@ -847,7 +847,8 @@ export const FileTree = memo(function FileTree({
     // Enter or the check button keeps focus in the tree; a blur commit must not steal it from where the user went.
     const restoreFocus = Boolean(event)
     if (!renaming || renameBusy) return
-    const nextName = renaming.value.trim()
+    // The field itself: a name that waited for it is in there a moment before the next drawing.
+    const nextName = (renameInputRef.current ?? renaming).value.trim()
     if (!nextName) {
       noNewNote()
       if (restoreFocus) setRenaming({ ...renaming, error: 'Der Name darf nicht leer sein.' })
