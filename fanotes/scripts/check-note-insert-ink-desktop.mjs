@@ -331,7 +331,9 @@ const run = async (format, size) => {
           // Start is another tab than the next one, or none at all: then it is read when it is chosen. The next tab takes the pen as well.
           await openFile('Start')
           if (name === 'away-chosen') { await page.keyboard.press('Control+w'); await until(() => page.locator('.note-tab', { hasText: 'Start' }).count().then((n) => n === 0), 'the tab of Start is closed', 10_000) }
-          await clickFile(page, 'Quelle'); await sleep(1500); await pen()
+          await clickFile(page, 'Quelle'); await sleep(1500)
+          // Closed and opened again its tab is the last one, whatever was open before: the tab of the PDF note comes right after it.
+          await page.keyboard.press('Control+w'); await sleep(800); await clickFile(page, 'Quelle'); await sleep(1500); await pen()
         }
         await openFile(note); if (name !== 'typing') await pen()
         const seenLines = app.output().length
