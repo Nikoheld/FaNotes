@@ -4589,6 +4589,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       markInkReadyRef.current()
       loadedDrawingIdRef.current = sourceId
       if (sourceId) drawingIdRef.current = sourceId
+      // The page this board made is on the sheet already. Without word of it the text boxes and links would wait for it unseen.
+      onPageBoxAppliedRef.current?.()
       return
     }
     const token = ++inkOpenTokenRef.current
