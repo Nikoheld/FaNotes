@@ -44,6 +44,8 @@ jobs:
       - name: Root packages the renderer imports (hershey)
         working-directory: .
         run: npm ci --no-audit --no-fund
+      - name: GlyphenWerk (its page is part of the app)
+        run: npm run build:glyphenwerk
       - name: Renderer
         run: npx vite build
       - name: Xvfb and playwright-core
@@ -58,5 +60,7 @@ jobs:
           chrome="$(command -v google-chrome)"
           test -x /usr/bin/chromium || sudo ln -s "$chrome" /usr/bin/chromium
           { echo "FANOTES_CHROMIUM=$chrome"; echo "CHROMIUM=$chrome"; echo "PLAYWRIGHT_CORE=$PWD/node_modules/playwright-core/index.mjs"; } >> "$GITHUB_ENV"
+      - name: Allow Chromium's sandbox (some checks start the app without --no-sandbox)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Checks of this shard
         run: node scripts/run-desktop-flows.mjs --file nightly-flows.json --shard ${{ matrix.shard }} --of ${{ strategy.job-total }}

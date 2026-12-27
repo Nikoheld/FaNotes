@@ -81,7 +81,8 @@ try {
       await paste('<span style="color:red">just styled</span>', 'just styled')
       assert.equal(await text(), 'just styled', 'HTML without structure keeps the plain-text paste')
       await fresh()
-      await page.keyboard.press('Control+Shift+V')
+      // Only the key: a real press also pastes the (empty) clipboard of the machine in Chrome, and that paste would take the wish.
+      await page.evaluate(() => document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })))
       await paste('<b>fett</b>', 'fett')
       assert.equal(await text(), 'fett', 'Ctrl+Shift+V pastes the plain text, not **fett**')
 
