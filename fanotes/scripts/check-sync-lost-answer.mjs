@@ -5,6 +5,7 @@
 // Real sync server (fanotes-site/sync-api.mjs, temp data, 127.0.0.1), real vault folders and sync host (electron/sync.cjs),
 // made-up notes. A kill freezes the host and the network at that moment: the next start finds only what was on the disk. In the
 // last cases a process of its own runs the engine and really gets SIGKILL. PART=0/4 runs a part, ONLY=text the cases with it.
+// OLD_APP=<fanotes folder of an older version> gives that version's engine to the second device (OLD_ON=Laptop: to the first).
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -78,6 +79,8 @@ if (!child) {
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', cacheDir: join(base, child ? 'vite-child' : 'vite'), optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const oldVite = process.env.OLD_APP ? await createServer({ root: process.env.OLD_APP, appType: 'custom', logLevel: 'silent', cacheDir: join(base, 'vite-old'), optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } }) : null
+const older = oldVite && { SyncApi: (await oldVite.ssrLoadModule('/src/lib/sync/api.ts')).SyncApi, SyncEngine: (await oldVite.ssrLoadModule('/src/lib/sync/engine.ts')).SyncEngine }
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
 const homework = await vite.ssrLoadModule('/src/lib/homeworkStore.ts')
 const calendar = await vite.ssrLoadModule('/src/lib/calendarModel.ts')
@@ -143,7 +146,8 @@ const computer = async (name, account, root = join(base, `computer-${++computers
       }
       return response
     }
-    d.engine = new SyncEngine(new SyncApi(origin, fetchImpl))
+    const app = older && name === (process.env.OLD_ON ?? 'Tower') ? older : { SyncApi, SyncEngine }
+    d.engine = new app.SyncEngine(new app.SyncApi(origin, fetchImpl))
     d.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases: true, vaultSync: () => true, isPathBusy: (path) => path === d.busy, excludedPrefixes: () => [], includeHistory: () => true, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined })
     await d.engine.start()
   }
@@ -242,7 +246,7 @@ const contents = async (d) => Object.fromEntries(await Promise.all((await d.file
 const change = async (d, from, to) => {
   const moved = async (path, next) => {
     if (!existsSync(join(d.vault, path))) return
-    if (next === null) await fsp.rm(join(d.vault, path))
+    if (next === null) await fsp.rm(join(d.vault, path), { recursive: true })
     else { await fsp.mkdir(dirname(join(d.vault, next)), { recursive: true }); await fsp.rename(join(d.vault, path), join(d.vault, next)) }
     if (path !== from) goneFiles.note(path)
   }
@@ -466,6 +470,21 @@ try {
       await settle(one, two)
       for (const d of [one, two]) for (const word of ['eins', 'zwei', 'drei']) assert.ok((await everywhere(d)).has(word), `${d.name}: ${word}`)
     })
+    await check(`${kind}: the upload was sent by an older version, which writes no record: nothing is lost`, async () => {
+      const { one, two, save, slot } = await edited(kind)
+      await one.lostSync({ arrives: true, how: 'killed', before: async () => {
+        const { sentKey, ...state } = JSON.parse(await one.host.readState(slot))
+        assert.ok(sentKey)
+        await one.host.writeState(slot, JSON.stringify(state))
+      } })
+      await save(['eins', 'zwei', 'drei'])
+      one.offline = false
+      await settle(one, two)
+      const all = await contents(one)
+      assert.deepEqual(await contents(two), all)
+      assert.ok(Object.keys(all).length <= 2, JSON.stringify(all))
+      for (const word of ['eins', 'zwei', 'drei']) assert.ok(Object.values(all).flat().includes(word), word)
+    })
     await check(`${kind}: no record stays behind`, async () => {
       const { one, two } = await edited(kind)
       const slots = new Set()
@@ -546,6 +565,105 @@ try {
     }
   }
 
+  // Another device deletes the note as well. What was brought back here wins on both; what nobody brought back stays away,
+  // however long the mark of the delete was open.
+  const DAYS = 5 * 86_400_000
+  for (const kind of ['md', 'fanote', 'tasks']) {
+    const format = FORMATS[kind]
+    const { path } = format
+    const start = async () => {
+      const created = new Date(born += 60_000).toISOString()
+      const [one, two] = await pair(async (d) => {
+        await d.put('Andere.md', prose(['bleibt']))
+        await d.put(path, await format.make(['eins', 'zwei'], created))
+      }, path.endsWith('.fanote'))
+      const old = await one.read(path)
+      const { mtimeMs } = await fsp.stat(join(one.vault, path))
+      const back = async (d) => { await fsp.writeFile(join(d.vault, path), old); await fsp.utimes(join(d.vault, path), mtimeMs / 1000, mtimeMs / 1000) }
+      return { one, two, created, back }
+    }
+    const same = async (one, two, wanted) => { for (const d of [one, two]) { assert.deepEqual(await contents(d), wanted, d.name); assert.deepEqual(d.engine.getState().failed, [], d.name) } }
+    const gone = { 'Andere.md': ['bleibt'] }
+    const full = { ...gone, [path]: ['eins', 'zwei'] }
+    for (const [arrives, how] of [[true, 'killed'], [true, 'cut'], [false, 'killed'], [false, 'cut']]) for (const days of [false, true]) {
+      const name = `two deletes, ${kind}, ${arrives ? 'arrived' : 'not arrived'}, ${how}${days ? ', offline for days' : ''}`
+      await check(`${name}: another device deletes it too, here it is brought back`, async () => {
+        const { one, two, back } = await start()
+        await change(one, path, null)
+        await one.lostSync({ arrives, how, delete: true })
+        await change(two, path, null)
+        await two.sync()
+        assert.deepEqual(await contents(two), gone)
+        await back(one)
+        if (days) ahead += DAYS
+        one.offline = false
+        await settle(one, two)
+        await same(one, two, full)
+        // The mark is used up: a later delete on the other device counts.
+        await change(two, path, null)
+        await settle(two, one)
+        await same(one, two, gone)
+      })
+      await check(`${name}: another device deletes it too, nothing is brought back`, async () => {
+        const { one, two } = await start()
+        await change(one, path, null)
+        await one.lostSync({ arrives, how, delete: true })
+        await change(two, path, null)
+        await two.sync()
+        if (days) ahead += DAYS
+        one.offline = false
+        await settle(one, two)
+        await same(one, two, gone)
+      })
+    }
+    await check(`two deletes, ${kind}: another device writes it anew and deletes that too, here nothing is brought back`, async () => {
+      const { one, two, created } = await start()
+      await change(one, path, null)
+      await one.lostSync({ arrives: true, how: 'killed', delete: true })
+      await two.sync()
+      await two.put(path, await format.make(['eins', 'zwei', 'drei'], created))
+      await two.sync()
+      await change(two, path, null)
+      await two.sync()
+      ahead += DAYS
+      one.offline = false
+      await settle(one, two)
+      await same(one, two, gone)
+    })
+    await check(`two deletes, ${kind}: brought back and synced here, days later deleted on another device: it goes`, async () => {
+      const { one, two, back } = await start()
+      await change(one, path, null)
+      await one.lostSync({ arrives: true, how: 'killed', delete: true })
+      await back(one)
+      one.offline = false
+      await settle(one, two)
+      await same(one, two, full)
+      ahead += DAYS
+      await change(two, path, null)
+      await settle(two, one)
+      await same(one, two, gone)
+    })
+    await check(`two deletes, ${kind}: a whole folder in the trash for days, one note of it brought back`, async () => {
+      const { one, two } = await start()
+      await one.put('Fach/Eins.md', prose(['eins']))
+      await one.put('Fach/Zwei.md', prose(['zwei']))
+      await settle(one, two)
+      const eins = await one.read('Fach/Eins.md')
+      const { mtimeMs } = await fsp.stat(join(one.vault, 'Fach/Eins.md'))
+      await change(one, 'Fach', null)
+      await one.lostSync({ arrives: true, how: 'killed', delete: true })
+      await change(two, 'Fach', null)
+      await two.sync()
+      await fsp.mkdir(join(one.vault, 'Fach'), { recursive: true })
+      await fsp.writeFile(join(one.vault, 'Fach/Eins.md'), eins)
+      await fsp.utimes(join(one.vault, 'Fach/Eins.md'), mtimeMs / 1000, mtimeMs / 1000)
+      ahead += DAYS
+      one.offline = false
+      await settle(one, two)
+      await same(one, two, { ...full, 'Fach/Eins.md': ['eins'] })
+    })
+  }
+
   // A process of its own, really killed by the server's answer.
   for (const [kind, what] of [['md', 'types on'], ['md', 'trashes it'], ['fanote', 'renames it'], ['ink', 'takes the new words out'], ['tasks', 'takes the new words out']]) await check(`SIGKILL, ${kind}: the user ${what}`, async () => {
     const format = FORMATS[kind]
@@ -571,6 +689,7 @@ try {
   })
 } finally {
   await vite.close()
+  await oldVite?.close()
   httpServer?.closeAllConnections()
   httpServer?.close()
   rmSync(base, { recursive: true, force: true })
