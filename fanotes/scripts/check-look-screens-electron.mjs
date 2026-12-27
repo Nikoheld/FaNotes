@@ -30,10 +30,11 @@ try {
   check('with the old switch off the outline does not open by itself', await page.locator('.right-inspector').count() === 0)
 
   await page.keyboard.press('Control+p')
+  await page.locator('.command-palette input').first().waitFor()
   await page.keyboard.type('Lernzeit')
-  await sleep(300)
+  await page.locator('.palette-results button.selected', { hasText: 'Lernzeit' }).waitFor()
   await page.keyboard.press('Enter')
-  await page.locator('.study-overview').waitFor()
+  await page.locator('.study-overview').waitFor({ timeout: 20_000 }).catch(async (error) => { await shot('Lernzeit-fehlt'); throw error })
   await sleep(500)
   const study = await page.evaluate(() => {
     const view = document.querySelector('.study-overview').getBoundingClientRect()
