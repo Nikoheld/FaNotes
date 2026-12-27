@@ -31,8 +31,13 @@ import kotlinx.coroutines.withContext
 /** True in the sideload build: Settings shows the Updates page. */
 internal const val SELF_UPDATE = true
 
-/** Called once when the main screen opens. */
+/** An emulator or Robolectric: every start there asked GitHub twice, and one address has 60 requests an hour for everything. */
+internal fun isTestDevice(fingerprint: String?, hardware: String?): Boolean =
+    fingerprint == "robolectric" || hardware == "ranchu" || hardware == "goldfish" || hardware == "robolectric"
+
+/** Called once when the main screen opens. The button in the settings still asks on every device. */
 internal fun FaNotesViewModel.checkUpdateOnStart(desk: Map<String, String>) {
+    if (isTestDevice(android.os.Build.FINGERPRINT, android.os.Build.HARDWARE)) return
     if (desk["update-check"] != "off") checkUpdate()
 }
 
