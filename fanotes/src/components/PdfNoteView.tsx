@@ -1599,6 +1599,11 @@ export function PdfNoteView({
       find.openBar()
       return
     }
+    if (event.key === 'F3' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault()
+      find.step(event.shiftKey ? -1 : 1)
+      return
+    }
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && keyOf(event).toLowerCase() === 'g') {
       event.preventDefault()
       pageInputRef.current?.focus()
