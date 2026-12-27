@@ -190,6 +190,11 @@ try {
   })
 
   await part('4 a due task changed in the calendar', async () => {
+    // The calendar shows the due tasks after a save of the list.
+    await openTasks()
+    await title.fill('Turnzeug')
+    await title.press('Enter')
+    await until(() => Boolean(eventOf('t-math')), 'the due tasks are in the calendar', 6000)
     await openTaskEvent('Mathe Blatt')
     await page.locator('.cal-editor-title').click({ clickCount: 3 })
     await page.keyboard.type('Mathe Blatt 5')
