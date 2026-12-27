@@ -95,9 +95,9 @@ export const taskPatchOfEvent = (opened: CalendarEvent, edited: CalendarEvent): 
 }
 
 /** The task is gone (deleted elsewhere): what was changed stays as an ordinary event. */
-export const eventWithoutTask = (opened: CalendarEvent, edited: CalendarEvent): CalendarEvent => ({
+export const eventWithoutTask = (opened: CalendarEvent, edited: CalendarEvent, id: string = crypto.randomUUID()): CalendarEvent => ({
   ...edited,
-  id: crypto.randomUUID(),
+  id,
   title: opened.title.startsWith('✓ ') ? edited.title.replace(/^✓ /u, '') : edited.title,
   notePath: '',
 })

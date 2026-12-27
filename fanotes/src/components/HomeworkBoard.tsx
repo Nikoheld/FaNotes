@@ -249,7 +249,7 @@ const writeChoice = (name: string, value: string) => {
 
 type TaskDraft = { title: string; subject: string; dueDate: string; dueTime: string }
 /** The task being changed, as its form was opened and as it stands. */
-type TaskEditing = { id: string; opened: TaskDraft; draft: TaskDraft }
+type TaskEditing = { id: string; opened: TaskDraft; draft: TaskDraft; /** Its id if it has to become a task of its own: the same at every try, so there is never a second one. */ ownId: string }
 const isChanged = (editing: TaskEditing | null) => Boolean(editing && !sameTyped(editing.opened, editing.draft))
 
 export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, onDocumentPersisted }: HomeworkBoardProps) {
@@ -262,6 +262,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const [filter, setFilterState] = useState<HomeworkFilter>(() => readChoice('filter', FILTERS, 'open'))
   const setFilter = (next: HomeworkFilter) => { setFilterState(next); writeChoice('filter', next) }
   const titleRef = useRef<HTMLInputElement>(null)
+  const editTitleRef = useRef<HTMLInputElement>(null)
   // What is being typed stays when the page is closed (Escape, another page or note) and opened again.
   const [editing, setEditing] = useKeptState<TaskEditing | null>('homework.editing', null)
   const editingRef = useRef(editing)
@@ -274,6 +275,15 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const [kind, setKind] = useKeptState<HomeworkKind>('homework.kind', 'homework')
   const [priority, setPriority] = useKeptState<'normal' | 'high'>('homework.priority', 'normal')
   const [notes, setNotes] = useKeptState('homework.notes', '')
+  // The task a save was asked for: tried again unchanged it has the same id, so a save that arrived without an answer
+  // makes no second one. With anything changed it may be another task: both stay.
+  const [tried, setTried] = useKeptState<{ id: string; typed: string } | null>('homework.tried', null)
+  // A subject or date alone is no begun task: yesterday's date must not wait in the form.
+  useEffect(() => {
+    if (title.trim() || notes.trim()) return
+    setSubject(''); setDueDate(''); setDueTime(''); setKind('homework'); setPriority('normal')
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page is opened
+  }, [])
   const [showDone, setShowDone] = useState(false)
   const [plannerView, setPlannerViewState] = useState<'list' | 'week' | 'month'>(() => readChoice('view', VIEWS, 'list'))
   const setPlannerView = (next: 'list' | 'week' | 'month') => { setPlannerViewState(next); writeChoice('view', next) }
@@ -382,7 +392,11 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const addTask = async () => {
     const nextTitle = title.trim()
     if (!nextTitle || adding.current) return
+    const typed = JSON.stringify([nextTitle, notes, subject, dueDate, dueTime, kind, priority])
+    const id = tried?.typed === typed ? tried.id : crypto.randomUUID()
+    setTried({ id, typed })
     const task = createHomeworkTask({
+      id,
       title: nextTitle,
       notes,
       subject,
@@ -393,8 +407,9 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     })
     const current = store.pending()
     adding.current = true
-    const added = await persist(store.edit({ ...current, tasks: [task, ...current.tasks] })).finally(() => { adding.current = false })
+    const added = await persist(store.edit({ ...current, tasks: [task, ...current.tasks.filter((entry) => entry.id !== id)] })).finally(() => { adding.current = false })
     if (!added) return
+    setTried(null)
     // What was typed on while it was saved is the next task.
     setTitle((now) => (now === title ? '' : now))
     setNotes((now) => (now === notes ? '' : now))
@@ -418,7 +433,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const startEdit = async (task: HomeworkTask) => {
     if (editingRef.current?.id === task.id || !await saveEdit()) return
     const values = { title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '' }
-    setEditing({ id: task.id, opened: values, draft: values })
+    setEditing({ id: task.id, opened: values, draft: values, ownId: crypto.randomUUID() })
   }
 
   /** True when nothing typed is left behind: it is saved, or there was nothing to save. Otherwise the form stays as it is. */
@@ -430,9 +445,9 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const writeEdit = async (): Promise<boolean> => {
     const current = editingRef.current
     if (!current || !isChanged(current)) { setEditing(null); return true }
-    const { id, opened, draft } = current
+    const { id, opened, draft, ownId } = current
     const nextTitle = draft.title.trim()
-    if (!nextTitle) return false
+    if (!nextTitle) { editTitleRef.current?.focus(); return false }
     // Only what was changed in the form: another device may have changed the rest of the task meanwhile.
     const patch: HomeworkTaskPatch = {}
     if (nextTitle !== opened.title) patch.title = nextTitle
@@ -442,7 +457,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     const before = store.pending()
     // Deleted meanwhile (another device): what was typed becomes a task of its own.
     const next = patchHomeworkTask(before, id, patch)
-      ?? { ...before, tasks: [createHomeworkTask({ ...draft, title: nextTitle, dueDate: draft.dueDate || null, dueTime: draft.dueDate ? draft.dueTime || null : null }), ...before.tasks] }
+      ?? { ...before, tasks: [createHomeworkTask({ ...draft, id: ownId, title: nextTitle, dueDate: draft.dueDate || null, dueTime: draft.dueDate ? draft.dueTime || null : null }), ...before.tasks.filter((entry) => entry.id !== ownId)] }
     if (!await persist(store.edit(next))) return false
     // Typed on while it was saved: that is not saved yet.
     setEditing((now) => (now && now.id === id && !sameTyped(now.draft, draft) ? { ...now, opened: draft } : now?.id === id ? null : now))
@@ -457,7 +472,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
       onSubmit={(event) => { event.preventDefault(); void saveEdit() }}
       onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!isChanged(editingRef.current)) setEditing(null) } }}
     >
-      <input className="homework-edit-title" aria-label={homeworkText().taskLabel} value={draft.title} maxLength={240} autoFocus onFocus={(event) => event.currentTarget.select()} onChange={(event) => changeDraft({ title: event.target.value })} />
+      <input ref={editTitleRef} className="homework-edit-title" aria-label={homeworkText().taskLabel} value={draft.title} maxLength={240} autoFocus onFocus={(event) => event.currentTarget.select()} onChange={(event) => changeDraft({ title: event.target.value })} />
       <div className="homework-edit-row">
         <input aria-label={homeworkText().subject} list="homework-subjects" placeholder={homeworkText().subject} value={draft.subject} maxLength={80} onChange={(event) => changeDraft({ subject: event.target.value })} />
         <input type="date" aria-label={homeworkText().date} value={draft.dueDate} onChange={(event) => changeDraft({ dueDate: event.target.value })} />

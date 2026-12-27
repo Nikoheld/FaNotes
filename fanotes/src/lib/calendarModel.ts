@@ -992,6 +992,8 @@ export const saveOccurrenceEdit = (
   key: string | null,
   next: CalendarEvent,
   scope: OccurrenceScope = 'one',
+  /** The id of the event made from one day of a series. */
+  ownId: string = newId(),
 ): CalendarDocument => {
   if (!key) return upsertEvent(document, next)
   const [eventId, day] = key.split('@')
@@ -1017,7 +1019,7 @@ export const saveOccurrenceEdit = (
   })
   const detached = sanitizeEvent({
     ...next,
-    id: newId(),
+    id: ownId,
     recurrence: 'none',
     recurrenceUntil: null,
     exceptionDates: [],

@@ -252,7 +252,7 @@ const COPY = {
 }
 
 type Copy = (typeof COPY)['de']
-type EditorState = { key: string | null, /** The due task this event stands for: the change goes into the task. */ task?: boolean, event: CalendarEvent, /** The event as the dialog opened it: what the user changed is the difference to this. */ opened?: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope, /** Save was pressed with a changed repeat rule for one event only: the choice is shown. */ askRule?: boolean }
+type EditorState = { key: string | null, /** The due task this event stands for: the change goes into the task. */ task?: boolean, event: CalendarEvent, /** The event as the dialog opened it: what the user changed is the difference to this. */ opened?: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope, /** Save was pressed with a changed repeat rule for one event only: the choice is shown. */ askRule?: boolean, /** The id of the event it may have to become (one day of a series, a task deleted meanwhile): the same at every try, so there is never a second one. */ ownId?: string, /** Its last save did not work. */ failed?: boolean }
 
 const text = (): Copy => localizedCopy(COPY.de, COPY.en)
 
@@ -326,6 +326,13 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   const [query, setQuery] = useState('')
   // Kept while another page is open. A click beside the dialog or Escape closes it only while nothing was changed.
   const [editor, setEditor] = useKeptState<EditorState | null>('calendar.editor', null)
+  // Not saved, and another dialog was open by then: shown as soon as that one is closed.
+  const [unsaved, setUnsaved] = useKeptState<EditorState[]>('calendar.unsaved', [])
+  useEffect(() => {
+    if (editor || !unsaved.length) return
+    setEditor(unsaved[0])
+    setUnsaved((list) => list.slice(1))
+  }, [editor, setEditor, setUnsaved, unsaved])
   // Left open with nothing changed: nothing to come back to.
   useEffect(() => { setEditor((current) => (current?.opened && sameTyped(current.opened, current.event) ? null : current)) }, [setEditor])
   const [calendarName, setCalendarName] = useState('')
@@ -382,7 +389,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   }, [store, taskStore])
 
   /** Changes the task an event stands for (`edited` null: deletes it). True when nothing of it is left to save. */
-  const changeTask = useCallback(async (opened: CalendarEvent, edited: CalendarEvent | null): Promise<boolean> => {
+  const changeTask = useCallback(async (opened: CalendarEvent, edited: CalendarEvent | null, ownId?: string): Promise<boolean> => {
     setNotice(null)
     const id = homeworkTaskId(opened.id) ?? ''
     // Read failed or the list is damaged: nothing is known about the task, so nothing is written.
@@ -398,7 +405,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     }
     // The task was deleted elsewhere. A change made here stays, as an event of its own.
     const others = deleteEvent(store.pending(), opened.id)
-    if (!await persist(edited ? upsertEvent(others, eventWithoutTask(opened, edited)) : others)) return false
+    if (!await persist(edited ? upsertEvent(others, eventWithoutTask(opened, edited, ownId)) : others)) return false
     if (edited) setNotice(text().taskGone)
     return true
   }, [persist, showTasks, store, taskStore])
@@ -471,7 +478,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     await taskStore.open().catch(() => undefined)
     const task = taskStore.pending().tasks.find((entry) => homeworkEventId(entry.id) === event.id)
     const shown = task ? eventToEditTask(event, task) : event
-    setEditor((current) => current ?? { key, task: true, event: shown, opened: shown })
+    setEditor((current) => current ?? { key, task: true, event: shown, opened: shown, ownId: crypto.randomUUID() })
   }
 
   const openOccurrence = (occurrence: CalendarOccurrence) => {
@@ -480,7 +487,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       ? { ...occurrence.event, start: dateKey(occurrence.start), end: dateKey(addDays(startOfDay(occurrence.end), -1)) }
       : { ...occurrence.event, start: wallKey(occurrence.start), end: wallKey(occurrence.end) }
     if (homeworkTaskId(event.id)) { void openTask(occurrence.key, event); return }
-    setEditor({ key: occurrence.key, event, opened: event, recurring: occurrence.event.recurrence !== 'none', scope: 'one' })
+    setEditor({ key: occurrence.key, event, opened: event, ownId: crypto.randomUUID(), recurring: occurrence.event.recurrence !== 'none', scope: 'one' })
   }
 
   useEffect(() => {
@@ -684,7 +691,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   const closeWhile = (saving: Promise<boolean>) => {
     const typed = editor
     setEditor(null)
-    void saving.catch(() => { setNotice(text().saveFailed); return false }).then((saved) => { if (!saved) setEditor((current) => current ?? typed) })
+    void saving.catch(() => { setNotice(text().saveFailed); return false }).then((saved) => { if (!saved && typed) setUnsaved((list) => [...list, { ...typed, failed: true }]) })
   }
 
   const saveEditor = (scope: OccurrenceScope = editor?.scope ?? 'one') => {
@@ -695,14 +702,14 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     }
     if (editor.task && editor.opened) {
       if (sameTyped(editor.opened, editor.event)) setEditor(null)
-      else closeWhile(changeTask(editor.opened, editor.event))
+      else closeWhile(changeTask(editor.opened, editor.event, editor.ownId))
       return
     }
     // Only the fields the user changed go over the event as it is now: it may have been synced meanwhile.
     const latest = editor.key ? pendingDocument.current.events.find((event) => event.id === editor.event.id) : undefined
     const edited = editor.opened ? rebaseEditedEvent(editor.opened, editor.event, latest, editor.recurring) : editor.event
     const title = edited.title.trim() || copy.untitled
-    closeWhile(persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...edited, title }, scope)))
+    closeWhile(persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...edited, title }, scope, editor.ownId)))
   }
 
   const patchEditor = (patch: Partial<CalendarEvent>) => {
@@ -958,7 +965,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
         <Editor
           copy={copy}
           state={editor}
-          problem={error}
+          problem={editor.failed ? error ?? copy.saveFailed : null}
           calendars={document.calendars}
           onScope={(scope) => setEditor((current) => current ? { ...current, scope, askRule: false } : current)}
           onRule={(change) => { if (change) saveEditor('series'); else setEditor((current) => current ? { ...current, askRule: false } : current) }}
