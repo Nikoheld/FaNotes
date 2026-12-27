@@ -2260,6 +2260,8 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
     var title by remember { mutableStateOf("") }
     var time by remember { mutableStateOf("") }
     var anchor by remember { mutableStateOf(LocalDate.now()) }
+    // What was today when the calendar was opened or "Heute" was tapped: left open over night it still means today.
+    var todayShown by remember { mutableStateOf(anchor) }
     var view by remember { mutableStateOf("month") }
     var recurrence by remember { mutableStateOf("none") }
     var calendarQuery by remember { mutableStateOf("") }
@@ -2279,9 +2281,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
         if (view == "month") month = YearMonth.from(next)
     }
     fun openNewEvent() {
-        val now = java.time.LocalTime.now()
-        val snapped = ch.fasrv.fanotes.desk.snapCalendarClock(now.hour, now.minute)
-        val start = LocalDate.now().plusDays(snapped.dayOffset.toLong()).atTime(snapped.hour, snapped.minute)
+        val start = newEventStart(if (anchor == todayShown) LocalDate.now() else anchor, LocalDateTime.now())
         editor = draftForCreate(document, start.toLocalDate(), start, start.plusHours(1), false)
     }
     val calendarFocus = remember { FocusRequester() }
@@ -2314,6 +2314,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 when (action) {
                     "today" -> {
                         anchor = LocalDate.now()
+                        todayShown = anchor
                         month = YearMonth.now()
                     }
                     "new" -> openNewEvent()
@@ -2418,6 +2419,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
             Box(
                 Modifier.height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP)).clip(calShape).border(1.dp, calRule, calShape).background(MaterialTheme.colorScheme.surface).clickable {
                     anchor = LocalDate.now()
+                    todayShown = anchor
                     month = YearMonth.now()
                 }.padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
@@ -3422,6 +3424,14 @@ internal fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
         detaches = repeating && day.toString() != event.start.take(10),
         source = event,
     ).let { it.copy(opened = it.toEvent()) }
+}
+
+/** Where "Neuer Termin" starts: on the day that is shown, at the time it is now. */
+internal fun newEventStart(shown: LocalDate, now: LocalDateTime): LocalDateTime {
+    val snapped = ch.fasrv.fanotes.desk.snapCalendarClock(now.hour, now.minute)
+    // Rounded up to midnight: the next day only when the shown day is today.
+    if (snapped.dayOffset > 0 && shown != now.toLocalDate()) return shown.atTime(23, 45)
+    return shown.plusDays(snapped.dayOffset.toLong()).atTime(snapped.hour, snapped.minute)
 }
 
 private fun draftForCreate(

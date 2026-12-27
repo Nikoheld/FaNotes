@@ -1,0 +1,87 @@
+// Small daily steps in the school pages: the real app (Electron under Xvfb, a temp profile, made-up events, tasks and a
+// story), with real clicks and keys.
+//   newevent  a new event is on the day that is shown
+// One part alone: node scripts/check-school-qol-electron.mjs newevent      SCHOOL_QOL_SHOTS=<directory> keeps pictures
+// Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+
+const has = (tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0
+const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
+if (skip) { console.log(`school steps: skipped (${skip})`); process.exit(77) }
+const only = process.argv.slice(2)
+const { ok, failed, count } = createReporter()
+const shots = process.env.SCHOOL_QOL_SHOTS
+
+const pad = (value) => String(value).padStart(2, '0')
+const day = (offset) => { const date = new Date(); date.setDate(date.getDate() + offset); return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` }
+const event = (id, title, date, from, to) => ({ id, calendarId: 'personal', title, start: `${date}T${from}`, end: `${date}T${to}`, allDay: false, location: '', notes: '', notePath: '', recurrence: 'none', recurrenceUntil: null, exceptionDates: [] })
+const profile = createProfile('school-qol-')
+fs.mkdirSync(path.join(profile.vault, 'Deutsch'))
+fs.writeFileSync(path.join(profile.vault, 'Start.md'), '# Start\n')
+fs.writeFileSync(path.join(profile.vault, 'Kalender.md'), `# Kalender\n\n<!-- fanotes-calendar-v1\n${JSON.stringify({ version: 1,
+  calendars: [{ id: 'personal', name: 'Persönlich', color: '#7f6df2', visible: true }],
+  events: [event('e-1', 'Zahnarzt', day(70), '06:00', '07:00'), event('e-2', 'Zahnarzt', day(-70), '10:00', '11:00'), event('e-3', 'Orchester', day(0), '14:00', '15:00')],
+}, null, 2)}\n-->\n`)
+const task = (id, title, extra) => ({ id, title, notes: '', subject: 'Deutsch', dueDate: null, dueTime: null, done: false, kind: 'homework', priority: 'normal', createdAt: '2026-12-01T08:00:00.000Z', updatedAt: '2026-12-01T08:00:00.000Z', ...extra })
+fs.writeFileSync(path.join(profile.vault, 'Hausaufgaben.md'), `# Hausaufgaben\n\n<!-- fanotes-homework-v1\n${JSON.stringify({ version: 1, tasks: [
+  task('t-1', 'Aufsatz lesen', { dueDate: day(0) }), task('t-2', 'Gedicht lernen', {}),
+] }, null, 2)}\n-->\n`)
+const list = (file, key) => { const text = fs.readFileSync(path.join(profile.vault, file), 'utf8'); return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))[key] }
+
+const app = launch(profile)
+let browser = null
+const end = async () => { await stop(app, browser).catch(() => undefined); profile.dispose() }
+setTimeout(async () => { console.error('school steps: timed out'); await end(); process.exit(1) }, 150_000).unref()
+let broken = false
+try {
+  const opened = await connect(app)
+  browser = opened.browser
+  const { page } = opened
+  page.setDefaultTimeout(6000)
+  await dismissNotices(page)
+  const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }) }
+  const settled = async (name, check) => { let last; const done = await until(async () => { try { last = await check() } catch (error) { last = String(error) } return last === true }, name, 5000).then(() => true, () => false); ok(name, done, done ? '' : JSON.stringify(last)) }
+  const part = async (name, run) => { if (only.length && !only.includes(name)) return; try { await run() } catch (error) { ok(name, false, String(error).split('\n')[0]); await shot(`${name}-stopped`); await page.keyboard.press('Escape') } }
+  const focused = (selector) => page.evaluate((wanted) => document.activeElement?.matches(wanted) ?? false, selector)
+
+  const today = page.locator('.cal-toolbar .cal-today')
+  const openCalendar = async () => { if (await page.locator('.cal-views').count()) return; await page.getByRole('button', { name: 'Kalender öffnen' }).click(); await page.waitForSelector('.cal-views') }
+  await part('newevent', async () => {
+    await openCalendar()
+    const dialog = page.locator('.cal-editor')
+    const startDay = () => dialog.locator('input[type=date]').first().inputValue()
+    const cancel = () => dialog.getByRole('button', { name: 'Abbrechen' }).click()
+    const next = page.locator('.cal-toolbar').getByRole('button', { name: 'Nächster Zeitraum' })
+    await page.locator('.cal-views button', { hasText: /^Tag$/u }).click()
+    for (let step = 0; step < 3; step += 1) await next.click()
+    await page.locator('.cal-primary').click()
+    await dialog.waitFor()
+    ok('new event: "Neuer Termin" is on the day that is shown', await startDay() === day(3), await startDay())
+    await shot('calendar-new')
+    await cancel()
+    await page.keyboard.press('n')
+    ok('new event: the key N, too', await startDay() === day(3), await startDay())
+    await cancel()
+    await page.locator('.cal-empty-action').click()
+    ok('new event: and the button of an empty day', await startDay() === day(3), await startDay())
+    await cancel()
+    await today.click()
+    await page.locator('.cal-primary').click()
+    const [hours, minutes] = (await dialog.locator('input[type=time]').first().inputValue()).split(':').map(Number)
+    const clock = new Date()
+    const off = Math.abs(hours * 60 + minutes - clock.getHours() * 60 - clock.getMinutes())
+    ok('new event: today it is still now', off <= 9 || off >= 1431, `${await startDay()} ${hours}:${minutes}`)
+    await cancel()
+  })
+
+} catch (error) {
+  broken = true
+  console.error(`school steps: ${error?.stack ?? error}`)
+} finally {
+  await end()
+}
+console.log(broken || failed() ? `school steps: ${failed()} of ${count()} failed${broken ? ', stopped early' : ''}` : `school steps: ${count()} checks passed`)
+process.exit(broken || failed() ? 1 : 0)

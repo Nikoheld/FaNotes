@@ -64,6 +64,10 @@ try {
 
   // quick due dates (Wed 2026-09-16)
   const wed = new Date(2026, 8, 16, 18, 0)
+  const starts = (shown, now) => model.wallKey(q.newEventStart(shown, now))
+  assert.equal(starts(new Date(2026, 8, 16), new Date(2026, 8, 16, 10, 8)), '2026-09-16T10:15', 'today: now')
+  assert.equal(starts(new Date(2026, 8, 24), new Date(2026, 8, 16, 10, 8)), '2026-09-24T10:15', 'another day: that day')
+  assert.equal(starts(new Date(2026, 8, 24), new Date(2026, 8, 16, 23, 56)), '2026-09-24T23:45', 'never slips to the day after the shown one')
   assert.equal(q.quickDueDate('today', wed), '2026-09-16')
   assert.equal(q.quickDueDate('tomorrow', wed), '2026-09-17')
   assert.equal(q.quickDueDate('nextWeek', wed), '2026-09-21', 'next Monday')

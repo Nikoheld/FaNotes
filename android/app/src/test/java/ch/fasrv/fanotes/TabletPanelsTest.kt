@@ -1396,6 +1396,33 @@ class TabletPanelsTest {
         assertTrue("still open with the text", seen().any { typed(it) == "mathe" })
     }
 
+    // ---- the small steps of the school pages ----
+
+    /** The dates a dialog shows in its fields. */
+    private fun datesTyped() = seen().filter { it.window == windows().last() }.mapNotNull { typed(it) }.filter { Regex("""\d{4}-\d\d-\d\d""").matches(it) }
+
+    @Test
+    fun aNewEventIsOnTheDayThatIsShown() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        tap("Tag")
+        // The other arrow belongs to the small month at the side.
+        repeat(3) { seen().filter { "›" in it.says() }.maxByOrNull { it.box.left }!!.let { tap(it.box.center.x, it.box.center.y) } }
+        tap("Neuer Termin")
+        val wanted = java.time.LocalDate.now().plusDays(3).toString()
+        settle("the dialog with $wanted, it has ${datesTyped()}") { datesTyped().firstOrNull() == wanted }
+    }
+
+    @Test
+    fun aNewEventStartsNowAndNeverSlipsPastTheShownDay() {
+        val day = java.time.LocalDate.of(2026, 9, 16)
+        assertEquals("2026-09-16T10:15", newEventStart(day, day.atTime(10, 8)).toString())
+        assertEquals("2026-09-24T10:15", newEventStart(day.plusDays(8), day.atTime(10, 8)).toString())
+        assertEquals("2026-09-24T23:45", newEventStart(day.plusDays(8), day.atTime(23, 56)).toString())
+        assertEquals("2026-09-17T00:00", newEventStart(day, day.atTime(23, 56)).toString())
+    }
+
     // ---- sharing in ----
 
     @Test
