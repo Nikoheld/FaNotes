@@ -10,7 +10,7 @@ export type SettingsPageId = 'appearance' | 'editor' | 'drawing' | 'files' | 'sy
 
 export const SETTINGS_PAGE_KEYS: Partial<Record<SettingsPageId, ReadonlyArray<keyof AppSettings>>> = {
   appearance: ['uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'compactMode', 'glassEffects', 'uiFont', 'editorFont', 'editorFontSize', 'previewFontSize', 'lineHeight'],
-  editor: ['readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'showWordCount', 'toolbarPosition', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'pdfFormFields', 'showOutline'],
+  editor: ['readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'toolbarPosition', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'pdfFormFields'],
   accessibility: ['reduceMotion', 'sidebarWidth', 'rightPanelWidth'],
   drawing: ['paperStyle', 'paperSquareMm', 'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'turnSnapDegrees', 'recognitionMode', 'recognitionLanguage', 'marginTranscript', 'keepDrawingAfterInsert', 'experimentalHandwritingToText'],
   files: ['autosaveDelay', 'defaultFolder', 'dateFormat', 'experimentalNoteBackup'],

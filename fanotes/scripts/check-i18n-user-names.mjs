@@ -65,6 +65,8 @@ function userData(expression) {
       if (![ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.PlusToken].includes(operator)) return
     }
     if (ts.isElementAccessExpression(node)) { visit(node.expression); return }
+    // The name of a note or folder as the tree shows it. Inside a sentence its template keeps the name.
+    if (ts.isCallExpression(node) && node.expression.getText() === 'displayName') { if (!ts.isTemplateSpan(node.parent)) found = node.getText(); return }
     if (ts.isPropertyAccessExpression(node)) {
       const owner = ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : node.expression.getText().replace(/[!?]$/u, '')
       if (FIELDS.test(node.name.text) && OWNERS.test(owner)) found = node.getText()

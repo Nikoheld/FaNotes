@@ -29,6 +29,7 @@ import {
   foldKeymap,
   foldable,
   foldedRanges,
+  HighlightStyle,
   unfoldEffect,
   indentOnInput,
   syntaxTree,
@@ -180,6 +181,11 @@ export type MarkdownEditorSettings = Pick<
   | 'spellcheck'
   | 'autocorrect'
 > & Partial<Pick<AppSettings, 'showFormattingMarks'>>
+
+/** The default colours, but a heading carries no underline: only a link does. */
+const noteHighlightStyle = HighlightStyle.define(defaultHighlightStyle.specs.map((spec) => (
+  spec.textDecoration === 'underline' && spec.fontWeight === 'bold' ? { ...spec, textDecoration: 'none' } : spec
+)))
 
 const WORD_CHARACTER = /[\p{L}\p{N}]/u
 const WORD_BOUNDARY = /^[\s.,;:!?)\]}»“"'…]+$/u
@@ -1706,7 +1712,7 @@ function buildEditorAppearance(
         minWidth: '200px',
         maxWidth: '320px',
         padding: '6px',
-        fontFamily: 'var(--font-ui, system-ui, sans-serif)',
+        fontFamily: 'var(--ui-font)',
         fontSize: '13px',
         lineHeight: '1.35',
         display: 'flex',
@@ -1764,7 +1770,7 @@ function buildEditorAppearance(
     { dark },
   )
 
-  return [syntaxHighlighting(defaultHighlightStyle), surface]
+  return [syntaxHighlighting(noteHighlightStyle), surface]
 }
 
 function lineNumberExtensions(enabled: boolean): Extension {

@@ -101,10 +101,10 @@ export function RightInspector({
           {diffId && <pre data-i18n-ignore="">{diffText}</pre>}
         </section>
         <section>
-          <h4><Tags size={14} /> Tags</h4>
+          <h4><Tags size={14} /> Schlagwörter</h4>
           <div className="tag-cloud">{stats.tags.length ? stats.tags.map((tag) => <span key={tag} data-i18n-ignore="">#{tag}</span>) : <p className="inspector-empty">Noch keine Schlagwörter.</p>}</div>
         </section>
-        <div className="local-first-card"><Sparkles size={16} /><div><strong>Local first</strong><p>Deine Inhalte bleiben als lesbare Dateien in deinem Vault.</p></div></div>
+        <div className="local-first-card"><Sparkles size={16} /><div><strong>Deine Dateien</strong><p>Deine Inhalte bleiben als lesbare Dateien in deinem Vault.</p></div></div>
       </div>
     </aside>
   )

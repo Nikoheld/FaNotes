@@ -52,15 +52,20 @@ const preservedSettings = [
   'Kompakte Oberfläche', 'Glas-Effekte', 'Oberflächen-Schrift', 'Editor-Schrift',
   'Editor-Schriftgröße', 'AI-Vorschau-Schriftgröße', 'Zeilenhöhe',
   'Lesbare Zeilenlänge', 'Maximale Inhaltsbreite', 'Zeilennummern',
-  'Rechtschreibprüfung', 'Wortzahl in Statusleiste', 'Gliederung anzeigen', 'Papier',
+  'Rechtschreibprüfung', 'Papier',
   'Stiftfarbe', 'Stiftbreite', 'Druckempfindlichkeit', 'Strichglättung',
   'Durchkritzel-Empfindlichkeit', 'Erkennungsmodus', 'Textsprache',
   'Lokales Kontextlernen', 'Unsichtbarer Suchindex', 'Zeichnung nach Einfügen behalten',
   'Automatisch speichern', 'Standardordner', 'Datumsformat',
   'Automatisch nach Updates suchen', 'Updates automatisch herunterladen',
   'Automatisch installieren', 'Bewegung reduzieren', 'Seitenleiste',
-  'Informationsleiste',
+  'Breite der Gliederung',
 ]
+// Two switches without any effect: there is no status bar, and the outline opens and closes from the note menu alone.
+for (const key of ['showWordCount', 'showOutline']) {
+  if (settings.includes(`checked={settings.${key}}`)) throw new Error(`Die wirkungslose Einstellung ${key} steht wieder da.`)
+}
+if (/inspectorVisible && settings\.showOutline/u.test(app)) throw new Error('„Gliederung anzeigen“ im Notizmenü kann wieder ohne Wirkung sein.')
 for (const title of preservedSettings) {
   if (!settings.includes(`title="${title}"`)) throw new Error(`Die vorhandene Einstellung „${title}“ fehlt.`)
 }

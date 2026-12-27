@@ -198,7 +198,7 @@ const joinShare = async (profile, page, id, first) => {
     await dialog.locator('input').fill('anna')
     await dialog.getByRole('button', { name: 'Festlegen' }).click()
   }
-  await page.getByRole('button', { name: 'Vault-Wurzel' }).click({ timeout: 30_000 })
+  await page.getByRole('button', { name: 'Oberste Ebene' }).click({ timeout: 30_000 })
 }
 
 const apps = []

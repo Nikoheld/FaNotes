@@ -53,13 +53,14 @@ export function ToolbarActionRow({ action, onDone }: { action: ToolbarAction; on
       type="button"
       role={action.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
       aria-checked={action.checked}
+      title={action.hint}
       disabled={action.disabled}
       onClick={() => { onDone(); action.onClick() }}
     >
-      <span><Icon size={15} /></span>
-      <span><strong>{action.title}</strong>{action.hint ? <small>{action.hint}</small> : null}</span>
+      <Icon size={15} aria-hidden="true" />
+      <span>{action.kbd ? action.aria ?? action.title : action.title}</span>
       {action.kbd ? <kbd>{action.kbd}</kbd> : null}
-      {action.switchOn !== undefined ? <i className={action.switchOn ? 'is-on' : ''} /> : null}
+      {action.switchOn !== undefined ? <i className={`ftb-switch${action.switchOn ? ' is-on' : ''}`} /> : null}
     </button>
   )
 }

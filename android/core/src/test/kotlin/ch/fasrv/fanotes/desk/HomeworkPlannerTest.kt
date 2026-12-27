@@ -181,7 +181,7 @@ class HomeworkPlannerTest {
         assertEquals("normal", HOMEWORK_DEFAULT_PRIORITY)
         assertEquals("Eintrag hinzufügen", HOMEWORK_ADD)
         assertEquals("Aufgabe / Termin", HOMEWORK_TASK_LABEL)
-        assertEquals("Art", HOMEWORK_KIND_FIELD)
+        assertEquals("Typ", HOMEWORK_KIND_FIELD)
         assertEquals("z. B. Mathe S. 42, Nr. 3–5 oder Elternabend", HOMEWORK_TASK_PLACEHOLDER)
         assertEquals("Mathematik", HOMEWORK_SUBJECT_PLACEHOLDER)
         assertEquals("Optional: Seite, Heft, Mitbringsel …", HOMEWORK_NOTES_PLACEHOLDER)

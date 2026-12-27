@@ -63,7 +63,7 @@ i.stat-cell { display: inline-block; width: 11px; height: 11px; border-radius: v
 .stat-bars { display: flex; align-items: stretch; gap: 5px; height: 128px; }
 .stat-bar-col { flex: 1; min-width: 0; display: grid; grid-template-rows: 1fr auto; gap: 4px; align-items: end; }
 .stat-bar { display: block; width: 100%; align-self: end; border-radius: var(--radius-sm) var(--radius-sm) 2px 2px; background: var(--accent-readable); min-height: 0; }
-.stat-bar-col small { color: var(--text-muted); font-size: 10px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stat-bar-col small { color: var(--text-muted); font-size: 11px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .stat-facts { display: grid; gap: 6px; margin: 0; }
 .stat-facts.wide { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); padding: 14px 15px; }
