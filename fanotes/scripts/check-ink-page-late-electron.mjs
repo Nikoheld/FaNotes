@@ -258,13 +258,16 @@ for (const how of ['trashed', 'gone']) await run(how, async ({ open, stroke, sho
   ok(`${how}: the deleted note does not come back`, !fs.existsSync(file('Blatt')))
   return 1
 })
-await run('again', async ({ OLD, open, stroke, lands, reads, says }) => {
+await run('again', async ({ OLD, open, stroke, lands, reads, says, page }) => {
   await open('fail')
   await stroke()
   await sleep(12_000)
+  ok('again: a message says that the handwriting is still being loaded', (await page().locator('.lw-draw-notice').allInnerTexts()).some((text) => text.includes('wird noch geladen')))
   ok('again: nothing is written while the page cannot be read', await says('Blatt') === `{"known":"${OLD}","own":0}`, await says('Blatt'))
   reads(null)
   await lands('once it can be read the stroke is saved with the old ink', OLD, 1, 20_000)
+  const told = await page().locator('.lw-draw-notice').allInnerTexts()
+  ok('again: the message that the handwriting is still being loaded is gone', !told.some((text) => text.includes('wird noch geladen')), told.join(' | '))
 })
 
 /**

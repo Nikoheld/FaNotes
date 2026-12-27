@@ -4848,6 +4848,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (inkVersion && initialDrawingJson && loadedDrawingJsonRef.current === initialDrawingJson) inkVersionRef.current = inkVersion
   }, [initialDrawingJson, inkVersion])
 
+  const pageLateToldRef = useRef(false)
   // A board opened for a note switch holds no page until the note's ink is read; the pen waits for it (strokes made
   // meanwhile are kept by the pointer-down and replayed). A read with no ink makes the empty page the note's.
   useEffect(() => {
@@ -4855,11 +4856,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // A read that never answers must not leave the pen dead.
       const timer = window.setTimeout(() => {
         if (!inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current()
+        pageLateToldRef.current = true
         setNotice({ kind: 'info', text: PAGE_LATE_NOTICE })
       }, 10_000)
       return () => window.clearTimeout(timer)
     }
-    setNotice((current) => (current?.text === PAGE_LATE_NOTICE ? null : current))
+    // Only after it was shown: every other opening is spared the state change.
+    if (pageLateToldRef.current) setNotice((current) => (current?.text === PAGE_LATE_NOTICE ? null : current))
+    pageLateToldRef.current = false
     if (!initialDrawingJson && !inkReadyRef.current && !inkHydratingRef.current) markInkReadyRef.current()
     if (!initialDrawingJson) joinCarriedInkRef.current()
     // The note has no ink: what was drawn while that was not known yet is its page now.
