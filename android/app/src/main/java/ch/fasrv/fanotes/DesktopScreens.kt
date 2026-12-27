@@ -2284,6 +2284,15 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
         val start = newEventStart(if (anchor == todayShown) LocalDate.now() else anchor, LocalDateTime.now())
         editor = draftForCreate(document, start.toLocalDate(), start, start.plusHours(1), false)
     }
+    var matchMinute by remember { mutableStateOf<Int?>(null) }
+    /** Goes to the nearest match of the search outside the days that are shown, in the same view. */
+    fun goToMatch() {
+        if (calendarQuery.isBlank()) return
+        val (date, event) = nextCalendarMatch(shown.events, ch.fasrv.fanotes.desk.calendarRange(view, anchor)) ?: return
+        anchor = date
+        month = YearMonth.from(date)
+        matchMinute = event.start.substringAfter('T', "").take(5).takeIf { it.length == 5 && !event.allDay }?.let { it.take(2).toInt() * 60 + it.takeLast(2).toInt() }
+    }
     val calendarFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { calendarFocus.requestFocus() } }
     BoxWithConstraints(
@@ -2464,6 +2473,8 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                     calendarQuery,
                     { calendarQuery = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { goToMatch() }),
                     textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier.weight(1f),
@@ -2597,13 +2608,16 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                                 modifier = Modifier.fillMaxSize(),
                             )
                         },
-                        tail = { calendarTail() },
+                        tail = {
+                            CalendarRangeEmpty(view, anchor, shown, calendarQuery, ::goToMatch)
+                            calendarTail()
+                        },
                     )
                 } else if (view == "agenda") {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         calendarHeader()
                         AgendaList(anchor, shown) { event, date -> editor = draftFor(event, date) }
-                        CalendarRangeEmpty(view, anchor, shown)
+                        CalendarRangeEmpty(view, anchor, shown, calendarQuery, ::goToMatch)
                         calendarTail()
                     }
                 } else {
@@ -2620,10 +2634,12 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                                 { key, start -> model.moveCalendarOccurrence(key, start) },
                                 { key, end -> model.resizeCalendarOccurrence(key, end) },
                                 { date, start, end, allDay -> editor = draftForCreate(document, date, start, end, allDay) },
+                                showMinute = matchMinute,
+                                onShown = { matchMinute = null },
                             )
                         },
                         tail = {
-                            CalendarRangeEmpty(view, anchor, shown)
+                            CalendarRangeEmpty(view, anchor, shown, calendarQuery, ::goToMatch)
                             calendarTail()
                         },
                     )
@@ -2673,14 +2689,32 @@ private fun FillingMonth(
     }
 }
 
+/** The nearest day outside [shown] with one of [events]: the first one after it, else the last one before it. Two years each way. */
+internal fun nextCalendarMatch(events: List<CalendarEvent>, shown: List<LocalDate>): Pair<LocalDate, CalendarEvent>? {
+    if (events.isEmpty()) return null
+    fun on(date: LocalDate) = events.filter { ch.fasrv.fanotes.desk.occurrencesOn(it, date) }.minByOrNull { it.start.substringAfter('T', "") }?.let { date to it }
+    return (1L..730L).firstNotNullOfOrNull { on(shown.last().plusDays(it)) } ?: (1L..730L).firstNotNullOfOrNull { on(shown.first().minusDays(it)) }
+}
+
 @Composable
 private fun CalendarRangeEmpty(
     view: String,
     anchor: LocalDate,
     document: ch.fasrv.fanotes.desk.CalendarDocument,
+    query: String,
+    onNextMatch: () -> Unit,
 ) {
     val range = ch.fasrv.fanotes.desk.calendarRange(view, anchor)
     val occupied = range.count { date -> document.events.any { ch.fasrv.fanotes.desk.occurrencesOn(it, date) } }
+    if (query.isNotBlank()) {
+        if (occupied > 0) return
+        val elsewhere = remember(document.events, range) { nextCalendarMatch(document.events, range) != null }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(ui(if (elsewhere) "Keine Treffer in diesem Zeitraum." else "Keine Treffer."), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+            if (elsewhere) TextButton(onClick = onNextMatch) { Text(ui("Zum nächsten Treffer")) }
+        }
+        return
+    }
     if (ch.fasrv.fanotes.desk.calendarRangeIsEmpty(view, occupied)) {
         Text(
             ui(ch.fasrv.fanotes.desk.CAL_EMPTY),
@@ -2915,11 +2949,16 @@ private fun DayColumns(
     onMove: (String, LocalDateTime) -> Unit,
     onResize: (String, LocalDateTime) -> Unit,
     onCreate: (LocalDate, LocalDateTime, LocalDateTime, Boolean) -> Unit,
+    /** Minute of the day to bring into sight with the next days (a match of the search); else the morning. */
+    showMinute: Int?,
+    onShown: () -> Unit,
 ) {
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     LaunchedEffect(days) {
-        scroll.scrollTo(with(density) { (7 * HOUR_DP).dp.roundToPx() })
+        val minute = showMinute?.let { (it - 60).coerceAtLeast(0) } ?: (7 * 60)
+        scroll.scrollTo(with(density) { (minute * HOUR_DP / 60).dp.roundToPx() })
+        onShown()
     }
     val accent = Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f))
     val gutter = ch.fasrv.fanotes.desk.CAL_GUTTER_DP.dp

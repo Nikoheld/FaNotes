@@ -47,6 +47,7 @@ import {
   layoutDayColumns,
   loadCalendarMarkdown,
   minutesSinceMidnight,
+  nextSearchMatch,
   moveOccurrence,
   type OccurrenceScope,
   occurrenceOnDay,
@@ -108,6 +109,10 @@ const COPY = {
     previous: 'Vorheriger Zeitraum',
     next: 'Nächster Zeitraum',
     search: 'Termine suchen',
+    searchHint: 'Termine suchen (/). Enter: nächster Treffer, Umschalt+Enter: vorheriger',
+    noMatchHere: 'Keine Treffer in diesem Zeitraum.',
+    noMatch: 'Keine Treffer.',
+    nextMatch: 'Zum nächsten Treffer',
     newEvent: 'Neuer Termin',
     calendars: 'Kalender',
     school: 'Stundenplan (Kanti+)',
@@ -183,6 +188,10 @@ const COPY = {
     previous: 'Previous range',
     next: 'Next range',
     search: 'Search events',
+    searchHint: 'Search events (/). Enter: next match, Shift+Enter: previous',
+    noMatchHere: 'No matches in this range.',
+    noMatch: 'No matches.',
+    nextMatch: 'Go to the next match',
     newEvent: 'New event',
     calendars: 'Calendars',
     school: 'Timetable (Kanti+)',
@@ -466,6 +475,16 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   const occurrences = useMemo(() => (
     searchOccurrences(expandOccurrences(viewDocument, range.start, range.end), query, viewDocument.calendars)
   ), [query, range.end, range.start, viewDocument])
+  /** Goes to the nearest match outside the days that are shown, in the same view, and brings its hour into sight. */
+  const goToMatch = (forward: boolean) => {
+    const match = nextSearchMatch(viewDocument, query, range, forward)
+    if (!match) return
+    setCursor(startOfDay(match.start))
+    if (!match.event.allDay) window.requestAnimationFrame(() => scrollerRef.current?.scrollTo({ top: Math.max(0, (minutesSinceMidnight(match.start) - 60) / 60 * HOUR_PX) }))
+  }
+  // Asked only while nothing with the typed text is on the shown days.
+  const searchingElsewhere = Boolean(query.trim()) && occurrences.length === 0
+  const matchElsewhere = useMemo(() => searchingElsewhere && Boolean(nextSearchMatch(viewDocument, query, range, true)), [query, range, searchingElsewhere, viewDocument])
   const miniRange = useMemo(() => viewRange('month', cursor), [cursor])
   const miniOccurrences = useMemo(() => (
     searchOccurrences(expandOccurrences(viewDocument, miniRange.start, miniRange.end), query, viewDocument.calendars)
@@ -856,7 +875,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
           <h2>{heading}{view === 'week' && <small>{copy.week} {isoWeek(range.days[0])}</small>}</h2>
           <label className="cal-search">
             <Search size={14} />
-            <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setQuery(''); event.currentTarget.blur() } }} placeholder={copy.search} aria-label={copy.search} title="/" />
+            <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setQuery(''); event.currentTarget.blur() } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); goToMatch(!event.shiftKey) } }} placeholder={copy.search} aria-label={copy.search} title={copy.searchHint} />
           </label>
           <div className="cal-views" role="tablist" aria-label={copy.title}>
             {CALENDAR_VIEWS.map((id) => (
@@ -980,7 +999,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
             </div>
           </div>
         )}
-        {!loading && occurrences.length === 0 && view !== 'month' && <p className="cal-empty">{copy.empty} {view !== 'agenda' && copy.emptyHint} <button type="button" className="cal-empty-action" onClick={composeOnShownDay}>{copy.newEvent}</button></p>}
+        {!loading && searchingElsewhere && <p className="cal-empty">{matchElsewhere ? copy.noMatchHere : copy.noMatch}{matchElsewhere && <button type="button" className="cal-empty-action" onClick={() => goToMatch(true)}>{copy.nextMatch}</button>}</p>}
+        {!loading && !searchingElsewhere && occurrences.length === 0 && view !== 'month' && <p className="cal-empty">{copy.empty} {view !== 'agenda' && copy.emptyHint} <button type="button" className="cal-empty-action" onClick={composeOnShownDay}>{copy.newEvent}</button></p>}
         <p className="cal-status">{saving ? copy.saving : copy.saved}{undoable > 0 && <button type="button" className="cal-undo" title={copy.undoHint} onClick={undo}><Undo2 size={12} />{copy.undo}</button>}</p>
       </div>
       {schoolCard && <SchoolCard copy={copy} occurrence={schoolCard} onClose={() => setSchoolCard(null)} onOpenLesson={onOpenLesson} onOpenExam={onOpenExam} />}

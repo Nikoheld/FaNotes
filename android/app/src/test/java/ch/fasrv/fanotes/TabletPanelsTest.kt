@@ -1423,6 +1423,46 @@ class TabletPanelsTest {
         assertEquals("2026-09-17T00:00", newEventStart(day, day.atTime(23, 56)).toString())
     }
 
+    @Test
+    fun theSearchOfTheCalendarGoesToAMatchWeeksAway() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        val far = java.time.LocalDate.now().plusDays(70)
+        model.addCalendarEvent("Zahnarzt", far.toString(), model.calendar.value.calendars.first().id, "none", "10:00")
+        settle("the event") { model.calendar.value.events.size == 1 }
+        tap("Woche")
+        val heading = ch.fasrv.fanotes.desk.calendarHeading("week", far)
+        assertFalse("not there yet", heading in texts())
+        tap("Termine suchen")
+        settle("the search ready") { typingField() != null }
+        type("zahn")
+        find("Keine Treffer in diesem Zeitraum.")
+        tap("Zum nächsten Treffer")
+        settle("the week of the match") { heading in texts() }
+        find("Zahnarzt")
+        assertFalse("Zum nächsten Treffer" in texts())
+        tap("Heute")
+        settle("this week again") { heading !in texts() }
+        // The key of the keyboard does the same.
+        val field = seen().first { typed(it) == "zahn" }
+        tap(field.box.center.x, field.box.center.y)
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the week of the match with Enter") { heading in texts() }
+    }
+
+    @Test
+    fun theNextMatchIsTheNearestOne() {
+        val event = ch.fasrv.fanotes.desk.CalendarEvent("e", "c", "Probe", "2026-10-05T10:00", "2026-10-05T11:00")
+        val week = ch.fasrv.fanotes.desk.calendarRange("week", java.time.LocalDate.of(2026, 9, 16))
+        val later = event.copy(id = "l", start = "2026-11-02T10:00", end = "2026-11-02T11:00")
+        val before = event.copy(id = "b", start = "2026-06-01T10:00", end = "2026-06-01T11:00")
+        assertEquals("2026-10-05", nextCalendarMatch(listOf(later, event, before), week)?.first.toString())
+        assertEquals("2026-06-01", nextCalendarMatch(listOf(before), week)?.first.toString())
+        assertEquals("2026-09-23", nextCalendarMatch(listOf(event.copy(start = "2026-01-07T10:00", end = "2026-01-07T11:00", recurrence = "weekly")), week)?.first.toString())
+        assertNull(nextCalendarMatch(emptyList(), week))
+    }
+
     // ---- sharing in ----
 
     @Test

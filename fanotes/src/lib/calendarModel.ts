@@ -967,6 +967,19 @@ export const searchOccurrences = (occurrences: CalendarOccurrence[], query: stri
   })
 }
 
+/**
+ * The nearest event with `query` outside the days that are shown: `forward` the first one after them, else the last one
+ * before them. Nothing on that side: the nearest one on the other side. Looks two years each way.
+ */
+export const nextSearchMatch = (document: CalendarDocument, query: string, shown: { start: Date, end: Date }, forward: boolean): CalendarOccurrence | null => {
+  if (!query.trim()) return null
+  const matches = (from: Date, to: Date) => searchOccurrences(expandOccurrences(document, from, to), query, document.calendars)
+    .sort((left, right) => left.start.getTime() - right.start.getTime())
+  const after = () => matches(shown.end, addMonths(shown.end, 24)).find((item) => item.start >= shown.end)
+  const before = () => matches(addMonths(shown.start, -24), shown.start).filter((item) => item.end <= shown.start).at(-1)
+  return (forward ? after() ?? before() : before() ?? after()) ?? null
+}
+
 export const minutesSinceMidnight = (date: Date) => date.getHours() * 60 + date.getMinutes()
 
 export const calendarById = (document: CalendarDocument, id: string) => (

@@ -45,6 +45,20 @@ try {
   assert.deepEqual([moved.start, moved.end], ['2026-09-20', '2026-09-22'], 'a three day event stays three days')
   assert.equal(q.withStartChange(timed, 'garbage'), timed, 'bad input changes nothing')
 
+  // the next match of a search, outside the shown days
+  const entry = (id, title, date, extra = {}) => ({ id, calendarId: 'c', title, start: `${date}T10:00`, end: `${date}T11:00`, allDay: false, location: '', notes: '', notePath: '', recurrence: 'none', recurrenceUntil: null, exceptionDates: [], ...extra })
+  const book = { version: 1, calendars: [{ id: 'c', name: 'C', color: '#112233', visible: true }], events: [entry('1', 'Zahnarzt', '2026-11-02'), entry('2', 'Zahnarzt', '2026-10-05'), entry('3', 'Zahnarzt', '2026-06-01'), entry('4', 'Probe', '2026-01-07', { recurrence: 'weekly' })] }
+  const shown = { start: new Date(2026, 8, 14), end: new Date(2026, 8, 21) }
+  const matchOn = (query, forward, from = shown, document = book) => { const hit = model.nextSearchMatch(document, query, from, forward); return hit && model.dateKey(hit.start) }
+  assert.equal(matchOn('zahnarzt', true), '2026-10-05', 'the nearest one, not the first in the list')
+  assert.equal(matchOn('zahnarzt', false), '2026-06-01')
+  assert.equal(matchOn('probe', true), '2026-09-23', 'a series: its next day')
+  assert.equal(matchOn('probe', false), '2026-09-09')
+  assert.equal(matchOn('zahnarzt', true, { start: new Date(2026, 11, 7), end: new Date(2026, 11, 14) }), '2026-11-02', 'none ahead: the nearest one before')
+  assert.equal(matchOn('gibtesnicht', true), null)
+  assert.equal(matchOn('  ', true), null)
+  assert.equal(matchOn('zahnarzt', true, shown, { ...book, calendars: [{ ...book.calendars[0], visible: false }] }), null, 'hidden calendars stay hidden')
+
   // scroll target
   const week = Array.from({ length: 7 }, (_, i) => new Date(2026, 8, 14 + i))
   assert.equal(q.initialScrollTop(week, new Date(2026, 8, 16, 10, 30)), 9.5 * 48, 'today in view: an hour above now')

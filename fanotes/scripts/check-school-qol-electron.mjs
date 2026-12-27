@@ -1,6 +1,7 @@
 // Small daily steps in the school pages: the real app (Electron under Xvfb, a temp profile, made-up events, tasks and a
 // story), with real clicks and keys.
 //   newevent  a new event is on the day that is shown
+//   search    Enter in the calendar's search goes to a match outside the days shown
 // One part alone: node scripts/check-school-qol-electron.mjs newevent      SCHOOL_QOL_SHOTS=<directory> keeps pictures
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
@@ -75,6 +76,37 @@ try {
     const off = Math.abs(hours * 60 + minutes - clock.getHours() * 60 - clock.getMinutes())
     ok('new event: today it is still now', off <= 9 || off >= 1431, `${await startDay()} ${hours}:${minutes}`)
     await cancel()
+  })
+
+  await part('search', async () => {
+    await openCalendar()
+    const search = page.locator('.cal-search input')
+    const found = page.locator('.cal-event', { hasText: 'Zahnarzt' })
+    await page.locator('.cal-views button', { hasText: /^Woche$/u }).click()
+    await search.fill('zahnarzt')
+    await sleep(300)
+    await shot('calendar-search')
+    await search.press('Enter')
+    await settled('search: Enter goes to the next match weeks away, in sight', async () => await found.count() === 1 && await found.evaluate((node) => { const box = node.getBoundingClientRect(); const around = node.closest('.cal-scroll').getBoundingClientRect(); return box.top >= around.top - 1 && box.bottom <= around.bottom + 1 }))
+    const columns = () => page.locator('.cal-day-col').evaluateAll((nodes) => nodes.map((node) => node.dataset.day))
+    ok('search: it is the week of the later one', (await columns()).includes(day(70)), (await columns()).join())
+    await shot('calendar-found')
+    ok('search: the search keeps the keyboard', await focused('.cal-search input'))
+    await search.press('Shift+Enter')
+    await settled('search: Shift+Enter goes to the one before', async () => (await columns()).includes(day(-70)) || (await columns()).join())
+    await search.fill('')
+    await today.click()
+    await search.fill('zahnarzt')
+    await page.locator('.cal-empty-action').click()
+    await settled('search: a click does it without a keyboard', async () => (await columns()).includes(day(70)) || (await columns()).join())
+    await search.fill('gibtesnicht')
+    ok('search: no match anywhere is said, and no event offered', /Keine Treffer/u.test(await page.locator('.cal-empty').innerText()) && await page.locator('.cal-empty-action').count() === 0, await page.locator('.cal-empty').innerText())
+    await search.fill('orchester')
+    await today.click()
+    await search.press('Enter')
+    await sleep(300)
+    ok('search: with no other match the page stays where it is', (await columns()).includes(day(0)))
+    await search.fill('')
   })
 
 } catch (error) {
