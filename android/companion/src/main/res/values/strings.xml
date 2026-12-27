@@ -2145,6 +2145,7 @@
     <string name="section_merge_menu">Merge…</string>
     <string name="section_dissolve">Dissolve section</string>
     <string name="section_dissolve_hint">The ink stays on the page.</string>
+    <string name="section_title_no_room">The title would be lost: a note holds at most %1$d text boxes. Delete one first.</string>
     <string name="section_title_dialog">Section title</string>
     <string name="section_menu_label">Section menu</string>
     <string name="section_subsection_blocked">A subsection goes inside the body of an open section. Tap there.</string>
