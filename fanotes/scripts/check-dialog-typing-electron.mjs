@@ -36,8 +36,7 @@ try {
     await page.keyboard.type(name)
     await sleep(300)
   }
-  // Quick capture stays open on Escape while something is typed in it.
-  const leave = async () => { const cancel = page.locator('.quick-capture button', { hasText: 'Abbrechen' }); if (await cancel.count()) await cancel.click(); await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await sleep(300) }
+  const leave = async () => { await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await sleep(300) }
   await page.locator('.file-tree__row', { hasText: 'Fuchs' }).first().dblclick()
   await page.locator('.cm-content').waitFor()
   await sleep(500)

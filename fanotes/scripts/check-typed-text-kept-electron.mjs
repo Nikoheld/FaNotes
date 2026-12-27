@@ -1,8 +1,10 @@
 // What is typed on the Tasks page and in the calendar is never dropped, and a due task changed in the calendar is changed
 // for good: the real app (Electron under Xvfb, a temp profile, made-up tasks), with real clicks and keys.
-//   1 a new task typed halfway is still there after a look at the calendar and after Escape
-//   2 the pencil of another task saves the first one, like its button
-//   3 a click beside the calendar's dialog, or Escape, closes it only while nothing was typed; a save that fails says so
+//   1 a new task typed halfway is still there after a look at the calendar and after Escape; a subject and a day alone
+//     are not, the page then opens with an empty form
+//   2 the pencil of another task saves the first one, like its button; with an empty title it shows where one is missing
+//   3 a click beside the calendar's dialog, or Escape, closes it only while nothing was typed; a save that fails says so,
+//     also when the next dialog is open by then, and saving again makes one entry, not two
 //   4 title, day, time and notes of a due task changed in the calendar are changed in the task, and stay after the next save
 //     on the Tasks page; dragging, deleting and undo too; a task deleted elsewhere meanwhile leaves the change as an event
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
@@ -35,9 +37,36 @@ const tasks = () => read('Hausaufgaben.md', 'tasks')
 const taskOf = (id) => tasks().find((entry) => entry.id === id)
 const eventOf = (id) => read('Kalender.md', 'events').find((entry) => entry.id === `hw:${id}`)
 
-const app = launch(profile)
+const inspectPort = 20_800 + Math.floor(Math.random() * 90)
+const app = launch(profile, [`--inspect=${inspectPort}`])
 let browser = null
-const end = async () => { await stop(app, browser).catch(() => undefined); profile.dispose() }
+let inspector = null
+/** From now on a write of the calendar arrives, but its answer comes late and says that it failed (a lost connection). */
+const answersGetLost = async (lost) => {
+  if (!inspector) {
+    const targets = await (await fetch(`http://127.0.0.1:${inspectPort}/json/list`)).json()
+    inspector = new WebSocket(targets[0].webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => { inspector.onopen = resolve; inspector.onerror = reject })
+  }
+  const expression = `(() => {
+    globalThis.answersGetLost = ${lost}
+    const handlers = process.mainModule.require('electron').ipcMain._invokeHandlers
+    if (!globalThis.plainWrite) {
+      const plain = globalThis.plainWrite = handlers.get('fanotes:write-file')
+      handlers.set('fanotes:write-file', async (event, ...args) => {
+        const lost = globalThis.answersGetLost && args[0] === 'Kalender.md'
+        const result = await plain(event, ...args)
+        if (!lost) return result
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+        throw new Error('EIO: i/o error')
+      })
+    }
+    return true
+  })()`
+  const answer = await new Promise((resolve) => { inspector.onmessage = (message) => resolve(JSON.parse(message.data)); inspector.send(JSON.stringify({ id: Date.now(), method: 'Runtime.evaluate', params: { expression, returnByValue: true } })) })
+  if (answer.result?.result?.value !== true) throw new Error(`the write could not be held: ${JSON.stringify(answer).slice(0, 300)}`)
+}
+const end = async () => { inspector?.close(); await stop(app, browser).catch(() => undefined); profile.dispose() }
 setTimeout(async () => { console.error('typed text kept: timed out'); await end(); process.exit(1) }, 150_000).unref()
 let broken = false
 try {
@@ -74,6 +103,13 @@ try {
     await page.keyboard.press('Enter')
     await settled('1 it can be added then', () => tasks().some((entry) => entry.title === 'Halb getippt' && entry.notes === 'mit Notiz'))
     ok('1 and the form is empty afterwards', await until(async () => await title.inputValue() === '', 'empty', 3000).catch(() => false))
+    const subject = page.locator('.homework-composer input[list]')
+    const date = page.locator('.homework-composer input[type=date]')
+    await subject.fill('Physik')
+    await date.fill(day(1))
+    await openCalendar('Woche')
+    await openTasks()
+    ok('1 a subject and a day alone do not wait in the form', await subject.inputValue() === '' && await date.inputValue() === '', `${await subject.inputValue()} ${await date.inputValue()}`)
   })
 
   await part('2 the pencil of another task', async () => {
@@ -94,6 +130,14 @@ try {
     await page.locator('.homework-filters button', { hasText: 'Offen' }).click()
     await page.locator('.homework-edit button', { hasText: 'Speichern' }).click()
     await settled('2 its button saves it', () => taskOf('t-german').title === 'Aufsatz schreiben')
+    await card('Aufsatz schreiben').hover()
+    await card('Aufsatz schreiben').getByRole('button', { name: 'Bearbeiten' }).click()
+    await page.keyboard.press('Delete')
+    await card('Mathe Blatt 4').hover()
+    await card('Mathe Blatt 4').getByRole('button', { name: 'Bearbeiten' }).click()
+    await sleep(300)
+    ok('2 an empty title: the pencil of another task goes to it', await page.locator('.homework-edit-title').count() === 1 && await page.locator('.homework-edit-title').evaluate((input) => input.value === '' && input === document.activeElement))
+    await page.locator('.homework-edit button', { hasText: 'Abbrechen' }).click()
   })
 
   await part('3 a click beside the dialog', async () => {
@@ -126,6 +170,23 @@ try {
     if (!await dialog.count()) { await page.locator('.cal-toolbar .cal-primary').click(); await page.keyboard.type('Orchesterprobe') }
     await dialog.getByRole('button', { name: 'Speichern' }).click()
     await settled('3 the event is saved', () => read('Kalender.md', 'events').filter((event) => event.title === 'Orchesterprobe').length === 1)
+
+    // The answer of a save is late and says it failed: the person has opened the next dialog by then. The entry did arrive.
+    await answersGetLost(true)
+    await page.locator('.cal-toolbar .cal-primary').click()
+    await page.keyboard.type('Generalprobe')
+    await dialog.getByRole('button', { name: 'Speichern' }).click()
+    await page.locator('.cal-toolbar .cal-primary').click()
+    await page.keyboard.type('Konzertkarten')
+    await sleep(2600)
+    const field = page.locator('.cal-editor-title')
+    ok('3 the next dialog stays as it is when the save before it fails', await field.inputValue() === 'Konzertkarten', await field.inputValue())
+    await answersGetLost(false)
+    await dialog.getByRole('button', { name: 'Abbrechen' }).click()
+    ok('3 what was not saved is shown after it, with the reason', await until(async () => await field.inputValue({ timeout: 500 }).catch(() => '') === 'Generalprobe' && await dialog.locator('[role=alert]').count() === 1, 'first dialog back', 4000).catch(() => false))
+    await dialog.getByRole('button', { name: 'Speichern' }).click()
+    await sleep(1200)
+    ok('3 saved again it is there once', read('Kalender.md', 'events').filter((event) => event.title === 'Generalprobe').length === 1, read('Kalender.md', 'events').filter((event) => event.title === 'Generalprobe').length)
   })
 
   await part('4 a due task changed in the calendar', async () => {
