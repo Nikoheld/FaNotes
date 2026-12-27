@@ -6410,6 +6410,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [activeTab?.path, isPdfActive, isWeb])
   useLayoutEffect(() => {
     unifiedPaperRef.current?.classList.toggle('has-worksheet', sheetHasWorksheet)
+    // How many the note names, read or not (sheetMayGrowLeft).
+    if (unifiedPaperRef.current) unifiedPaperRef.current.dataset.worksheetCount = String(activeWorksheetMarkerKey ? new Set(activeWorksheetMarkerKey.split('\0')).size : 0)
   })
 
   const startNoteLinkPlacement = useCallback(() => {
