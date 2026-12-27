@@ -17,6 +17,8 @@ import * as Y from 'yjs'
 import { decryptBytes, encryptBytes, fromBase64, toBase64, type SyncKeys } from '../sync/crypto'
 import { sameEditAt } from '../sameEdit'
 import { minimalReplacement } from '../textReplacement'
+import { plainLines } from '../sync/liveText'
+import { fileUpdate, spanUpdate } from './fileIntoLive'
 import { LiveAwareness, type LivePresenceState } from './liveAwareness'
 
 export type LiveSendBody = { k: 'u' | 'p' | 'i' | 's'; d: string; upTo?: number }
@@ -48,6 +50,13 @@ export type LiveChannelOptions = {
    */
   serverCompacts?: boolean
 }
+
+/**
+ * What is known about the file the note is opened with. `base`: the text file and live document both had last, null when that is not
+ * known. `fromRoom`: the file is, unchanged, a revision that was written from this session; null when that could not be found out.
+ * `held`: true for a text the live document had on this device.
+ */
+export type LiveFile = { base: string | null; fromRoom: boolean | null; held?: (text: string) => boolean }
 
 export type LiveOpenResult =
   | { ok: true; text: string; /** The local file had changes the live state could not take over. Keep them as a copy. */ diverged: string | null }
@@ -201,35 +210,40 @@ export class LiveChannel {
    * live state has not seen). Resolves when the document is ready to be bound to an editor.
    * `giveUp` says the join is no longer wanted (the note was left, renamed or its text is unknown): it is asked after every
    * wait and before anything is written to the room, the outbox or the cache. Then the open ends with reason 'aborted'.
+   * `file` says where the text comes from. Text the live document never got is merged into it, but only once everything the server
+   * has is here: until then the note stays a plain file. Without `file` an unchanged text counts as the session's.
    */
-  async open(localText: string, localModified: boolean, giveUp?: () => boolean): Promise<LiveOpenResult> {
+  async open(localText: string, localModified: boolean, giveUp?: () => boolean, file?: LiveFile): Promise<LiveOpenResult> {
     if (this.opened) throw new Error('live channel opened twice')
     this.opened = true
     const store = this.options.store
     const cached = store ? await store.load().catch(() => null) : null
     let baseDocText: string | null = null
-    let baseVector: Uint8Array | null = null
     let baseState: Uint8Array | null = null
     if (cached) {
       this.hadCache = true
       Y.applyUpdate(this.doc, cached.state, REMOTE_ORIGIN)
       baseState = cached.state
-      baseVector = Y.encodeStateVector(this.doc)
       baseDocText = this.text.toString()
       this.cachedText = baseDocText
       if (cached.pending) this.outbox = cached.pending
     }
 
+    // The live document was here before, and this text was in it.
+    const known = file ? (cached && file.base !== null ? file.base : null) : baseDocText
+    const heldHere = baseDocText !== null && (localText === baseDocText || plainLines(localText) === known || file?.held?.(localText) === true)
+    const settled = heldHere || (file ? file.fromRoom === true : !localModified)
+    // Only a text this device's own live document had can be shown from it, without the room.
+    const enoughHere = this.hadCache && (file ? heldHere : settled)
+
     let online = true
-    let serverEmpty = false
     try {
       const timeout = this.options.openTimeoutMs ?? 4_000
       const result = await Promise.race([
         this.fetchState(0),
-        new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), this.hadCache ? Math.min(timeout, 1_500) : timeout)),
+        new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), enoughHere ? Math.min(timeout, 1_500) : timeout)),
       ])
       if (result === 'timeout') throw new Error('timeout')
-      serverEmpty = result.empty
     } catch (error) {
       if (statusOf(error) === 403 || statusOf(error) === 404) return { ok: false, reason: 'denied' }
       online = false
@@ -237,9 +251,10 @@ export class LiveChannel {
 
     if (giveUp?.()) return this.abandon()
 
-    if (!online && !this.hadCache) {
+    if ((!online && !enoughHere) || (file?.fromRoom === null && !heldHere)) {
       // Nothing to join and no history to build on: seeding here could duplicate the text once the
-      // other side is reachable. The note stays a plain file until the connection is back.
+      // other side is reachable. The note stays a plain file until the connection is back. The same for a file with text
+      // the live document may lack: what is missing there is only known once the room has answered, and where the file comes from.
       this.status = 'offline'
       return { ok: false, reason: 'offline' }
     }
@@ -256,47 +271,53 @@ export class LiveChannel {
       if (localText) this.doc.transact(() => { this.text.insert(0, localText) }, SEED_ORIGIN)
       if (online && this.options.canWrite) {
         if (giveUp?.()) return this.abandon()
-        const settled = await this.initServer()
-        if (settled === 'lost') {
+        if (await this.initServer() === 'lost') {
           // Somebody else started the session first. Join theirs from a clean document.
           this.build()
           rebuilt = true
           await this.fetchState(0)
-          if (localModified && localText && this.text.toString() !== localText) diverged = localText
+          if (giveUp?.()) return this.abandon()
+          if (localText && !file?.fromRoom && (file || localModified)) diverged = this.takeIn(localText, null)
         }
       }
-    } else if (localModified && localText !== (baseDocText ?? this.text.toString())) {
-      if (baseState && baseVector && baseDocText !== null) {
-        // Offline edits on top of the cached lineage, merged with whatever arrived since.
-        const base = new Y.Doc()
-        Y.applyUpdate(base, baseState)
-        const span = minimalReplacement(baseDocText, localText)
-        const rest = remainderOf(base, baseDocText, span, this.doc)
-        if (rest === 'merge') {
-          base.transact(() => {
-            const ytext = base.getText('text')
-            if (span.to > span.from) ytext.delete(span.from, span.to - span.from)
-            if (span.insert) ytext.insert(span.from, span.insert)
-          })
-          const edit = Y.encodeStateAsUpdate(base, baseVector)
-          if (this.options.canWrite) Y.applyUpdate(this.doc, edit, LOCAL_ORIGIN)
-          else diverged = localText
-        } else if (rest && this.options.canWrite) {
-          this.doc.transact(() => { this.text.insert(rest.at, rest.insert) }, LOCAL_ORIGIN)
-        } else if (rest) {
-          diverged = localText
-        }
-        base.destroy()
-      } else {
-        diverged = localText
-      }
+    } else if (!heldHere && (!settled || this.serverEmptyAtOpen) && (localText || known !== null) && localText !== this.text.toString()) {
+      // (A file the session wrote counts as unknown when the server has lost the session.)
+      diverged = this.takeIn(localText, known, baseState, baseDocText)
     }
-    if (diverged !== null && localText === this.text.toString()) diverged = null
+    // A reader cannot bring the text into the room. Changed here, it is kept as a copy; arrived from somebody else, the note stays the
+    // plain file that shows it, until one who may write takes it in.
+    if (diverged !== null && file && !localModified) {
+      this.abandoned = true
+      return { ok: false, reason: 'idle' }
+    }
     if (giveUp?.()) return this.abandon()
     if (online && this.hadCache && this.serverEmptyAtOpen && this.options.canWrite) await this.initServer()
 
     this.afterOpen(online, rebuilt)
     return { ok: true, text: this.text.toString(), diverged }
+  }
+
+  /**
+   * Merges the file's text into the document (sent like any edit made here). `base`: the text both had last; `state` and `cached`: the
+   * live document as this device left it. Returns the text when this person cannot write and the document lacks something of it.
+   */
+  private takeIn(text: string, base: string | null, state: Uint8Array | null = null, cached: string | null = null): string | null {
+    let update: Uint8Array | null | undefined
+    if (state && base !== null && cached === base) {
+      const before = new Y.Doc()
+      Y.applyUpdate(before, state)
+      const rest = remainderOf(before, base, minimalReplacement(base, text), this.doc)
+      before.destroy()
+      if (rest === null) update = null
+      else if (rest === 'merge') update = spanUpdate(state, base, text)?.update
+      else if (!this.options.canWrite) return text
+      else { this.doc.transact(() => { this.text.insert(rest.at, rest.insert) }, LOCAL_ORIGIN); return null }
+    }
+    if (update === undefined) update = fileUpdate(this.doc, this.atServer.length ? Y.mergeUpdates(this.atServer) : null, base, text)
+    if (!update) return null
+    if (!this.options.canWrite) return text
+    Y.applyUpdate(this.doc, update, LOCAL_ORIGIN)
+    return null
   }
 
   /** The join was given up: whatever this open put into the document stays out of the room, the outbox and the cache. */
@@ -306,7 +327,12 @@ export class LiveChannel {
     return { ok: false, reason: 'aborted' }
   }
 
+  /** The document was handed out: the state of the room at the opening is not needed any more. */
+  private ready = false
+
   private afterOpen(online: boolean, rebuilt = false) {
+    this.ready = true
+    this.atServer = []
     if (this.closed) return
     this.setStatus(online ? 'live' : 'offline')
     if (online) {
@@ -356,9 +382,12 @@ export class LiveChannel {
   }
 
   private serverEmptyAtOpen = false
+  /** What the server had when the note was opened, without anything only this device has. */
+  private atServer: Uint8Array[] = []
 
   private async fetchState(since: number): Promise<{ empty: boolean }> {
     const response = await this.options.port.fetch(since)
+    if (!this.ready) this.atServer = []
     let top = this.lastSeq
     if (response.snapshot) {
       await this.applySealed(response.snapshot.d)
@@ -390,7 +419,9 @@ export class LiveChannel {
 
   private async applySealed(data: string) {
     try {
-      Y.applyUpdate(this.doc, await this.unseal(data), REMOTE_ORIGIN)
+      const update = await this.unseal(data)
+      Y.applyUpdate(this.doc, update, REMOTE_ORIGIN)
+      if (!this.ready) this.atServer.push(update)
     } catch (error) {
       console.warn('[live] a message could not be opened', error instanceof Error ? error.message : error)
     }
@@ -636,12 +667,17 @@ export class LiveChannel {
     this.saveTimer.unref?.()
   }
 
-  private async saveNow() {
+  /** The last save of the document on this device worked. */
+  saved = false
+
+  /** Saves the document on this device now. Returns whether it is there. */
+  async saveNow(): Promise<boolean> {
     const store = this.options.store
-    if (!store || this.abandoned) return
+    if (!store || this.abandoned) return false
     // Unacknowledged edits are saved too: an in-flight send may still fail, and a reopen must resend them.
     const pending = this.inFlight && this.outbox ? Y.mergeUpdates([this.inFlight, this.outbox]) : this.inFlight ?? this.outbox
-    await store.save({ state: Y.encodeStateAsUpdate(this.doc), pending, seq: this.lastSeq }).catch(() => undefined)
+    this.saved = await store.save({ state: Y.encodeStateAsUpdate(this.doc), pending, seq: this.lastSeq }).then(() => true, () => false)
+    return this.saved
   }
 
   // ── Closing ─────────────────────────────────────────────────────────────

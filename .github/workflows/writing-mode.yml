@@ -43,6 +43,7 @@ on:
       - 'fanotes/scripts/check-account-share.mjs'
       - 'fanotes/scripts/check-share-vault.mjs'
       - 'fanotes/scripts/check-share-sync-safety.mjs'
+      - 'fanotes/scripts/check-share-file-into-live.mjs'
       - 'fanotes/scripts/check-share-wrong-note.mjs'
       - 'fanotes/scripts/check-share-live-queue.mjs'
       - 'fanotes/electron/share-source.cjs'
@@ -209,6 +210,8 @@ jobs:
       # A share belongs to its vault: nothing of another vault with the same names reaches the friend, nothing is written there.
       - run: node scripts/check-share-vault.mjs
       - run: node scripts/check-share-sync-safety.mjs
+      # A shared note's file changed without the session: its text and the session's are merged, nothing is lost or there twice.
+      - run: node scripts/check-share-file-into-live.mjs
       # Uploads that happen by themselves never send another note that has the shared one's name.
       - run: node scripts/check-share-wrong-note.mjs
       # The last state always arrives at the live links, on large pages and after a refused upload too.

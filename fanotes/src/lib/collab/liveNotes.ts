@@ -1,10 +1,12 @@
 // A shared note opened for live co-editing: the encrypted channel, the ink CRDT,
 // and the people who are in the note right now. Loaded on demand (Yjs and
 // y-codemirror.next stay out of the main bundle until a shared note is opened).
+import * as Y from 'yjs'
 import type { LiveNoteInfo, LiveOpenOutcome } from '../sync/userShares'
 import type { SyncKeys } from '../sync/crypto'
 import { mergeShareText, textEdits } from '../sync/shareMerge.mjs'
-import { LiveChannel, LOCAL_ORIGIN, type LivePort, type LiveStatus, type LiveStore } from './liveChannel'
+import { fileUpdate } from './fileIntoLive'
+import { LiveChannel, LOCAL_ORIGIN, type LiveFile, type LivePort, type LiveStatus, type LiveStore } from './liveChannel'
 import { liveUserFor, type LivePen } from './liveAwareness'
 import { LiveInk, type InkLike, type InkRemoteChange, type LivePage } from './liveInk'
 
@@ -70,6 +72,15 @@ export class LiveNote {
         if (edit.insert) this.ytext.insert(edit.from, edit.insert)
       }
     }, LOCAL_ORIGIN)
+  }
+
+  /**
+   * Merges a file that was written without the session into the shared text. `base`: what both had last, null when it is not known.
+   * Everybody in the session may read the same file at the same moment: they all make the very same edit, so it is there once.
+   */
+  mergeFile(base: string | null, other: string) {
+    const update = fileUpdate(this.channel.doc, null, base, other)
+    if (update) Y.applyUpdate(this.channel.doc, update, LOCAL_ORIGIN)
   }
 
   get status(): LiveStatus { return this.channel.status }
@@ -159,10 +170,10 @@ export class LiveNote {
 
 export type OpenLiveNoteDeps = { info: LiveNoteInfo; port: LivePort; keys: SyncKeys; channelId: string; store: LiveStore }
 
-export const openLiveNote = async (deps: OpenLiveNoteDeps, localText: string, localModified: boolean, giveUp?: () => boolean): Promise<LiveOpenOutcome> => {
+export const openLiveNote = async (deps: OpenLiveNoteDeps, localText: string, localModified: boolean, giveUp?: () => boolean, file?: LiveFile): Promise<LiveOpenOutcome> => {
   const channel = new LiveChannel({ port: deps.port, keys: deps.keys, channel: deps.channelId, deviceId: deps.info.deviceId, canWrite: deps.info.canWrite, store: deps.store })
   channel.awareness.setLocalState({ user: liveUserFor(deps.info.username), cursor: null, pen: null })
-  const result = await channel.open(localText, localModified, giveUp)
+  const result = await channel.open(localText, localModified, giveUp, file)
   if (!result.ok) {
     await channel.close()
     return { note: null, reason: result.reason }

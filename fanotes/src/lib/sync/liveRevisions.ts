@@ -1,7 +1,5 @@
 import type { LiveNote } from '../collab/liveNotes'
-import { minimalReplacement } from '../textReplacement'
-import { SAME_EDIT_MIN_CHARS, sameEditAt } from '../sameEdit'
-import { mergeShareText } from './shareMerge.mjs'
+import { hasEdit, mergeFileText, plainLines as plain, shortHash } from './liveText'
 
 /** How long after the last other person left the session a file of an older version still counts as the session's text. */
 const PEOPLE_MS = 60_000
@@ -15,8 +13,6 @@ const STATES_MAX_CHARS = 4_000_000
 /** How long a revision from outside the session waits for its writer to join. */
 const JOIN_MS = 3_000
 
-const plain = (text: string) => text.replace(/\r\n?/gu, '\n')
-
 /**
  * True when every character of `part` is in `whole`, in that order. By itself this proves nothing about short texts ("no" is in
  * many sentences): use it only for texts that are known to come from the same session.
@@ -28,15 +24,6 @@ const holdsAll = (whole: string, part: string) => {
     if (at === 0) return false
   }
   return true
-}
-
-/** True when what `other` adds to `base` is in `text` already, by another way (long matches only, see sameEdit.ts). */
-const hasEdit = (base: string, text: string, other: string) => {
-  if (sameEditAt(minimalReplacement(base, text).insert, minimalReplacement(base, other).insert) !== null) return true
-  const before = new Set(base.split('\n'))
-  const now = new Set(text.split('\n'))
-  const added = other.split('\n').filter((line) => !before.has(line))
-  return added.length > 0 && added.every((line) => line.length >= SAME_EDIT_MIN_CHARS && now.has(line))
 }
 
 /**
@@ -57,6 +44,8 @@ export class LiveRevisions {
   /** Texts the session had here, oldest first: a file that is exactly one of them is an earlier save of the session. */
   private readonly states = new Set<string>()
   private statesChars = 0
+  /** The same states as short hashes, for the next start: a file that is one of them holds nothing the session did not have. */
+  private readonly hashes = new Map<string, number>()
   /** Files uploaded while the room was out of reach: they are uploaded again, as the session's, once it is back. */
   private readonly unconfirmed = new Set<string>()
   private peopleAt = 0
@@ -88,6 +77,16 @@ export class LiveRevisions {
       this.statesChars -= oldest.length
     }
   }
+
+  /** Short hashes of the texts the session had here (`shortHash`), oldest first. */
+  stateHashes(): number[] {
+    for (const text of this.states) if (!this.hashes.has(text)) this.hashes.set(text, shortHash(text))
+    for (const text of this.hashes.keys()) if (!this.states.has(text)) this.hashes.delete(text)
+    return [...this.hashes.values()]
+  }
+
+  /** True for a text the session had here. */
+  had(text: string) { return this.states.has(plain(text)) }
 
   /** Texts that may be the one both sides had last (the caller compares the hash). */
   get syncedTexts(): readonly string[] { return this.synced }
@@ -123,18 +122,21 @@ export class LiveRevisions {
 
   mustConfirm(fileId: string) { return !this.left && this.unconfirmed.has(fileId) && this.note.channel.status === 'live' }
 
-  /** `live` of the metadata for a file that is uploaded now; `text` is null for a file that is not the note's text. */
-  origin(text: string | null) {
+  /**
+   * `live` of the metadata for a file that is uploaded now; `text` is null for a file that is not the note's text. `inside`: the text in
+   * an archive. One the session never had was written after it, however short after.
+   */
+  origin(text: string | null, inside: string | null = null) {
     if (!this.left) return this.note.channel.status === 'live' ? this.room : `~${this.room}`
     // The last save of the session, or one a moment older that is only uploaded now. Any other text was written without it.
-    const own = text === null ? this.settlesIn > 0 : plain(text) === this.left.text || (this.settlesIn > 0 && this.states.has(plain(text)))
+    const own = text === null ? this.settlesIn > 0 && (inside === null || this.states.has(plain(inside))) : plain(text) === this.left.text || (this.settlesIn > 0 && this.states.has(plain(text)))
     return own && this.left.online ? this.room : ''
   }
 
   knows(fileId: string, revision: number) { return this.seen.get(fileId)?.revision === revision }
 
   /**
-   * Takes a revision in. `base`: the text both sides had last, null when it is not known. Returns false when the session
+   * Takes a revision in. `base`: the text both sides had last, null when it is not known (then the lines of both stay). Returns false when the session
    * cannot take the text: then the caller keeps it as a copy and says so with `copied`.
    */
   read(fileId: string, revision: number, live: string | undefined, text: string | null, base: string | null): boolean {
@@ -149,9 +151,28 @@ export class LiveRevisions {
     const other = plain(text)
     // Somebody who was in the session a moment ago: their file is an earlier state of its text.
     if (other === shared || (together && this.states.has(other))) return known('merged')
-    if (base === null) return false
-    if (!hasEdit(plain(base), shared, other)) this.note.mergeText(plain(base), other)
+    if (base === null || !hasEdit(plain(base), shared, other)) this.note.mergeFile(base === null ? null : plain(base), other)
     return known('merged')
+  }
+
+  /** Archives whose text was read (the archive itself, with its handwriting, is kept as a copy before it is written over). */
+  private readonly texts = new Map<string, number>()
+  /** The text of the archive this device uploaded or received last, with the archive's checksum. */
+  private archive: { sha256: string; text: string } | null = null
+
+  readText(fileId: string, revision: number) { return this.texts.get(fileId) === revision }
+
+  archiveSynced(sha256: string, text: string) { this.archive = { sha256, text } }
+
+  archiveText(sha256: string | undefined) { return this.archive && this.archive.sha256 === sha256 ? this.archive.text : null }
+
+  /** Takes the text of an archive in that was written without the session. `base` as in `read`; without it the lines of both stay. */
+  readArchive(fileId: string, revision: number, live: string | undefined, text: string, base: string | null) {
+    this.texts.set(fileId, revision)
+    if (live === this.room || live === `~${this.room}`) return
+    const together = Date.now() - this.peopleAt < PEOPLE_MS
+    if (together && (live === undefined || this.states.has(plain(text)))) return
+    this.note.mergeFile(base === null ? null : plain(base), plain(text))
   }
 
   /**
@@ -175,9 +196,9 @@ export class LiveRevisions {
     if (seen.kind === 'copied') return true
     const shared = this.left?.text ?? this.note.ytext.toString()
     const holds = (text: string) => {
-      if (seen.base === null) return plain(seen.text) === text
+      if (seen.base === null) return plain(seen.text) === text || (seen.kind === 'merged' && mergeFileText(null, text, plain(seen.text)) === text)
       const base = plain(seen.base)
-      return mergeShareText(base, text, plain(seen.text)) === text || hasEdit(base, text, plain(seen.text))
+      return mergeFileText(base, text, plain(seen.text)) === text || hasEdit(base, text, plain(seen.text))
     }
     if (seen.kind === 'merged') return fileText !== null && (plain(fileText) === shared || holds(plain(fileText)))
     // The session's own text: this device has it once it has caught up with the room.
