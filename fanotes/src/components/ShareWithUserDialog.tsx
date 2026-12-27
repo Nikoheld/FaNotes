@@ -136,7 +136,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
               <p className="share-user-hint">Damit du teilen kannst und andere dir etwas teilen können, braucht dein Konto einen Benutzernamen. Er kann später nicht geändert werden.</p>
               <label className="share-user-field">
                 <span>Benutzername wählen</span>
-                <input data-i18n-ignore autoFocus type="text" autoComplete="off" spellCheck={false} maxLength={32} value={claimName} placeholder={uiText('z. B. anna.f', 'e.g. anna.f')} onChange={(event) => setClaimName(event.target.value)} />
+                <input data-i18n-ignore autoFocus data-autofocus="" type="text" autoComplete="off" spellCheck={false} maxLength={32} value={claimName} placeholder={uiText('z. B. anna.f', 'e.g. anna.f')} onChange={(event) => setClaimName(event.target.value)} />
               </label>
               {claimName.trim() !== '' && usernameProblem(claimName.trim()) && <p className="share-user-status" data-i18n-ignore>{usernameProblem(claimName.trim())}</p>}
               <button type="submit" className="primary-button" disabled={claiming || !claimName.trim() || Boolean(usernameProblem(claimName.trim()))}>{claiming ? <LoaderCircle className="spin" size={14} /> : null} Benutzernamen festlegen</button>
@@ -147,7 +147,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
             <>
               <label className="share-user-field">
                 <span>FaNotes-Benutzername</span>
-                <input data-i18n-ignore autoFocus type="text" autoComplete="off" spellCheck={false} maxLength={120} value={name} placeholder={uiText('genauer Benutzername', 'exact username')} onChange={(event) => setName(event.target.value)} />
+                <input data-i18n-ignore autoFocus data-autofocus="" type="text" autoComplete="off" spellCheck={false} maxLength={120} value={name} placeholder={uiText('genauer Benutzername', 'exact username')} onChange={(event) => setName(event.target.value)} />
               </label>
               <p className="share-user-status" role="status" aria-live="polite">
                 {lookupState === 'busy' && <><LoaderCircle className="spin" size={13} /> Sucht …</>}

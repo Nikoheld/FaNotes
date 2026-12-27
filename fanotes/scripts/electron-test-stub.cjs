@@ -16,6 +16,8 @@
 // `.hold-gone` and `.held-gone`: a rename, move or trash is through, but the window does not hear yet which files went.
 // `.hold-move` and `.held-move`: the next rename, move or trash has been asked for and does not begin; with the text `refuse` it fails
 // in the end. `.hold-write` and `.held-write` do the same for the next save of a note's text.
+// `.hold-call` (the name of a call to the main process, as `story-write`; a space and a part of its path may follow) and
+// `.held-call`: the next such call has been asked for and does not begin; with a second line `refuse` it fails in the end.
 // `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
 // `.hold-sheet` and `.held-sheet` do the same for the import of a worksheet.
 // `.hold-tree` (any text) and `.held-tree`: no list of the notes is read until that is gone.
@@ -231,6 +233,20 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     }
     return listener(...args)
   }
+  /** `.hold-call`: whichever call the file names. */
+  const holdNamed = (channel, listener) => async (...args) => {
+    const [wish, held] = ['hold', 'held'].map((step) => `${process.env.FANOTES_TEST_DIALOGS}.${step}-call`)
+    let asked = ''
+    try { asked = fs.readFileSync(wish, 'utf8') } catch { /* nothing is held */ }
+    const [call, refuse] = asked.split('\n')
+    const [name, ...part] = call.split(' ')
+    if (name && channel === `fanotes:${name}` && String(args[1]).includes(part.join(' '))) {
+      fs.renameSync(wish, held)
+      while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+      if (refuse) throw new Error('test: the call failed')
+    }
+    return listener(...args)
+  }
   /** Every list of the notes from `.hold-tree` until `.held-tree` is gone: the app asks for it from several places. */
   const holdList = (listener) => async (...args) => {
     const [wish, held] = ['hold', 'held'].map((step) => `${process.env.FANOTES_TEST_DIALOGS}.${step}-tree`)
@@ -250,7 +266,7 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     'fanotes:save-drawing': holdAnswer('ink-save'), 'fanotes:files-gone-with': holdAnswer('gone'),
     'fanotes:import-worksheet': holdAnswer('sheet'),
   }
-  ipcMain.handle = (channel, listener) => register(channel, HELD_ANSWERS[channel] ? HELD_ANSWERS[channel](listener) : channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {
+  ipcMain.handle = (channel, listener) => register(channel, HELD_ANSWERS[channel] ? HELD_ANSWERS[channel](listener) : channel !== 'fanotes:recognize-ink-line' ? holdNamed(channel, listener) : async (...args) => {
     note('called')
     if (inkReader === 'hang') return new Promise(() => {})
     if (inkReader === 'fail') throw new Error('test: the reader failed')

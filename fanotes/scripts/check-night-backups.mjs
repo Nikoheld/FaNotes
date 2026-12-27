@@ -47,9 +47,12 @@ try {
   // BK7: a write needs a list that was really read (or a fresh read merged in).
   assert.match(app, /noteBackupsReadyPathRef/u)
   const persist = app.slice(app.indexOf('const persistNoteBackups'), app.indexOf('const persistSubjectBooks'))
-  assert.match(persist, /noteBackupsReadyPathRef\.current !== path/u)
-  assert.match(persist, /readNoteBackups\(path\)/u)
-  assert.match(persist, /nichts überschrieben/u)
+  // Without a list that was read the window says it knows none, and the write drops nothing then (check-list-merge.mjs).
+  assert.match(persist, /noteBackupsReadyPathRef\.current === path \? noteBackupsRef\.current : \[\]/u)
+  assert.match(persist, /writeNoteBackups\(path, listNoteBackups\(backups, path\), base\)/u)
+  const { mergeListById } = await import('../electron/listMerge.mjs')
+  assert.deepEqual(mergeListById([], [{ id: 'neu' }], [{ id: 'alt' }]).map(({ id }) => id), ['alt', 'neu'])
+  for (const file of ['electron/main.cjs', 'src/lib/browserApi.ts']) assert.match(read(file), /own\(mergeListById\(own\(rawBase\), backups, own\(payload\??\.noteBackups\)\)\)/u, file)
   assert.match(app, /if \(!fields\) \{\s*noteBackupsReadyPathRef\.current = null\s*return\s*\}/u, 'a failed read is not an empty list')
 
   // IP1: names, rename and move retarget the link; lookup falls back to the recorded source.
