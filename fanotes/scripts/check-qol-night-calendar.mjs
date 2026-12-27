@@ -257,7 +257,7 @@ try {
   ok('"Ganze Serie" renames the series and keeps the detached day', /Serie Neu/u.test(calendarFile()) && !/Serie Alt/u.test(calendarFile()) && /Nur morgen/u.test(calendarFile()), calendarFile().slice(-300))
   // tidy up so later steps see an empty calendar
   await page.locator('.cal-event', { hasText: 'Nur morgen' }).first().click()
-  await page.getByRole('button', { name: /Nur diesen löschen/u }).click()
+  await page.getByRole('button', { name: /^Löschen$/u }).click()
   await pause(600)
   await page.locator('.cal-event', { hasText: 'Serie Neu' }).first().click()
   await page.getByRole('button', { name: 'Serie löschen', exact: true }).click()
