@@ -69,8 +69,8 @@ export function StudyOverview({
         .study-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:8px 22px}
         .study-grid article,.study-overview-box{border:1px solid var(--border);border-radius:var(--radius-panel);background:var(--panel);padding:12px 14px}
         .study-grid strong{display:block;font-size:18px}
-        .study-grid span,.study-overview-box h3{color:var(--text-muted);font-size:12px}
-        .study-overview-box h3{margin:0 0 10px;font-weight:600}
+        .study-grid span,.study-overview-box h2{color:var(--text-muted);font-size:12px}
+        .study-overview-box h2{margin:0 0 10px;font-weight:600}
         .study-overview-box p{margin:0;color:var(--text-muted);font-size:12px}
         .study-progress{display:flex;align-items:center;gap:7px;margin:0;padding:4px 22px;color:var(--text-muted);font-size:12px}
         .study-overview-body{display:grid;grid-template-columns:220px minmax(0,1fr);align-items:start;gap:12px;padding:8px 22px 0}
@@ -101,7 +101,7 @@ export function StudyOverview({
         </div>
         <div className="study-overview-body">
           <section className="study-overview-box">
-            <h3>Wochentage</h3>
+            <h2>Wochentage</h2>
             <div className="study-week">
               {[1, 2, 3, 4, 5, 6, 0].map((index) => (
                 <div key={index}>
@@ -112,7 +112,7 @@ export function StudyOverview({
             </div>
           </section>
           <section className="study-overview-box">
-            <h3>Fächer</h3>
+            <h2>Fächer</h2>
             <div className="study-subjects">
               {overview.subjects.length === 0 && <p>Noch keine Seitenstatistik. Öffne eine Notiz in einem Fach, dann erscheint hier die Lernzeit.</p>}
               {overview.subjects.map((row) => (
