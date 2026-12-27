@@ -29,7 +29,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** WorkManager has no startup initializer under Robolectric; the app's own start needs it. */
-class TestFaNotesApplication : FaNotesApplication() {
+open class TestFaNotesApplication : FaNotesApplication() {
     // A test runs the `.fanote` conversion itself: a round of the app's own clock would race with it.
     override val convertsAtStart: Boolean get() = false
 
