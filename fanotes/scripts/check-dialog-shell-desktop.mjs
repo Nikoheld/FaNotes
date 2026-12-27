@@ -15,6 +15,7 @@ import './lib/test-run.cjs'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
+import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
@@ -412,6 +413,11 @@ const writingPanels = async (page, theme) => {
   }
 }
 
+/** A port nobody uses. Drawn at random from 90, it could be the one the window before had not given back yet. */
+const freePort = () => new Promise((resolve, reject) => {
+  const probe = net.createServer().once('error', reject).listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) })
+})
+
 const runHarness = async () => {
   console.log('harness (work requests, add-on prompt, OneNote import, share dialogs, presence popover, pen menu)')
   const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'dialog-shell-harness-'))
@@ -430,13 +436,17 @@ const runHarness = async () => {
     fs.writeFileSync(path.join(output, 'index.html'), `<!doctype html><html><head>${css ? `<link rel="stylesheet" href="./${css}">` : ''}</head><body><div id="root"></div><script type="module" src="./harness.js"></script></body></html>`)
     for (const theme of ['light', 'dark']) {
       for (const [name, hash, query] of [['workrequests', 'work-requests', ''], ['workrequests-list', 'work-requests', '&tab=mine'], ['addon-prompt', 'addon-prompt', ''], ['onenote', 'onenote', ''], ['share-user', 'share-user', ''], ['share-presence', 'share-presence', ''], ['pen-quick', 'pen-quick', ''], ['math-solver', 'math-solver', ''], ['math-solver-loading', 'math-solver', '&tab=recognizing'], ['math-solver-error', 'math-solver', '&tab=error'], ['math-correction', 'math-correction', ''], ['math-correction-loading', 'math-correction', '&tab=recognizing']]) {
-        const port = 19_900 + Math.floor(Math.random() * 90)
+        const port = await freePort()
         const url = `file://${path.join(output, 'index.html')}?theme=${theme}${query}#${hash}`
         const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, path.join(appRoot, 'scripts/fixtures/harness-main.cjs'), `--remote-debugging-port=${port}`, '--no-sandbox', '--harness', url], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+        // What it says is read, or a full pipe stops it; and it is the reason when it does not start.
+        let said = ''
+        for (const stream of [child.stdout, child.stderr]) stream.on('data', (part) => { said = (said + part).slice(-2_000) })
+        const gone = new Promise((resolve) => child.once('close', resolve))
         let browser
         try {
-          for (let tries = 0; tries < 120 && !browser; tries += 1) { try { browser = await connectApp(chromium, port) } catch { await sleep(250) } }
-          if (!browser) { fail(`${name} ${theme}: Electron did not start`); continue }
+          for (let tries = 0; tries < 120 && !browser && child.exitCode === null; tries += 1) { try { browser = await connectApp(chromium, port) } catch { await sleep(250) } }
+          if (!browser) { fail(`${name} ${theme}: Electron did not start (exit ${child.exitCode}): ${said.trim()}`); continue }
           let page
           for (let tries = 0; tries < 80 && !page; tries += 1) { page = browser.contexts().flatMap((context) => context.pages()).find((candidate) => candidate.url().includes('index.html')); if (!page) await sleep(200) }
           page.on('pageerror', (error) => console.log(`  pageerror ${name} ${theme}: ${String(error).slice(0, 200)}`))
@@ -534,6 +544,8 @@ const runHarness = async () => {
         } finally {
           await browser?.close().catch(() => {})
           try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
+          // The next one starts when this one and its display are gone.
+          await Promise.race([gone, sleep(5_000)])
           await sleep(500)
         }
       }
