@@ -154,6 +154,26 @@ const placeCaret = (cell: HTMLElement, offset: number | 'end' | 'all') => {
   selection.addRange(range)
 }
 
+/** What the inline buttons of the formatting bar write into a cell: markers around the selection, or around a word to type over. */
+const CELL_FORMATS: Partial<Record<string, [open: string, close: string, placeholder: string]>> = {
+  bold: ['**', '**', 'fett'],
+  italic: ['*', '*', 'kursiv'],
+  strike: ['~~', '~~', 'Text'],
+  underline: ['<u>', '</u>', 'Text'],
+  highlight: ['==', '==', 'Text'],
+  subscript: ['<sub>', '</sub>', 'Text'],
+  superscript: ['<sup>', '</sup>', 'Text'],
+  inlineCode: ['`', '`', 'Code'],
+  link: ['[', '](https://)', 'Linktext'],
+}
+
+const selectInCell = (cell: HTMLElement, from: number, to: number) => {
+  const selection = cell.ownerDocument.getSelection()
+  const start = domPositionAt(cell, from)
+  const end = domPositionAt(cell, to)
+  selection?.setBaseAndExtent(start.node, start.offset, end.node, end.offset)
+}
+
 type CellRange = { row1: number; column1: number; row2: number; column2: number }
 
 class TableController {
@@ -537,10 +557,46 @@ class TableController {
     this.schedule()
   }
 
-  private replaceSelection(cell: HTMLElement, wrap: (selected: string) => string) {
+  /** The cell that has the keyboard, or null. */
+  private get focusedCell() {
+    return this.editing && this.editable && this.dom.ownerDocument.activeElement === this.editing ? this.editing : null
+  }
+
+  /** Runs a button of the formatting bar in the cell that has the caret; null when none has it, false when a cell cannot hold it. */
+  format(action: string): boolean | null {
+    const cell = this.focusedCell
+    if (!cell) return null
+    const format = CELL_FORMATS[action]
     const selection = cell.ownerDocument.getSelection()
-    const selected = selection?.toString() ?? ''
-    cell.ownerDocument.execCommand('insertText', false, wrap(selected))
+    if (!format || !selection?.anchorNode || !selection.focusNode || !cell.contains(selection.anchorNode) || !cell.contains(selection.focusNode)) return false
+    const [open, close, placeholder] = format
+    const text = cellEditText(cell)
+    const ends = [editOffsetOf(cell, selection.anchorNode, selection.anchorOffset), editOffsetOf(cell, selection.focusNode, selection.focusOffset)].sort((a, b) => a - b)
+    const [from, to] = ends
+    const write = (start: number, end: number, insert: string, selectFrom: number, selectTo: number) => {
+      selectInCell(cell, start, end)
+      cell.ownerDocument.execCommand(insert ? 'insertText' : 'delete', false, insert)
+      selectInCell(cell, selectFrom, selectTo)
+    }
+    // `**` around a word is bold and no italic: only an odd number of stars holds one for italic.
+    const stars = (part: string) => /^\**/u.exec(part)![0].length
+    const reversed = (part: string) => Array.from(part).reverse().join('')
+    const has = (before: string, after: string) => before.endsWith(open) && after.startsWith(close)
+      && (action !== 'italic' || (stars(reversed(before)) % 2 === 1 && stars(after) % 2 === 1))
+    if (action !== 'link') {
+      const inner = text.slice(from, to)
+      if (has(text.slice(0, from), text.slice(to))) { write(from - open.length, to + close.length, inner, from - open.length, to - open.length); return true }
+      if (inner.length > open.length + close.length && inner.startsWith(open) && inner.endsWith(close)
+        && (action !== 'italic' || (stars(inner) % 2 === 1 && stars(reversed(inner)) % 2 === 1))) {
+        write(from, to, inner.slice(open.length, -close.length), from, to - open.length - close.length)
+        return true
+      }
+    }
+    const body = text.slice(from, to) || translateUiText(placeholder)
+    // A link: its address is what is typed next. Everything else keeps the text selected.
+    const address = from + open.length + body.length + 2
+    write(from, to, `${open}${body}${close}`, action === 'link' ? address : from + open.length, action === 'link' ? address + 'https://'.length : from + open.length + body.length)
+    return true
   }
 
   private onKeyDown(event: KeyboardEvent) {
@@ -575,8 +631,14 @@ class TableController {
         if (runScopeHandlers(this.view, event, 'editor')) event.preventDefault()
         return
       }
-      if (lower === 'b') { stop(); this.replaceSelection(cell, (text) => `**${text || 'fett'}**`); return }
-      if (lower === 'i') { stop(); this.replaceSelection(cell, (text) => `*${text || 'kursiv'}*`); return }
+      // The text of the cell first; pressed again, the whole note.
+      if (lower === 'a' && !event.shiftKey) {
+        const length = cellEditText(cell).length
+        if (length && (cell.ownerDocument.getSelection()?.toString().length ?? 0) < length) { stop(); selectInCell(cell, 0, length) }
+        return
+      }
+      const action = event.shiftKey ? undefined : ({ b: 'bold', i: 'italic', u: 'underline', k: 'link' } as Partial<Record<string, string>>)[lower]
+      if (action) { stop(); this.format(action) }
       return
     }
     if (key === 'Tab') {
@@ -779,6 +841,15 @@ const controllersOf = (view: EditorView) => Array.from(view.dom.querySelectorAll
 /** Writes every pending cell edit into the document (before saving or switching notes). */
 export function flushTableEdits(view: EditorView) {
   for (const controller of controllersOf(view)) controller.flush()
+}
+
+/** Runs a button of the formatting bar in the table cell that has the caret; null when no cell has it. */
+export function formatTableCell(view: EditorView, action: string): boolean | null {
+  for (const controller of controllersOf(view)) {
+    const done = controller.format(action)
+    if (done !== null) return done
+  }
+  return null
 }
 
 /** Moves the caret into a cell of the rendered table that starts at `from`. */

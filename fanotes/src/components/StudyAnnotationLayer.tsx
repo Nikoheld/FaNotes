@@ -142,16 +142,18 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
 
   const writeMerged = useCallback(async (target: string, list: NoteAnnotation[], base: NoteAnnotation[] | null) => {
     let toWrite = list
+    let disk: NoteAnnotation[] | undefined
     if (base && typeof window.fanotes.readNoteCompanion === 'function') {
       try {
         const companion = await window.fanotes.readNoteCompanion(target)
+        disk = parseAnnotations(companion?.annotations)
         toWrite = mergeAnnotations(base, list, parseAnnotations(companion?.annotations))
       } catch {
         toWrite = list
       }
     }
-    await window.fanotes.writeNoteAnnotations?.(target, toWrite)
-    return toWrite
+    // What lands between that read and this write is merged where it is written.
+    return await window.fanotes.writeNoteAnnotations?.(target, toWrite, disk) ?? toWrite
   }, [])
 
   const flush = useCallback(async () => {

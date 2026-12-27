@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, Columns2, CornerDownLeft, File, FileText, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { loadUiTextVariants, uiTextVariants } from '../i18n'
+import { loadUiTextVariants, uiText, uiTextVariants } from '../i18n'
 import { searchPalette } from '../lib/paletteSearch'
 import { useModalFocus } from '../lib/useModalFocus'
 import type { SwitcherNote } from '../lib/workspaceNav'
@@ -128,7 +128,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
                   >
                     <span className="palette-action-icon">{row.action.icon}</span>
                     <span className="palette-action-copy"><strong>{row.action.label}</strong>{row.action.detail && <small>{row.action.detail}</small>}</span>
-                    {row.action.shortcut && <kbd>{row.action.shortcut}</kbd>}
+                    {row.action.shortcut && <kbd>{row.action.shortcut.replace(/\bCtrl\b/gu, uiText('Strg', 'Ctrl'))}</kbd>}
                   </button>
                 ) : (
                   <button

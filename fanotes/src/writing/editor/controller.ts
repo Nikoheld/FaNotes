@@ -7,6 +7,8 @@ import type { Scene, StoryManifest } from '../model/types'
 import { clampPos, makeDoc, samePos, type Doc, type Selection } from './doc'
 import type { EditorState } from './commands'
 import { countRuns } from '../ui/text'
+import { isStaleNoteError } from '../../lib/tabSaveFlow'
+import { L } from '../ui/i18n'
 
 export type EditKind = 'typing' | 'delete' | 'format' | 'structure' | 'paste' | 'other'
 
@@ -39,6 +41,9 @@ const canonical = (value: unknown): string => {
 /** Same content, whatever the key or paragraph order (a merge with itself sorts the paragraphs). */
 const sameScene = (left: Scene, right: Scene) => canonical(mergeSceneVersions(left, left).scene) === canonical(mergeSceneVersions(right, right).scene)
 const sameManifest = (left: StoryManifest, right: StoryManifest) => canonical(mergeManifests(left, left).manifest) === canonical(mergeManifests(right, right).manifest)
+
+/** Every try met another version: the newer file stays, the text stays in the editor (and its crash journal). */
+export const keepsChanging = () => new Error(L('Diese Datei der Geschichte wird gerade auch an einem anderen Ort geändert. Dein Text bleibt hier und ist noch nicht gespeichert.', 'This file of the story is being changed in another place right now. Your text stays here and is not saved yet.'))
 
 const HISTORY_LIMIT = 500
 const GROUP_MS = 1500
@@ -238,9 +243,29 @@ export class WritingController {
           if (disk && !sameScene(disk, saved)) next = mergeSceneVersions(next, disk).scene
           retired.set(saved.id, next)
         }
-        for (const scene of stamped.values()) await storage.writeScene(scene)
-        for (const scene of retired.values()) await storage.writeScene(scene)
-        if (manifest) await storage.writeManifest(manifest)
+        // A version that comes between the look above and the write is refused by the vault: it is merged in, then written.
+        const writeSeen = async <T>(value: T, write: (value: T) => Promise<void>, look: (value: T) => Promise<T>): Promise<T> => {
+          for (let attempt = 0; ; attempt += 1) {
+            try {
+              await write(value)
+              return value
+            } catch (error) {
+              if (!isStaleNoteError(error)) throw error
+              if (attempt >= 3) throw keepsChanging()
+              value = await look(value)
+              merged = true
+            }
+          }
+        }
+        const lookAtScene = async (scene: Scene) => {
+          const disk = await storage.readScene?.(scene.id)
+          return disk ? mergeSceneVersions(scene, disk).scene : scene
+        }
+        for (const scenes of [stamped, retired]) for (const [id, scene] of [...scenes]) scenes.set(id, await writeSeen(scene, storage.writeScene, lookAtScene))
+        if (manifest) manifest = await writeSeen(manifest, storage.writeManifest, async (mine) => {
+          const disk = await storage.readManifest?.()
+          return disk && disk.id === mine.id ? withRemovalTombstones(this.savedManifest, { ...mergeManifests(mine, disk).manifest, updatedAt: mine.updatedAt }) : mine
+        })
         for (const scene of retired.values()) { this.savedScenes.set(scene.id, scene); this.retiredIds.add(scene.id) }
         for (const scene of stamped.values()) this.savedScenes.set(scene.id, scene)
         if (manifest) this.savedManifest = manifest
