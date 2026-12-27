@@ -154,12 +154,12 @@ fun TextToHandwritingDialog(
             }
             val status = when {
                 learning.error != null -> learning.error
-                learning.busy -> "Learning from your handwritten notes…"
-                learning.model.observations.isNotEmpty() -> "${learning.model.pageCount} handwritten pages · ${if (learning.model.units.isEmpty()) "Personal style available; letter shapes use available samples" else "Personal trajectories and style available"}"
-                else -> "Write notes as usual. Missing letter shapes use the school script."
+                learning.busy -> "Lernt aus deinen handgeschriebenen Notizen …"
+                learning.model.observations.isNotEmpty() -> "${ui("Handgeschriebene Seiten")}: ${learning.model.pageCount} · ${ui(if (learning.model.units.isEmpty()) "Dein Stil ist gelernt, noch nicht alle Buchstaben" else "Dein Stil und deine Buchstaben sind gelernt")}"
+                else -> "Schreibe Notizen wie gewohnt. Fehlende Buchstaben erscheinen in Schulschrift."
             }
             Text(ui(status.orEmpty()), fontSize = 12.sp, color = LocalStatusInk.current.muted)
-            Choice("Learn automatically from notes", learning.enabled) { onLearningEnabled(!learning.enabled) }
+            Choice("Automatisch aus Notizen lernen", learning.enabled) { onLearningEnabled(!learning.enabled) }
             if (generating) Text(ui("Vorschau wird geladen …"), fontSize = 12.sp)
             previewError?.let { Text(ui(it), fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
             if (wide) {
@@ -170,7 +170,7 @@ fun TextToHandwritingDialog(
                         personal.isEmpty(), result, { text = pasteInto(context, text) }, onImport, onClear,
                         Modifier.weight(1f),
                     )
-                    HandwritingPreviewPane(result, fontSize, text.isNotBlank()) { seed = createHandwritingSeed() }
+                    HandwritingPreviewPane(result, fontSize, text.isNotBlank(), Modifier.weight(1f)) { seed = createHandwritingSeed() }
                 }
             } else {
                 HandwritingControls(
@@ -179,7 +179,7 @@ fun TextToHandwritingDialog(
                     personal.isEmpty(), result, { text = pasteInto(context, text) }, onImport, onClear,
                     Modifier.fillMaxWidth(),
                 )
-                HandwritingPreviewPane(result, fontSize, text.isNotBlank()) { seed = createHandwritingSeed() }
+                HandwritingPreviewPane(result, fontSize, text.isNotBlank(), Modifier.fillMaxWidth()) { seed = createHandwritingSeed() }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -323,9 +323,10 @@ private fun HandwritingPreviewPane(
     result: HandwritingSynthesisResult,
     requested: Float,
     enabled: Boolean,
+    modifier: Modifier,
     onReseed: () -> Unit,
 ) {
-    Column(Modifier.widthIn(min = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column {
                 Text(ui("Live-Vorschau"), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)

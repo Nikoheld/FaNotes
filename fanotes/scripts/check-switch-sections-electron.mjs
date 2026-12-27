@@ -108,7 +108,7 @@ async function makeProfile(label, extra) {
   fs.writeFileSync(path.join(profile.userData, 'config.json'), `${JSON.stringify({
     version: 3,
     vaultPath: profile.vault,
-    settings: { uiLanguage: 'de', experimentalFanoteFormat: true, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, reduceMotion: true },
+    settings: { uiLanguage: 'de', experimentalFanoteFormat: true, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, diagnosticsSettingsVersion: 1, diagnosticsNoticeSeen: true, reduceMotion: true },
     onboarding: { version: 1, completed: true },
   }, null, 2)}\n`, { mode: 0o600 })
   return profile
@@ -491,31 +491,35 @@ try {
   await page2.evaluate(() => { document.querySelector('.paper-view').scrollTop = 0 })
   await sleep(300)
   for (const index of [0, 1, 2]) if ((await expandedOf(index)) !== 'true') { await clickAt(toggles.nth(index)); await sleep(500) }
-  const textBox = await nearEdge(line(3), 300)
-  await page2.mouse.click(textBox.x + 60, textBox.y + 12)
-  await sleep(300)
-  const heldBox = await nearEdge(toggles.nth(0), 30)
-  const start = await editor()
-  ok('press near the edge: the caret is in paragraph 3', Boolean(start) && start.anchor === start.head && start.text.slice(start.text.lastIndexOf('\n', start.head - 1) + 1).startsWith('Bereiche Absatz 3:'), start && places(start))
-  await page2.mouse.move(heldBox.x + heldBox.width / 2, heldBox.y + heldBox.height / 2)
-  const target = await page2.evaluate(([x, y]) => Boolean(document.elementFromPoint(x, y)?.closest('.lw-ink-section-toggle')), [heldBox.x + heldBox.width / 2, heldBox.y + heldBox.height / 2])
-  ok('press near the edge: the pointer is on the section button', target)
-  await page2.mouse.down()
-  await sleep(HOLD_MS)
-  const held = await editor()
-  ok('press near the edge: holding a section button moves neither page nor caret', places(held) === places(start), `${places(start)} -> ${places(held)}`)
-  await shot(page2, '4-edge-button-held')
-  await page2.mouse.up()
-  await sleep(500)
-  ok('press near the edge: the section folds', (await expandedOf(0)) === 'false')
-  await clickAt(toggles.nth(0))
-  await sleep(500)
-  await page2.keyboard.type('Q')
-  await sleep(200)
-  const typed = await editor()
-  ok('press near the edge: a letter typed after it replaces no text', typed.text === `${start.text.slice(0, start.head)}Q${start.text.slice(start.head)}`, `${start.text.length} -> ${typed.text.length} characters`)
-  await page2.keyboard.press('Control+z')
-  await sleep(200)
+  for (const edge of ['upper', 'lower']) {
+    const label = `press near the ${edge} edge`
+    const textBox = await nearEdge(line(3), 300)
+    await page2.mouse.click(textBox.x + 60, textBox.y + 12)
+    await sleep(300)
+    const high = await page2.evaluate(() => document.querySelector('.paper-view').clientHeight)
+    const heldBox = await nearEdge(toggles.nth(0), edge === 'upper' ? 30 : high - 60)
+    const [x, y] = [heldBox.x + heldBox.width / 2, heldBox.y + heldBox.height / 2]
+    const start = await editor()
+    ok(`${label}: the caret is in paragraph 3`, Boolean(start) && start.anchor === start.head && start.text.slice(start.text.lastIndexOf('\n', start.head - 1) + 1).startsWith('Bereiche Absatz 3:'), start && places(start))
+    await page2.mouse.move(x, y)
+    ok(`${label}: the pointer is on the section button`, await page2.evaluate(([px, py]) => Boolean(document.elementFromPoint(px, py)?.closest('.lw-ink-section-toggle')), [x, y]))
+    await page2.mouse.down()
+    await sleep(HOLD_MS)
+    const held = await editor()
+    ok(`${label}: holding a section button moves neither page nor caret`, places(held) === places(start), `${places(start)} -> ${places(held)}`)
+    await shot(page2, `4-${edge}-edge-button-held`)
+    await page2.mouse.up()
+    await sleep(500)
+    ok(`${label}: the section folds`, (await expandedOf(0)) === 'false')
+    if ((await expandedOf(0)) === 'false') { await clickAt(toggles.nth(0)); await sleep(500) }
+    await page2.keyboard.type('Q')
+    await sleep(200)
+    const typed = await editor()
+    ok(`${label}: a letter typed after it replaces no text`, typed.text === `${start.text.slice(0, start.head)}Q${start.text.slice(start.head)}`, `${start.text.length} -> ${typed.text.length} characters`)
+    await page2.keyboard.press('Control+z')
+    await sleep(200)
+    ok(`${label}: Ctrl+Z brings the text back`, (await editor()).text === start.text, `${(await editor()).text.length} characters`)
+  }
   // The drag of selected text itself still scrolls along.
   const dragBox = await nearEdge(line(6), 200)
   const beforeDrag = await editor()
