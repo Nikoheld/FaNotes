@@ -237,7 +237,8 @@ private class SessionTreeIo(
     override fun exists(path: String) = if (history(path)) vault.exists(path) else tree.exists(path)
     override fun mtime(path: String) = if (history(path)) vault.mtime(path) else tree.mtime(path)
     override fun size(path: String) = if (history(path)) vault.size(path) else tree.size(path)
-    override fun list(directory: String) = if (history("$directory/")) vault.list(directory) else tree.list(directory)
+    // The top folder has no name: it is the working copy's own.
+    override fun list(directory: String) = if (directory.isNotEmpty() && history("$directory/")) vault.list(directory) else tree.list(directory)
     override fun mkdir(path: String) = if (history("$path/")) vault.mkdir(path) else tree.mkdir(path)
     override fun readHead(path: String, maxBytes: Int) = if (history(path)) vault.readHead(path, maxBytes) else tree.readHead(path, maxBytes)
     override fun freeBytes(): Long = vault.freeBytes()
