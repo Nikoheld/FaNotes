@@ -99,6 +99,31 @@ class FanoteWorkspaceTest {
     }
 
     @Test
+    fun anEditOverAVersionFromElsewhereBecomesACopy() = editedInBothPlaces("Chemie/Säuren.fanote")
+
+    /** Its save looks for a free name in the folder without a name: that failed, and the work stayed unsaved for good. */
+    @Test
+    fun anEditOverAVersionFromElsewhereBecomesACopyInTheTopFolderToo() = editedInBothPlaces("Oben.fanote")
+
+    private fun editedInBothPlaces(path: String) {
+        val f = fixture()
+        f.io.write("Oben.fanote", newMarkdownFanote("Oben", "# Oben\n".toByteArray(), FanoteTestVault.generator, "2026-11-02T08:00:00.000Z"))
+        val note = f.store.readNote(path)
+        val other = fixture(root = f.root)
+        val theirs = other.store.readNote(path)
+        other.store.save(theirs, theirs.document, theirs.markdown + "\nvom anderen Gerät", guardDisk = true)
+        clock += 20_000
+        assertIs<FanotePackResult.Written>(other.workspace.pack(path))
+        val copied = assertFailsWith<NoteChangedOnDiskException> { f.store.save(note, note.document, note.markdown + "\nmeine Worte", guardDisk = true) }
+        val copy = openFanote(bytes(f, copied.conflictPath)).readText(ENTRY_NOTE_MD)
+        assertTrue("meine Worte" in copy && "vom anderen Gerät" !in copy, copy)
+        f.workspace.packAll()
+        val kept = openFanote(bytes(f, path)).readText(ENTRY_NOTE_MD)
+        assertTrue("vom anderen Gerät" in kept && "meine Worte" !in kept, kept)
+        assertEquals(listOf(copied.conflictPath), f.io.list(path.substringBeforeLast('/', "")).map { it.path }.filter { "Konflikt" in it })
+    }
+
+    @Test
     fun withTheFlagOffANoteOpensButIsNeverWritten() {
         flag = false
         val f = fixture()

@@ -4,16 +4,19 @@ import { DialogFrame } from './DialogFrame'
 import { uiText } from '../i18n'
 import './organise.css'
 
+/** What was typed and neither added nor deleted: a dialog closed by Escape or a click beside it brings it back next time. */
+let unsaved = ''
+
 /** Ctrl+Shift+N: jot a thought down without leaving the current note; it lands as a to-do line in the Inbox note. */
 export function QuickCaptureDialog({ onSave, onClose }: { onSave: (text: string) => Promise<boolean>; onClose: () => void }) {
   const titleId = useId()
-  const [text, setText] = useState('')
+  const [text, setText] = useState(unsaved)
   const [busy, setBusy] = useState(false)
   const submit = async () => {
     if (busy || !text.trim()) return
     setBusy(true)
     const ok = await onSave(text)
-    if (ok) onClose()
+    if (ok) { unsaved = ''; onClose() }
     else setBusy(false)
   }
   return (
@@ -34,10 +37,11 @@ export function QuickCaptureDialog({ onSave, onClose }: { onSave: (text: string)
       <textarea
         className="quick-capture__text"
         autoFocus
+        data-autofocus=""
         value={text}
         placeholder={uiText('Was fällt dir ein? Aufgabe, Idee, Frage …', 'What came to mind? Task, idea, question …')}
         aria-label={uiText('Notiz für den Posteingang', 'Note for the Inbox')}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => { unsaved = event.target.value; setText(event.target.value) }}
         onKeyDown={(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit() } }}
       />
       <p className="quick-capture__hint">{uiText('Strg+Enter fügt hinzu. Die Notiz „Inbox“ wird bei Bedarf angelegt.', 'Ctrl+Enter adds it. The note "Inbox" is created when needed.')}</p>

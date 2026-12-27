@@ -37,6 +37,17 @@ for (const encoding of ['v1', 'v2']) {
   }
 }
 
+test('v2 keeps the places of ink beyond the page, and packs all other strokes', () => {
+  const stroke = (points) => ({ color: '#000000', baseWidth: 4, points: points.map(([x, y], k) => ({ x, y, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) })
+  const strokes = [stroke([[0.1, 0.2], [1, 0]]), stroke([[0.9, 0.5], [1.245, 0.5123]]), stroke([[0.5, 0.98], [0.5, 1.0617]]), stroke([[-0.031, 0.4], [0.1, -0.2]])]
+  const text = famd.serializeFamd('hello', { updatedAt: STAMP, ink: { sourceWidth: 900, sourceHeight: 1273, strokes }, worksheets: [] }, 'v2')
+  assert.equal(famd.famdEncodingForSave(text), 'v2')
+  assert.equal(text.split('"famdPts"').length - 1, 1)
+  const read = famd.parseFamd(text).payload.ink.strokes
+  assert.deepEqual(read.slice(1), strokes.slice(1))
+  assert.ok(Math.abs(read[0].points[0].x - 0.1) < 1 / 65535)
+})
+
 test('a truncated v2 header is still corrupt, not a v1 note', () => {
   const good = famd.serializeFamd('hello', { updatedAt: STAMP, ink: null, worksheets: [] }, 'v2')
   const cut = good.slice(0, good.indexOf('crc='))
@@ -63,6 +74,25 @@ test('convertFamdDirectory flushes the new file before it replaces the note', ()
     assert.match(fs.readFileSync(file, 'utf8'), /famd:v2/u)
     assert.deepEqual(fs.readdirSync(root), ['a.famd'])
   } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('convertFamdDirectory leaves a note alone that was saved or synced while it was converted', () => {
+  const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'famd-convert-'))
+  const realFsync = fs.fsyncSync
+  try {
+    const file = path.join(root, 'a.famd')
+    const note = (text) => famd.serializeFamd(text, { updatedAt: STAMP, ink: null, worksheets: [] }, 'v1')
+    fs.writeFileSync(file, note('old text'))
+    // Another program writes the note between the read and the rename.
+    fs.fsyncSync = (...args) => { fs.writeFileSync(file, note('newer text')); return realFsync.apply(fs, args) }
+    const counts = famd.convertFamdDirectory(root)
+    assert.equal(fs.readFileSync(file, 'utf8'), note('newer text'))
+    assert.deepEqual([counts.converted, counts.failed], [0, 1])
+    assert.deepEqual(fs.readdirSync(root), ['a.famd'])
+  } finally {
+    fs.fsyncSync = realFsync
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
@@ -218,14 +248,36 @@ test('header scanning is linear in the number of typed header lines', () => {
     return line.repeat(Math.ceil(size / line.length))
   }
   const time = (source) => {
-    const started = process.hrtime.bigint()
-    assert.equal(famd.stripFamdPayload(source), source.trimEnd())
-    famd.parseFamd(source)
-    return Number(process.hrtime.bigint() - started) / 1e6
+    // The work itself: processor time of this process, the best of three. Waiting for a busy computer does not count.
+    let best = Infinity
+    for (let run = 0; run < 3; run += 1) {
+      const started = process.cpuUsage()
+      assert.equal(famd.stripFamdPayload(source), source.trimEnd())
+      famd.parseFamd(source)
+      const { user, system } = process.cpuUsage(started)
+      best = Math.min(best, (user + system) / 1000)
+    }
+    return best
   }
   time(build(100000))
   const half = time(build(1000000))
   const full = time(build(2000000))
   assert.ok(full < 4 * Math.max(half, 20) + 200, `2 MB took ${full} ms against ${half} ms for 1 MB`)
   assert.ok(full < 5000, `2 MB took ${full} ms`)
+})
+
+test('the ink of a grown page takes links and boxes along that still stand where they were, and only those', () => {
+  const link = (id, x, y) => ({ id, sourcePath: 'a.famd', targetPath: 'b.md', page: 1, x, y, style: 'text', label: 'L', aspect: 1.414444 })
+  const field = (id, x, y) => ({ id, page: 1, x, y, width: 0.4, fontSize: 18, text: 'T', aspect: 1.414444 })
+  const source = famd.serializeFamd('# a\n', { ...famd.emptyFamdPayload('2026-01-01T00:00:00Z'), noteLinks: [link('a', 0.7, 0.4), link('moved', 0.2, 0.9)], textFields: [field('t', 0.5, 0.3)] })
+  const marks = {
+    links: [{ id: 'a', from: [{ x: 0.7, y: 0.4 }], to: { x: 0.52, y: 0.32, aspect: 1.3 } }, { id: 'moved', from: [{ x: 0.2, y: 0.5 }], to: { x: 0.15, y: 0.4, aspect: 1.3 } }],
+    fields: [{ id: 't', from: [{ x: 0.5, y: 0.3 }], to: { x: 0.37, y: 0.24, width: 0.3, aspect: 1.3 } }],
+  }
+  const next = famd.placeGrownMarks(source, marks)
+  const { payload } = famd.parseFamd(next)
+  assert.deepEqual(payload.noteLinks.map(({ x, y }) => [x, y]), [[0.52, 0.32], [0.2, 0.9]])
+  assert.deepEqual(payload.textFields.map(({ x, y, width, text }) => [x, y, width, text]), [[0.37, 0.24, 0.3, 'T']])
+  assert.equal(famd.placeGrownMarks(next, marks), next, 'nothing to do: the very same text')
+  assert.equal(famd.placeGrownMarks(source, { links: 'x', fields: [{ id: 't' }] }), source, 'marks nobody can read change nothing')
 })

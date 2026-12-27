@@ -2213,6 +2213,7 @@
     <string name="section_merge_menu">Unisci…</string>
     <string name="section_dissolve">Dissolvi sezione</string>
     <string name="section_dissolve_hint">La scrittura resta sul foglio.</string>
+    <string name="section_title_no_room">Il titolo andrebbe perso: una nota contiene al massimo %1$d caselle di testo. Prima eliminane una.</string>
     <string name="section_title_dialog">Titolo della sezione</string>
     <string name="section_menu_label">Menu della sezione</string>
     <string name="section_subsection_blocked">Una sottosezione va nel corpo di una sezione aperta. Tocca lì.</string>

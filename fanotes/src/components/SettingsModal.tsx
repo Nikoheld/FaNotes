@@ -251,7 +251,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Rechtschreibprüfung', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'rechtschreibung sprache deutsch englisch rot unterstreichen fehler spellcheck' },
   { label: 'Wörterbuch', detail: 'Editor', section: 'editor', target: 'settings-dictionary', keywords: 'eigene wörter wörterbuch rechtschreibung importieren exportieren dictionary' },
   { label: 'Autokorrektur', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'autokorrektur tippfehler korrigieren vorschläge wörterbuch autocorrect' },
-  { label: 'Zeilennummern, Wortzahl & Gliederung', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'statusleiste outline struktur markdown werkzeugleiste gliederung anzeigen oben seitlich vertikal' },
+  { label: 'Zeilennummern', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown zeilen nummern werkzeugleiste oben seitlich vertikal' },
   { label: 'Werkzeugleisten anpassen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste toolbar symbole ausblenden anordnen profil ordner anpassen menü mehr' },
   { label: 'Markdown-Tasten ausblenden', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste fett kursiv überschrift schaltflächen tippen toolbar' },
   { label: 'Formatierungszeichen anzeigen', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown zeichen absatzmarke pilcrow word sup sub quelltext formatting marks' },
@@ -290,6 +290,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Update-Sicherheit', detail: 'Updates', section: 'updates', target: 'settings-update-security', keywords: 'signatur sha ed25519 integrität differenziell' },
   { label: 'Bewegung reduzieren', detail: 'Bedienung', section: 'accessibility', target: 'settings-comfort', keywords: 'animation transition barrierefrei fokus' },
   { label: 'Seitenleisten-Breite', detail: 'Bedienung', section: 'accessibility', target: 'settings-comfort', keywords: 'sidebar informationsleiste panel breite layout' },
+  { label: 'Breite der Gliederung', detail: 'Bedienung', section: 'accessibility', target: 'settings-comfort', keywords: 'outline struktur informationsleiste rechte leiste panel layout' },
   { label: 'RAM- und Leistungslimits', detail: 'Erweitert', section: 'advanced', target: 'settings-resources', keywords: 'ram speicher memory cpu kerne threads leistung performance energie hintergrund modell cache ram-limit pro renderer ocr-rechenkerne desktop-erkennungsmodell ocr-modell im ram behalten parallele hintergrundaufgaben' },
   { label: 'Anonyme Nutzungsstatistik', detail: 'Erweitert', section: 'advanced', target: 'settings-privacy', keywords: 'datenschutz statistik anonym land app start downloads analytics privacy tägliche summen' },
   { label: 'Datenschutz und Konto löschen', detail: 'Erweitert', section: 'advanced', target: 'settings-privacy', keywords: 'datenschutz datenschutzerklärung privacy konto löschen ohne anmeldung delete account' },
@@ -1002,7 +1003,7 @@ export function SettingsModal({
               ref={searchInputRef}
               type="search"
               value={searchQuery}
-              placeholder="Einstellungen suchen" title="Strg F"
+              placeholder="Einstellungen suchen" title="Strg+F"
               aria-label="Einstellungen durchsuchen"
               aria-keyshortcuts="Control+F"
               onChange={(event) => setSearchQuery(event.target.value)}
@@ -1206,13 +1207,12 @@ export function SettingsModal({
                   <SettingRow title="Zoom-Geschwindigkeit" keys={['viewZoomSpeed']} description="Wie stark Strg+Mausrad oder Pinch zoomt: 1 langsam, 5 normal, 10 schnell.">
                     <Range value={settings.viewZoomSpeed ?? 5} min={1} max={10} onChange={(value) => update('viewZoomSpeed', value)} />
                   </SettingRow>
-                  <SettingRow title="Zoom-Limit" keys={['viewZoomMax']} description="Wie nah du ans Blatt heranzoomen kannst. 325 % war bisher der Höchstwert, 800 % ist jetzt Standard, 1600 % ist sehr nah.">
+                  <SettingRow title="Zoom-Limit" keys={['viewZoomMax']} description="Wie nah du ans Blatt heranzoomen kannst. 800 % ist Standard, 1600 % ist sehr nah.">
                     <Range value={settings.viewZoomMax ?? 800} min={50} max={1600} step={5} suffix=" %" onChange={(value) => update('viewZoomMax', value)} />
                   </SettingRow>
                   <SettingRow title="Zeilennummern" keys={['showLineNumbers']} description="Nummeriert die Zeilen am linken Rand des Editors."><Toggle label="Zeilennummern" checked={settings.showLineNumbers} onChange={(value) => update('showLineNumbers', value)} /></SettingRow>
                   <SettingRow title="Rechtschreibprüfung" keys={['spellcheck']} description="Unterstreicht Tippfehler lokal rot und erkennt Deutsch, Englisch und Französisch automatisch, auch gemischt in einer Notiz. Mathematik und Code bleiben unberührt."><Toggle label="Rechtschreibprüfung" checked={settings.spellcheck} onChange={(value) => update('spellcheck', value)} /></SettingRow>
                   <SettingRow title="Autokorrektur" keys={['autocorrect']} description="Ersetzt eindeutige Tippfehler beim Abschliessen des Wortes. Rückschritt direkt danach stellt dein Wort wieder her." more="Rechtsklick oder Strg+. auf ein unterstrichenes Wort zeigt Vorschläge, „Ignorieren“ und „Zum Wörterbuch hinzufügen“."><Toggle label="Autokorrektur" checked={settings.autocorrect} onChange={(value) => update('autocorrect', value)} disabled={!settings.spellcheck} /></SettingRow>
-                  <SettingRow title="Wortzahl in Statusleiste" keys={['showWordCount']} description="Zeigt Wörter und Zeichen unten in der Statusleiste."><Toggle label="Wortzahl" checked={settings.showWordCount} onChange={(value) => update('showWordCount', value)} /></SettingRow>
                   <SettingRow title="Werkzeugleiste" keys={['toolbarPosition']} description="Legt die Werkzeugleiste des Editors oben (horizontal) oder am linken Rand (vertikal) ab.">
                     <select aria-label="Werkzeugleiste" value={settings.toolbarPosition === 'side' ? 'side' : 'top'} onChange={(event) => update('toolbarPosition', event.target.value === 'side' ? 'side' : 'top')}>
                       <option value="top">Oben (horizontal)</option>
@@ -1223,7 +1223,6 @@ export function SettingsModal({
                   {onCustomizeToolbar && <SettingRow title="Werkzeugleisten anpassen" description="Symbole ein- oder ausblenden, ordnen und ins Menü verschieben. Ein eigenes Profil gilt für einen Ordner und alles darin."><button type="button" className="secondary-button" onClick={onCustomizeToolbar}>Anpassen …</button></SettingRow>}
                   <SettingRow title="Markdown-Tasten ausblenden" keys={['hideMarkdownKeyButtons']} description="Blendet in der Werkzeugleiste alle Schaltflächen aus, die du auch einfach tippen kannst: Fett, Kursiv, Überschriften, Listen, Zitat, Code und Link."><Toggle label="Markdown-Tasten ausblenden" checked={Boolean(settings.hideMarkdownKeyButtons)} onChange={(value) => update('hideMarkdownKeyButtons', value)} /></SettingRow>
                   {!isWeb && <SettingRow title="Formularfelder in PDFs" keys={['pdfFormFields']} description="Erkennt in PDF-Notizen Linien, Kästchen, Tabellenzellen und Formularfelder, in die man schreiben soll. Beim Darüberfahren siehst du, wo der Text stehen wird; ein Klick setzt ein passendes Textfeld. Umschalten auch in der PDF-Leiste."><Toggle label="Formularfelder in PDFs" checked={Boolean(settings.pdfFormFields)} onChange={(value) => update('pdfFormFields', value)} /></SettingRow>}
-                  <SettingRow title="Gliederung anzeigen" keys={['showOutline']} description="Zeigt die Überschriften der Notiz als Gliederung."><Toggle label="Gliederung" checked={settings.showOutline} onChange={(value) => update('showOutline', value)} /></SettingRow>
                 </div>
                 <PersonalDictionarySection />
               </>
@@ -1898,7 +1897,7 @@ export function SettingsModal({
                 <div className="setting-card-title"><Accessibility size={16} /><span>Komfort & Fokus</span></div>
                 <SettingRow title="Bewegung reduzieren" keys={['reduceMotion']} description="Deaktiviert dekorative Übergänge und Animationen. Ohne Haken gilt die Einstellung des Betriebssystems."><Toggle label="Bewegung reduzieren" checked={settings.reduceMotion} onChange={(value) => update('reduceMotion', value)} /></SettingRow>
                 <SettingRow title="Seitenleiste" keys={['sidebarWidth']} description="Breite der linken Dateiliste."><Range value={settings.sidebarWidth} min={210} max={430} step={10} suffix=" px" onChange={(value) => update('sidebarWidth', value)} /></SettingRow>
-                <SettingRow title="Informationsleiste" keys={['rightPanelWidth']} description="Breite der rechten Leiste."><Range value={settings.rightPanelWidth} min={220} max={430} step={10} suffix=" px" onChange={(value) => update('rightPanelWidth', value)} /></SettingRow>
+                <SettingRow title="Breite der Gliederung" keys={['rightPanelWidth']} description="Breite der rechten Leiste."><Range value={settings.rightPanelWidth} min={220} max={430} step={10} suffix=" px" onChange={(value) => update('rightPanelWidth', value)} /></SettingRow>
               </div>
             )}
 
@@ -2091,7 +2090,7 @@ export function SettingsModal({
                 </div>
                 <div id="settings-bug-report" className="setting-card">
                   <div className="setting-card-title"><Bug size={16} /><span>Fehler melden</span></div>
-                  <SettingRow title="Bug Report" description="Schreib kurz, was schiefging. Die letzten fünf Minuten (Stiftposition, Notiz, Werkzeug, Version) werden automatisch angehängt und nur an fanotes.fasrv.ch geschickt.">
+                  <SettingRow title="Fehler melden" description="Schreib kurz, was schiefging. Die letzten fünf Minuten (Stiftposition, Notiz, Werkzeug, Version) werden automatisch angehängt und nur an fanotes.fasrv.ch geschickt.">
                     <button type="button" className="secondary-button" onClick={() => onOpenBugReport?.()}>
                       <Bug size={15} /> Fehler melden
                     </button>
@@ -2109,7 +2108,7 @@ export function SettingsModal({
                     <div>
                       <strong>FaNotes auf den Ausgangszustand setzen</strong>
                       <p>Löscht Einstellungen, das persönliche Handschrifttraining, lokale Browserdaten, Caches und heruntergeladene Updates. Deine Notizen, Bilder, PDFs und Zeichnungen im Vault bleiben erhalten.</p>
-                      {!isWeb && <p>Dein Sync-Konto mit dem Geräteschlüssel und die verknüpften Ordnerpfade bleiben erhalten. Zum Entfernen des Kontos melde dich vorher unter Sync ab.</p>}
+                      {!isWeb && <p>Dein Sync-Konto mit dem Geräteschlüssel und die verknüpften Ordnerpfade bleiben erhalten. Zum Entfernen des Kontos melde dich vorher unter „Konto & Sync“ ab.</p>}
                     </div>
                     {!resetConfirmOpen ? (
                       <button type="button" className="danger-button" onClick={() => { setResetConfirmOpen(true); setResetError(null) }}><Trash2 size={15} /> App-Daten zurücksetzen</button>

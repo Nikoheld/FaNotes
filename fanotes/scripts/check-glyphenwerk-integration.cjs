@@ -29,7 +29,7 @@ assert.match(packageJson.scripts['build:web'], /build:glyphenwerk/u)
 assert.match(packageJson.scripts.dev, /build:glyphenwerk/u)
 
 assert.match(app, /GlyphenWerkWorkspace/u)
-assert.match(app, /Ctrl ⇧ G/u)
+assert.match(app, /Strg\+Umschalt\+G/u)
 assert.match(app, /title="GlyphenWerk"/u)
 assert.match(app, /glyphenwerk-sidebar-nav/u)
 for (const sidebarEntry of ['Handschrift lehren', 'Training', 'Erkennung testen', 'Sammlung', 'Exportieren']) {

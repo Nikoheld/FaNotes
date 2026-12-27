@@ -33,12 +33,6 @@ fun applyMarkdownFormat(text: String, rawStart: Int, rawEnd: Int, action: String
     val start = rawStart.coerceIn(0, text.length)
     val end = rawEnd.coerceIn(start, text.length)
     return when (action) {
-        "heading1" -> transformLines(text, start, end) { line, _ -> "# ${stripBlockPrefix(line).trimStart()}" }
-        "heading2" -> transformLines(text, start, end) { line, _ -> "## ${stripBlockPrefix(line).trimStart()}" }
-        "heading3" -> transformLines(text, start, end) { line, _ -> "### ${stripBlockPrefix(line).trimStart()}" }
-        "heading4" -> transformLines(text, start, end) { line, _ -> "#### ${stripBlockPrefix(line).trimStart()}" }
-        "heading5" -> transformLines(text, start, end) { line, _ -> "##### ${stripBlockPrefix(line).trimStart()}" }
-        "heading6" -> transformLines(text, start, end) { line, _ -> "###### ${stripBlockPrefix(line).trimStart()}" }
         "subscript" -> wrap(text, start, end, "<sub>", "</sub>", "tiefgestellt")
         "superscript" -> wrap(text, start, end, "<sup>", "</sup>", "hochgestellt")
         "bold" -> wrap(text, start, end, "**", "**", "fetter Text")
@@ -54,10 +48,7 @@ fun applyMarkdownFormat(text: String, rawStart: Int, rawEnd: Int, action: String
             val insert = "[$label]($url)"
             replace(text, start, end, insert, start + insert.length - url.length - 1, start + insert.length - 1)
         }
-        "quote" -> transformLines(text, start, end) { line, _ -> "> ${stripBlockPrefix(line).trimStart()}" }
-        "bulletList" -> transformLines(text, start, end) { line, _ -> "- ${stripBlockPrefix(line).trimStart()}" }
-        "numberedList" -> transformLines(text, start, end) { line, index -> "${index + 1}. ${stripBlockPrefix(line).trimStart()}" }
-        "checklist" -> transformLines(text, start, end) { line, _ -> "- [ ] ${stripBlockPrefix(line).trimStart()}" }
+        in LINE_FORMATS -> formatSelectedLines(text, start, end, action)
         "codeBlock" -> insertTemplate(text, start, end, "\n```\n{{selection}}\n```\n", "Code")
         "table" -> insertTemplate(text, start, end, "\n| Thema | Notiz |\n| --- | --- |\n| {{selection}} |  |\n", "Eintrag")
         "mathBlock" -> insertTemplate(text, start, end, "\n$$\n{{selection}}\n$$\n", "f(x) = x^2")
@@ -76,21 +67,32 @@ private fun wrap(text: String, start: Int, end: Int, before: String, after: Stri
 private fun insertTemplate(text: String, start: Int, end: Int, template: String, placeholder: String): MarkdownEdit {
     val body = text.substring(start, end).ifEmpty { placeholder }
     val insert = template.replace("{{selection}}", body)
-    val offset = insert.indexOf(body).coerceAtLeast(0)
+    // Where the text went in; the template itself may hold the same letters.
+    val offset = template.indexOf("{{selection}}")
     return replace(text, start, end, insert, start + offset, start + offset + body.length)
 }
 
-private fun transformLines(text: String, start: Int, end: Int, transform: (String, Int) -> String): MarkdownEdit {
-    val lineAtEnd = lineStart(text, end)
-    val effectiveEnd = if (end > start && end == lineAtEnd) end - 1 else end
+/** A block button on the lines of the selection. The caret stays at its letter: a selected line was replaced by the next key. */
+private fun formatSelectedLines(text: String, start: Int, end: Int, action: String): MarkdownEdit {
+    // A selection that ends at the start of a line does not touch that line.
+    val last = if (end > start && text[end - 1] == '\n') end - 1 else end
     val from = lineStart(text, start)
-    val to = lineEnd(text, maxOf(start, effectiveEnd))
-    val next = text.substring(from, to).split('\n').mapIndexed { index, line -> transform(line, index) }.joinToString("\n")
-    return replace(text, from, to, next, from, from + next.length)
+    val to = lineEnd(text, last)
+    val old = text.substring(from, to).split('\n')
+    val fenceOpen = from > 0 && text.substring(0, from).split('\n').count(::isFenceLine) % 2 == 1
+    val next = formatLines(old, action, fenceOpen)
+    fun place(position: Int): Int {
+        var before = from
+        var after = from
+        for ((index, line) in old.withIndex()) {
+            if (position <= before + line.length) return after + caretAfterLineFormat(line, next[index], position - before)
+            before += line.length + 1
+            after += next[index].length + 1
+        }
+        return position + after - before
+    }
+    return replace(text, from, to, next.joinToString("\n"), place(start), place(end))
 }
-
-private fun stripBlockPrefix(line: String): String =
-    line.replace(Regex("""^(\s*)(?:#{1,6}\s+|>\s+|[-*+]\s+(?:\[[ xX]]\s+)?|\d+[.)]\s+)"""), "$1")
 
 private fun lineStart(text: String, index: Int): Int {
     if (text.isEmpty() || index <= 0) return 0

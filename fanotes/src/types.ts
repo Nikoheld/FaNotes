@@ -1,7 +1,7 @@
 import type { NoteBackupSnapshot, NoteBackupSummary } from './lib/noteBackup'
 import type { SendDataLinuxRuntime } from './lib/sendData'
 import type { NoteLinkRecord } from './lib/noteLink'
-import type { NoteTextField } from './lib/noteTextField'
+import type { GrownMarks, NoteTextField } from './lib/noteTextField'
 import type { NoteTextFieldOps } from '../electron/noteTextFieldMerge.mjs'
 import type { NoteAnnotation } from '../electron/noteAnnotation.mjs'
 import type { SubjectBookRecord } from './lib/subjectBook'
@@ -1078,7 +1078,7 @@ export type FaNotesApi = {
   }>
   /** `expect`: fingerprints (noteTextFingerprint) of the texts the file may hold; another one refuses the save (NOTE_STALE).
    * `statisticsOnly`: nobody edited the note, only its page statistics moved on (desktop: the sync does not wait for it). */
-  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean }) => Promise<{ modifiedAt: string }>
+  writeFile: (relativePath: string, content: string, guard?: { expect?: string[]; statisticsOnly?: boolean; /** The version of the handwriting (`inkVersion`) the one in `content` was made from. */ inkBase?: string }) => Promise<{ modifiedAt: string }>
   handwritingLearning?: (op?: 'snapshot' | 'scan' | 'enabled' | 'templates' | 'retrieve', value?: unknown) => Promise<import('./lib/personalHandwritingClient').LearningSnapshot | null>
   readRecognitionModel?: () => Promise<string | null>
   writeRecognitionModel?: (content: string) => Promise<{ modifiedAt: string }>
@@ -1098,7 +1098,8 @@ export type FaNotesApi = {
   setFolderColor: (relativePath: string, color: string | null) => Promise<{ color: string | null }>
   /** Writing mode: a JSON or Markdown file inside a `Name.story/` folder (null when missing). */
   storyRead?: (relativePath: string) => Promise<string | null>
-  storyWrite?: (relativePath: string, content: string) => Promise<void>
+  /** `expect`: the versions (noteTextFingerprint) the file may hold, none: it may not be there. Another one refuses the write with NOTE_STALE (desktop). */
+  storyWrite?: (relativePath: string, content: string, guard?: { expect: string[] }) => Promise<void>
   /** Files inside a `.story` folder, relative to it. */
   storyList?: (storyPath: string) => Promise<string[]>
   /** Creates an empty `Name.story` folder (a free name) and returns its path. */
@@ -1124,7 +1125,7 @@ export type FaNotesApi = {
   /** `quick`: from the index as it was saved, without looking for changed files first (the first search after a start). */
   search: (query: string, options?: { supersede?: string; quick?: boolean }) => Promise<SearchHit[]>
   /** `inkBase`: the version of the page the strokes come from ('' for none), so strokes that reached the file since are kept. */
-  saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; inkBase?: string; noteRelativePath?: string }) => Promise<DrawingAsset>
+  saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; inkBase?: string; noteRelativePath?: string; grownMarks?: GrownMarks }) => Promise<DrawingAsset>
   listDrawings: () => Promise<DrawingLibraryItem[]>
   readDrawing: (id: string) => Promise<DrawingLibraryDocument>
   readFamdInk: (relativePath: string) => Promise<DrawingLibraryDocument | null>
@@ -1145,11 +1146,13 @@ export type FaNotesApi = {
   readNotePaperStyle?: (relativePath: string) => Promise<PaperStyle | null>
   setNotePaperStyle?: (relativePath: string, paperStyle: PaperStyle) => Promise<PaperStyle>
   readNoteLinks?: (relativePath: string) => Promise<NoteLinkRecord[]>
-  writeNoteLinks?: (relativePath: string, links: NoteLinkRecord[]) => Promise<NoteLinkRecord[]>
+  /** `base`: the list before the change. Only the change is written, entries the window never saw stay. Without it nothing is removed. Resolves to the stored list. */
+  writeNoteLinks?: (relativePath: string, links: NoteLinkRecord[], base?: readonly NoteLinkRecord[]) => Promise<NoteLinkRecord[]>
   readNoteBackups?: (relativePath: string) => Promise<NoteBackupSnapshot[]>
   /** Backups of one note without their text (id, time, label, length). Null when the note has none. */
   readNoteBackupSummary?: (relativePath: string) => Promise<NoteBackupSummary | null>
-  writeNoteBackups?: (relativePath: string, backups: NoteBackupSnapshot[]) => Promise<NoteBackupSnapshot[]>
+  /** `base` as for the links. */
+  writeNoteBackups?: (relativePath: string, backups: NoteBackupSnapshot[], base?: readonly NoteBackupSnapshot[]) => Promise<NoteBackupSnapshot[]>
   writeNoteTextFields?: (relativePath: string, fields: NoteTextField[]) => Promise<NoteTextField[]>
   /**
    * Merges one window's text box changes into the boxes on disk right now (see `electron/noteTextFieldMerge.mjs`)
@@ -1157,7 +1160,7 @@ export type FaNotesApi = {
    * Hosts without it omit the option and the app replaces the whole list with `writeNoteTextFields`.
    */
   mergeNoteTextFields?: (relativePath: string, ops: NoteTextFieldOps<NoteTextField>) => Promise<NoteTextField[] | null>
-  writeNoteAnnotations?: (relativePath: string, list: NoteAnnotation[]) => Promise<NoteAnnotation[]>
+  writeNoteAnnotations?: (relativePath: string, list: NoteAnnotation[], base?: readonly NoteAnnotation[]) => Promise<NoteAnnotation[]>
   /**
    * Ink, page stats, links, paper style, backups, and text fields from one companion parse. `whole` (desktop): handwriting that is
    * there but cannot be read rejects instead of being left out.

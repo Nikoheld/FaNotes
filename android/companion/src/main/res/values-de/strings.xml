@@ -2157,6 +2157,7 @@
     <string name="section_merge_menu">Zusammenführen…</string>
     <string name="section_dissolve">Abschnitt auflösen</string>
     <string name="section_dissolve_hint">Die Schrift bleibt auf dem Blatt.</string>
+    <string name="section_title_no_room">Der Titel würde verloren gehen: Auf eine Notiz passen höchstens %1$d Textfelder. Lösche zuerst eines.</string>
     <string name="section_title_dialog">Abschnittstitel</string>
     <string name="section_menu_label">Abschnittsmenü</string>
     <string name="section_subsection_blocked">Ein Unterabschnitt gehört in den Inhalt eines offenen Abschnitts. Dort antippen.</string>

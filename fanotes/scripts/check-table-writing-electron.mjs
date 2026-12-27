@@ -16,7 +16,7 @@ const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
   console.log('table writing check skipped (no chromium / playwright-core)')
-  process.exit(0)
+  process.exit(77)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({

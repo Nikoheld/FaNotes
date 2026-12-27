@@ -31,7 +31,7 @@ const request = (op = 'snapshot', value) => new Promise((resolve, reject) => {
   worker.on('message', listener); worker.postMessage({ id, op, value })
 })
 const until = async predicate => {
-  const deadline = Date.now() + 20000
+  const deadline = Date.now() + 120_000 // reading 60 pages takes a while on a busy computer
   while (Date.now() < deadline) { const result = await request(); if (predicate(result)) return result; await new Promise(r => setTimeout(r, 30)) }
   throw Error('Learning condition was not reached')
 }

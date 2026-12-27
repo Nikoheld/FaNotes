@@ -145,7 +145,7 @@ const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER
         : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
 if (missing) {
   console.log(`section resize keyboard: app part skipped (${missing})`)
-  process.exit(0)
+  process.exit(77)
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))

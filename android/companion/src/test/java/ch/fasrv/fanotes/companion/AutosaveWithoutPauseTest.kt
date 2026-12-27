@@ -32,10 +32,16 @@ class AutosaveWithoutPauseTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    /** Moves the main looper's clock, then gives the writes on the IO thread real time while it stands still. */
+    /** Whether the open editor is writing. */
+    private var saving: () -> Boolean = { false }
+
+    /**
+     * Moves the main looper's clock. A save that has begun then runs to its real end, however long the machine takes for
+     * it, while the clock stands still: only the app's own waiting counts. One that has not begun is not waited for.
+     */
     private fun advance(ms: Long) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
-        repeat(8) { Thread.sleep(5); idle() }
+        settle("the end of a save") { !saving() }
     }
 
     private fun settle(what: String, done: () -> Boolean) {
@@ -48,7 +54,7 @@ class AutosaveWithoutPauseTest {
 
     private fun openSheet(): NoteEditorController {
         fixture.writeInkNote("A", "# A\n", SectionFixtures.base())
-        return fixture.open(fixture.model(), "A.md")
+        return fixture.open(fixture.model(), "A.md").also { editor -> saving = { editor.saving } }
     }
 
     /** In the middle of the page: ink near an edge makes the page grow. */
@@ -102,6 +108,7 @@ class AutosaveWithoutPauseTest {
         val model = fixture.model()
         val controller = TextFileController(model.graph, model.viewModelScope, "Liste.txt")
         settle("opened") { !controller.loading }
+        saving = { controller.saving }
         val longest = longestLoss({ controller.editText(controller.text + "x") }) { File(fixture.vault, "Liste.txt").readText().count { it == 'x' } }
         assertTrue("a letter was not on disk for $longest ms", longest <= AT_MOST_MS)
     }

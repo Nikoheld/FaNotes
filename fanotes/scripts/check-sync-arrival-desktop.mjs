@@ -20,7 +20,7 @@ const has = (tool) => spawnSync('sh', ['-c', `command -v ${tool}`]).status === 0
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !has('openssl') ? 'no openssl' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skip) {
   console.log(`sync arrival (desktop): skipped (${skip})`)
-  process.exit(0)
+  process.exit(77)
 }
 const baseline = process.env.ARRIVAL_BASELINE === '1'
 const full = process.env.ARRIVAL_FULL === '1'

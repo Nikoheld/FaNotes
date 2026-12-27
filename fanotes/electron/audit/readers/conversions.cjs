@@ -6,7 +6,8 @@
 
 const { ALIASES_PATH, BACKUP_INFO, BACKUP_ROOT, JOURNAL_PATH } = require('../../fanote-import.cjs')
 const { own } = require('../own-words.cjs')
-const { isObject, listDir, readJson, readText, rootOf, sizeOf, statOf, wordOf } = require('../readonly.cjs')
+const { unreadable } = require('../core.cjs')
+const { isObject, listDir, readJson, readText, rootOf, sizeOf, statOf, unknownNow, wordOf } = require('../readonly.cjs')
 const { time } = require('./profile.cjs')
 
 const MB = 1024 * 1024
@@ -96,13 +97,15 @@ function readRecorded(vault, backups) {
       found.set(at, { run, note: item.mainPath, file, at, sha256 })
     }
   }
-  const { value } = readJson(root.at(JOURNAL_PATH), 64 * MB)
+  const { value, error } = readJson(root.at(JOURNAL_PATH), 64 * MB)
+  // Without it nothing would be compared, and that would look like "all in order".
+  if (unknownNow(error)) throw unreadable('The record of the conversions', error)
   const runs = new Map(backups.map((run) => [run.run, run]))
   for (const item of Array.isArray(value?.items) ? value.items : []) if (isObject(item) && item.state === 'removed' && item.naming !== 'import' && runs.has(item.migrationId)) add(item.migrationId, item)
   for (const { run, kind } of backups) {
     if (kind !== 'import') continue
     let text = ''
-    try { text = readText(root.at(`${BACKUP_ROOT}/${run}/.import-log.jsonl`), 64 * MB) } catch { continue }
+    try { text = readText(root.at(`${BACKUP_ROOT}/${run}/.import-log.jsonl`), 64 * MB) } catch (problem) { const word = wordOf(problem); if (unknownNow(word)) throw unreadable('The record of an import', word); continue }
     for (const item of logged(text)) add(run, item)
   }
   return [...found.values()].sort((left, right) => (left.at < right.at ? -1 : 1))
@@ -110,7 +113,8 @@ function readRecorded(vault, backups) {
 
 /** What the user converted back: path of the note -> the checksums its files had. The importer leaves such a note alone. */
 function readReverted(vault) {
-  const { value } = readJson(rootOf(vault).at(JOURNAL_PATH), 64 * MB)
+  const { value, error } = readJson(rootOf(vault).at(JOURNAL_PATH), 64 * MB)
+  if (unknownNow(error)) throw unreadable('The record of the conversions', error)
   const out = new Map()
   for (const item of Array.isArray(value?.items) ? value.items : []) {
     if (item?.state !== 'reverted') continue

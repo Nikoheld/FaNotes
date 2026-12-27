@@ -184,6 +184,8 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     val downloads = java.util.concurrent.atomic.AtomicInteger()
     /** How often a file's content was sent to the server. */
     val uploads = java.util.concurrent.atomic.AtomicInteger()
+    /** Every file the sync read whole, in order. */
+    val reads = java.util.concurrent.ConcurrentLinkedQueue<String>()
     /** Runs once, while the next file is being fetched. */
     @Volatile var duringDownload: (() -> Unit)? = null
     private val http = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") })
@@ -211,7 +213,7 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     private val host = object : SyncHost {
         override suspend fun vaultId(): String = "vault-$name"
         override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }.also { afterScan?.invoke() }
-        override suspend fun read(path: String): ByteArray = vault.read(path) ?: throw NoSuchElementException(path)
+        override suspend fun read(path: String): ByteArray { reads += path; return vault.read(path) ?: throw NoSuchElementException(path) }
         override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
             vault.write(path, bytes)
             return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)

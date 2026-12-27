@@ -16,17 +16,25 @@
 // `.hold-gone` and `.held-gone`: a rename, move or trash is through, but the window does not hear yet which files went.
 // `.hold-move` and `.held-move`: the next rename, move or trash has been asked for and does not begin; with the text `refuse` it fails
 // in the end. `.hold-write` and `.held-write` do the same for the next save of a note's text.
+// `.hold-call` (the name of a call to the main process, as `story-write`; a space and a part of its path may follow) and
+// `.held-call`: the next such call has been asked for and does not begin; with a second line `refuse` it fails in the end.
 // `.hold-ink-save` (any text) and `.held-ink-save`: the next save of a board is through, but its answer waits.
+// `.hold-sheet` and `.held-sheet` do the same for the import of a worksheet.
+// `.hold-tree` (any text) and `.held-tree`: no list of the notes is read until that is gone.
 // With FANOTES_TEST_BATTERY=<file> the computer runs on battery for as long as that file is there.
 // With FANOTES_TEST_EXTERNAL=<file> web addresses are written to that file instead of opening a browser.
 const fs = require('node:fs')
 const path = require('node:path')
 const { app, BrowserWindow, dialog, shell } = require('electron')
 
+// The main process does not reach the live host either, unless FANOTES_TEST_LIVE_HOST=1 (launch(…, { liveHost: true })).
+if (process.env.FANOTES_TEST_LIVE_HOST !== '1') require('./lib/no-live-host.cjs').blockLiveHost()
+
 // With FANOTES_TEST_INK_WRITES=1, `{ "read": ms }` in `ink-writes.json` (lib/slow-ink-writes.cjs) holds back each page of ink the
 // window asked for: it is read at once and handed over that much later. `{ "boxes": ms }` does it for the note's text boxes,
 // `{ "pictures": ms }` for its pictures and documents. `true` instead of ms: until the file no longer says so.
 // `{ "companion": ms, "of": "<part of the path>" }` does it for what a note keeps beside its text, and only for that note.
+// `"fail"` instead of ms: the read fails, until the file no longer says so.
 if (process.env.FANOTES_TEST_INK_WRITES === '1') {
   const { ipcMain } = require('electron')
   const HELD = { 'fanotes:read-famd-ink': 'read', 'fanotes:merge-note-text-fields': 'boxes', 'fanotes:read-worksheet': 'pictures', 'fanotes:read-note-companion': 'companion' }
@@ -47,6 +55,7 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1') {
       } catch { return 0 /* nothing ordered */ }
     }
     const wait = HELD[channel] ? ordered() : 0
+    if (wait === 'fail') throw new Error('The test makes this read fail.')
     for (const end = Date.now() + 20_000; wait === true && ordered() === true && Date.now() < end;) await new Promise((resolve) => { setTimeout(resolve, 20) })
     if (wait && wait !== true) await new Promise((resolve) => { setTimeout(resolve, wait) })
     return page
@@ -54,8 +63,8 @@ if (process.env.FANOTES_TEST_INK_WRITES === '1') {
 }
 
 // With FANOTES_TEST_READ_DELAY=<file> a note's text is read at once and handed to the window as many milliseconds later as the
-// file says (a busy computer): by then the window has saved again. `hold` keeps it until the file says something else. A read that
-// fails says so as late.
+// file says (a busy computer): by then the window has saved again. `hold` keeps it until the file says something else,
+// `hold <part of the path>` only the notes with that in their path. A read that fails says so as late.
 if (process.env.FANOTES_TEST_READ_DELAY) {
   const { ipcMain } = require('electron')
   const handle = ipcMain.handle.bind(ipcMain)
@@ -64,7 +73,7 @@ if (process.env.FANOTES_TEST_READ_DELAY) {
     const text = await Promise.resolve(listener(...args)).catch((error) => { failure = { error } })
     const says = () => { try { return fs.readFileSync(process.env.FANOTES_TEST_READ_DELAY, 'utf8') } catch { return '' } }
     let wait = Number(says()) || 0
-    while (says() === 'hold') { wait = 0; await new Promise((resolve) => { setTimeout(resolve, 50) }) }
+    while (says() === 'hold' || (says().startsWith('hold ') && String(args[1]).includes(says().slice(5)))) { wait = 0; await new Promise((resolve) => { setTimeout(resolve, 50) }) }
     if (wait) await new Promise((resolve) => { setTimeout(resolve, wait) })
     if (failure) throw failure.error
     return text
@@ -229,12 +238,40 @@ if (process.env.FANOTES_TEST_DIALOGS) {
     }
     return listener(...args)
   }
+  /** `.hold-call`: whichever call the file names. */
+  const holdNamed = (channel, listener) => async (...args) => {
+    const [wish, held] = ['hold', 'held'].map((step) => `${process.env.FANOTES_TEST_DIALOGS}.${step}-call`)
+    let asked = ''
+    try { asked = fs.readFileSync(wish, 'utf8') } catch { /* nothing is held */ }
+    const [call, refuse] = asked.split('\n')
+    const [name, ...part] = call.split(' ')
+    if (name && channel === `fanotes:${name}` && String(args[1]).includes(part.join(' '))) {
+      fs.renameSync(wish, held)
+      while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+      if (refuse) throw new Error('test: the call failed')
+    }
+    return listener(...args)
+  }
+  /** Every list of the notes from `.hold-tree` until `.held-tree` is gone: the app asks for it from several places. */
+  const holdList = (listener) => async (...args) => {
+    const [wish, held] = ['hold', 'held'].map((step) => `${process.env.FANOTES_TEST_DIALOGS}.${step}-tree`)
+    if (fs.existsSync(wish)) fs.renameSync(wish, held)
+    while (fs.existsSync(held)) await new Promise((resolve) => { setTimeout(resolve, 20) })
+    return listener(...args)
+  }
+  /** One line in `<FANOTES_TEST_DIALOGS>.startups` each time a window begins its start: it asks for the kept list of the notes then. */
+  const countStart = (listener) => (...args) => {
+    fs.appendFileSync(`${process.env.FANOTES_TEST_DIALOGS}.startups`, `${Date.now()}\n`)
+    return listener(...args)
+  }
   const HELD_ANSWERS = {
+    'fanotes:get-cached-tree': (listener) => countStart(holdList(listener)), 'fanotes:get-tree': holdList,
     ...Object.fromEntries(['rename-entry', 'move-entry', 'trash-entry'].map((channel) => [`fanotes:${channel}`, holdCall('move')])),
     'fanotes:write-file': holdCall('write'),
     'fanotes:save-drawing': holdAnswer('ink-save'), 'fanotes:files-gone-with': holdAnswer('gone'),
+    'fanotes:import-worksheet': holdAnswer('sheet'),
   }
-  ipcMain.handle = (channel, listener) => register(channel, HELD_ANSWERS[channel] ? HELD_ANSWERS[channel](listener) : channel !== 'fanotes:recognize-ink-line' ? listener : async (...args) => {
+  ipcMain.handle = (channel, listener) => register(channel, HELD_ANSWERS[channel] ? HELD_ANSWERS[channel](listener) : channel !== 'fanotes:recognize-ink-line' ? holdNamed(channel, listener) : async (...args) => {
     note('called')
     if (inkReader === 'hang') return new Promise(() => {})
     if (inkReader === 'fail') throw new Error('test: the reader failed')

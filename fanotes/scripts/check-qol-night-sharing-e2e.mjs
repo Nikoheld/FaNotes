@@ -4,7 +4,7 @@
 //   2. Sharing the same live note again shows the running link instead of making a second share.
 //   3. Settings > Teilen shows the list: copy button per link, two-step stop, stopped entries can be removed.
 //   4. Username gate: a forbidden character is explained at once, a short name after leaving the field.
-// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-qol-night-sharing-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && node scripts/check-qol-night-sharing-e2e.mjs
 // FANOTES_QOL_SHOTS=<dir> writes screenshots.
 import fs from 'node:fs'
 import path from 'node:path'

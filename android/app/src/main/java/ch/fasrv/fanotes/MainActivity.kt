@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileCopy
@@ -142,6 +143,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.toArgb
@@ -310,19 +312,21 @@ class MainActivity : WatchedActivity() {
         val paths = intent.getStringArrayListExtra(ShareIntakeActivity.EXTRA_PATHS).orEmpty()
         val names = intent.getStringArrayListExtra(ShareIntakeActivity.EXTRA_NAMES).orEmpty()
         val mimes = intent.getStringArrayListExtra(ShareIntakeActivity.EXTRA_MIMES).orEmpty()
-        val text = intent.getStringExtra(ShareIntakeActivity.EXTRA_TEXT)
+        val shortText = intent.getStringExtra(ShareIntakeActivity.EXTRA_TEXT)
+        val textPath = intent.getStringExtra(ShareIntakeActivity.EXTRA_TEXT_PATH)
         val subject = intent.getStringExtra(ShareIntakeActivity.EXTRA_SUBJECT)
         intent.action = null
         intent.replaceExtras(Bundle())
         val inbox = java.io.File(cacheDir, ShareIntakeActivity.INCOMING_DIR).canonicalFile
         Thread({
+            val text = shortText ?: textPath?.let { java.io.File(it).canonicalFile }?.takeIf { it.parentFile == inbox && it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
             val files = paths.mapIndexed { index, path ->
                 val file = path.takeIf { it.isNotEmpty() }?.let { java.io.File(it).canonicalFile }
                 val own = file?.takeIf { it.parentFile == inbox }
                 val bytes = if (own != null && own.isFile) runCatching { own.readBytes() }.getOrNull() else null
                 // The copy stays until its note is written (the import deletes it); a failed import leaves it for a day.
                 FaNotesViewModel.IncomingFile(names.getOrNull(index), mimes.getOrNull(index), bytes, own)
-            }
+            } + if (textPath != null && text == null) listOf(FaNotesViewModel.IncomingFile(null, null, null)) else emptyList()
             // Copies left by an interrupted or failed share are not kept longer than a day.
             inbox.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 24L * 60 * 60 * 1000) it.delete() }
             runOnUiThread { model.importIncoming(files, text?.let { subject to it }) }
@@ -626,7 +630,19 @@ fun FaNotesTheme(
         surface = chrome.surface?.let { Color(android.graphics.Color.parseColor(it)) } ?: baseScheme.surface,
         onSurface = chrome.text?.let { Color(android.graphics.Color.parseColor(it)) } ?: baseScheme.onSurface,
         error = danger,
-    )
+    ).let {
+        // Menus, chips and switches: the theme's own colours instead of the lilac ones Material brings along.
+        val chosen = accent.copy(alpha = 0.16f).compositeOver(it.surface)
+        it.copy(
+            surfaceTint = it.surface, surfaceBright = it.surface, surfaceDim = it.background,
+            surfaceContainerLowest = it.surface, surfaceContainerLow = it.surface, surfaceContainer = it.surface,
+            surfaceContainerHigh = statusInk.panelStrong.compositeOver(it.surface), surfaceContainerHighest = surfaceVariant,
+            primaryContainer = chosen, onPrimaryContainer = it.onSurface, secondaryContainer = chosen, onSecondaryContainer = it.onSurface,
+            tertiary = secondary, onTertiary = onSecondary, tertiaryContainer = chosen, onTertiaryContainer = it.onSurface,
+            onSurfaceVariant = statusInk.soft, onBackground = it.onSurface,
+            outline = it.onSurface.copy(alpha = 0.42f).compositeOver(it.surface), outlineVariant = it.onSurface.copy(alpha = 0.16f).compositeOver(it.surface),
+        )
+    }
     val view = androidx.compose.ui.platform.LocalView.current
     val bars = ch.fasrv.fanotes.desk.windowChrome(themeName, androidx.compose.foundation.isSystemInDarkTheme())
     androidx.compose.runtime.SideEffect {
@@ -644,6 +660,10 @@ fun FaNotesTheme(
         }
     }
 }
+
+/** A height made for one line of text at the normal size: it grows with the font size of the device. */
+@Composable
+internal fun textDp(dp: Int) = (dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
 
 /** Material3 shape scale: generous corners everywhere (menus, dialogs, fields, cards, sheets). */
 private fun roundShapes() = androidx.compose.material3.Shapes(
@@ -766,6 +786,7 @@ fun FaNotesScreen(
     var mathOutput by remember { mutableStateOf("") }
     var mathOk by remember { mutableStateOf(false) }
     val undoTrash by model.undoTrash.collectAsStateWithLifecycle()
+    val listUndo by model.listUndo.collectAsStateWithLifecycle()
     val trashOpen by model.trashOpen.collectAsStateWithLifecycle()
     val trashItems by model.trashItems.collectAsStateWithLifecycle()
     val windowConfig = LocalConfiguration.current
@@ -1278,6 +1299,7 @@ fun FaNotesScreen(
                     },
                     onCancelRename = { renaming = null },
                     onMove = { moving = it },
+                    onOpenTrash = { model.openTrash() },
                     onMoveMany = { movingMany = it },
                     onDeleteMany = { model.askDeleteEntries(it) },
                     onDrop = { path, folder, dest -> model.dropTreeEntry(path, folder, dest) },
@@ -1508,16 +1530,18 @@ fun FaNotesScreen(
             LaunchedEffect(message) {
                 if (!message.isNullOrBlank() && toast == null) model.message.value = null
                 if (message != ch.fasrv.fanotes.vault.TRASH_NOTICE) model.undoTrash.value = null
+                if (message != model.listUndo.value?.notice) model.listUndo.value = null
             }
             if (!toast.isNullOrBlank()) {
                 FaNotesToast(
                     ch.fasrv.fanotes.desk.ChromeText.ui(toast),
                 onDismiss = {
                     model.undoTrash.value = null
+                    model.listUndo.value = null
                     model.message.value = null
                 },
-                actionLabel = if (undoTrash != null && toast == ch.fasrv.fanotes.vault.TRASH_NOTICE) ch.fasrv.fanotes.desk.ChromeText.ui(ch.fasrv.fanotes.vault.TRASH_UNDO) else null,
-                onAction = { model.undoLastTrash() },
+                actionLabel = if (listUndo?.notice == toast || undoTrash != null && toast == ch.fasrv.fanotes.vault.TRASH_NOTICE) ch.fasrv.fanotes.desk.ChromeText.ui(ch.fasrv.fanotes.vault.TRASH_UNDO) else null,
+                onAction = { if (listUndo?.notice == toast) model.undoListChange() else model.undoLastTrash() },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(
@@ -1751,15 +1775,14 @@ fun FaNotesScreen(
     if (syncOpen && sync.account == null) {
         SyncDialog(model) { syncOpen = false }
     }
+    // Open until it worked: a name that is taken can be changed instead of typed again.
     if (createNote) NameDialog(if (createParent.isBlank()) "Neue Notiz" else "Notiz in diesem Ordner", "Vorlesung") { name ->
-        createNote = false
-        if (name != null) model.createNote(name, createParent)
-        createParent = ""
+        fun done() { createNote = false; createParent = "" }
+        if (name != null) model.createNote(name, createParent, ::done) else done()
     }
     if (createFolder) NameDialog(if (createParent.isBlank()) "Neuer Ordner" else "Unterordner", "Schule") { name ->
-        createFolder = false
-        if (name != null) model.createFolder(name, createParent)
-        createParent = ""
+        fun done() { createFolder = false; createParent = "" }
+        if (name != null) model.createFolder(name, createParent, ::done) else done()
     }
     movingMany?.let { paths ->
         val folders = remember(tree, paths) {
@@ -2094,6 +2117,7 @@ private fun VaultPane(
     onCommitRename: (String, String) -> Unit = { _, _ -> },
     onCancelRename: () -> Unit = {},
     onMove: (String) -> Unit,
+    onOpenTrash: () -> Unit,
     onMoveMany: (List<String>) -> Unit = {},
     onDeleteMany: (List<String>) -> Unit = {},
     onDrop: (String, Boolean, String) -> Unit,
@@ -2415,6 +2439,20 @@ private fun VaultPane(
                 )
               }
             }
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = ch.fasrv.fanotes.desk.TREE_WRAP_PAD_X_DP.dp)
+                .clip(RoundedCornerShape(radiusDp.dp))
+                .clickable(onClick = onOpenTrash)
+                .heightIn(min = 40.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(androidx.compose.material.icons.Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp), tint = LocalStatusInk.current.muted)
+            Text(ui("Papierkorb"), fontSize = 13.sp, color = LocalStatusInk.current.soft)
         }
         // Over the soft keyboard these two buttons would take the room of the row that is being renamed.
         val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -3311,6 +3349,9 @@ internal fun SplitPane(
                     view.refresh()
                 }
                 view.onToggleSection = { model.toggleSplitSection(it) }
+                // Weak: the view model outlives the pane.
+                val pane = java.lang.ref.WeakReference(view)
+                model.beforeSplitChange = { pane.get()?.takeBackRubbing() }
                 view.onHistoryRequest = { redo -> if (redo) model.redoSplit() else model.undoSplit() }
                 // Drawing here takes the keys from the page beside it, so Ctrl+Z undoes this ink. A text field keeps them.
                 view.onPageFocus = { if (view.rootView.findFocus()?.onCheckIsTextEditor() != true) view.requestFocus() }
@@ -3656,7 +3697,7 @@ private fun NotePage(
                     "pdf-thumbs" -> PdfThumbStrip(model)
                     "pdf-outline" -> PdfOutlinePanel(model)
                     "pdf-password" -> PdfPasswordPrompt(model)
-                    "more" -> EditorMoreMenu(model, noteKind, backdrop, showRelations, onExportPdf, onDownload, onImportSheet)
+                    "more" -> Column(Modifier.verticalScroll(rememberScrollState())) { EditorMoreMenu(model, noteKind, backdrop, showRelations, onExportPdf, onDownload, onImportSheet) }
                     "study-insert" -> StudyInsertMenu(model)
                     else -> Unit
                 }
@@ -3984,6 +4025,7 @@ private fun PageSurface(
             page.ink.onSwipeNote = { model.swipe(it) }
             page.ink.onEdgeHistory = { model.navigateHistory(it) }
             page.onUnfoldHeading = { model.unfoldHeading(it) }
+            model.beforePageChange = { page.ink.takeBackRubbing() }
             page.onToggleHeading = { model.toggleHeadingAtVisibleLine(it) }
             page.onAiSelection = { whole, from, to -> model.aiActions.open(whole, from, to) }
             model.aiEditor = AiEditorBridge(page::editorState, page::applyAiText, page::undoEditor)
@@ -4725,7 +4767,8 @@ private fun PromptCard(
                 verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.PROMPT_GAP_DP.dp),
             ) {
                 Text(ui(title), fontSize = ch.fasrv.fanotes.desk.PROMPT_TITLE_SP.sp, fontWeight = FontWeight(650), letterSpacing = (-0.02).em)
-                content()
+                // Many folders: the list scrolls, the buttons stay.
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.PROMPT_GAP_DP.dp)) { content() }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     PromptButton(dismissLabel, primary = false, onClick = onDismiss)
                     if (confirmLabel != null) PromptButton(confirmLabel, primary = true, enabled = confirmEnabled, onClick = onConfirm)
@@ -4786,7 +4829,7 @@ internal fun PromptButton(label: String, primary: Boolean, enabled: Boolean = tr
     val ink = if (primary) MaterialTheme.colorScheme.background else LocalStatusInk.current.soft
     val border = if (primary) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
     Box(
-        Modifier.height(ch.fasrv.fanotes.desk.PROMPT_BUTTON_DP.dp).alpha(if (enabled) 1f else 0.45f).clip(shape).background(fill).border(1.dp, border, shape).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
+        Modifier.height(textDp(ch.fasrv.fanotes.desk.PROMPT_BUTTON_DP)).alpha(if (enabled) 1f else 0.45f).clip(shape).background(fill).border(1.dp, border, shape).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(ui(label), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = ink)

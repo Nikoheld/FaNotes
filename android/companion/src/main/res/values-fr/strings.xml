@@ -2213,6 +2213,7 @@
     <string name="section_merge_menu">Fusionner…</string>
     <string name="section_dissolve">Dissoudre la section</string>
     <string name="section_dissolve_hint">L’écriture reste sur la feuille.</string>
+    <string name="section_title_no_room">Le titre serait perdu : une note contient au maximum %1$d zones de texte. Supprime d’abord l’une d’elles.</string>
     <string name="section_title_dialog">Titre de la section</string>
     <string name="section_menu_label">Menu de la section</string>
     <string name="section_subsection_blocked">Une sous-section se place dans le corps d’une section ouverte. Touche là.</string>

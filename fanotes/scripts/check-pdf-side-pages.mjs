@@ -7,6 +7,7 @@
 // empty side pages. Part 2 needs a built renderer (`vite build`), xvfb-run and
 // playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
 // Synthetic PDF and vault only.
+import { inkHistoryFits, withInkHistoryMark } from '../electron/inkHistoryMark.mjs'
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -85,7 +86,7 @@ for (const rotation of [0, 90, 180, 270]) {
 }
 
 // The PDF's own ink: saved without side pages on a 1154 px paper.
-const pdfDrawing = {
+const pdfDrawing = withInkHistoryMark({
   schemaVersion: 1,
   title: 'Handschrift · Blatt',
   paperStyle: 'blank',
@@ -95,7 +96,7 @@ const pdfDrawing = {
   updatedAt: '2026-11-01T10:00:00.000Z',
   strokes: [stroke([[0.4, 0.1], [0.5, 0.11], [0.6, 0.12]])],
   inkHistory: { extras: [stroke([[0.3, 0.3], [0.31, 0.31]])], undo: [[], [{ extra: 0 }]], redo: [] },
-}
+})
 
 // 1. Toggle on and off without writing: the PDF ink comes back unchanged.
 {
@@ -120,6 +121,9 @@ const pdfDrawing = {
   assert.equal(merged.drawing.inkHistory.undo.length, 2)
   assert.deepEqual(split.pdfDrawing.inkHistory.undo, [[], [{ extra: 0 }]])
   close(split.pdfDrawing.inkHistory.extras[0].points[0].x, 0.3, 'history extra round trip')
+  assert.ok(inkHistoryFits(merged.drawing) && inkHistoryFits(split.pdfDrawing), 'the steps are marked as belonging to the moved strokes')
+  const elsewhere = { ...pdfDrawing, strokes: [...pdfDrawing.strokes, stroke([[0.2, 0.2], [0.3, 0.2]])] }
+  assert.equal(side.mergePdfSideInk(elsewhere, null, layout, { title: 'x' }).drawing.inkHistory, undefined, 'a stroke of another device: no steps that name the wrong strokes')
 }
 
 // 2. Ink on side pages (mixed sizes, every rotation) saves page-local and reopens at the same spot.
@@ -310,14 +314,14 @@ const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }
 const builtRenderer = fs.existsSync(path.join(root, 'dist', 'index.html'))
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !xvfb || !fs.existsSync(electron) || !builtRenderer) {
   console.log(`pdf side pages: desktop part skipped (${process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !builtRenderer ? 'no dist/ (run vite build)' : 'no electron'})`)
-  process.exit(0)
+  process.exit(77)
 }
 let playwright
 try {
   playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core')
 } catch {
   console.log('pdf side pages: desktop part skipped (no playwright-core; set PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(77)
 }
 const chromium = playwright.chromium ?? playwright.default.chromium
 
@@ -593,11 +597,15 @@ try {
   await page.locator('.lw-art-studio-button').first().click()
   await page.locator('.lw-art-brushes button[title^="Textmarker"]').first().click().catch(() => {})
   await settle(300)
-  await drag(await sidePoint(3, 0.2, 0.3), await sidePoint(3, 0.8, 0.3))
+  // The studio is still open and lies over the top of the page: the pen goes on the free paper below it.
+  const markFrom = await sidePoint(3, 0.2, 0.5)
+  const markTo = await sidePoint(3, 0.8, 0.5)
+  ok('the open studio leaves the paper under the pen free', await page.evaluate((points) => points.every((point) => document.elementFromPoint(point.x, point.y)?.closest('.lw-canvas-surface')), [markFrom, markTo]))
+  await drag(markFrom, markTo)
   ok('a highlighter stroke on side page 3 is saved', await waitFor(() => sideInk()?.ink.some((item) => item.page === 3), 10_000))
-  ok('the highlighter stroke is painted', (await inkAlphaAt(await sidePoint(3, 0.5, 0.3))) > 0)
+  ok('the highlighter stroke is painted', (await inkAlphaAt(await sidePoint(3, 0.5, 0.5))) > 0)
   await tool('Radierer')
-  const eraseAt = await sidePoint(3, 0.5, 0.3)
+  const eraseAt = await sidePoint(3, 0.5, 0.5)
   await drag({ x: eraseAt.x - 40, y: eraseAt.y - 30 }, { x: eraseAt.x + 40, y: eraseAt.y + 30 })
   ok('the eraser works on a side page', (await inkAlphaAt(eraseAt)) === 0)
   await tool('Schreiben')

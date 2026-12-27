@@ -6,12 +6,13 @@
 //   2. the real MarkdownEditor in headless Chromium with real keys and IME compositions
 // Run: node scripts/check-editor-outside-text.mjs   (FANOTES_SKIP_BROWSER=1 skips part 2)
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 import { noFileWatcher } from './lib/vite-no-watch.mjs'
+import { chromium, leaveOutBrowser, playwrightEntry, runsBrowser } from './lib/browser-part.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const server = await createServer({
@@ -21,6 +22,8 @@ const server = await createServer({
   plugins: [noFileWatcher()],
 })
 let failed = 0
+/** 77 when the browser part could not run. */
+let notRun = 0
 const test = async (name, body) => {
   try { await body(); console.log(`PASS  ${name}`) } catch (error) { failed += 1; console.log(`FAIL  ${name}\n      ${String(error?.stack ?? error).split('\n').slice(0, 10).join('\n      ')}`) }
 }
@@ -92,9 +95,7 @@ await test('random texts: the result is the outside text, the same text changes 
 })
 
 // ── 2. The real editor ──
-const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
-const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
-if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) console.log('SKIP  no chromium / playwright-core')
+if (!runsBrowser) notRun = leaveOutBrowser()
 else {
   await server.listen()
   const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
@@ -309,5 +310,5 @@ else {
 }
 await server.close()
 if (failed) { console.log(`${failed} check(s) failed`); process.exit(1) }
-console.log('editor outside text: ok')
-process.exit(0)
+if (!notRun) console.log('editor outside text: ok')
+process.exit(notRun)

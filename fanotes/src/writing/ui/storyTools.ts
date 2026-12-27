@@ -2,7 +2,7 @@
 // progress and scene snapshots. Bible edits are written per entry (debounced),
 // progress at most every 20 s and on close, snapshots immediately.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { biblePath, serializeBibleEntry, type BibleEntry, type BibleKind } from '../model/bible'
+import { biblePath, mergeBibleEntry, sanitizeBibleEntry, serializeBibleEntry, type BibleEntry, type BibleKind } from '../model/bible'
 import { localDate, progressPath, rebaseProgress, recordProgress, wordsPerDay, type ProgressFile } from '../model/progress'
 import { makeSnapshot, snapshotPath, type Snapshot, type SnapshotReason } from '../model/snapshots'
 import type { Scene } from '../model/types'
@@ -33,6 +33,9 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
   const [sessionStart, setSessionStart] = useState<number | null>(null)
   const timers = useRef(new Map<string, number>())
   const pendingEntries = useRef(new Map<string, BibleEntry>())
+  /** Each entry as its file held it when it was last read or written here. */
+  const knownEntries = useRef(new Map<string, BibleEntry>())
+  const entryWrites = useRef(new Map<string, Promise<boolean>>())
   const progressWrite = useRef<{ last: number; timer: number | null; latest: ProgressFile | null }>({ last: 0, timer: null, latest: null })
   const foreignSeen = useRef<number | null>(null)
   const callbacks = useRef({ onWritten, onError })
@@ -45,6 +48,7 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
     void (async () => {
       const [entries, progress] = await Promise.all([loadBible(host, path, files), loadProgress(host, path, files)])
       if (!alive) return
+      knownEntries.current = new Map(entries)
       setBible(entries)
       setBibleReady(true)
       setProgressFiles(progress.filter((file) => file.writer !== writer))
@@ -54,7 +58,7 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
   }, [host, path, files, writer])
 
   // ── Bible ──
-  const flushEntry = useCallback(async (id: string) => {
+  const writeEntry = useCallback(async (id: string) => {
     const entry = pendingEntries.current.get(id)
     if (!entry || !host) return true
     pendingEntries.current.delete(id)
@@ -62,7 +66,16 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
     if (timer) window.clearTimeout(timer)
     timers.current.delete(id)
     try {
-      await writeBibleEntry(host, path, entry)
+      const written = await writeBibleEntry(host, path, entry, knownEntries.current.get(id) ?? null)
+      const known = sanitizeBibleEntry(JSON.parse(serializeBibleEntry(written)))
+      if (known) knownEntries.current.set(id, known)
+      if (written !== entry) {
+        // Another program's change came in: the sheet shows it, and what was typed meanwhile is put on top of it.
+        const typed = pendingEntries.current.get(id)
+        const shown = typed ? mergeBibleEntry(entry, typed, written) : written
+        if (typed) pendingEntries.current.set(id, shown)
+        setBible((current) => new Map(current).set(id, shown))
+      }
       callbacks.current.onWritten?.([biblePath(path, entry.kind, entry.id)])
       return true
     } catch (error) {
@@ -72,6 +85,13 @@ export function useStoryTools({ host, path, files, writer, totalWords, foreignWo
       return false
     }
   }, [host, path])
+
+  // One write of an entry after the other: the next one starts from what the last one left in the file.
+  const flushEntry = useCallback((id: string) => {
+    const next = (entryWrites.current.get(id) ?? Promise.resolve(true)).then(() => writeEntry(id))
+    entryWrites.current.set(id, next)
+    return next
+  }, [writeEntry])
 
   const saveEntry = useCallback((entry: BibleEntry) => {
     const stamped = { ...entry, updatedAt: new Date().toISOString(), updatedBy: writer }

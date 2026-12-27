@@ -39,7 +39,7 @@ const ASSERT = process.env.FANOTES_SOAK_ASSERT === '1'
 const log = (...args) => console.log(`[soak ${Math.round((Date.now() - started) / 1000)}s]`, ...args)
 const started = Date.now()
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim() ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skip) { console.log(`soak long session: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`soak long session: skipped (${skip})`); process.exit(77) }
 
 // ── Synthetic vault ─────────────────────────────────────────────────────────
 const profile = createProfile('soak-', { syncAutomatic: true, reduceMotion: false })

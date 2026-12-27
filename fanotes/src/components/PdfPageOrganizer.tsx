@@ -156,9 +156,9 @@ export function PdfPageOrganizer({
             <p className="eyebrow">PDF</p>
             <h3 data-i18n-ignore>{title}</h3>
           </div>
-          <button type="button" className="icon-button" aria-label="Schließen" disabled={busy} onClick={requestClose}><X size={16} /></button>
+          <button type="button" className="icon-button pdf-organizer__close" aria-label="Schließen" disabled={busy} onClick={requestClose}><X size={16} /></button>
         </header>
-        <p className="pdf-organizer__hint">Seiten löschen, duplizieren, drehen, leere Seiten einfügen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert.</p>
+        <p className="pdf-organizer__hint">Seiten löschen, duplizieren, drehen, leere Seiten einfügen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert. Handschrift, Markierungen und Textfelder bleiben im Original und kommen nicht mit.</p>
         <div className="pdf-organizer__grid" ref={gridRef}>
           {entries.map((entry, index) => (
             <div

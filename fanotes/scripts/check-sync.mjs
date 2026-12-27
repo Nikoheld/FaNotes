@@ -1156,7 +1156,7 @@ try {
         counts: { changes: 0, download: 0, upload: 0, delete: 0 },
         log: [],
         rule: null,
-        /** `rule(kind, count)` returns `{ throttle: seconds }`, `{ delay: ms }` or nothing; counts and log start again. */
+        /** `rule(kind, count, id)` returns `{ throttle: seconds }`, `{ delay: ms }` or nothing, or a promise of it; counts and log start again. `id`: the file's on the server. */
         arm(rule) { steer.counts = { changes: 0, download: 0, upload: 0, delete: 0 }; steer.log = []; steer.rule = rule },
       }
       const steerFetch = async (input, init = {}) => {
@@ -1167,7 +1167,7 @@ try {
         if (kind) {
           steer.counts[kind] += 1
           steer.log.push({ kind, search: url.search })
-          const verdict = steer.rule?.(kind, steer.counts[kind])
+          const verdict = await steer.rule?.(kind, steer.counts[kind], route.slice('/files/'.length))
           if (verdict?.delay) await sleep(verdict.delay)
           if (verdict?.throttle) {
             return new Response(JSON.stringify({ error: 'Zu viele Anfragen. Bitte später erneut versuchen.', retryAfter: verdict.throttle }), { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': String(verdict.throttle) } })
@@ -1367,26 +1367,35 @@ try {
     }
 
     // 3. A pull that fails halfway: the notes written so far are saved and reported (the tree and open tabs
-    // refresh), no worker goes on writing after the failure, and the next pull starts behind the finished notes.
-    {
-      const hostS = createFakeHost('r13-pull-s')
+    // refresh), no worker goes on writing after the failure, and the next pull starts behind the finished notes:
+    // right before the first note that is missing, never behind it. Four notes are loaded side by side and their requests
+    // leave in any order, so the note the server refuses is named, not counted.
+    for (const refusedNote of [4, 1]) {
+      const hostS = createFakeHost(`r13-pull-s${refusedNote}`)
       for (let index = 1; index <= 6; index += 1) hostS.put(`Teil/Datei${index}.md`, `# Datei ${index}`)
       const S = createSteered(hostS, 'Laptop')
-      await S.engine.register('pull@example.com', password)
+      await S.engine.register(`pull${refusedNote}@example.com`, password)
       await S.engine.syncNow()
       assert.equal(S.engine.getState().trackedFiles, 6)
-      const hostR = createFakeHost('r13-pull-r')
+      const hostR = createFakeHost(`r13-pull-r${refusedNote}`)
       const R = createSteered(hostR, 'Tablet')
-      await R.engine.login('pull@example.com', password)
-      R.steer.arm((kind, count) => (kind === 'download' && count === 4 ? { throttle: 5 } : null))
+      await R.engine.login(`pull${refusedNote}@example.com`, password)
+      const [, refused] = Object.entries(savedState(hostS, `vault-r13-pull-s${refusedNote}`).files).sort(([, a], [, b]) => a.revision - b.revision)[refusedNote - 1]
+      let answered = false
+      R.steer.arm(async (kind, _count, id) => {
+        if (answered || kind !== 'download' || id !== refused.id) return null
+        answered = true
+        await waitFor(() => hostR.files.size > 0, 'another note arrives first')
+        return { throttle: 5 }
+      })
       await R.engine.syncNow()
       assert.equal(R.engine.getState().status, 'paused', R.engine.getState().error)
       const present = [...hostR.files.keys()].sort()
       assert.ok(present.length >= 1 && present.length < 6, `some notes arrived before the budget ran out (${present.length})`)
       assert.deepEqual(R.events.applied.flatMap((change) => change.written).sort(), present, 'the app is told about every note that was written, although the pull failed afterwards')
-      const saved = savedState(hostR, 'vault-r13-pull-r')
+      const saved = savedState(hostR, `vault-r13-pull-r${refusedNote}`)
       assert.deepEqual(Object.keys(saved.files).sort(), present, 'and they are recorded as synced')
-      assert.ok(saved.cursor > 0, 'the cursor moved behind the notes that are done')
+      assert.equal(saved.cursor, refused.revision - 1, `the cursor stands right before the first note that is missing (note ${refusedNote})`)
       await sleep(300)
       assert.deepEqual([...hostR.files.keys()].sort(), present, 'no worker goes on writing after the pull failed')
 
@@ -1397,7 +1406,7 @@ try {
       assert.deepEqual(R.events.applied.flatMap((change) => change.written).sort(), [...hostR.files.keys()].sort())
       assert.equal([...hostR.files.keys()].filter((path) => path.includes('Konflikt')).length, 0, 'no conflict copies')
       const resumed = R.steer.log.slice(mark).find((request) => request.kind === 'changes')
-      assert.ok(Number(new URLSearchParams(resumed.search).get('since')) > 0, 'the resumed pull does not list the finished notes again')
+      assert.equal(Number(new URLSearchParams(resumed.search).get('since')), refused.revision - 1, 'the resumed pull does not list the finished notes again, and lists the missing one')
       S.engine.dispose()
       R.engine.dispose()
     }

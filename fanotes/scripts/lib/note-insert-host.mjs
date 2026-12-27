@@ -38,7 +38,7 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
   const at = (...parts) => path.join(vault, ...parts)
   const worksheetsDirectory = at('.fanotes', 'worksheets')
   for (const directory of [worksheetsDirectory, at('.fanotes', 'assets'), profile]) fs.mkdirSync(directory, { recursive: true })
-  const { queueFileWrite, queueLogicalFileWrite } = createFileWriteCoordinator()
+  const { queueFileWrite, queueLogicalFileWrites } = createFileWriteCoordinator()
   const archives = new FanoteVault({ userDataDir: profile, appVersion: '1.0.0', deviceName: () => 'Test', log: () => {} })
   const atomicWrite = (target, data) => archives.guardWrite(target, () => gate(target, async () => { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, data) }))
   const remove = (target) => archives.guardRemove(target, () => gate(target, async () => { fs.rmSync(target, { force: true }) }))
@@ -79,7 +79,7 @@ export const createTestHost = ({ vault, profile, inkInside = false, gate = (_tar
     },
     ensurePdfSideDirectory: async () => {},
     validateWorksheetBytes, validateWorksheetDocument, atomicWrite, queueFileWrite, toLf, stripBom, composeMarkdownSave,
-    queueLogicalFileWrite: (notePath, operation) => queueLogicalFileWrite(vault, 1, notePath, operation),
+    queueLogicalFileWrites: (paths, operation) => queueLogicalFileWrites(vault, 1, paths, operation),
     readRegularFile: async (target) => fs.readFileSync(target),
     snapshotNoteHistory: async () => {}, invalidateFamdCompanion: () => {}, rememberNoteWrite: () => {},
     ensureInternalAssetsDirectory: async () => ({ root: vault, assetsDirectory: at('.fanotes', 'assets') }),

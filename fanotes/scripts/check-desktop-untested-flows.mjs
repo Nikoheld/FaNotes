@@ -34,11 +34,11 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skipReason) {
   console.log(`desktop untested flows: skipped (${skipReason})`)
-  process.exit(0)
+  process.exit(77)
 }
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch {
   console.log('desktop untested flows: skipped (no playwright-core; set PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const only = (process.env.FANOTES_FLOW_ONLY ?? '').split(',').map((item) => item.trim()).filter(Boolean)
@@ -834,6 +834,14 @@ section('share', async () => {
     ok('back online, alice sees the decline without doing anything', await aliceSees(/abgelehnt/u, 40_000), await aliceState())
     await aliceButton('Entfernen').click()
     ok('alice removes the declined entry', await waitFor(async () => (await aliceRows()).length === 0, 'entry gone'), await aliceState())
+    // Offline nobody knows whether the name exists: the dialog says that the search failed, not that there is no such account.
+    const lookupStatus = () => pageA.locator('.share-user-status').innerText()
+    aliceNet.setOnline(false)
+    await pageA.locator('.share-user-dialog input[type=text]').fill('bob.share')
+    ok('offline, looking up a name says that the search failed', await waitFor(async () => /nicht geklappt/u.test(await lookupStatus()), 'lookup failed', 40_000).catch(() => false), await lookupStatus())
+    aliceNet.setOnline(true)
+    await pageA.locator('.share-user-status button', { hasText: 'Erneut versuchen' }).click({ timeout: 5000 }).catch(() => undefined)
+    ok('back online, trying again finds the person', await waitFor(async () => /bob\.share/u.test(await lookupStatus()), 'found', 20_000).catch(() => false), await lookupStatus())
     await closeShareDialog()
     ok('removing it deletes the share on the server', fs.readdirSync(path.join(site.data, 'sync', 'user-shares')).length === 0)
 

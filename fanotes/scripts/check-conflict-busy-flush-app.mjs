@@ -19,18 +19,21 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
   : !xvfb ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skipReason) { console.log(`conflict busy flush (electron): skipped (${skipReason})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('conflict busy flush (electron): skipped (no playwright-core)'); process.exit(0) }
+if (skipReason) { console.log(`conflict busy flush (electron): skipped (${skipReason})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('conflict busy flush (electron): skipped (no playwright-core)'); process.exit(77) }
 
 const store = require('../electron/fanote-store.cjs')
 const famd = require('../electron/famd.cjs')
 const { ok, failed } = createReporter()
+/** CONFLICT_PART=first: the first round, late: the two with the copy open, `rest`: all others. */
+const part = process.env.CONFLICT_PART || ''
 const PASSWORD = 'correct horse battery staple'
 const ACCOUNT = 'conflict.busy'
 const at = '2026-12-01T08:00:00.000Z'
 const NOTE = 'Mathematik/Ähnlichkeit/Aufgaben.fanote'
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_500, previewIdleMs: 1_000, previewRetryMs: 2_000, closeCleanAfterMs: 600_000 })
 process.env.FANOTES_FANOTE_MIGRATION = '1'
+process.env.FANOTES_TEST_INK_WRITES = '1'
 
 const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'conflict-busy-e2e-'))
 const site = await startSite(base)
@@ -103,7 +106,12 @@ const openSettings = async (page, section = 'Konto & Sync') => {
   await page.locator(`.settings-nav nav button[aria-label^="${section}"]`).first().click()
   await sleep(400)
 }
-const closeSettings = async (page) => { await page.locator('.settings-modal button[aria-label="Schließen"]').first().click({ timeout: 5000 }).catch(() => undefined); await page.locator('.settings-nav').waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined); await sleep(300) }
+const closeSettings = async (page) => {
+  // Said loudly: a stroke on a settings window that is still open is no stroke, and looks like a lost one.
+  await page.locator('.settings-modal button[aria-label="Schließen"]').first().click({ timeout: 15_000 })
+  await page.locator('.settings-nav').waitFor({ state: 'detached', timeout: 15_000 })
+  await sleep(300)
+}
 const syncNow = async (page) => {
   await openSettings(page)
   await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click()
@@ -112,7 +120,15 @@ const syncNow = async (page) => {
 }
 const drawOn = async (page, yFraction) => {
   const cdp = await page.context().newCDPSession(page)
-  const box = await page.evaluate(() => { const r = document.querySelector('.paper-view .lw-tablet-canvas-committed').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
+  const place = () => page.evaluate(() => { const r = document.querySelector('.paper-view .lw-tablet-canvas-committed').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, window: innerHeight } })
+  let box = await place()
+  // The note does not always stand at the same place of its sheet: a press below the window reaches no app, and looked like a lost stroke.
+  const away = box.y + box.h * yFraction - box.window / 2
+  if (Math.abs(away) > box.window / 2 - 150) {
+    await page.evaluate((by) => { document.querySelector('.paper-view .lw-tablet-canvas-committed').closest('.unified-note-view').scrollTop += by }, away)
+    await sleep(800)
+    box = await place()
+  }
   const points = Array.from({ length: 24 }, (_, k) => ({ x: box.x + box.w * (0.1 + 0.5 * k / 23), y: box.y + box.h * yFraction }))
   const common = { button: 'left', pointerType: 'pen', force: 0.5 }
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: points[0].x, y: points[0].y, pointerType: 'pen' })
@@ -120,6 +136,8 @@ const drawOn = async (page, yFraction) => {
   for (const point of points.slice(1)) { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, buttons: 1, ...common }); await sleep(16) }
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: points.at(-1).x, y: points.at(-1).y, buttons: 0, clickCount: 1, ...common })
   await sleep(500)
+  const hit = await page.evaluate(() => window.__penDowns.at(-1) ?? 'nothing')
+  if (!/^pen .*lw-canvas-surface/u.test(hit)) throw new Error(`the pen did not come down on the sheet but on: ${hit}`)
 }
 /**
  * Dismisses the notices of earlier resolutions. They stay on the conflicts page until dismissed; a stale "gilt jetzt"
@@ -152,6 +170,27 @@ const openNoteInPenMode = async (page, name = /^\s*Aufgaben\s*$/u) => {
     await sleep(700)
   }
 }
+/** For a stroke that does not arrive: what the board, the working copies and the saves say. */
+const whereIsIt = async (page) => {
+  const working = []
+  const walk = (dir, depth) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const at = path.join(dir, entry.name)
+      if (entry.isDirectory() && depth < 9) walk(at, depth + 1)
+      else if (entry.name === 'session.json') try {
+        const session = JSON.parse(fs.readFileSync(at, 'utf8'))
+        const ink = famd.parseFamd(fs.readFileSync(path.join(dir, 'entries', 'note.famd'), 'utf8')).payload?.ink
+        working.push({ note: path.basename(session.archivePath), dirty: session.dirty, strokes: ((typeof ink === 'string' ? JSON.parse(ink) : ink)?.strokes ?? []).length })
+      } catch { /* being written, or a note without ink */ }
+    }
+  }
+  try { walk(profile.configHome, 0) } catch { /* a folder just went */ }
+  const seen = await page.evaluate(() => ({
+    board: window.__beautifyStrokes?.().length ?? null, drops: window.__inkDropTrace?.slice(-5), saves: window.__inkSaveTrace?.slice(-5), downs: window.__penDowns?.slice(-3),
+    focus: document.hasFocus(), pen: Boolean(document.querySelector('canvas.lw-tablet-canvas-live.is-input-active')), notices: [...document.querySelectorAll('.toast, .lw-draw-notice')].map((node) => node.textContent),
+  })).catch((error) => String(error))
+  console.log(`diagnostics: where the stroke is: ${JSON.stringify({ working, ...seen })}`)
+}
 const shownText = (page) => page.evaluate(() => document.querySelector('.paper-view')?.innerText ?? document.body.innerText)
 
 let app = null
@@ -169,6 +208,10 @@ try {
     await route.fallback()
   })
   await dismissNotices(page)
+  await page.evaluate(() => {
+    Object.assign(window, { __beautifyTest: true, __inkDropTrace: [], __inkSaveTrace: [], __penDowns: [] })
+    window.addEventListener('pointerdown', (event) => window.__penDowns.push(`${event.pointerType} on ${event.target.tagName} ${String(event.target.className?.baseVal ?? event.target.className).slice(0, 80)}`), true)
+  })
   await openSettings(page)
   await signIn(page)
   ok('the laptop is signed in', await until(async () => (await page.locator('#settings-sync-account .sync-account-name').first().innerText({ timeout: 2000 }).catch(() => null)) === ACCOUNT, 'account', 90_000).then(() => true, () => false))
@@ -190,8 +233,11 @@ try {
   /**
    * One conflict: the tablet and the laptop change the same line; the laptop's version becomes the conflict copy.
    * `openCopy`: the copy is the note open in pen mode (else the note itself). The user keeps the copy's version.
+   * `latePage`: the page of the chosen version takes 7 s to read, and the stroke is drawn before it is there.
    */
-  const round = async (label, openCopy) => {
+  const round = async (label, openCopy, { latePage = false } = {}) => {
+    const treeMarks = ['hold-tree', 'held-tree'].map((name) => `${profile.dialogs}.${name}`)
+    const slowReads = path.join(profile.configHome, 'ink-writes.json')
     // Both devices hold the laptop's latest version first (the previous round's stroke is uploaded and pulled).
     for (let index = 0; index < 4; index += 1) { await page.keyboard.press('Control+w'); await sleep(300) }
     await sleep(2500)
@@ -213,11 +259,17 @@ try {
     await clearConflictNotices(page)
     await page.locator('.conflict-list button', { hasText: 'Aufgaben' }).first().click({ timeout: 30_000 })
     await page.locator('.conflict-version.is-copy .conflict-keep').first().click({ timeout: 30_000 })
+    if (latePage) {
+      fs.writeFileSync(slowReads, JSON.stringify({ companion: 7000, read: 7000, of: 'Aufgaben.famd' }))
+      // The list of notes comes after the note has opened, and with it the change of the resolution asks for the page once more.
+      fs.writeFileSync(treeMarks[0], '1')
+    }
     await page.locator('.conflict-confirm .primary-button').first().click()
     const notice = await until(async () => {
       const text = await page.locator('.conflict-notice').allInnerTexts().catch(() => [])
       return text.find((entry) => /gilt jetzt|nicht gelöst|geändert/u.test(entry)) ?? null
-    }, 'resolution notice', 90_000).catch(() => null)
+    }, 'resolution notice', latePage ? 40_000 : 90_000).catch(() => null)
+    if (latePage) for (const mark of treeMarks) fs.rmSync(mark, { force: true })
     ok(`${label}: no "not saved" refusal; the resolution reports success`, Boolean(notice) && /gilt jetzt auf allen Geräten/u.test(notice), notice ?? 'no notice')
     await page.locator('.conflict-notice button', { hasText: 'Ausblenden' }).first().click().catch(() => undefined)
     ok(`${label}: the conflict copy is gone`, copies().length === 0, copies().join(','))
@@ -226,19 +278,26 @@ try {
 
     // The open tab shows the chosen version (the copy's tab moved to the note), and the board never writes the replaced ink back.
     ok(`${label}: the open note shows the chosen text`, await until(async () => (await shownText(page)).includes(chosen.text.split('\n').at(-1)) || null, 'reloaded text', 20_000).then(() => true, () => false))
-    await sleep(4000)
-    ok(`${label}: after the idle pack the archive still holds the chosen version`, JSON.stringify(await readArchive(target)) === JSON.stringify(chosen), JSON.stringify(await readArchive(target)))
+    if (!latePage) await sleep(4000)
+    if (!latePage) ok(`${label}: after the idle pack the archive still holds the chosen version`, JSON.stringify(await readArchive(target)) === JSON.stringify(chosen), JSON.stringify(await readArchive(target)))
 
+    if (latePage) await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 }).catch(() => undefined)
     // A stroke drawn after the resolution lands in the note's archive, on top of the chosen ink, and nowhere else.
     if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) await openNoteInPenMode(page)
     await drawOn(page, 0.5)
     const drawn = await until(async () => { const note = await readArchive(target); return note.strokes === chosen.strokes + 1 ? note : null }, 'new stroke packed', 30_000).catch(() => null)
+    if (!drawn) await whereIsIt(page)
+    if (latePage) fs.rmSync(slowReads, { force: true })
     ok(`${label}: a stroke drawn after the resolution reaches the archive, on top of the chosen ink`, Boolean(drawn) && drawn.text === chosen.text, JSON.stringify(await readArchive(target)))
     ok(`${label}: no file beside the note (the removed copy is not written again)`, strays().length === 0, strays().join(','))
     return chosen
   }
 
-  await round('copy-open', true)
+  part: {
+  if (part !== 'rest') await round('copy-open', true)
+  if (part === 'first') break part
+  if (part !== 'rest') await round('late-page', true, { latePage: true })
+  if (part === 'late') break part
 
   /** Starts a resolution with a slow copy delete and runs `during` while it waits; returns the chosen version. */
   const slowRound = async (label, { openCopy, pen, keep, during, before }) => {
@@ -363,6 +422,7 @@ try {
   const restarted = await readArchive(target)
   ok('after a restart the stroke is still there', restarted.strokes === chosen.strokes + 1 && restarted.text === chosen.text, JSON.stringify(restarted))
   ok('and nothing beside the note', strays().length === 0, strays().join(','))
+  }
 } catch (error) {
   ok('check ran', false, error?.stack || error)
 } finally {

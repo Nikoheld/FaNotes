@@ -537,6 +537,8 @@ run: try {
   await anna.shares.remove(shareId)
   await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.md') === null, 'revoked share disappears from the recipient')
   assert.equal(ben.shares.getState().shares.length, 0)
+  // The files go first; that the share ended is told once they are gone.
+  await until(() => ben.events.gone.length > 0, 'the recipient is told that the share ended')
   assert.equal(ben.events.gone.length, 1)
   assert.equal(ben.events.gone[0].why, 'revoked')
   assert.equal(anna.host.text('Schule/Mathe.md'), 'Offline bearbeitet.', 'the owner keeps their own note')
@@ -749,7 +751,8 @@ run: try {
     const packing = await ben.shares.openLive(bpath, () => typed)
     ben.app.prepare = async () => undefined
     assert.ok(packing.note)
-    assert.equal(packing.note.diverged, typed, 'text typed while the file was packed is kept (as a copy), not replaced by the shared text')
+    assert.equal(packing.note.ytext.toString(), typed, 'text typed while the file was packed is in the shared text')
+    assert.equal(packing.note.diverged, null, 'and needs no copy')
     await packing.note.close()
     ben.host.put(bpath, start)
 

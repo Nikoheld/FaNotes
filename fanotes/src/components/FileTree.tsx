@@ -70,6 +70,7 @@ import { useRowInView, useRowsInView, type RowsInView } from '../lib/rowsInView'
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 import { canPopOut } from '../lib/notePopout'
+import { holdTypingForNewNote, noNewNote, takeNewNoteTyping, typingNotTaken, type HeldKey } from '../lib/editorHandoff'
 import { whenPointerLeavesSidebar } from '../lib/sidebarDrag'
 import { windowTop } from '../lib/windowTop'
 
@@ -115,6 +116,9 @@ export type FileTreeProps = {
   onKeepOpen?: (relativePath: string) => void
   /** Resolves to the entry's new path when it was renamed. */
   onRename: (relativePath: string, nextName: string) => MaybePromise<string | void>
+  /** Enter gave a new note its name: what is typed from now on is meant for its text. `onNewNoteNamed` follows once it has the name. */
+  onNewNoteNaming?: () => void
+  onNewNoteNamed?: (relativePath: string) => void
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
   onMove: (relativePath: string, destFolder: string) => MaybePromise<string | void>
   /** Several are moved in one go: returns the `onMove` for these. */
@@ -171,8 +175,24 @@ type ContextMenuState = {
 
 type RenameState = {
   entry: VaultEntry
+  /** A note that was just made gets its first name. */
+  newNote?: boolean
+  /** Enter was pressed before the field was there. */
+  enter?: boolean
   value: string
   error?: string
+}
+
+/** What was typed before the name field was there: the name so far, and after an Enter the keys that came after it. */
+const typedName = (keys: readonly HeldKey[]): { text: string; clear: boolean; rest: HeldKey[] | null } => {
+  let text = ''
+  let clear = false
+  for (const [index, key] of keys.entries()) {
+    if (typeof key === 'string') text += key
+    else if (key.key === 'Backspace') { text = [...text].slice(0, -1).join(''); clear = true }
+    else if (key.key === 'Enter') return { text, clear, rest: keys.slice(index + 1) }
+  }
+  return { text, clear, rest: null }
 }
 
 const collator = new Intl.Collator('de', { numeric: true, sensitivity: 'base' })
@@ -512,6 +532,8 @@ export const FileTree = memo(function FileTree({
   onError,
   onKeepOpen,
   onRename,
+  onNewNoteNaming,
+  onNewNoteNamed,
   onMove,
   onMoveMany,
   onTrash,
@@ -682,7 +704,7 @@ export const FileTree = memo(function FileTree({
   useEffect(() => {
     if (!renameRequest || handledRenameRef.current === renameRequest.token) return undefined
     if (Date.now() - renameRequest.token > 10000) return undefined
-    const entry = entries.find((item) => item.relativePath === renameRequest.path)
+    const entry = collectEntries(entries).get(renameRequest.path)
     if (!entry) return undefined
     const timer = window.setTimeout(() => {
       handledRenameRef.current = renameRequest.token
@@ -691,7 +713,7 @@ export const FileTree = memo(function FileTree({
         parentFolders(entry.relativePath).forEach((path) => next.add(path))
         return next
       })
-      setRenaming({ entry, value: entry.name })
+      setRenaming({ entry, value: entry.name, newNote: entry.kind === 'file' })
     }, 250)
     return () => window.clearTimeout(timer)
   }, [renameRequest, entries])
@@ -748,7 +770,16 @@ export const FileTree = memo(function FileTree({
     const extensionIndex =
       renaming.entry.kind === 'file' ? renaming.value.lastIndexOf('.') : -1
     input.setSelectionRange(0, extensionIndex > 0 ? extensionIndex : renaming.value.length)
+    // What was typed while the new entry was being made is its name (lib/editorHandoff); after an Enter it is text of the new note.
+    const { text, clear, rest } = typedName(takeNewNoteTyping())
+    // In the field at once, the cursor behind it: the next key may come before the next drawing.
+    if (text || clear) input.setRangeText(text, input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end')
+    const value = input.value
+    if (rest && renaming.newNote) holdTypingForNewNote(rest)
+    else if (rest) typingNotTaken(rest)
+    if (text || clear || rest) setRenaming((current) => (current ? { ...current, value, enter: rest !== null } : current))
   }, [renaming?.entry.relativePath])
+  useEffect(() => { if (renaming?.enter) renameInputRef.current?.form?.requestSubmit() }, [renaming?.enter])
 
   const rememberTreeScroll = (event: { button: number; currentTarget: EventTarget | null }) => {
     if (event.button !== 0 || !(event.currentTarget instanceof Element)) return
@@ -816,15 +847,21 @@ export const FileTree = memo(function FileTree({
     // Enter or the check button keeps focus in the tree; a blur commit must not steal it from where the user went.
     const restoreFocus = Boolean(event)
     if (!renaming || renameBusy) return
-    const nextName = renaming.value.trim()
+    // The field itself: a name that waited for it is in there a moment before the next drawing.
+    const nextName = (renameInputRef.current ?? renaming).value.trim()
     if (!nextName) {
+      noNewNote()
       if (restoreFocus) setRenaming({ ...renaming, error: 'Der Name darf nicht leer sein.' })
       else setRenaming(null)
       return
     }
+    // A new note goes on with its text. The list would take the letters as a search and a space would open the note it found.
+    const intoText = restoreFocus && renaming.newNote === true && onNewNoteNamed !== undefined
+    if (intoText) onNewNoteNaming?.()
     if (nextName === renaming.entry.name) {
       setRenaming(null)
-      if (restoreFocus) focusRowByPath(renaming.entry.relativePath)
+      if (intoText) onNewNoteNamed(renaming.entry.relativePath)
+      else if (restoreFocus) focusRowByPath(renaming.entry.relativePath)
       return
     }
 
@@ -847,8 +884,11 @@ export const FileTree = memo(function FileTree({
         })
       }
       setRenaming(null)
-      if (restoreFocus) focusRowByPath(typeof nextPath === 'string' && nextPath ? nextPath : oldPath)
+      const now = typeof nextPath === 'string' && nextPath ? nextPath : oldPath
+      if (intoText) onNewNoteNamed(now)
+      else if (restoreFocus) focusRowByPath(now)
     } catch (error) {
+      noNewNote()
       // The person went on somewhere else: the row takes its old name back and the reason shows in a message, not over the next row.
       if (!restoreFocus && onError) { setRenaming(null); onError(errorMessage(error)) } else {
         setRenaming((current) =>
@@ -1087,7 +1127,9 @@ export const FileTree = memo(function FileTree({
       setContextMenu({ entry, x: rect.left + 28, y: rect.bottom })
       return
     }
-    if (keyOf(event).length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    // A space goes on with a name that is being typed ("ma 2"); on its own it opens the row.
+    const searching = typeAheadRef.current.text !== '' && Date.now() - typeAheadRef.current.at <= 700
+    if (keyOf(event).length === 1 && (event.key !== ' ' || searching) && !event.ctrlKey && !event.metaKey && !event.altKey) {
       // Type-ahead like a file manager: "ma" jumps to the next row starting with "ma".
       const now = Date.now()
       const state = typeAheadRef.current
@@ -1096,6 +1138,7 @@ export const FileTree = memo(function FileTree({
       const rows = visibleRowButtons()
       const start = rows.indexOf(row as HTMLButtonElement)
       const ordered = [...rows.slice(start + (state.text.length === 1 ? 1 : 0)), ...rows.slice(0, start + (state.text.length === 1 ? 1 : 0))]
+      if (event.key === ' ') event.preventDefault()
       const match = ordered.find((button) => (button.textContent ?? '').trim().toLocaleLowerCase('de').startsWith(state.text))
       if (match) { event.preventDefault(); match.focus() }
       return
@@ -1591,7 +1634,7 @@ export const FileTree = memo(function FileTree({
         >
           <div className="file-tree__menu-head">
             <span style={contextMenu.entry.color ? { '--folder-color': contextMenu.entry.color } as CSSProperties : undefined}>{contextMenu.entry.kind === 'folder' ? <FolderOpen size={16} /> : officeKindOf(contextMenu.entry) === 'word' ? <FileType2 size={16} /> : officeKindOf(contextMenu.entry) === 'powerpoint' ? <Presentation size={16} /> : officeKindOf(contextMenu.entry) === 'excel' ? <FileSpreadsheet size={16} /> : isPdfEntry(contextMenu.entry) ? <File size={16} /> : isImageEntry(contextMenu.entry) ? <FileImage size={16} /> : isHtmlEntry(contextMenu.entry) ? <Globe size={16} /> : isStoryEntry(contextMenu.entry) ? <BookOpen size={16} /> : <FileText size={16} />}</span>
-            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : officeKindOf(contextMenu.entry) === 'excel' ? 'Excel-Tabelle' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isHtmlEntry(contextMenu.entry) ? 'Webseite' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong>{displayName(contextMenu.entry)}</strong></div>
+            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : officeKindOf(contextMenu.entry) === 'excel' ? 'Excel-Tabelle' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isHtmlEntry(contextMenu.entry) ? 'Webseite' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong data-i18n-ignore>{displayName(contextMenu.entry)}</strong></div>
           </div>
           {contextMenu.entry.kind === 'folder' && (
             <>

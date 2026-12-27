@@ -198,7 +198,7 @@ export function StatisticsPage({ settings, update, syncState }: {
       <div className="stat-tiles">
         {stats ? (
           <>
-            <Tile icon={<FileText size={15} />} value={fmt.n(stats.totals.notes)} label="Notizen" />
+            <Tile icon={<FileText size={15} />} value={fmt.n(stats.totals.notes)} label="Notizen & PDFs" />
             <Tile icon={<HardDrive size={15} />} value={fmt.bytes(stats.totals.bytes)} label="Größe des Vaults" />
             <Tile icon={<PenLine size={15} />} value={fmt.n(stats.writing.wordsTyped + stats.writing.storyWords)} label="Wörter getippt" />
             <Tile icon={<Flame size={15} />} value={fmt.n(stats.activity.streak.current)} label="Tage in Folge" hint={`${uiSentence('Rekord', 'best')} ${stats.activity.streak.longest}`} />
@@ -348,7 +348,7 @@ export function StatisticsPage({ settings, update, syncState }: {
             {syncState.info && <div><dt>Geräte</dt><dd data-i18n-ignore>{syncState.info.devices.map((device) => device.name).join(', ') || '–'}</dd></div>}
             {accountStore && <div><dt>Statistik</dt><dd>{syncedStats ? 'Mit dem Konto synchronisiert' : 'Nur auf diesem Gerät'}</dd></div>}
           </dl>
-        ) : <Empty>Sync ist nicht eingerichtet. Melde dich unter Sync an, um hier den Stand zu sehen.</Empty>}
+        ) : <Empty>Sync ist nicht eingerichtet. Melde dich in den Einstellungen unter „Konto & Sync“ an, um hier den Stand zu sehen.</Empty>}
       </Card>
 
     </div>

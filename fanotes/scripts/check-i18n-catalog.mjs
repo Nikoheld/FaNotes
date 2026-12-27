@@ -68,7 +68,7 @@ const harvest = () => {
       pattern.lastIndex = 0
       for (const match of text.matchAll(pattern)) found.add(match[1].trim())
     }
-    for (const required of ['Blatt', 'Werkzeuge', 'Vault-Wurzel', 'In Vault-Wurzel', 'Finde alles wieder', 'Pinsel', 'Zeilenabstand', 'Datenerfassung', 'In FaNotes integriert', 'Aktueller Strich', 'Trainingspaket', 'Frei', 'Breite']) {
+    for (const required of ['Blatt', 'Werkzeuge', 'Oberste Ebene', 'Auf der obersten Ebene', 'Finde alles wieder', 'Pinsel', 'Zeilenabstand', 'Datenerfassung', 'In FaNotes integriert', 'Aktueller Strich', 'Trainingspaket', 'Frei', 'Breite']) {
       if (text.includes(`'${required}'`) || text.includes(`>${required}<`) || text.includes(`>${required}</`) || text.includes(`>${required}</strong>`) || text.includes(required)) found.add(required)
     }
   }
@@ -304,7 +304,7 @@ const runOnce = async () => {
   assert.ok(harvested.includes('Experimentell'), 'harvest missed Experimentell')
   assert.ok(harvested.includes('Blatt'), 'harvest missed Blatt toolbar chrome')
   assert.ok(harvested.includes('Werkzeuge'), 'harvest missed Werkzeuge palette group')
-  assert.ok(harvested.includes('Vault-Wurzel'), 'harvest missed Vault-Wurzel palette detail')
+  assert.ok(harvested.includes('Auf der obersten Ebene'), 'harvest missed the top level palette detail')
   assert.ok(harvested.includes('Finde alles wieder'), 'harvest missed search empty-state')
   assert.ok(harvested.includes('Pinsel'), 'harvest missed art-studio Pinsel')
   assert.ok(harvested.includes('Zeilenabstand'), 'harvest missed handwriting dialog Zeilenabstand')

@@ -81,7 +81,12 @@ export function ToolbarMenu({ label, icon, children, disabled = false, defaultOp
       className="ftb-popover"
       role="menu"
       aria-label={panelLabel ?? label}
-      onKeyDown={isolate ? (event) => { onPanelKeyDown(event); event.stopPropagation() } : onPanelKeyDown}
+      onKeyDown={(event) => {
+        // Handled here: an isolated panel keeps its keys from the document, and this Escape means the menu, not what lies under it.
+        if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); setOpen(false); return }
+        onPanelKeyDown(event)
+        if (isolate) event.stopPropagation()
+      }}
       onPointerDown={isolate ? (event) => event.stopPropagation() : undefined}
       style={place ? { left: place.left, top: place.top, maxHeight: place.maxHeight } : { left: 0, top: 0, visibility: 'hidden' }}
       onClick={(event) => {

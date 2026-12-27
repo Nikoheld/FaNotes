@@ -6,7 +6,7 @@
 //      devices with the account name (proven by the sync session); the owner sees that name as presence.
 //   4. Signing out brings the device name back; nothing is lost.
 //   5. The merged page has no repeated elements; old page names find it.
-// Not in CI (needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=…/playwright-core/index.js node scripts/check-account-username-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=…/playwright-core/index.js node scripts/check-account-username-e2e.mjs
 // FANOTES_ACCOUNT_SHOTS=<dir> writes the screenshots of the page (light and dark).
 import fs from 'node:fs'
 import path from 'node:path'
@@ -144,7 +144,7 @@ try {
   await closeSettings(pageA)
   const linkA = launch(deviceA, [`fanotes://share/${ID}`])
   apps.push(linkA)
-  await pageA.getByRole('button', { name: 'Vault-Wurzel' }).click({ timeout: 30_000 })
+  await pageA.getByRole('button', { name: 'Oberste Ebene' }).click({ timeout: 30_000 })
   ok('the signed-in account joins with its username, verified by the session', await until(async () => (await record()).editors?.some((person) => person.name === ACCOUNT && person.account === ACCOUNT), 'account joined', 30_000).then(() => true, () => false), JSON.stringify((await record()).editors))
   ok('no name was asked for: the account username is used', (await pageA.locator('.share-username-dialog').count()) === 0)
   const joinedA = () => fs.readdirSync(deviceA.vault).find((name) => /^Hotel.*\.md$/u.test(name))
@@ -169,7 +169,7 @@ try {
   await closeSettings(pageB)
   const linkB = launch(deviceB, [`fanotes://share/${ID}`])
   apps.push(linkB)
-  await pageB.getByRole('button', { name: 'Vault-Wurzel' }).click({ timeout: 30_000 })
+  await pageB.getByRole('button', { name: 'Oberste Ebene' }).click({ timeout: 30_000 })
   ok('the second device joins as the same person (one entry, no new name)', await until(async () => {
     const people = (await record()).editors ?? []
     return people.filter((person) => person.name === ACCOUNT).length === 1 && !people.some((person) => person.name === 'handy.b')

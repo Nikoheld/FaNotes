@@ -14,8 +14,8 @@ const require = createRequire(import.meta.url)
 const famd = require('../electron/famd.cjs')
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run']).status === 0
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skip) { console.log(`note insert large: skipped (${skip})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('note insert large: skipped (no playwright-core; set PLAYWRIGHT_CORE)'); process.exit(0) }
+if (skip) { console.log(`note insert large: skipped (${skip})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('note insert large: skipped (no playwright-core; set PLAYWRIGHT_CORE)'); process.exit(77) }
 
 const { ok, failed, count } = createReporter()
 const PAGES = 200

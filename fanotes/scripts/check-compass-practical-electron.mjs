@@ -19,8 +19,8 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
   : !xvfb ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skipReason) { console.log(`compass practical electron: skipped (${skipReason})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('compass practical electron: skipped (no playwright-core)'); process.exit(0) }
+if (skipReason) { console.log(`compass practical electron: skipped (${skipReason})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('compass practical electron: skipped (no playwright-core)'); process.exit(77) }
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const VARIANT = process.env.COMPASS_VARIANT === 'before' ? 'before' : 'after'
 const NEW = VARIANT === 'after'
@@ -610,14 +610,14 @@ try {
     await page.mouse.move(here.x, here.y)
     await page.keyboard.down('Control')
     for (let i = 0; i < 400; i += 1) {
-      const now = Number((await page.locator('button', { hasText: /^\d+%$/ }).first().textContent()).replace('%', ''))
+      const now = Number((await page.locator('button', { hasText: /^\d+\s?%$/u }).first().textContent()).replace('%', ''))
       if (percent > 100 ? now >= percent : now <= percent) break
       await page.mouse.wheel(0, percent > now ? -24 : 24)
       await sleep(150)
     }
     await page.keyboard.up('Control')
     await sleep(900)
-    zoomPct = Number((await page.locator('button', { hasText: /^\d+%$/ }).first().textContent()).replace('%', ''))
+    zoomPct = Number((await page.locator('button', { hasText: /^\d+\s?%$/u }).first().textContent()).replace('%', ''))
     await refreshRect()
   }
   for (const percent of [50, 300]) {

@@ -7,7 +7,7 @@
 //      second instance), has no username yet, sets one (claimed on the server), picks a folder, gets the note.
 //   3. Typing in one app appears in the other and in the browser page within about a second; both typing at the
 //      same moment in different places keeps both; the owner's file on disk ends with the merged text.
-// Not in CI (needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=… node scripts/check-public-share-live-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=… node scripts/check-public-share-live-e2e.mjs
 // FANOTES_COLLAB_SHOTS=<dir> writes the screenshot pair (owner and joiner window).
 import fs from 'node:fs'
 import path from 'node:path'
@@ -93,7 +93,7 @@ try {
   ok('a name that is too short is refused', await dialog.getByRole('button', { name: 'Festlegen' }).isDisabled())
   await dialog.locator('input').fill('anna')
   await dialog.getByRole('button', { name: 'Festlegen' }).click()
-  await joinerPage.getByRole('button', { name: 'Vault-Wurzel' }).click({ timeout: 15_000 })
+  await joinerPage.getByRole('button', { name: 'Oberste Ebene' }).click({ timeout: 15_000 })
   const joinedFile = () => fs.readdirSync(joiner.vault).find((name) => /r.servation.*\.md$/u.test(name))
   await until(() => Boolean(joinedFile()), 'joined file', 20_000).catch(() => undefined)
   const joinedPath = path.join(joiner.vault, joinedFile() ?? 'missing.md')

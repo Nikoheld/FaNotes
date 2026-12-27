@@ -85,7 +85,7 @@ try {
   // calendar mapping
   const events = calendar.schoolCalendarEvents(base)
   assert.equal(events.length, 3)
-  assert.ok(events.every((event) => event.id.startsWith('school:') && event.calendarId === 'school'))
+  assert.ok(events.every((event) => event.id.startsWith('school:') && event.calendarId === 'school-timetable'), 'not the id of the own calendar Schule')
   const cancelledEvent = calendar.schoolCalendarEvents({ ...base, events: [lesson('l1', '2026-12-08', '08:00', '08:45', 'Mathe', { marker: 'cancelled' })], exams: [] })[0]
   assert.equal(calendar.schoolInfo(cancelledEvent).state, 'cancelled')
   assert.equal(calendar.schoolInfo(events.find((event) => event.id.includes('e1'))).kind, 'exam')
@@ -348,7 +348,7 @@ let playwright = null
 if (process.env.FANOTES_SCHOOL_DESKTOP === '1' && fs.existsSync(join(root, 'dist', 'index.html'))) {
   try { playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { /* skipped below */ }
 }
-if (!playwright || !xvfb || !fs.existsSync(electron)) { console.log('school kanti: desktop part skipped'); process.exit(0) }
+if (!playwright || !xvfb || !fs.existsSync(electron)) { console.log('school kanti: desktop part skipped'); process.exit(process.env.FANOTES_SCHOOL_DESKTOP === '1' ? 77 : 0) }
 const chromium = playwright.chromium ?? playwright.default.chromium
 const temporary = fs.mkdtempSync(join(process.env.TMPDIR || os.tmpdir(), 'fanotes-school-'))
 process.on('exit', () => { try { fs.rmSync(temporary, { recursive: true, force: true }) } catch { /* best effort */ } })

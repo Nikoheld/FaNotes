@@ -13,7 +13,7 @@ const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
   console.log('live collaboration editor check skipped (no chromium / playwright-core)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -214,8 +214,8 @@ try {
   })
   await scene('saved in the middle of the join', async () => {
     await typeAtFirstLine('A')
-    await page.evaluate(() => window.__editor.current.settleHeldTyping())
-    assert.equal(await appText(), 'TitelA\n\nErster Absatz.\n', 'the app has the text at once')
+    // What the editor reported in the very call: the page itself is drawn a moment later.
+    assert.equal(await page.evaluate(() => { window.__editor.current.settleHeldTyping(); return window.__reported }), 'TitelA\n\nErster Absatz.\n', 'the app has the text at once')
     assert.equal(await page.getAttribute('.cm-content', 'contenteditable'), 'false', 'the join goes on')
     await page.keyboard.type('B')
     await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\nBen\n'))
@@ -265,6 +265,61 @@ try {
     await page.waitForFunction(() => /4/u.test(window.__text(0)), null, { timeout: 3000 }).catch(() => undefined)
     assert.match(await text(0), /^Titel1zwei\n\s*drei\s*4\n\nErster Absatz\.\n$/u)
   })
+  // Typed while the note was still being opened (lib/editorHandoff): the editor that mounts may be locked for the join or for good.
+  const typedBefore = async (path, state) => {
+    await locked()
+    await page.evaluate(() => { window.__lost.length = 0; window.__reported = undefined })
+    await page.locator('.cm-line').first().click()
+    await page.evaluate((chosen) => { window.__choose(chosen, true); window.__joinState({ shown: false }) }, path)
+    await page.waitForFunction(() => !document.querySelector('.cm-content'))
+    await page.keyboard.type('abx')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Enter')
+    await page.keyboard.type('c')
+    await page.evaluate((next) => window.__joinState({ shown: true, ...next }), { path, ...state })
+    await page.waitForSelector('.cm-content')
+    await page.waitForTimeout(200)
+  }
+  await scene('typed before the note of a friend is there', async () => {
+    await typedBefore('Friend.md', { joining: true })
+    assert.equal(await text(0), LOCAL, 'nothing goes into the note before the join')
+    await page.keyboard.type('d')
+    await page.evaluate(() => window.__joined('Titel\n\nErster Absatz.\nBen\n'))
+    await until('ab\ncdTitel\n\nErster Absatz.\nBen\n', 'typed once, in order, beside the shared text')
+    assert.equal(await page.evaluate(() => window.__shared()), await text(0), 'the session has the same text')
+    assert.deepEqual(await page.evaluate(() => window.__lost), [])
+  })
+  await scene('typed before a note that may not be written is there', async () => {
+    await typedBefore('Reader.md', { joining: false, locked: true, mayWrite: false })
+    assert.equal(await text(0), LOCAL, 'the note stays as it is')
+    assert.equal(await page.evaluate(() => window.__reported ?? null), null, 'nothing is written')
+    assert.deepEqual(await page.evaluate(() => window.__lost), ['ab c'], 'what was not taken is named')
+  })
+  await scene('undo that waited reaches behind the note\'s earlier history', async () => {
+    // Three steps typed in the note, which is then left: it comes back with its history.
+    await locked()
+    await page.evaluate(() => window.__joinState({ joining: false, path: 'History.md' }))
+    await page.waitForFunction(() => document.querySelector('.cm-content')?.getAttribute('contenteditable') === 'true')
+    await page.evaluate(() => { window.__joinState({ shown: false }) })
+    await page.waitForFunction(() => !document.querySelector('.cm-content'))
+    await page.evaluate(() => { window.__joinState({ shown: true }) })
+    await page.waitForSelector('.cm-content')
+    await page.locator('.cm-line').first().click()
+    await page.keyboard.press('End')
+    for (const step of ['1', '2', '3']) { await page.keyboard.type(step); await page.waitForTimeout(650) }
+    assert.equal(await text(0), 'Titel123\n\nErster Absatz.\n')
+    await page.evaluate(() => { window.__choose('History.md', true); window.__joinState({ shown: false }) })
+    await page.waitForFunction(() => !document.querySelector('.cm-content'))
+    await page.keyboard.type('a')
+    for (const key of ['Control+z', 'Control+z', 'b', 'Enter', 'c']) await page.keyboard.press(key)
+    await page.evaluate(() => window.__joinState({ shown: true }))
+    await page.waitForSelector('.cm-content')
+    await until('Titel12b\nc\n\nErster Absatz.\n', 'a and 3 are undone, everything typed after that is there')
+  })
+  await scene('a change in no history when Enter waited', async () => {
+    assert.equal(await page.evaluate(() => window.__typeUnrecorded()), '>a\nbalt')
+  })
+  await page.evaluate(() => window.__joinState({ path: undefined }))
   await scene('two thousand keys', async () => {
     await typeAtFirstLine('')
     await page.evaluate(() => { const target = document.querySelector('.cm-content'); for (let index = 0; index < 2000; index += 1) target.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true })) })

@@ -17,7 +17,7 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   const app = read('src/App.tsx')
   assert.match(app, /className="tabs-menu tabs-close-all"/u, 'button in the tab bar')
   assert.match(app, /Alle Notizen schließen \(Strg\+Umschalt\+W\)/u, 'tooltip with shortcut')
-  assert.match(app, /id: 'close-all-tabs'[^\n]*shortcut: 'Ctrl ⇧ W'/u, 'palette entry')
+  assert.match(app, /id: 'close-all-tabs'[^\n]*shortcut: 'Strg\+Umschalt\+W'/u, 'palette entry')
   assert.match(app, /onCloseAll=\{/u, 'tab menu entry')
   const en = JSON.parse(read('resources/i18n/en.json'))
   for (const key of ['Alle Notizen schließen', 'Alle schließen']) assert.ok(en[key], `en.json: ${key}`)
@@ -32,7 +32,7 @@ if (process.env.FANOTES_QOL_CLOSE_ALL_DESKTOP === '1' && fs.existsSync(path.join
 }
 if (!playwright || !xvfb || !fs.existsSync(electron)) {
   console.log('qol close-all: desktop part skipped (set FANOTES_QOL_CLOSE_ALL_DESKTOP=1, run vite build, and provide xvfb-run + PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(process.env.FANOTES_QOL_CLOSE_ALL_DESKTOP === '1' ? 77 : 0) // asked for and not run: skipped
 }
 
 const chromium = playwright.chromium ?? playwright.default.chromium
@@ -99,7 +99,10 @@ try {
   ok('no button with a single tab', await button.count() === 0)
   // Double clicks: a single one opens the preview tab, which the next note replaces.
   await row('Beta').dblclick()
+  // The last choice wins: Gamma chosen while Beta is still being read would leave Beta without a tab.
+  await page.locator('.note-tab', { hasText: 'Beta' }).waitFor({ timeout: 20_000 })
   await row('Gamma').dblclick()
+  await page.locator('.note-tab', { hasText: 'Gamma' }).waitFor({ timeout: 20_000 })
   await pause(500)
   ok('three tabs are open', await tabCount() === 3, await tabCount())
   ok('the button appears with 2+ tabs', await button.count() === 1)

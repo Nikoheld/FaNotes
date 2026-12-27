@@ -43,15 +43,17 @@ type DialogProps = {
   doc: ToolbarDoc
   active: ActiveProfile
   activePath: string | null
+  /** The toolbar the dialog was opened from: its tab is shown first. */
+  initialSurface?: ToolbarSurfaceId
   onChange: Change
   onClose: () => void
 }
 
 /** "Werkzeugleiste anpassen": the items of every note toolbar, per profile. Every edit is saved at once. */
-export function ToolbarCustomizeDialog({ doc, active, activePath, onChange, onClose }: DialogProps) {
+export function ToolbarCustomizeDialog({ doc, active, activePath, initialSurface = 'format', onChange, onClose }: DialogProps) {
   const titleId = useId()
   const [editId, setEditId] = useState(active.id)
-  const [surfaceId, setSurfaceId] = useState<ToolbarSurfaceId>('format')
+  const [surfaceId, setSurfaceId] = useState<ToolbarSurfaceId>(initialSurface)
   const [naming, setNaming] = useState<'new' | 'rename' | 'duplicate' | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
 

@@ -4,6 +4,8 @@
 //   2. the pen is on the sheet when the switch would happen: the stroke is whole
 //   3. a stroke that takes longer than any wait of the app (12 s): the note changes only after it, and it is whole
 //   4. the way back, where the picture of the note is shown before its board: a stroke made on that picture is that note's
+//   7. a stroke on that picture, and then the note does not open after all (the other one is clicked again), or is left before it
+//      has its board: the message says that the stroke waits, and it is on its note, once, as soon as that is opened
 //   5. the old order, forced: the waiting for the leaving note is taken out, its board goes with the pen down and strokes unsaved
 //      while the next note is open already. Every save still writes the note its board was made for (`inkSaveNote`)
 //   6. strokes made while a PDF note opens are in one of the two notes afterwards, and stay on the sheet
@@ -16,7 +18,7 @@ import path from 'node:path'
 import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop } from './lib/desktop-flow.mjs'
 
-const skip = (why) => { console.log(`ink-note-switch-electron: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`ink-note-switch-electron: skipped (${why})`); process.exit(77) }
 if (process.env.FANOTES_SKIP_BROWSER === '1') skip('FANOTES_SKIP_BROWSER=1')
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
@@ -78,11 +80,14 @@ try {
   const box = await page.locator('.lw-drawing-board canvas').first().boundingBox()
   let lane = 0
   let made = 0
-  const stroke = async (moves = 10, wait = 6) => {
-    const x = Math.max(box.x, 0) + 90 + (lane % 6) * 125
-    const y = 200 + (Math.floor(lane / 6) % 9) * 34
+  const spot = () => {
+    const at = [Math.max(box.x, 0) + 90 + (lane % 6) * 125, 200 + (Math.floor(lane / 6) % 9) * 34]
     lane += 1
     made += 1
+    return at
+  }
+  const stroke = async (moves = 10, wait = 6) => {
+    const [x, y] = spot()
     await pen('mousePressed', x, y)
     for (let i = 1; i <= moves; i += 1) { await pen('mouseMoved', x + i * (90 / moves), y + (i % 2 ? 9 : 0)); await sleep(wait) }
     await pen('mouseReleased', x + 90, y)
@@ -205,6 +210,62 @@ try {
     }
     ok('PDF: a stroke in its first moments is saved', lost.length === 0, `lost after ${lost.join(', ') || '-'} ms`)
     await go('Links'); await settle()
+    made = sum(counts())
+  }
+
+  // ---- 7. the next note does not open after all, or is left at once ---------------------------------------------------
+  for (const [what, leaves] of [['does not open after all', false], ['is left before it has its board', true]]) {
+    const WAITS = /ist noch nicht gespeichert\. Es kommt auf die Seite, sobald/u
+    let [seen, tried] = [0, 0]
+    const wrong = []
+    for (; tried < 4 && !seen; tried += 1) {
+      await page.waitForFunction(() => Number(document.documentElement.dataset.tabSnapshots) >= 2, null, { timeout: 12_000 }).catch(() => {})
+      const from = await openNow()
+      const target = from === 'Links' ? 'Rechts' : 'Links'
+      const at = NOTES.indexOf(target)
+      const before = counts()
+      await throttle(8)
+      // The note is only open a few frames after its picture came. So the window itself draws the stroke on the picture, and then
+      // the other note is chosen again, in the moment the picture appears.
+      if (!leaves) await page.evaluate(([title, x, y]) => {
+        window.__onPicture = false
+        const observer = window.__pictureObserver = new MutationObserver(() => {
+          if (!document.querySelector('.tab-snapshot')) return
+          observer.disconnect()
+          const sheet = document.elementFromPoint(x, y)
+          const send = (type, step) => sheet.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 77, pointerType: 'pen', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1, pressure: type === 'pointerup' ? 0 : 0.4, clientX: x + step * 15, clientY: y + (step % 2 ? 9 : 0) }))
+          send('pointerdown', 0)
+          for (let step = 1; step <= 6; step += 1) send('pointermove', step)
+          send('pointerup', 6)
+          ;[...document.querySelectorAll('.file-tree__name')].find((node) => node.textContent === title).click()
+          window.__onPicture = true
+        })
+        observer.observe(document.body, { subtree: true, childList: true })
+      }, [from, ...spot()])
+      await go(target)
+      if (!await page.waitForFunction((own) => (own ? window.__onPicture : Boolean(document.querySelector('.tab-snapshot'))), !leaves, { timeout: 5000, polling: 'raf' }).then(() => true, () => false)) {
+        // The app has no picture of that note yet: it takes one now that the note is open. Nothing was drawn.
+        await page.evaluate(() => window.__pictureObserver?.disconnect())
+        await settle()
+        continue
+      }
+      if (leaves) {
+        await stroke(4, 1)
+        await page.waitForFunction((name) => document.querySelector('.file-tree__item.is-active .file-tree__name')?.textContent === name, target, { timeout: 5000, polling: 'raf' }).catch(() => {})
+      }
+      if (leaves) await go(from)
+      const told = await page.waitForFunction((text) => new RegExp(text, 'u').test([...document.querySelectorAll('[class*="toast"]')].map((node) => node.innerText).join(' ')), WAITS.source, { timeout: 9000 }).then(() => true, () => false)
+      if (told) seen += 1
+      await throttle(1)
+      await sleep(1500)
+      if (counts()[1 - at] !== before[1 - at]) wrong.push(`${target}: in the other note`)
+      await go(target)
+      await settle(() => counts()[at] > before[at])
+      if (counts()[at] !== before[at] + 1 || counts()[1 - at] !== before[1 - at]) wrong.push(`${target}: ${before} -> ${counts()}`)
+    }
+    ok(`the next note ${what}: a stroke on its picture is in it, once`, tried > 0 && !wrong.length, wrong.join('; '))
+    // Left once it is shown, the note waits for the stroke itself, and mostly there is nothing to say.
+    if (!leaves) ok('and the message says that it waits for its note', seen > 0, `${seen} of ${tried}`)
     made = sum(counts())
   }
   const last = sum(counts())

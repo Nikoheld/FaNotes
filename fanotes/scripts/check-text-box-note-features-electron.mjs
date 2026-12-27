@@ -32,7 +32,7 @@ const app = await startTextBoxApp({
   settings: { theme: 'dark' },
   notes: { Kurz: { body: `${TABLE}\nNach` }, Kasten: { body: `# Kasten\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}.`).join('\n\n')}\n`, boxes }, Zweite: { body: `# Zweite\n\n${paragraph(1)}\n` } },
 })
-if (!app) process.exit(0)
+if (!app) process.exit(77)
 let { page } = app
 fs.writeFileSync(path.join(app.vault, 'rot.png'), Buffer.from(PNG, 'base64'))
 const shots = process.env.FANOTES_SHOT_DIR

@@ -145,7 +145,7 @@ export const Toolbar = memo(function Toolbar({ act, title, binderOpen, setBinder
         <button type="button" onClick={() => { act.addFootnote(); act.refocus() }}>{L('Fussnote', 'Footnote')} <kbd>Strg+Umschalt+O</kbd></button>
         <button type="button" onClick={() => { act.addComment(); act.refocus() }}><MessageSquarePlus size={14} /> {L('Kommentar', 'Comment')} <kbd>Strg+Umschalt+M</kbd></button>
         <button type="button" onClick={() => { act.insertBreak('page'); act.refocus() }}>{L('Seitenumbruch', 'Page break')} <kbd>Strg+Enter</kbd></button>
-        <button type="button" onClick={() => { act.insertBreak('scene'); act.refocus() }}>{L('Neue Szene ab hier', 'New scene from here')} <kbd>Strg+⇧+Enter</kbd></button>
+        <button type="button" onClick={() => { act.insertBreak('scene'); act.refocus() }}>{L('Neue Szene ab hier', 'New scene from here')} <kbd>Strg+Umschalt+Enter</kbd></button>
         <button type="button" onClick={() => { act.insertBreak('chapter'); act.refocus() }}>{L('Neues Kapitel ab hier', 'New chapter from here')} <kbd>Strg+Umschalt+C</kbd></button>
       </div>
     </details>

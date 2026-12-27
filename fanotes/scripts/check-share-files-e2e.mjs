@@ -8,7 +8,7 @@
 //   3. The joiner goes offline and draws, the owner draws too, the joiner comes back: both have every stroke, and
 //      the owner's .famd on disk holds all of them.
 //   4. A folder share with a PDF, a picture and a markdown note reaches the joiner and the browser.
-// Not in CI (needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=… node scripts/check-share-files-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && PLAYWRIGHT_CORE=… node scripts/check-share-files-e2e.mjs
 // FANOTES_SHARE_FILES_SHOTS=<dir> writes the screenshot pair (owner and joiner window) and the browser page.
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
@@ -198,7 +198,7 @@ const joinShare = async (profile, page, id, first) => {
     await dialog.locator('input').fill('anna')
     await dialog.getByRole('button', { name: 'Festlegen' }).click()
   }
-  await page.getByRole('button', { name: 'Vault-Wurzel' }).click({ timeout: 30_000 })
+  await page.getByRole('button', { name: 'Oberste Ebene' }).click({ timeout: 30_000 })
 }
 
 const apps = []

@@ -18,6 +18,7 @@ import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,14 +30,31 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** WorkManager has no startup initializer under Robolectric; the app's own start needs it. */
-class TestFaNotesApplication : FaNotesApplication() {
+open class TestFaNotesApplication : FaNotesApplication() {
     // A test runs the `.fanote` conversion itself: a round of the app's own clock would race with it.
     override val convertsAtStart: Boolean get() = false
+
+    private val handlerBefore = Thread.getDefaultUncaughtExceptionHandler()
+    private var ownHandler: Thread.UncaughtExceptionHandler? = null
 
     override fun onCreate() {
         // One WorkManager per test JVM: Robolectric makes a new application per test, WorkManager stays.
         runCatching { androidx.work.WorkManager.initialize(this, androidx.work.Configuration.Builder().setExecutor { it.run() }.build()) }
         super.onCreate()
+        ownHandler = Thread.getDefaultUncaughtExceptionHandler()
+    }
+
+    /**
+     * Robolectric calls it after each test. An app ends with its process, but here all tests of a shard share one: the handler for
+     * uncaught errors holds the one before it, and the work that packs open notes never ends. Either kept the application of every
+     * test, with its catalog and certificates, until the memory was full.
+     */
+    override fun onTerminate() {
+        graph.scope.cancel()
+        graph.engine.close()
+        // A handler somebody else has set since stays.
+        if (Thread.getDefaultUncaughtExceptionHandler() === ownHandler) Thread.setDefaultUncaughtExceptionHandler(handlerBefore)
+        super.onTerminate()
     }
 }
 

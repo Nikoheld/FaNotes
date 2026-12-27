@@ -19,8 +19,8 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
   : !xvfb ? 'no xvfb-run'
     : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skipReason) { console.log(`section first stroke: skipped (${skipReason})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('section first stroke: skipped (no playwright-core)'); process.exit(0) }
+if (skipReason) { console.log(`section first stroke: skipped (${skipReason})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('section first stroke: skipped (no playwright-core)'); process.exit(77) }
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
 const reporter = createReporter()
 const check = (name, pass, detail = '') => reporter.ok(name, pass, detail)
@@ -58,7 +58,8 @@ fs.mkdirSync(path.join(profile.vault, '.fanotes', 'worksheets'), { recursive: tr
 fs.writeFileSync(path.join(profile.vault, '.fanotes', 'worksheets', 'ws1.png'), png(120, 90))
 fs.writeFileSync(path.join(profile.vault, '.fanotes', 'worksheets', 'ws1.json'), JSON.stringify({
   schemaVersion: 1, id: 'ws1', title: 'Bild', kind: 'image', mimeType: 'image/png', sourceRelativePath: '.fanotes/worksheets/ws1.png', dataRelativePath: '.fanotes/worksheets/ws1.json',
-  createdAt: at, updatedAt: at, textBoxes: [], placement: { x: 0.62, y: 0.12, width: 0.25 }, aspect: 0.75,
+  // Room to follow one growth to the left (108 px); at 0.62 it is 1.4 px short and the sheet stays: check:picture-note-ink.
+  createdAt: at, updatedAt: at, textBoxes: [], placement: { x: 0.6, y: 0.12, width: 0.25 }, aspect: 0.75,
 }))
 const shots = process.env.SECTION_SHOTS || profile.temporary
 const app = launch(profile)

@@ -302,6 +302,7 @@ const SHORTCUT_WORDS: Readonly<Record<string, readonly [en: string, fr: string, 
   Entf: ['Del', 'Suppr', 'Canc'],
   Leertaste: ['Space', 'Espace', 'Spazio'],
   Mausrad: ['mouse wheel', 'molette', 'rotellina'],
+  Enter: ['Enter', 'Entrée', 'Invio'],
 }
 const SHORTCUT = /^(?:(.+) \()?((?:Strg|Umschalt|Alt|Ctrl)(?:\/⌘)?[+ ](?:(?:Strg|Umschalt|Alt)[+ ])*(?:Entf|Leertaste|Mausrad|Enter|Esc|Tab|F\d{1,2}|\S))(\))?$/u
 
@@ -606,8 +607,6 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
   if (source === 'Werkzeuge') return 'Tools'
   if (/^\d+ Werkzeuge$/u.test(source)) return source.replace('Werkzeuge', 'Tools')
   if (source === 'Navigation') return 'Navigation'
-  if (source === 'Vault-Wurzel') return 'vault root'
-  if (source === 'In Vault-Wurzel') return 'In vault root'
   if (source === 'Notizen im Buch') return 'Notes in the book'
   if (source === 'Buch zum Fach hinzugefügt. Oben blendest du die Ansicht ein.') return 'Book added to the subject. Use the top bar to show it.'
   if (source === 'Buch vom Fach entfernt. Die PDF-Datei bleibt im Ordner.') return 'Book removed from the subject. The PDF file stays in the folder.'

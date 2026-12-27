@@ -88,6 +88,8 @@ try {
   const ensureOpen = async (p) => { await row(p).waitFor(); if (await expandedOf(p) !== 'true') await row(p).click() }
   const settled = async (cond, ms = 8000) => until(cond, ms)
   await ensureOpen('A')
+  // The rows below slide down while the folder opens; a drag that starts earlier lands on the wrong row.
+  await row('A/B').waitFor()
 
   // 13a. Mouse drag of a note onto a CLOSED folder.
   ok('D starts closed', await expandedOf('D') === 'false')

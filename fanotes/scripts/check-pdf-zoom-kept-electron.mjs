@@ -43,6 +43,8 @@ try {
   }
   const left = {}
   await openFile(page, 'Text')
+  // The last choice wins: a file chosen while Text is still being read would leave it without a tab, and every step goes there.
+  await page.locator('.note-tab-main', { hasText: 'Text' }).waitFor()
   await open('Unberuehrt')
   left.Unberuehrt = await zoom()
   for (const name of NAMES.slice(0, 5)) {

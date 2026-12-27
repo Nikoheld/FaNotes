@@ -19,25 +19,20 @@ import {
   classifyHomeworkTask,
   createHomeworkTask,
   HOMEWORK_NOTE_PATH,
-  HOMEWORK_NOTE_TITLE,
-  loadHomeworkMarkdown,
-  serializeHomeworkMarkdown,
   sortHomeworkTasks,
   type HomeworkBucket,
   type HomeworkDocument,
   type HomeworkKind,
   type HomeworkTask,
-  HOMEWORK_MARKER_START,
-  mergeHomeworkEdit,
-  undoHomeworkTo,
   patchHomeworkTask,
   removeHomeworkTask,
   type HomeworkTaskPatch,
 } from '../lib/homeworkStore'
-import { CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, addMonths } from '../lib/calendarModel'
-import { createManagedNoteStore, rewriteManagedNote, type ManagedNoteFormat, type ManagedNoteState } from '../lib/managedNoteStore'
+import { addMonths } from '../lib/calendarModel'
+import { createManagedNoteStore, type ManagedNoteState } from '../lib/managedNoteStore'
 import { ManagedNoteRestore } from './ManagedNoteRestore'
-import { calendarMarkdownWithHomework } from '../lib/homeworkCalendar'
+import { emptyHomework, HOMEWORK_FORMAT } from '../lib/homeworkNote'
+import { sameTyped, useKeptState } from '../lib/typedText'
 import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiDateLocale, localizedCopy } from '../i18n'
 import { nextDayFor, quickDueDate, type QuickDue } from '../lib/calendarQol'
@@ -54,9 +49,7 @@ export type HomeworkBoardProps = {
 const HOMEWORK_COPY = {
   de: {
     aria: 'Hausaufgaben und Termine',
-    eyebrow: 'Schule & Organisation',
     title: 'Hausaufgaben & Termine',
-    intro: 'Trage Hausaufgaben und Termine mit Fälligkeit ein. Alles bleibt lokal in deinem Vault.',
     openNote: 'Als Notiz öffnen',
     close: 'Schließen',
     openStat: 'offen',
@@ -67,7 +60,7 @@ const HOMEWORK_COPY = {
     saving: 'Speichert …',
     taskLabel: 'Aufgabe / Termin',
     taskPlaceholder: 'z. B. Mathe S. 42, Nr. 3–5 oder Elternabend',
-    kind: 'Art',
+    kind: 'Typ',
     homework: 'Hausaufgabe',
     appointment: 'Termin',
     subject: 'Fach',
@@ -97,6 +90,7 @@ const HOMEWORK_COPY = {
     loading: 'Hausaufgaben werden geladen …',
     emptyTitle: 'Noch keine Einträge',
     emptyBody: 'Lege deine erste Hausaufgabe oder den nächsten Termin oben an.',
+    emptyFilterTitle: 'Keine passenden Einträge',
     overdue: 'Überfällig',
     upcoming: 'Demnächst',
     undated: 'Ohne Termin',
@@ -121,9 +115,7 @@ const HOMEWORK_COPY = {
   },
   en: {
     aria: 'Homework and appointments',
-    eyebrow: 'School & organisation',
     title: 'Homework & appointments',
-    intro: 'Add homework and appointments with due dates. Everything stays local in your vault.',
     openNote: 'Open as note',
     close: 'Close',
     openStat: 'open',
@@ -164,6 +156,7 @@ const HOMEWORK_COPY = {
     loading: 'Loading homework…',
     emptyTitle: 'No entries yet',
     emptyBody: 'Add your first homework or next appointment above.',
+    emptyFilterTitle: 'No matching entries',
     overdue: 'Overdue',
     upcoming: 'Upcoming',
     undated: 'No date',
@@ -252,22 +245,10 @@ const writeChoice = (name: string, value: string) => {
   try { window.localStorage.setItem(`fanotes.homework.${name}`, value) } catch { /* ignore */ }
 }
 
-const emptyHomework = (): HomeworkDocument => ({ version: 1, tasks: [] })
-
-const HOMEWORK_FORMAT: ManagedNoteFormat<HomeworkDocument> = {
-  path: HOMEWORK_NOTE_PATH,
-  title: HOMEWORK_NOTE_TITLE,
-  marker: HOMEWORK_MARKER_START,
-  empty: emptyHomework,
-  load: loadHomeworkMarkdown,
-  serialize: serializeHomeworkMarkdown,
-  merge: mergeHomeworkEdit,
-  undoTo: undoHomeworkTo,
-  // Due tasks are events in the calendar, too. The task list itself is stored already.
-  afterWrite: async (document) => {
-    await rewriteManagedNote(CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, (text) => calendarMarkdownWithHomework(text ?? '', document))
-  },
-}
+type TaskDraft = { title: string; subject: string; dueDate: string; dueTime: string; notes: string }
+/** The task being changed, as its form was opened and as it stands. */
+type TaskEditing = { id: string; opened: TaskDraft; draft: TaskDraft; /** Its id if it has to become a task of its own: the same at every try, so there is never a second one. */ ownId: string }
+const isChanged = (editing: TaskEditing | null) => Boolean(editing && !sameTyped(editing.opened, editing.draft))
 
 export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, onDocumentPersisted }: HomeworkBoardProps) {
   const [state, setState] = useState<ManagedNoteState<HomeworkDocument>>({ document: emptyHomework(), saving: false, undoCount: 0, damaged: false, error: null })
@@ -279,16 +260,28 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const [filter, setFilterState] = useState<HomeworkFilter>(() => readChoice('filter', FILTERS, 'open'))
   const setFilter = (next: HomeworkFilter) => { setFilterState(next); writeChoice('filter', next) }
   const titleRef = useRef<HTMLInputElement>(null)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [draft, setDraft] = useState({ title: '', subject: '', dueDate: '', dueTime: '' })
-  const openedDraft = useRef(draft)
-  const [title, setTitle] = useState('')
-  const [subject, setSubject] = useState('')
-  const [dueDate, setDueDate] = useState('')
-  const [dueTime, setDueTime] = useState('')
-  const [kind, setKind] = useState<HomeworkKind>('homework')
-  const [priority, setPriority] = useState<'normal' | 'high'>('normal')
-  const [notes, setNotes] = useState('')
+  const editTitleRef = useRef<HTMLInputElement>(null)
+  // What is being typed stays when the page is closed (Escape, another page or note) and opened again.
+  const [editing, setEditing] = useKeptState<TaskEditing | null>('homework.editing', null)
+  const editingRef = useRef(editing)
+  editingRef.current = editing
+  useEffect(() => { setEditing((current) => (isChanged(current) ? current : null)) }, [setEditing])
+  const [title, setTitle] = useKeptState('homework.title', '')
+  const [subject, setSubject] = useKeptState('homework.subject', '')
+  const [dueDate, setDueDate] = useKeptState('homework.dueDate', '')
+  const [dueTime, setDueTime] = useKeptState('homework.dueTime', '')
+  const [kind, setKind] = useKeptState<HomeworkKind>('homework.kind', 'homework')
+  const [priority, setPriority] = useKeptState<'normal' | 'high'>('homework.priority', 'normal')
+  const [notes, setNotes] = useKeptState('homework.notes', '')
+  // The task a save was asked for: tried again unchanged it has the same id, so a save that arrived without an answer
+  // makes no second one. With anything changed it may be another task: both stay.
+  const [tried, setTried] = useKeptState<{ id: string; typed: string } | null>('homework.tried', null)
+  // A subject or date alone is no begun task: yesterday's date must not wait in the form.
+  useEffect(() => {
+    if (title.trim() || notes.trim()) return
+    setSubject(''); setDueDate(''); setDueTime(''); setKind('homework'); setPriority('normal')
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the page is opened
+  }, [])
   const [showDone, setShowDone] = useState(false)
   const [plannerView, setPlannerViewState] = useState<'list' | 'week' | 'month'>(() => readChoice('view', VIEWS, 'list'))
   const setPlannerView = (next: 'list' | 'week' | 'month') => { setPlannerViewState(next); writeChoice('view', next) }
@@ -377,9 +370,9 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   }, [store])
 
   const undo = useCallback(() => {
-    setEditingId(null)
+    if (!isChanged(editingRef.current)) setEditing(null)
     void persist(store.undo())
-  }, [persist, store])
+  }, [persist, setEditing, store])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -393,10 +386,15 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     return () => window.removeEventListener('keydown', onKey)
   }, [undo, undoCount])
 
+  const adding = useRef(false)
   const addTask = async () => {
     const nextTitle = title.trim()
-    if (!nextTitle) return
+    if (!nextTitle || adding.current) return
+    const typed = JSON.stringify([nextTitle, notes, subject, dueDate, dueTime, kind, priority])
+    const id = tried?.typed === typed ? tried.id : crypto.randomUUID()
+    setTried({ id, typed })
     const task = createHomeworkTask({
+      id,
       title: nextTitle,
       notes,
       subject,
@@ -406,9 +404,13 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
       priority,
     })
     const current = store.pending()
-    if (!await persist(store.edit({ ...current, tasks: [task, ...current.tasks] }))) return
-    setTitle('')
-    setNotes('')
+    adding.current = true
+    const added = await persist(store.edit({ ...current, tasks: [task, ...current.tasks.filter((entry) => entry.id !== id)] })).finally(() => { adding.current = false })
+    if (!added) return
+    setTried(null)
+    // What was typed on while it was saved is the next task.
+    setTitle((now) => (now === title ? '' : now))
+    setNotes((now) => (now === notes ? '' : now))
     setDueTime('')
     setPriority('normal')
     titleRef.current?.focus()
@@ -425,26 +427,62 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     if (next) await persist(store.edit(next))
   }
 
-  const startEdit = (task: HomeworkTask) => {
-    setEditingId(task.id)
-    const values = { title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '' }
-    setDraft(values)
-    openedDraft.current = values
+  /** The form of one task is open at a time: opening another one saves the first, like its button. */
+  const startEdit = async (task: HomeworkTask) => {
+    if (editingRef.current?.id === task.id || !await saveEdit()) return
+    const values = { title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '', notes: task.notes }
+    setEditing({ id: task.id, opened: values, draft: values, ownId: crypto.randomUUID() })
   }
 
-  const saveEdit = async (id: string) => {
+  /** True when nothing typed is left behind: it is saved, or there was nothing to save. Otherwise the form stays as it is. */
+  const runningEdit = useRef<Promise<boolean> | null>(null)
+  const saveEdit = () => {
+    runningEdit.current ??= writeEdit().finally(() => { runningEdit.current = null })
+    return runningEdit.current
+  }
+  const writeEdit = async (): Promise<boolean> => {
+    const current = editingRef.current
+    if (!current || !isChanged(current)) { setEditing(null); return true }
+    const { id, opened, draft, ownId } = current
     const nextTitle = draft.title.trim()
-    if (!nextTitle) return
-    setEditingId(null)
+    if (!nextTitle) { editTitleRef.current?.focus(); return false }
     // Only what was changed in the form: another device may have changed the rest of the task meanwhile.
-    const opened = openedDraft.current
     const patch: HomeworkTaskPatch = {}
     if (nextTitle !== opened.title) patch.title = nextTitle
     if (draft.subject.trim() !== opened.subject) patch.subject = draft.subject.trim()
     if (draft.dueDate !== opened.dueDate) patch.dueDate = draft.dueDate || null
     if (draft.dueTime !== opened.dueTime || !draft.dueDate) patch.dueTime = draft.dueDate ? (draft.dueTime || null) : null
-    await updateTask(id, patch)
+    if (draft.notes !== opened.notes) patch.notes = draft.notes
+    const before = store.pending()
+    // Deleted meanwhile (another device): what was typed becomes a task of its own.
+    const next = patchHomeworkTask(before, id, patch)
+      ?? { ...before, tasks: [createHomeworkTask({ ...draft, id: ownId, title: nextTitle, dueDate: draft.dueDate || null, dueTime: draft.dueDate ? draft.dueTime || null : null }), ...before.tasks.filter((entry) => entry.id !== ownId)] }
+    if (!await persist(store.edit(next))) return false
+    // Typed on while it was saved: that is not saved yet.
+    setEditing((now) => (now && now.id === id && !sameTyped(now.draft, draft) ? { ...now, opened: draft } : now?.id === id ? null : now))
+    return sameTyped(editingRef.current?.draft, draft)
   }
+
+  const changeDraft = (patch: Partial<TaskDraft>) => setEditing((now) => now && { ...now, draft: { ...now.draft, ...patch } })
+
+  const renderEdit = ({ draft }: TaskEditing) => (
+    <form
+      className="homework-card-body homework-edit"
+      onSubmit={(event) => { event.preventDefault(); void saveEdit() }}
+      onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!isChanged(editingRef.current)) setEditing(null) } }}
+    >
+      <input ref={editTitleRef} className="homework-edit-title" aria-label={homeworkText().taskLabel} value={draft.title} maxLength={240} autoFocus onFocus={(event) => event.currentTarget.select()} onChange={(event) => changeDraft({ title: event.target.value })} />
+      <div className="homework-edit-row">
+        <input aria-label={homeworkText().subject} list="homework-subjects" placeholder={homeworkText().subject} value={draft.subject} maxLength={80} onChange={(event) => changeDraft({ subject: event.target.value })} />
+        <input type="date" aria-label={homeworkText().date} value={draft.dueDate} onChange={(event) => changeDraft({ dueDate: event.target.value })} />
+        <input type="time" aria-label={homeworkText().time} value={draft.dueTime} onChange={(event) => changeDraft({ dueTime: event.target.value })} />
+        <button type="submit" className="homework-primary" disabled={!draft.title.trim()}>{homeworkText().saveEdit}</button>
+        <button type="button" className="homework-secondary" onClick={() => setEditing(null)}>{homeworkText().cancel}</button>
+      </div>
+      <textarea aria-label={homeworkText().notes} placeholder={homeworkText().notes} value={draft.notes} rows={2} onChange={(event) => changeDraft({ notes: event.target.value })} />
+      {error && <p className="homework-edit-error" role="alert">{error}</p>}
+    </form>
+  )
 
   const renderTask = (task: HomeworkTask) => {
     const bucket = classifyHomeworkTask(task)
@@ -462,23 +500,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
         >
           {task.done ? <CheckCircle2 size={18} /> : <Circle size={18} />}
         </button>
-        {editingId === task.id ? (
-          <form
-            className="homework-card-body homework-edit"
-            onSubmit={(event) => { event.preventDefault(); void saveEdit(task.id) }}
-            onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditingId(null) } }}
-          >
-            <input className="homework-edit-title" aria-label={homeworkText().taskLabel} value={draft.title} maxLength={240} autoFocus onFocus={(event) => event.currentTarget.select()} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
-            <div className="homework-edit-row">
-              <input aria-label={homeworkText().subject} list="homework-subjects" placeholder={homeworkText().subject} value={draft.subject} maxLength={80} onChange={(event) => setDraft({ ...draft, subject: event.target.value })} />
-              <input type="date" aria-label={homeworkText().date} value={draft.dueDate} onChange={(event) => setDraft({ ...draft, dueDate: event.target.value })} />
-              <input type="time" aria-label={homeworkText().time} value={draft.dueTime} onChange={(event) => setDraft({ ...draft, dueTime: event.target.value })} />
-              <button type="submit" className="homework-primary" disabled={!draft.title.trim()}>{homeworkText().saveEdit}</button>
-              <button type="button" className="homework-secondary" onClick={() => setEditingId(null)}>{homeworkText().cancel}</button>
-            </div>
-          </form>
-        ) : (
-        <div className="homework-card-body" onDoubleClick={() => startEdit(task)}>
+        {editing?.id === task.id ? renderEdit(editing) : (
+        <div className="homework-card-body" onDoubleClick={() => void startEdit(task)}>
           <header>
             <strong>{task.title}</strong>
             <span className="homework-kind">{task.kind === 'appointment' ? homeworkText().appointment : homeworkText().homework}</span>
@@ -500,13 +523,14 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
               <SkipForward size={14} />
             </button>
           )}
-          <button type="button" className="homework-delete homework-quick" aria-label={homeworkText().edit} title={homeworkText().edit} onClick={() => startEdit(task)}>
+          <button type="button" className="homework-delete homework-quick" aria-label={homeworkText().edit} title={homeworkText().edit} onClick={() => void startEdit(task)}>
             <Pencil size={14} />
           </button>
           <button
             type="button"
             className="homework-delete"
             aria-label={homeworkText().deleteEntry}
+            title={homeworkText().deleteEntry}
             onClick={() => void removeTask(task.id)}
           >
             <Trash2 size={15} />
@@ -578,23 +602,17 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   return (
     <section ref={boardRef} className="homework-board" data-hand-gesture-root="" aria-label={copy.aria} lang={getUiDateLocale()} data-i18n-ignore>
       <style>{homeworkStyles}</style>
+      <header className="page-head">
+        <h1>{copy.title}</h1>
+        <span className="page-head__spacer" />
+        {onOpenNote && (
+          <button type="button" className="secondary-button" onClick={() => void onOpenNote(HOMEWORK_NOTE_PATH)}>
+            {copy.openNote}
+          </button>
+        )}
+        <button type="button" className="icon-button homework-close" title={copy.close} aria-label={copy.close} onClick={onClose}><X size={16} /></button>
+      </header>
       <div className="homework-shell">
-        <header className="homework-header">
-          <div className="homework-heading">
-            <span className="homework-eyebrow"><ClipboardList size={14} /> {copy.eyebrow}</span>
-            <h1>{copy.title}</h1>
-            <p>{copy.intro}</p>
-          </div>
-          <div className="homework-header-actions">
-            {onOpenNote && (
-              <button type="button" className="homework-secondary" onClick={() => void onOpenNote(HOMEWORK_NOTE_PATH)}>
-                {copy.openNote}
-              </button>
-            )}
-            <button type="button" className="homework-close" aria-label={copy.close} onClick={onClose}><X size={17} /></button>
-          </div>
-        </header>
-
         <div className="homework-stats" aria-live="polite">
           <span className="homework-stat"><strong>{stats.open}</strong> {copy.openStat}</span>
           <span className={`homework-stat${stats.overdue > 0 ? ' is-warn' : ''}`}><strong>{stats.overdue}</strong> {copy.overdueStat}</span>
@@ -733,7 +751,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
               <button type="button" onClick={() => shiftCalendar(-1)} aria-label={copy.previous}>‹</button>
               <strong>{calendarLabel}</strong>
               <button type="button" onClick={() => shiftCalendar(1)} aria-label={copy.next}>›</button>
-              <button type="button" className="homework-linkish" onClick={() => setCalendarCursor(new Date())}>{copy.today}</button>
+              <button type="button" className="homework-secondary" onClick={() => setCalendarCursor(new Date())}>{copy.today}</button>
             </div>
             <div className="homework-calendar-weekdays">
               {mondayWeekdayLabels().map((label) => <span key={label}>{label}</span>)}
@@ -766,13 +784,16 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           </div>
         )}
 
+        {/* Its task is not in the list below (deleted elsewhere, or another filter): what was typed stays in reach. */}
+        {!loading && editing && isChanged(editing) && !visibleTasks.some((task) => task.id === editing.id) && <div className="homework-card homework-card--typed"><span />{renderEdit(editing)}</div>}
+
         {loading ? (
           <div className="homework-empty"><LoaderCircle className="spin" size={22} /> {copy.loading}</div>
         ) : visibleTasks.length === 0 ? (
           <div className="homework-empty">
             <ClipboardList size={28} />
-            <strong>{copy.emptyTitle}</strong>
-            <p>{copy.emptyBody}</p>
+            <strong>{tasks.length ? copy.emptyFilterTitle : copy.emptyTitle}</strong>
+            {!tasks.length && <p>{copy.emptyBody}</p>}
           </div>
         ) : (
           <div className="homework-lists">
@@ -810,36 +831,28 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
 }
 
 const homeworkStyles = `
-.homework-board{position:absolute;inset:0;overflow:auto;background:radial-gradient(circle at 12% -10%,rgba(var(--accent-rgb),.12),transparent 34%),radial-gradient(circle at 88% 0,rgba(var(--accent-rgb),.08),transparent 28%),var(--bg)}
-.homework-shell{width:min(1080px,calc(100% - 48px));margin:0 auto;padding:30px 0 56px;animation:homework-enter .34s cubic-bezier(.22,1,.36,1) both}
+.homework-board{--page-inset:max(24px,calc((100% - 1080px)/2));position:absolute;inset:0;overflow:auto;background:var(--bg)}
+.homework-shell{width:min(1080px,calc(100% - 48px));margin:0 auto;padding:16px 0 56px;animation:homework-enter .34s cubic-bezier(.22,1,.36,1) both}
 @keyframes homework-enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-.homework-header{display:flex;align-items:flex-start;gap:18px;margin-bottom:16px}
-.homework-heading{min-width:0;flex:1}
-.homework-eyebrow{display:inline-flex;align-items:center;gap:7px;margin-bottom:8px;color:var(--accent-readable);font-size: 12px;font-weight:720;letter-spacing:.08em;text-transform:uppercase}
-.homework-heading h1{margin:0;font-size:clamp(24px,3vw,34px);font-weight:720;letter-spacing:-.04em}
-.homework-heading p{max-width:560px;margin:8px 0 0;color:var(--text-muted);font-size:12px;line-height:1.6}
-.homework-heading code{padding:1px 5px;border-radius:var(--radius-sm);background:color-mix(in srgb,var(--panel-strong) 80%,transparent);font-size: 12px}
-.homework-header-actions{display:flex;align-items:center;gap:8px}
-.homework-secondary,.homework-close,.homework-primary,.homework-check,.homework-delete,.homework-filters>button,.homework-views>button,.homework-linkish{border:1px solid var(--border);background:color-mix(in srgb,var(--panel-strong) 88%,transparent);color:var(--text-soft);cursor:pointer}
+.homework-secondary,.homework-primary,.homework-check,.homework-delete,.homework-filters>button,.homework-views>button,.homework-linkish{border:1px solid var(--border);background:color-mix(in srgb,var(--panel-strong) 88%,transparent);color:var(--text-soft);cursor:pointer}
 .homework-secondary{height:34px;padding:0 12px;border-radius:var(--radius-sm);font-size: 12px;font-weight:650}
-.homework-close{width:34px;height:34px;display:grid;place-items:center;border-radius:var(--radius-sm)}
-.homework-secondary:hover,.homework-close:hover{color:var(--text);border-color:var(--border-strong);background:var(--panel-hover)}
+.homework-secondary:hover{color:var(--text);border-color:var(--border-strong);background:var(--panel-hover)}
 .homework-stats{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px}
 .homework-stat{display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:0 10px;border:1px solid var(--border);border-radius:var(--radius-pill);color:var(--text-muted);background:color-mix(in srgb,var(--panel) 70%,transparent);font-size: 12px}
 .homework-stat strong{color:var(--text);font-weight:700}
 .homework-stat.is-warn{color:var(--warning);border-color:color-mix(in srgb,var(--warning) 35%,var(--border))}
 .homework-stat.is-saving{color:var(--accent-readable)}
 .homework-composer{display:grid;gap:10px;margin-bottom:16px;padding:14px;border:1px solid var(--border-strong);border-radius:var(--radius-panel);background:color-mix(in srgb,var(--panel-strong) 92%,transparent);box-shadow:0 16px 40px rgba(0,0,0,.16)}
-.homework-composer-row{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,.7fr));gap:8px}
+.homework-composer-row{display:grid;grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(136px,.7fr));gap:8px}
 .homework-field{display:flex;min-width:0;flex-direction:column;gap:4px;color:var(--text-muted);font-size: 12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
 .homework-field.is-grow{grid-column:1/-1}
-.homework-composer-row .homework-field.is-grow{grid-column:auto}
+.homework-composer-row .homework-field.is-grow{grid-column:1/-2}
 .homework-field input,.homework-field select,.homework-field textarea{width:100%;min-height:34px;padding:7px 9px;border:1px solid var(--border);border-radius:var(--radius-sm);outline:none;color:var(--text);background:var(--bg-elevated);font:650 12px/1.35 var(--ui-font);text-transform:none;letter-spacing:0}
 .homework-field textarea{min-height:58px;resize:vertical;font-weight:500}
 .homework-field input:focus,.homework-field select:focus,.homework-field textarea:focus{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 14%,transparent)}
 .homework-composer-actions{display:flex;justify-content:flex-end}
-.homework-primary{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:0 13px;border-radius:var(--radius-sm);border-color:var(--text);color:var(--bg);background:var(--text);font-size: 12px;font-weight:500}
-.homework-primary:hover:not(:disabled){filter:none;background:color-mix(in srgb,var(--text) 88%,var(--bg))}
+.homework-primary{display:inline-flex;align-items:center;gap:7px;min-height:34px;padding:0 13px;border-radius:var(--radius-sm);border-color:var(--accent);color:var(--on-accent);background:var(--accent);font-size: 12px;font-weight:500}
+.homework-primary:hover:not(:disabled){filter:none;background:color-mix(in srgb,var(--accent) 88%,black)}
 .homework-primary:disabled{opacity:.55;cursor:not-allowed}
 .homework-views,.homework-filters{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .homework-views>button,.homework-filters>button{min-height:28px;padding:0 11px;border-radius:var(--radius-pill);font-size: 12px;font-weight:700}
@@ -847,7 +860,7 @@ const homeworkStyles = `
 .homework-calendar{margin:4px 0 18px;padding:12px;border:1px solid var(--border);border-radius:var(--radius-panel);background:color-mix(in srgb,var(--panel-strong) 82%,transparent)}
 .homework-calendar-nav{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .homework-calendar-nav strong{flex:1;text-align:center;font-size:13px}
-.homework-calendar-nav>button{width:32px;height:32px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--panel);color:var(--text);cursor:pointer}
+.homework-calendar-nav>button:not(.homework-secondary){width:32px;height:32px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--panel);color:var(--text);cursor:pointer}
 .homework-calendar-weekdays{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-bottom:6px;color:var(--text-muted);font-size: 12px;font-weight:720;text-transform:uppercase;letter-spacing:.06em;text-align:center}
 .homework-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
 .homework-day{min-height:86px;display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:7px;border:1px solid var(--border);border-radius:var(--radius-card);background:color-mix(in srgb,var(--bg) 80%,transparent);color:inherit;text-align:left;cursor:pointer;transition:transform var(--dur-2) cubic-bezier(.22,1,.36,1),border-color var(--dur-2) ease,background var(--dur-2) ease,box-shadow var(--dur-2) ease}
@@ -886,8 +899,10 @@ const homeworkStyles = `
 .homework-quick{opacity:0;transition:opacity var(--dur-1)}
 .homework-card:hover .homework-quick,.homework-card:focus-within .homework-quick{opacity:1}
 @media(hover:none){.homework-quick{opacity:1}}
+.homework-card--typed{margin-bottom:16px}
+.homework-card-body .homework-edit-error{color:var(--danger)}
 .homework-edit{display:grid;gap:6px}
-.homework-edit input{min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg);color:var(--text);font:inherit;font-size:12px}
+.homework-edit input,.homework-edit textarea{min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg);color:var(--text);font:inherit;font-size:12px}
 .homework-edit-title{font-size:13px!important;font-weight:700}
 .homework-edit-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .homework-edit-row input[list]{flex:1 1 120px}
@@ -907,8 +922,8 @@ const homeworkStyles = `
 .homework-priority{color:var(--warning);font-weight:800}
 .homework-card-body p{margin:0;color:var(--text-soft);font-size: 12px;line-height:1.5;white-space:pre-wrap}
 @media(max-width:760px){
+  .homework-board{--page-inset:12px}
   .homework-shell{width:calc(100% - 24px);padding-top:18px}
-  .homework-header{flex-direction:column}
   .homework-composer-row{grid-template-columns:1fr 1fr}
 }
 @media(prefers-reduced-motion:reduce){

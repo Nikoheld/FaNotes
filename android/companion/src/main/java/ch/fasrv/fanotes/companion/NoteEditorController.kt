@@ -121,6 +121,13 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         var hashing: Job? = null
     }
     private var recovery = RecoveryCopy()
+    /** After [close]: a recovery copy of this note stays behind, to be shown in the list. */
+    val leftACopy: Boolean get() = recovery.revision >= 0
+    /** What the note holds as it was read, or as it was last stored: anything else on the page is an edit. */
+    private class Content(val text: String, val ink: InkDocument, val boxes: List<NoteTextField>)
+    private var stored: Content? = null
+    /** The copy of late work that is being written (see [keepLateWork]). */
+    private var lateCopy: Job? = null
     /** The recovery copy this reading writes to, if any: its note is open, so it is not lost work (see [RecoveryList]). */
     val openRecoveryFile: File? get() = recovery.file
     /** Runs on IO right before a save writes (tests make it fail as a full disk or memory would). */
@@ -157,6 +164,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
 
     /** Text box places of section edits, tied to their ink undo steps; starts over with every loaded page. */
     private val boxHistory = ch.fasrv.fanotes.desk.SectionTextBoxHistory()
+    /** What dissolve and merge can still take back beside the ink history (see [SectionBandHistory]). */
+    private val bandHistory = SectionBandHistory()
     /** The text box spans of the last section edit or guide, for one box list and sheet size (see sectionBoxSpans). */
     private var spanCache: Pair<Triple<List<NoteTextField>, Double, Double>, List<ch.fasrv.fanotes.ink.SheetTextBoxSpan>>? = null
 
@@ -203,7 +212,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 document = loaded.document
                 pdfSetup = null
                 markerToRecord = null
-                boxes = NoteTextFieldEditor(loaded.payload)
+                boxes = NoteTextFieldEditor(loaded.payload).also { stored = Content(markdown, loaded.document, it.fields) }
                 boxHistory.reset(null)
                 showBoxes()
                 selectedTextField = null
@@ -273,7 +282,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         document = next
         // A fold or unfold (or its undo) hides or shows the boxes its body holds.
         showBoxes()
-        canUndo = session?.canUndo == true; canRedo = session?.canRedo == true
+        showHistory()
         changed()
     }
 
@@ -287,7 +296,10 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (doc.sourceWidth == sheetWidth && doc.sourceHeight == sheetHeight && doc.originX == sheetOriginX && doc.originY == sheetOriginY) return
         val grew = doc.sourceWidth >= sheetWidth && doc.sourceHeight >= sheetHeight
         if (grew) boxes?.let { editor ->
+            val before = stored?.takeIf { it.boxes === editor.fields }
             if (editor.afterGrow(sheetWidth, sheetHeight, doc.sourceWidth, doc.sourceHeight, (doc.originX - sheetOriginX).coerceAtLeast(0.0), (doc.originY - sheetOriginY).coerceAtLeast(0.0))) {
+                // The same boxes on a larger sheet are no edit.
+                if (before != null) stored = Content(before.text, before.ink, editor.fields)
                 showBoxes()
             }
         }
@@ -305,6 +317,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         pdfSetup?.let { return it }
         val setup = preparePdfInkEdit(ink.document, opened.payload, rendered, sidePagesExist)
         if (setup.document !== ink.document) {
+            stored = stored?.let { if (it.ink === ink.document) Content(it.text, setup.document, it.boxes) else it }
             ink.replace(setup.document)
             ink.fixedSheet = true
             document = setup.document
@@ -319,6 +332,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private fun boxesChanged() {
         if (boxes == null) return
         showBoxes()
+        showHistory()
         changed()
     }
 
@@ -602,7 +616,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val picks = sectionMergePicks ?: return
         val ink = sectionSession() ?: return
         if (picks.size < 2) return
-        if (applySection(ink, SectionOps.merge(ink.document, picks, sheets, sectionBoxSpans(ink.document)))) sectionMergePicks = null
+        if (takeBands(ink, SectionOps.merge(ink.document, picks, sheets, sectionBoxSpans(ink.document)))) sectionMergePicks = null
     }
 
     override fun resizeSectionBody(id: String, endY: Double) {
@@ -638,7 +652,81 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     fun removeSection(id: String) {
         sectionMenu = null
         val ink = sectionSession() ?: return
-        applySection(ink, SectionOps.remove(ink.document, id, sheets, sectionBoxSpans(ink.document)))
+        takeBands(ink, SectionOps.remove(ink.document, id, sheets, sectionBoxSpans(ink.document)))
+    }
+
+    /**
+     * Dissolve and merge: every typed title that goes stays on the page as a text box; no room for those boxes, nothing
+     * changes. Opening a folded band moves ink, so that is an ink undo step (none with moved pictures). Otherwise there
+     * is no step: undo takes it back only while nothing else has happened.
+     */
+    private fun takeBands(ink: InkSession, edit: SectionEdit?): Boolean {
+        if (edit == null) return applySection(ink, null)
+        val before = ink.document
+        val titles = SectionTitles.taken(before, edit.document, sheets, sectionBoxSpans(before))
+        if (!roomForTitles(titles)) return false
+        val stamp = ink.undoStamp
+        val generation = ink.generation
+        if (!applySection(ink, edit)) return false
+        val placed = placeTitles(titles)
+        if (ink.generation != generation) return true
+        val history = bandHistory()
+        if (ink.undoStamp != stamp) {
+            history.open = null
+            history.folded[ink.undoStamp] = FoldedBandStep(placed, pageState(ink))
+        } else {
+            history.open = OpenBandStep(before.extras["sections"], ink.document.extras["sections"], titles).also {
+                it.boxes = placed
+                it.state = pageState(ink)
+            }
+        }
+        showHistory()
+        return true
+    }
+
+    private fun roomForTitles(titles: List<SectionTitle>): Boolean {
+        if (titles.isEmpty() || boxes?.let { SectionTitles.fits(it, titles) } == true) return true
+        sectionSay(t(R.string.section_title_no_room, ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT))
+        return false
+    }
+
+    private fun placeTitles(titles: List<SectionTitle>): Map<String, NoteTextField> {
+        val editor = boxes ?: return emptyMap()
+        val sheet = session?.document ?: return emptyMap()
+        val placed = SectionTitles.place(editor, sheet, titles)
+        if (placed.isNotEmpty()) boxesChanged()
+        return placed
+    }
+
+    private fun pageState(ink: InkSession) = SectionPageState.of(ink, boxes?.fields.orEmpty())
+
+    private fun bandHistory(): SectionBandHistory {
+        val key = session?.let { "$path#${it.generation}#$loadGeneration" }
+        if (bandHistory.key != key) bandHistory.reset(key)
+        return bandHistory
+    }
+
+    /** The undo and redo buttons; a dissolve without an ink step ends for good with the first other change. */
+    private fun showHistory() {
+        val ink = session
+        val history = bandHistory()
+        history.open?.let { if (ink == null || it.state != pageState(ink)) history.open = null }
+        canUndo = ink?.canUndo == true || history.open?.takenBack == false
+        canRedo = ink?.canRedo == true || history.open?.takenBack == true
+    }
+
+    /** Takes a dissolve without an ink step back, or does it again: on the page as it is, and no stroke is touched. */
+    private fun switchBands(ink: InkSession, step: OpenBandStep) {
+        val history = bandHistory()
+        // Our own changes below are not "something else".
+        history.open = null
+        ink.updateDocument(SectionTitles.withStored(ink.document, if (step.takenBack) step.without else step.with))
+        if (step.takenBack) step.boxes = placeTitles(step.titles) else step.boxes.values.forEach { deleteTextField(it.id) }
+        step.takenBack = !step.takenBack
+        inkChanged(drawn = false)
+        step.state = pageState(ink)
+        history.open = step
+        showHistory()
     }
 
     /** Menu entry "Insert subsection here": arms placing for a subsection. */
@@ -663,17 +751,42 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     }
     fun undo() {
         val ink = session ?: return
+        showHistory()
+        val history = bandHistory()
+        history.open?.takeIf { !it.takenBack }?.let { switchBands(ink, it); return }
         val stamp = ink.undoStamp
+        val now = ink.document
+        val bands = history.folded[stamp]
+        val untouched = bands != null && bands.state == pageState(ink)
         if (!ink.undo()) return
         // An undone section edit puts the text boxes it moved back as well (only their places; typing stays).
         boxHistory().undo(stamp)?.let(::restoreBoxPlaces)
+        if (bands != null) ink.updateDocument(SectionTitles.retitled(ink.document, now))
         inkChanged(drawn = false)
+        // Only a title box nobody has touched goes; any other stays, and its title then stands twice.
+        if (untouched) bands?.boxes?.values?.forEach { if (boxes?.field(it.id)?.asSeen() == it.asSeen()) deleteTextField(it.id) }
     }
     fun redo() {
         val ink = session ?: return
+        showHistory()
+        val history = bandHistory()
+        history.open?.takeIf { it.takenBack }?.let { switchBands(ink, it); return }
+        val now = ink.document
         if (!ink.redo()) return
+        val bands = history.folded[ink.undoStamp]
+        // The bands go again: each typed title that has no box of its own any more gets one.
+        val titles = if (bands == null) emptyList() else SectionTitles.taken(now, ink.document, sheets, sectionBoxSpans(now))
+            .filter { title -> bands.boxes[title.band]?.let { boxes?.field(it.id)?.text } != title.text }
+        // The bands stay while a title has no place to go. Deleting a box added or changed since makes room and keeps
+        // the redo, so the strokes behind this step are not lost to it.
+        if (!roomForTitles(titles)) { ink.undo(); return }
         boxHistory().redo(ink.undoStamp)?.let(::restoreBoxPlaces)
+        if (bands != null) ink.updateDocument(SectionTitles.retitled(ink.document, now))
         inkChanged(drawn = false)
+        if (bands != null) {
+            bands.boxes = bands.boxes + placeTitles(titles)
+            bands.state = pageState(ink)
+        }
     }
 
 
@@ -718,10 +831,83 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         return fields.filter { !it.side && it.aspect == null }.associate { it.id to ch.fasrv.fanotes.desk.noteTextFieldTopPx(it, document.sourceWidth, document.sourceHeight) / document.sourceWidth }
     }
     private fun changed() {
-        if (readOnly) return
+        if (readOnly) { keepLateWork(); return }
         revision++; dirty = true; error = null
         debounce.schedule()
     }
+
+    /** The page holds nothing that is not in [known]. A sheet that only grew is the same page: its strokes keep their points. */
+    private fun nothingNew(known: Content, now: Content): Boolean {
+        val a = known.ink
+        val b = now.ink
+        fun written(boxes: List<NoteTextField>) = boxes.filter { it.text.isNotBlank() }
+        if (known.text != now.text || ch.fasrv.fanotes.desk.noteTextFieldsDiffer(written(known.boxes), written(now.boxes))) return false
+        if (a === b) return true
+        if (a.strokes.size != b.strokes.size || (a.extras !== b.extras && a.extras.stringify() != b.extras.stringify())) return false
+        val grown = a.sourceWidth != b.sourceWidth || a.sourceHeight != b.sourceHeight || a.originX != b.originX || a.originY != b.originY
+        return a.strokes.indices.all { index ->
+            val old = a.strokes[index]
+            val new = b.strokes[index]
+            old === new || if (!grown) old == new else old.pointCount == new.pointCount && old.color == new.color && old.baseWidth == new.baseWidth &&
+                (0 until old.pointCount).all { old.t(it) == new.t(it) && old.pressure(it) == new.pressure(it) }
+        }
+    }
+
+    /**
+     * The note may not be written any more since the pen came down (`.fanote` was switched off or the account's was undone):
+     * what was on its way goes into a recovery copy, not into the note, and no save is tried that would only be refused.
+     * Until the copy is whole the work counts as unsaved; should it fail, that stays so, as after any failed save.
+     */
+    private fun keepLateWork() {
+        val opened = note ?: return
+        if (opened.inkPending || opened.inkTooLarge) return
+        val now = Content(markdown, document ?: return, boxes?.fields.orEmpty())
+        // Earlier work is still unsaved: its save, and the copy made when that is refused, holds this too.
+        if (dirty && lateCopy?.isActive != true) { revision++; debounce.schedule(); return }
+        // A call without an edit: a text field that syncs, a sheet that grew.
+        if (!dirty && stored?.let { nothingNew(it, now) } == true) return
+        revision++; dirty = true
+        // The pictures stay where the note on disk has them.
+        pendingPlacements.clear()
+        val target = revision
+        val copy = recovery
+        val data = recoveryData(opened, dataPatch(boxes, now.boxes, markerToRecord))
+        // Undispatched: it is in the queue of saves before anything that comes after the edit, such as [close].
+        lateCopy = scope.launch(NonCancellable, CoroutineStart.UNDISPATCHED) {
+            mutex.withLock {
+                copy.atMs = 0L
+                keepRecovery(copy, opened, now.text, now.ink, data, target)
+                // Something newer has its own copy or save, which tells how it went.
+                if (revision != target) return@withLock
+                if (copy.revision == target && !copy.partial) { savedRevision = target; dirty = false; stored = now }
+                else { saveFailed = true; error = t(R.string.could_not_save_draft) }
+            }
+        }
+    }
+
+    /** What a save changes of the note's data beside the ink: the boxes, tombstones and frame marker as this device has them. */
+    private fun dataPatch(editor: NoteTextFieldEditor?, sentBoxes: List<ch.fasrv.fanotes.desk.NoteTextField>, marker: Int?): (JsonValue.Obj) -> Unit = { payload ->
+        if (editor != null) {
+            val written = writeNoteTextFieldsAndTombstones(payload, sentBoxes, editor.tombstones)
+            payload.put("textFields", written.fields["textFields"])
+            payload.put("textFieldTombstones", written.fields["textFieldTombstones"])
+        }
+        if (marker != null && payload.double("pdfFrame") == null) payload.put("pdfFrame", jsonNumber(marker.toDouble()))
+    }
+
+    /**
+     * The note's data for a recovery copy, as a save would write it. Should that fail, the boxes alone, or none of it;
+     * the second value is true only for all of it.
+     */
+    private fun recoveryData(opened: OpenNote, patch: (JsonValue.Obj) -> Unit): () -> Pair<JsonValue.Obj?, Boolean> = {
+        fun patched(from: JsonValue.Obj?) = JsonValue.Obj().also { next ->
+            from?.fields?.forEach { (key, value) -> if (key != "ink") next.fields[key] = value }
+            patch(next)
+            ch.fasrv.fanotes.desk.keepStoredTextFieldItems(next, opened.payload.array("textFields"))
+        }
+        runCatching { patched(opened.payload) to true }.recoverCatching { patched(null) to false }.getOrDefault(null to false)
+    }
+
     /** Saves now; a `.fanote`'s working copy is then packed into its archive (the app may be left or killed next). */
     fun flush() {
         debounce.cancel()
@@ -756,24 +942,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val base = editor?.base
         val marker = markerToRecord
         // The boxes, tombstones and frame marker as this device has them; the note as read stays the disk-check baseline.
-        val patch: (JsonValue.Obj) -> Unit = { payload ->
-            if (editor != null) {
-                val written = writeNoteTextFieldsAndTombstones(payload, sentBoxes, editor.tombstones)
-                payload.put("textFields", written.fields["textFields"])
-                payload.put("textFieldTombstones", written.fields["textFieldTombstones"])
-            }
-            if (marker != null && payload.double("pdfFrame") == null) payload.put("pdfFrame", jsonNumber(marker.toDouble()))
-        }
-        // The note's data for a recovery copy, as a save would write it. Should that fail, the boxes alone, or none of it;
-        // the second value is true only for all of it.
-        val data: () -> Pair<JsonValue.Obj?, Boolean> = {
-            fun patched(from: JsonValue.Obj?) = JsonValue.Obj().also { next ->
-                from?.fields?.forEach { (key, value) -> if (key != "ink") next.fields[key] = value }
-                patch(next)
-                ch.fasrv.fanotes.desk.keepStoredTextFieldItems(next, opened.payload.array("textFields"))
-            }
-            runCatching { patched(opened.payload) to true }.recoverCatching { patched(null) to false }.getOrDefault(null to false)
-        }
+        val patch = dataPatch(editor, sentBoxes, marker)
+        val data = recoveryData(opened, patch)
         suspend fun keep() = keepRecovery(copy, opened, text, ink, data, target)
         // Only a real edit that removes the prose, the strokes and the boxes may replace a note with a blank file.
         if (!noteBlank(opened.markdown, opened.document, parseNoteTextFields(opened.payload.array("textFields"))) && noteBlank(text, ink, sentBoxes)) rememberCleared(opened)
@@ -797,6 +967,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 showBoxes()
                 if (selectedTextField != null && editor.field(selectedTextField!!) == null) selectedTextField = null
             }
+            this.stored = Content(text, ink, editor?.fields.orEmpty())
             if (marker != null) markerToRecord = null
             savedRevision = target
             dirty = revision != target
@@ -819,6 +990,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             if (revision == target) {
                 savedRevision = revision
                 dirty = false
+                this.stored = Content(text, ink, sentBoxes)
                 // Reading again rebuilds the sheet: a stroke under the pen would be gone.
                 if (penOnSheet) reloadAfterPen = true else load()
             }
@@ -905,7 +1077,11 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             selectTextField(null)
             // Repeat if input changed while the IO save was in flight.
             // A refused edit is kept in app storage even when it changed less than 30 seconds ago.
-            do { if (!save(urgent = true)) return false } while (dirty && !readOnly)
+            do {
+                // Late work that is still being copied is neither saved nor refused yet.
+                while (lateCopy?.isActive == true) lateCopy?.join()
+                if (!save(urgent = true)) return false
+            } while (dirty && note?.let { it.inkPending || it.inkTooLarge } != true)
         }
         closed = true
         graph.busy.clear(busyOwner)

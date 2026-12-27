@@ -20,6 +20,10 @@ on:
       - 'fanotes/resources/**'
       - 'fanotes/scripts/run-fast-checks.mjs'
       - 'fanotes/scripts/ci-fast-checks.txt'
+      # A new check that no workflow runs is found here (check-checks-run.mjs).
+      - 'fanotes/scripts/check-*'
+      - 'fanotes/scripts/checks-by-hand.json'
+      - 'fanotes/scripts/*-flows.json'
       - 'fanotes/scripts/i18n-catalog-allow.json'
       - 'fanotes/scripts/lib/**'
       - 'fanotes/scripts/gen-merge-golden.mjs'
@@ -32,6 +36,7 @@ on:
       - 'src/**'
       - 'package-lock.json'
       - 'fanotes/scripts/check-ink-stable.mjs'
+      - 'fanotes/scripts/check-hand-gestures.mjs'
       - 'fanotes/scripts/check-pdf-ink-reload.mjs'
       - 'fanotes/scripts/check-pdf-ink-width.mjs'
       - 'fanotes/scripts/check-pdf-ink-slow-read.mjs'
@@ -84,7 +89,7 @@ jobs:
           node scripts/check-midstroke-grow.mjs
           node scripts/check-stay-put.mjs
           node scripts/check-note-canvas.mjs
-      # About 130 source-contract and logic checks that need no browser, no Electron, no built site and no network
+      # About 280 source-contract and logic checks that need no browser, no Electron, no built site and no network
       # (list: fanotes/scripts/ci-fast-checks.txt). They guard the pen, paper, PDF, menu, settings and surface contracts and
       # used to run by hand only, which is how they went stale. Needs the staged main-process i18n catalog.
       # Every part builds on the same tree as before the split: staged main-process catalog and spelling dictionaries.
@@ -95,6 +100,11 @@ jobs:
       - name: Fast source and logic checks
         if: matrix.part == 'checks'
         run: npm run check:fast
+      - name: Hand gestures (pinch, pan, swipe, resting hand) and pinch in every window
+        if: matrix.part == 'ink'
+        env:
+          FANOTES_CHROMIUM: /usr/bin/google-chrome
+        run: npm run check:hand-gestures
       - name: Ink stays put (headless Chrome, every frame)
         if: matrix.part == 'ink'
         env:

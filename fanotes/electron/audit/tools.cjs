@@ -9,14 +9,14 @@
 
 const { createHash } = require('node:crypto')
 const { describeSettings, settingClass } = require('./settings-classes.cjs')
-const { AuditError, NOTE_ID, TEXT_ID } = require('./core.cjs')
+const { AuditError, NOTE_ID, TEXT_ID, unreadable } = require('./core.cjs')
 const { DAY, GROUPS, KINDS, between, performanceOf, series, seriesList } = require('./figures.cjs')
 const { LEVELS } = require('./readers/journal.cjs')
 const { AREAS } = require('./journal.cjs')
 const { isOwn, isSystemCode, own, version } = require('./own-words.cjs')
 const { CHECKS, integrityOf, kindOf, logicalOf, runCheck } = require('./vault-audit.cjs')
 const { PLACEHOLDER_PREVIEW_SOURCE } = require('../fanote-store.cjs')
-const { readJson, rootOf, sizeOf, statOf } = require('./readonly.cjs')
+const { passing, readJson, rootOf, sizeOf, statOf, unknownNow } = require('./readonly.cjs')
 const { time } = require('./readers/profile.cjs')
 const { sha256 } = require('./readers/vault.cjs')
 
@@ -159,7 +159,7 @@ const syncRows = (ctx, picture) => {
 }
 const needSync = (picture) => {
   if (!picture.sync?.found) throw new AuditError('not-found', 'This vault has never been synced on this device.')
-  if (picture.sync.error) throw new AuditError('failed', `The record of the sync cannot be read (${picture.sync.error}).`)
+  if (picture.sync.error) throw unreadable('The record of the sync', picture.sync.error)
 }
 const syncSummary = (ctx, picture) => {
   const { sync, settings } = picture
@@ -175,6 +175,9 @@ const syncSummary = (ctx, picture) => {
     keptOnThisDevice: sync.excluded.length, withoutAttachments: sync.withoutAttachments, roundsWithRemovedFiles: sync.removedRounds, ...(last ? { lastRound: rowOf(ctx.names, last) } : {}),
   }
 }
+
+/** Why there is no picture of a vault. */
+const noVault = (config) => config.error ?? (config.chosen ? 'cannot-be-reached' : 'none-chosen')
 
 // ---------------------------------------------------------------- vault
 
@@ -206,6 +209,7 @@ async function runChecks(ctx, picture, ids, folder = null) {
   const inside = inFolder(folder)
   for (const id of ids) {
     if (picture.late()) { missed.push({ check: id, why: 'no-time' }); continue }
+    if (id === 'sync-gap' && picture.sync?.error) { missed.push({ check: id, why: picture.sync.error }); continue }
     if (id === 'sync-gap' && !picture.sync?.lastSyncAt) { missed.push({ check: id, why: 'no-sync-record' }); continue }
     if (id === 'sync-gap' && picture.settings.syncVaultEnabled === false) { missed.push({ check: id, why: 'sync-off' }); continue }
     const { found, silent, complete } = await runCheck(id, picture)
@@ -245,12 +249,14 @@ const integrity = async (ctx, notes, onProblem) => {
 }
 
 const historyOf = (picture, note) => {
+  let unread = null
   for (const at of new Set([note.path, logicalOf(picture, note)])) {
     const folder = rootOf(picture.root).at(`.fanotes/history/${createHash('sha1').update(at).digest('hex')}`)
-    const { value } = readJson(folder.at('index.json'), 8 * 1024 * 1024)
+    const { value, error } = readJson(folder.at('index.json'), 8 * 1024 * 1024)
+    if (unknownNow(error)) unread ??= error
     if (value?.format === 'fanotes-history-v1' && Array.isArray(value.snapshots)) return { points: value.snapshots.length, ...sizeOf(folder, picture.late), newest: iso(statOf(folder.at('index.json'))?.mtimeMs ?? 0) }
   }
-  return { points: 0 }
+  return unread ? { points: null, error: unread } : { points: 0 }
 }
 
 /** The text of a scanned or printed page the app recognised, kept beside the vault's notes. */
@@ -258,7 +264,9 @@ const recognised = (picture, note) => {
   const pages = new Map()
   const name = `${sha256(logicalOf(picture, note)).slice(0, 32)}.json`
   for (const folder of ['page-text', 'pdf-ocr']) {
-    const { value } = readJson(rootOf(picture.root).at(`.fanotes/${folder}/${name}`), 8 * 1024 * 1024)
+    const { value, error } = readJson(rootOf(picture.root).at(`.fanotes/${folder}/${name}`), 8 * 1024 * 1024)
+    // Not "no text": a copy of the note is only given after this was looked through.
+    if (unknownNow(error)) throw unreadable('The recognised text', error)
     for (const item of Array.isArray(value?.pages) ? value.pages : []) if (Number.isSafeInteger(item?.page) && typeof item.text === 'string' && !pages.has(item.page)) pages.set(item.page, item.text)
   }
   return [...pages].sort((left, right) => left[0] - right[0]).map(([number, text]) => `[${number}]\n${text}`).join('\n\n')
@@ -295,8 +303,8 @@ const TOOLS = [
       const missing = [
         ...(journal.on ? [] : [{ what: 'journal', why: 'switched-off' }]), ...(journal.events.length ? [] : [{ what: 'journal', why: 'empty' }]),
         ...(ctx.config.error ? [{ what: 'settings', why: ctx.config.error }] : ctx.config.missing ? [{ what: 'settings', why: 'missing' }] : []),
-        ...(picture ? [] : [{ what: 'vault', why: ctx.config.chosen ? 'cannot-be-reached' : 'none-chosen' }]),
-        ...(picture && !picture.sync?.found ? [{ what: 'sync', why: 'never-synced-here' }] : []),
+        ...(picture ? [] : [{ what: 'vault', why: noVault(ctx.config) }]),
+        ...(picture && !picture.sync?.found ? [{ what: 'sync', why: 'never-synced-here' }] : picture?.sync.error ? [{ what: 'sync', why: picture.sync.error }] : []),
         ...(ctx.appListens() ? [] : [{ what: 'live-state', why: 'app-not-running' }]),
       ]
       return { data: {
@@ -350,10 +358,11 @@ const TOOLS = [
         ])
       }
       const picture = await ctx.picture({ optional: true })
-      if (!picture) { if (wanted('vault') || wanted('sync')) notChecked.push({ area: 'vault', why: ctx.config.chosen ? 'cannot-be-reached' : 'none-chosen' }) } else {
+      if (!picture) { if (wanted('vault') || wanted('sync')) notChecked.push({ area: 'vault', why: noVault(ctx.config) }) } else {
         if (wanted('sync')) {
           const sync = syncSummary(ctx, picture)
           if (!sync.synced) notChecked.push({ area: 'sync', why: 'never-synced-here' })
+          else if (passing(sync.error)) notChecked.push({ area: 'sync', why: sync.error })
           else {
             const next = { tool: 'sync_status' }
             const days = sync.lastSyncAt ? Math.floor((ctx.now - Date.parse(sync.lastSyncAt)) / DAY) : null
@@ -414,6 +423,8 @@ const TOOLS = [
       const picture = await ctx.picture({ optional: true })
       const id = args.note === undefined ? null : ctx.idOf(args.note)
       const fits = filterOf(ctx, args)
+      const unread = [['settings', ctx.config.error], ['sync', picture?.sync.error], ['conversions', picture?.conversions.error], ['updates', ctx.updates().error]].flatMap(([check, why]) => (passing(why) ? [{ check, why }] : []))
+      const rest = unread.length ? { notChecked: unread } : {}
       const extra = args.level ? [] : otherEvents(picture, ctx.updates()).filter((item) => (id === null ? !item.quiet : item.note && names.path(item.note) === id) && (!args.areas?.length || args.areas.includes(item.area)))
       const all = [...ctx.journal().events.filter(fits), ...extra.map(({ t, quiet, ...item }, index) => ({ t: Math.round(t), s: 'disk', q: index, other: item }))].filter((item) => item.t >= from && item.t <= to)
         .sort((left, right) => compare(orderOf(left), orderOf(right)))
@@ -428,9 +439,9 @@ const TOOLS = [
           group.events[event] = (group.events[event] ?? 0) + 1
           if (item.l === 'error') group.errors += 1
         }
-        return page([...groups.values()].reverse(), args.cursor ? args : { limit: args.limit }, 'groups')
+        return page([...groups.values()].reverse(), args.cursor ? args : { limit: args.limit }, 'groups', rest)
       }
-      return placed(all, args, 'entries', (item) => (item.other ? { at: iso(item.t), source: 'files', ...item.other, ...(item.other.note ? { note: names.path(item.other.note) } : {}) } : rowOf(names, item)))
+      return placed(all, args, 'entries', (item) => (item.other ? { at: iso(item.t), source: 'files', ...item.other, ...(item.other.note ? { note: names.path(item.other.note) } : {}) } : rowOf(names, item)), rest)
     },
   },
   {
@@ -605,7 +616,7 @@ const TOOLS = [
         } } : { files: files.slice(0, 100).map((file) => ({ file: names.path(file.path), bytes: file.size, modified: iso(file.mtimeMs) })) }),
         text: facts.error ? { error: facts.error } : { characters: facts.length, links: facts.links.filter((item) => !item.image).length, pictures: facts.links.filter((item) => item.image).length, worksheets: facts.worksheets.length },
         ...(near.length ? { sameName: near.slice(0, 20).map((item) => names.path(item.path)) } : {}), ...(same.length ? { oldNames: same.slice(0, 50) } : {}), ...(records.length ? { conversion: records } : {}), history: historyOf(picture, note),
-        sync: !sync?.files ? null : base.length ? base.slice(0, 20).map(({ file, known }) => ({ file: names.path(file.path), revision: known.revision, sameAsLastSync: known.size === file.size && Math.abs((known.mtimeMs ?? 0) - file.mtimeMs) <= 1 })) : 'unknown-to-sync',
+        sync: sync?.error ? { error: sync.error } : !sync?.files ? null : base.length ? base.slice(0, 20).map(({ file, known }) => ({ file: names.path(file.path), revision: known.revision, sameAsLastSync: known.size === file.size && Math.abs((known.mtimeMs ?? 0) - file.mtimeMs) <= 1 })) : 'unknown-to-sync',
         events: { total: events.length, last: events.slice(-10).reverse().map((item) => rowOf(names, item)) },
         next: [{ tool: 'check_integrity', args: { note: id } }, { tool: 'timeline', args: { note: id, since: '30d' } }],
       }, complete: whole(picture) }
@@ -657,7 +668,7 @@ const TOOLS = [
       const { found } = await runCheck('conflict-copies', picture)
       const size = (at) => picture.notes.get(at)?.size ?? null
       const recorded = (picture.sync?.conflicts ?? []).filter((item) => !picture.files.has(item.copyPath)).length
-      return { complete: whole(picture), ...page(found.sort((a, b) => ((a.at ?? '') < (b.at ?? '') ? 1 : -1)).map(({ severity, ...item }) => ({ ...findingOf(ctx.names, item), bytes: size(item.note), ...(item.of ? { bytesOfNote: size(item.of) } : {}) })), ctx.args, 'conflicts', { recordedButGone: recorded }) }
+      return { complete: whole(picture), ...page(found.sort((a, b) => ((a.at ?? '') < (b.at ?? '') ? 1 : -1)).map(({ severity, ...item }) => ({ ...findingOf(ctx.names, item), bytes: size(item.note), ...(item.of ? { bytesOfNote: size(item.of) } : {}) })), ctx.args, 'conflicts', picture.sync?.error ? { recordError: picture.sync.error, recordedButGone: null } : { recordedButGone: recorded }) }
     },
   },
   {
@@ -679,7 +690,7 @@ const TOOLS = [
   {
     name: 'settings', about: 'All settings of the app. Secrets: only whether one is set. What the user typed: only with names.', params: { names: NAMES },
     async run(ctx) {
-      if (ctx.config.error) throw new AuditError('failed', `The settings cannot be read (${ctx.config.error}).`)
+      if (ctx.config.error) throw unreadable('The settings', ctx.config.error, true)
       const changed = new Map(ctx.journal().events.filter((item) => item.a === 'settings' && item.e === 'changed' && typeof item.d?.key === 'string').map((item) => [item.d.key, iso(item.t)]))
       const { settings, unclassified } = describeSettings(ctx.config.settings, { redactor: ctx.redactor, names: ctx.args.names === true })
       const typed = {}
