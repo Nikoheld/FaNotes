@@ -13,7 +13,7 @@ import { createServer } from 'vite'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const FORMS = ['md', 'fanote']
-const PER_FORM = ['line', 'ink', 'together', 'twice', 'first-start', 'unreadable', 'older-file', 'offline-join', 'late-room', 'deleted', 'crash', 'normal', 'unknown-origin', 'reader', 'typed-on', 'server-lost', 'unsent', 'slow-room', 'window-behind', 'no-memory', 'taken-for-me', 'taken-ink']
+const PER_FORM = ['line', 'line-end', 'ink', 'together', 'twice', 'first-start', 'unreadable', 'older-file', 'offline-join', 'late-room', 'deleted', 'crash', 'normal', 'unknown-origin', 'reader', 'typed-on', 'server-lost', 'unsent', 'slow-room', 'window-behind', 'no-memory', 'taken-for-me', 'taken-ink']
 const SCENES = ['rules', 'rename', 'two-shares', ...FORMS.flatMap((form) => PER_FORM.map((name) => `${name}:${form}`))]
 const wanted = process.argv.includes('--scene') ? process.argv[process.argv.indexOf('--scene') + 1] : null
 
@@ -106,6 +106,8 @@ if (scene === 'rules') {
   assert.equal(spanUpdate(Y.encodeStateAsUpdate(doc), `a\n${INK}\nb`, `a\n${INK2}\nb`), null, 'an anchor is never changed letter by letter')
   assert.equal(spanUpdate(Y.encodeStateAsUpdate(doc), 'a\n<!-- x\n{"k":1}\n-->', 'a\n<!-- x\n{"k":2}\n-->'), null, 'nor data inside a comment')
   assert.equal(mergeFileText(null, 'eins zwei\ndrei', 'eins\ndrei'), 'eins zwei\ndrei', 'a line that was only typed on is not there twice')
+  for (const [base, shared, file] of [[null, 'a\nb', 'a\n'], ['a\n', 'a\nb', 'a\nb\n'], ['a', 'a\nb', 'a\n'], [null, 'a', 'a\n']]) assert.equal(mergeFileText(base, shared, file), shared, 'the line break a file ends with is no line')
+  assert.equal(mergeFileText('a\n', 'a\nb', 'x\na\n'), 'x\na\nb', 'nor beside a real change')
   assert.equal(holdsChanges('a\nb', 'a\nb\nneu', 'a\nb\nneu'), true, 'the room has the line')
   assert.equal(holdsChanges('a\nneu', 'a\nneu', 'a\nneu\nneu'), false, 'the same line typed once more is a line of its own')
   assert.equal(holdsChanges('a\nb', 'a\nb\nneu', 'a\nneu'), false, 'a line taken out here does not come back')
@@ -189,20 +191,22 @@ const createDevice = async (name) => {
   }
   /** The editor: takes the session's text over, and every change of it is saved a moment later. */
   device.open = async (path, { tries = 40 } = {}) => {
-    device.shown = await device.text(path)
+    // `asApp`: a note is shown without the line break at its end and saved with one, as the app does it.
+    const show = async () => { const text = await device.text(path); return device.asApp ? text.trimEnd() : text }
+    device.shown = await show()
     let outcome
     for (let turn = 0; turn < tries; turn += 1) {
       outcome = await device.shares.openLive(path, () => device.shown)
       if (outcome.note) break
       await sleep(150)
-      device.shown = await device.text(path)
+      device.shown = await show()
     }
     if (!outcome.note) { console.log(name, 'not joined:', outcome.reason, `after ${tries} tries`, JSON.stringify(device.shares.getState())); return outcome }
     const note = outcome.note
     device.note = note
     note.mergeLateTyping(device.shown)
     let timer = null
-    const save = async () => { timer = null; device.shown = note.ytext.toString(); await device.put(path, device.shown); device.engine.notifyLocalChange() }
+    const save = async () => { timer = null; device.shown = note.ytext.toString(); await device.put(path, device.asApp ? `${device.shown.trimEnd()}\n` : device.shown); device.engine.notifyLocalChange() }
     if (note.ytext.toString() !== device.shown) await save()
     note.ytext.observe(() => { timer ??= setTimeout(save, 150) })
     device.flush = async () => { if (timer) { clearTimeout(timer); await save() } }
@@ -293,6 +297,39 @@ const scenes = {
     await sleep(1_500)
     await both(annaLine, benLine, 'Skalarprodukt', 'Aus der Sitzung')
     assert.equal(ben.note.ytext.toString(), await ben.text(bpath))
+  },
+  // Both type at the end of a note whose text has no line break there, while the other one's file arrives: no empty line, no copy.
+  async 'line-end'() {
+    anna.asApp = ben.asApp = true
+    let expected = START.trimEnd()
+    await ben.open(bpath)
+    ben.type('\nvon')
+    await sleep(400)
+    ben.type(' Ben')
+    // Anna's file is still the one from before the session.
+    await anna.open(apath)
+    await until(() => anna.note.ytext.toString().includes('von Ben'), 'Anna sees the line')
+    expected += '\nvon Ben'
+    assert.equal(anna.note.ytext.toString(), expected, 'nothing is added on opening')
+    for (let turn = 1; turn <= 3; turn += 1) {
+      anna.type(`\nAnna ${turn}`)
+      expected += `\nAnna ${turn}`
+      await until(() => ben.note.ytext.toString() === expected, `Ben sees line ${turn} of Anna`)
+      ben.type('\nBen')
+      await sleep(250)
+      ben.type(` ${turn}`)
+      expected += `\nBen ${turn}`
+      await until(() => anna.note.ytext.toString() === expected, `Anna sees line ${turn} of Ben`)
+      // Left right after the last letter, and opened again.
+      await anna.leave()
+      await sleep(turn * 300)
+      await anna.open(apath)
+      assert.equal(anna.note.ytext.toString(), expected, `opened again, turn ${turn}`)
+    }
+    await until(async () => await anna.text(apath) === `${expected}\n` && await ben.text(bpath) === `${expected}\n`, 'both files hold it')
+    await sleep(3_500)
+    assert.equal(ben.note.ytext.toString(), expected)
+    assert.deepEqual([await anna.copies('Neu/'), await ben.copies('Mit mir geteilt/')], [[], []], 'no copies')
   },
   // An anchor of a handwriting record on both sides.
   async ink() { await scenes.line(INK, INK2) },

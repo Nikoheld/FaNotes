@@ -1,5 +1,5 @@
 import type { LiveNote } from '../collab/liveNotes'
-import { hasEdit, mergeFileText, plainLines as plain, shortHash } from './liveText'
+import { hasEdit, mergeFileText, plainLines as plain, shortHash, withoutEnd } from './liveText'
 
 /** How long after the last other person left the session a file of an older version still counts as the session's text. */
 const PEOPLE_MS = 60_000
@@ -41,7 +41,7 @@ export class LiveRevisions {
   private readonly seen = new Map<string, SeenRevision>()
   private readonly firstSeen = new Map<string, { revision: number; at: number }>()
   private readonly synced: string[] = []
-  /** Texts the session had here, oldest first: a file that is exactly one of them is an earlier save of the session. */
+  /** Texts the session had here (`withoutEnd`), oldest first: a file that is exactly one of them is an earlier save of the session. */
   private readonly states = new Set<string>()
   private statesChars = 0
   /** The same states as short hashes, for the next start: a file that is one of them holds nothing the session did not have. */
@@ -67,7 +67,7 @@ export class LiveRevisions {
   }
 
   private addState() {
-    const text = this.note.ytext.toString()
+    const text = withoutEnd(this.note.ytext.toString())
     if (this.states.has(text)) return
     this.states.add(text)
     this.statesChars += text.length
@@ -86,7 +86,7 @@ export class LiveRevisions {
   }
 
   /** True for a text the session had here. */
-  had(text: string) { return this.states.has(plain(text)) }
+  had(text: string) { return this.states.has(withoutEnd(text)) }
 
   /** Texts that may be the one both sides had last (the caller compares the hash). */
   get syncedTexts(): readonly string[] { return this.synced }
@@ -113,7 +113,7 @@ export class LiveRevisions {
   get settling() { return this.left !== null && this.left.online && Date.now() - this.left.at < LEFT_MS }
 
   /** True when this is the text the session ended with here. */
-  isLast(text: string) { return this.left !== null && plain(text) === this.left.text }
+  isLast(text: string) { return this.left !== null && withoutEnd(text) === withoutEnd(this.left.text) }
 
   uploaded(fileId: string, origin: string) {
     if (origin.startsWith('~')) this.unconfirmed.add(fileId)
@@ -129,7 +129,7 @@ export class LiveRevisions {
   origin(text: string | null, inside: string | null = null) {
     if (!this.left) return this.note.channel.status === 'live' ? this.room : `~${this.room}`
     // The last save of the session, or one a moment older that is only uploaded now. Any other text was written without it.
-    const own = text === null ? this.settlesIn > 0 && (inside === null || this.states.has(plain(inside))) : plain(text) === this.left.text || (this.settlesIn > 0 && this.states.has(plain(text)))
+    const own = text === null ? this.settlesIn > 0 && (inside === null || this.had(inside)) : this.isLast(text) || (this.settlesIn > 0 && this.had(text))
     return own && this.left.online ? this.room : ''
   }
 
@@ -150,7 +150,7 @@ export class LiveRevisions {
     const shared = this.note.ytext.toString()
     const other = plain(text)
     // Somebody who was in the session a moment ago: their file is an earlier state of its text.
-    if (other === shared || (together && this.states.has(other))) return known('merged')
+    if (withoutEnd(other) === withoutEnd(shared) || (together && this.had(other))) return known('merged')
     if (base === null || !hasEdit(plain(base), shared, other)) this.note.mergeFile(base === null ? null : plain(base), other)
     return known('merged')
   }
@@ -171,7 +171,7 @@ export class LiveRevisions {
     this.texts.set(fileId, revision)
     if (live === this.room || live === `~${this.room}`) return
     const together = Date.now() - this.peopleAt < PEOPLE_MS
-    if (together && (live === undefined || this.states.has(plain(text)))) return
+    if (together && (live === undefined || this.had(text))) return
     this.note.mergeFile(base === null ? null : plain(base), plain(text))
   }
 
@@ -182,7 +182,7 @@ export class LiveRevisions {
    */
   compare(live: string | undefined, text: string, fileText: string): 'here' | 'there' | null {
     if (!this.left?.online || live !== this.room) return null
-    const [file, other] = [plain(fileText), plain(text)]
+    const [file, other] = [withoutEnd(fileText), withoutEnd(text)]
     if (this.states.has(other) && this.isLast(file)) return 'here'
     return this.isLast(file) && holdsAll(other, file) ? 'there' : null
   }
@@ -196,13 +196,13 @@ export class LiveRevisions {
     if (seen.kind === 'copied') return true
     const shared = this.left?.text ?? this.note.ytext.toString()
     const holds = (text: string) => {
-      if (seen.base === null) return plain(seen.text) === text || (seen.kind === 'merged' && mergeFileText(null, text, plain(seen.text)) === text)
+      if (seen.base === null) return withoutEnd(seen.text) === withoutEnd(text) || (seen.kind === 'merged' && mergeFileText(null, text, plain(seen.text)) === text)
       const base = plain(seen.base)
       return mergeFileText(base, text, plain(seen.text)) === text || hasEdit(base, text, plain(seen.text))
     }
-    if (seen.kind === 'merged') return fileText !== null && (plain(fileText) === shared || holds(plain(fileText)))
+    if (seen.kind === 'merged') return fileText !== null && (withoutEnd(fileText) === withoutEnd(shared) || holds(plain(fileText)))
     // The session's own text: this device has it once it has caught up with the room.
-    if (seen.kind === 'session' && (this.left ? this.left.online : this.note.channel.status === 'live')) return !this.left || fileText === null || plain(fileText) === shared
+    if (seen.kind === 'session' && (this.left ? this.left.online : this.note.channel.status === 'live')) return !this.left || fileText === null || withoutEnd(fileText) === withoutEnd(shared)
     return fileText !== null && holds(plain(fileText))
   }
 }

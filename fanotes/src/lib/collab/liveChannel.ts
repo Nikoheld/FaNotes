@@ -17,7 +17,7 @@ import * as Y from 'yjs'
 import { decryptBytes, encryptBytes, fromBase64, toBase64, type SyncKeys } from '../sync/crypto'
 import { sameEditAt } from '../sameEdit'
 import { minimalReplacement } from '../textReplacement'
-import { plainLines } from '../sync/liveText'
+import { endedLike, plainLines, withoutEnd } from '../sync/liveText'
 import { fileUpdate, spanUpdate, unsentText } from './fileIntoLive'
 import { LiveAwareness, type LivePresenceState } from './liveAwareness'
 
@@ -233,7 +233,7 @@ export class LiveChannel {
 
     // The live document was here before, and this text was in it.
     const known = file ? (cached && file.base !== null ? file.base : null) : baseDocText
-    const heldHere = baseDocText !== null && (localText === baseDocText || plainLines(localText) === known || file?.held?.(localText) === true)
+    const heldHere = baseDocText !== null && (withoutEnd(localText) === withoutEnd(baseDocText) || (known !== null && withoutEnd(localText) === withoutEnd(known)) || file?.held?.(localText) === true)
     const settled = heldHere || (file ? file.fromRoom === true : !localModified)
     // Only a text this device's own live document had can be shown from it, without the room.
     const enoughHere = this.hadCache && (file ? heldHere : settled)
@@ -288,7 +288,7 @@ export class LiveChannel {
           if (localText && !file?.fromRoom && (file || localModified)) diverged = this.takeIn(localText, null)
         }
       }
-    } else if (!heldHere && (!settled || this.serverEmptyAtOpen) && (localText || known !== null) && localText !== this.text.toString()) {
+    } else if (!heldHere && (!settled || this.serverEmptyAtOpen) && (localText || known !== null) && withoutEnd(localText) !== withoutEnd(this.text.toString())) {
       // (A file the session wrote counts as unknown when the server has lost the session.)
       diverged = this.takeIn(localText, known, baseState, baseDocText)
     }
@@ -311,13 +311,14 @@ export class LiveChannel {
    */
   private takeIn(text: string, base: string | null, state: Uint8Array | null = null, cached: string | null = null): string | null {
     let update: Uint8Array | null | undefined
-    if (state && base !== null && cached === base) {
+    if (state && base !== null && cached !== null && withoutEnd(cached) === withoutEnd(base)) {
+      const file = endedLike(plainLines(text), cached)
       const before = new Y.Doc()
       Y.applyUpdate(before, state)
-      const rest = remainderOf(before, base, minimalReplacement(base, text), this.doc)
+      const rest = remainderOf(before, cached, minimalReplacement(cached, file), this.doc)
       before.destroy()
       if (rest === null) update = null
-      else if (rest === 'merge') update = spanUpdate(state, base, text)?.update
+      else if (rest === 'merge') update = spanUpdate(state, cached, file)?.update
       else if (!this.options.canWrite) return text
       else { this.doc.transact(() => { this.text.insert(rest.at, rest.insert) }, LOCAL_ORIGIN); return null }
     }

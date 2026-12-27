@@ -28,7 +28,7 @@ import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LiveFile, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 import { LiveRevisions } from './liveRevisions'
-import { plainLines, shortHash } from './liveText'
+import { plainLines, shortHash, withoutEnd } from './liveText'
 
 export type UserShareView = {
   id: string
@@ -2354,8 +2354,8 @@ export class UserShareManager {
     const base = await this.commonText(host, vaultId, info, channelId)
     if (gaveUp()) return aborted
     // What the window shows is what the file holds, and that is the last revision this device had in step with the share.
-    const inStep = origin.unchanged && origin.text !== null && plainLines(origin.text) === plainLines(now)
-    const file: LiveFile = { base, fromRoom: inStep && (origin.live === null ? null : origin.live === channelId), held: (value) => earlier.includes(shortHash(plainLines(value))) }
+    const inStep = origin.unchanged && origin.text !== null && withoutEnd(origin.text) === withoutEnd(now)
+    const file: LiveFile = { base, fromRoom: inStep && (origin.live === null ? null : origin.live === channelId), held: (value) => earlier.includes(shortHash(withoutEnd(value))) }
     const outcome = await openLiveNote({ info, port, keys: room.keys, channelId, store }, now, modified || now !== text, () => gaveUp() || read(path) === null, file)
     if (!outcome.note) return outcome
     const { note } = outcome
@@ -2375,7 +2375,7 @@ export class UserShareManager {
     if (note.diverged === null && inStep) await rememberQuietly(remember(now))
     // The sync put a newer file there while the window still showed the text before it: that one is taken in as well.
     const there = info.canWrite ? await this.fileOrigin(cycle, entry, path, info) : null
-    if (there?.unchanged && there.text !== null && plainLines(there.text) !== plainLines(now) && !running.had(there.text) && !earlier.includes(shortHash(plainLines(there.text)))) {
+    if (there?.unchanged && there.text !== null && withoutEnd(there.text) !== withoutEnd(now) && !running.had(there.text) && !earlier.includes(shortHash(withoutEnd(there.text)))) {
       if (note.closed || gaveUp()) { await note.close(); return aborted }
       if (there.live === null || note.channel.status !== 'live') { await note.close(); return { note: null, reason: 'offline' } }
       if (there.live !== channelId) note.mergeFile(base, there.text)

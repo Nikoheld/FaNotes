@@ -5,6 +5,15 @@ import { mergeShareText, mergeShareTextWithoutBase, textEdits, type ShareTextEdi
 
 export const plainLines = (text: string) => text.replace(/\r\n?/gu, '\n')
 
+/** A note is shown without the line break at its end and saved with one: texts that differ in nothing else are the same text. */
+export const withoutEnd = (text: string) => plainLines(text).trimEnd()
+
+/** The empty lines a text ends with. */
+const endOf = (text: string) => /(?:\n[^\S\n]*)*$/u.exec(text)?.[0] ?? ''
+
+/** `text`, ending as `like` ends. */
+export const endedLike = (text: string, like: string) => (like.trim() ? text.slice(0, text.length - endOf(text).length) + endOf(like) : text)
+
 /** True when what `other` adds to `base` is in `text` already, by another way (long matches only, see sameEdit.ts). */
 export const hasEdit = (base: string, text: string, other: string) => {
   if (sameEditAt(minimalReplacement(base, text).insert, minimalReplacement(base, other).insert) !== null) return true
@@ -80,10 +89,11 @@ export const holdsChanges = (base: string, shared: string, own: string) => {
   return added
 }
 
-/** The live text with the file's text in it. `base`: the text both had last, null when that is not known (then lines of both stay). */
-export const mergeFileText = (base: string | null, shared: string, incoming: string) => {
-  const file = plainLines(incoming)
-  if (file === shared || file === base || (base !== null && (hasEdit(base, shared, file) || holdsAdded(base, shared, file)))) return shared
+/** The live text with the file's text in it; it ends as the live text does. `before`: the text both had last, null when that is not known (then lines of both stay). */
+export const mergeFileText = (before: string | null, shared: string, incoming: string) => {
+  const file = endedLike(plainLines(incoming), shared)
+  const base = before === null ? null : endedLike(before, shared)
+  if (withoutEnd(file) === withoutEnd(shared) || (base !== null && withoutEnd(file) === withoutEnd(base)) || (base !== null && (hasEdit(base, shared, file) || holdsAdded(base, shared, file)))) return shared
   const own = withLongerLines(base, shared, file)
   return base === null ? mergeShareTextWithoutBase(shared, own) : mergeShareText(base, shared, own)
 }
