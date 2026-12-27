@@ -8,7 +8,14 @@ const test = require('node:test')
 const theme = require('./hyprland-theme.cjs')
 
 const FIXTURES = path.join(__dirname, 'fixtures', 'hyprland')
-const tmp = () => fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-hypr-'))
+// Every folder goes when the tests end, also when one of them failed.
+const folders = []
+process.on('exit', () => { for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }) })
+const tmp = () => {
+  const folder = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-hypr-'))
+  folders.push(folder)
+  return folder
+}
 /** A temp HOME holding a copy of one fixture directory. */
 function homeWith(name) {
   const home = tmp()
