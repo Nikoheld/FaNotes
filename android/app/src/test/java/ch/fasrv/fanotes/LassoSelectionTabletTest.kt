@@ -145,4 +145,14 @@ class LassoSelectionTabletTest {
             }
         }
     }
+
+    @Test fun theEraserButtonGoesBackToThePen() {
+        tool = InkTool.PEN
+        val page = page()
+        val eraser = "Radierer: löscht den Buchstaben, den er wirklich berührt"
+        button(page, eraser)!!.performClick()
+        assertEquals(InkTool.ERASER, tool)
+        button(page, eraser)!!.performClick()
+        assertEquals(InkTool.PEN, tool)
+    }
 }

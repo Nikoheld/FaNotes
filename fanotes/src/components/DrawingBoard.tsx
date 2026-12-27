@@ -13291,6 +13291,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setNotice(null)
   }
 
+  /** The eraser button: a second press puts back what was in hand before (pen or brush), like E, the lasso and the fill button. */
+  const toggleEraser = () => {
+    if (tool !== 'eraser') activateEraser()
+    else if (eraserReturnRef.current === 'drawing') activateDrawing()
+    else activateWriting()
+  }
+
   /** The lasso is the one ink selection: circle ink, then drag it, resize or mirror it at the eight grips. */
   const toggleLasso = () => {
     if (tool !== 'select') { beginInkEdit(); return }
@@ -14005,7 +14012,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     write: { icon: PenLine, label: 'Schreiben', title: 'Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)', active: tool === 'pen' && inkMode === 'writing' && !tapTool && !figureLibraryOpen && !graphPanelOpen, onClick: activateWriting },
     draw: { icon: Brush, label: 'Marker', title: 'Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio', active: tool === 'pen' && inkMode === 'drawing' && !tapTool && !figureLibraryOpen && !graphPanelOpen, onClick: () => activateDrawing(MARKER_BRUSH) },
     fill: { icon: PaintBucket, label: 'Füllen', title: 'Füllen: in eine geschlossene Fläche tippen, um sie mit dem aktuellen Stift oder Marker zu füllen (F)', active: tapTool === 'fill', onClick: activateFill },
-    eraser: { icon: Eraser, label: 'Radierer', title: 'Radierer: löscht den Buchstaben, den er wirklich berührt (E)', active: tool === 'eraser', onClick: activateEraser },
+    eraser: { icon: Eraser, label: 'Radierer', title: 'Radierer: löscht den Buchstaben, den er wirklich berührt (E)', active: tool === 'eraser', onClick: toggleEraser },
     lasso: { icon: Lasso, label: 'Lasso', title: LASSO_TITLE, active: tool === 'select', onClick: toggleLasso },
     figures: { icon: Shapes, label: 'Figuren', title: 'Figurenbibliothek: Figur wählen und auf die Seite tippen', active: figureLibraryOpen, onClick: toggleFigureLibrary },
     ruler: { icon: Ruler, label: 'Lineal', title: 'Lineal einblenden: verschieben, drehen, Länge und Breite ändern, Zentimeter oder Zoll ablesen und an beiden Kanten nachzeichnen', active: Boolean(rulerPose), onClick: () => toggleDraftingTool('ruler') },
@@ -14040,7 +14047,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   penCommandsRef.current = {
     'tool.pen': activateWriting,
     'tool.marker': () => activateDrawing(MARKER_BRUSH),
-    'tool.eraser': () => { if (tool === 'eraser') { if (eraserReturnRef.current === 'drawing') activateDrawing(); else activateWriting() } else activateEraser() },
+    'tool.eraser': toggleEraser,
     'tool.lasso': toggleLasso,
     'tool.ruler': () => toggleDraftingTool('ruler'),
     'tool.setSquare': () => toggleDraftingTool('setSquare'),

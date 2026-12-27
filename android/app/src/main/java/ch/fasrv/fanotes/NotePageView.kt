@@ -2877,7 +2877,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         toolButton("write", "pen-line", "Schreiben", tool == InkTool.PEN && !drawing && !stamping && !filling, "Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln") { activateWriting() }
         toolButton("draw", "brush", "Marker", tool == InkTool.PEN && drawing && !stamping && !filling, "Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio") { activateMarker() }
         toolButton("fill", "paint-bucket", "Füllen", filling, "Füllen: in eine geschlossene Fläche tippen, um sie mit dem aktuellen Stift oder Marker zu füllen") { toggleFillMode() }
-        toolButton("eraser", "eraser", "Radierer", tool == InkTool.ERASER, "Radierer: löscht den Buchstaben, den er wirklich berührt") { activatePenTool(InkTool.ERASER) }
+        toolButton("eraser", "eraser", "Radierer", tool == InkTool.ERASER, "Radierer: löscht den Buchstaben, den er wirklich berührt") {
+            // A second tap puts the pen or marker back in hand (as E and the pen button do on the desktop).
+            activatePenTool(if (tool == InkTool.ERASER) InkTool.PEN else InkTool.ERASER)
+        }
         toolButton("lasso", "lasso", "Lasso", tool == InkTool.LASSO, "Lasso: Handschrift frei umfahren und auswählen") { activatePenTool(InkTool.LASSO) }
         // Desktop order (toolbar registry, surface ink): write, marker, fill, eraser, lasso, figures, ruler; the rest lives in "Mehr".
         toolButton("figures", "shapes", "Figuren", ink.placingFigure != null || penCard.cardId == "figures" && penCards.figureTab != "graph", "Figurenbibliothek: Figur wählen und auf die Seite tippen") { toggleFigures("plane") }
