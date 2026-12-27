@@ -9,6 +9,8 @@
 // fanotes/. `seconds` is the usual time on a runner and only balances the shards; a wrong number costs time, never a
 // check. To add a check, insert its line at its place in the alphabet: the shards rebalance themselves.
 // A check that could not run (no browser, no desktop) exits with 77. It guarded nothing, so it counts as not passed.
+// `open` in an entry names a known fault of the app that is still to be repaired (with the commit it came with). Its check
+// keeps its limits and stays red in the nightly run; only a pull request is not held up by it. Take `open` out with the repair.
 // A failed check does not stop the others, so one run shows everything that is broken.
 
 import { spawnSync } from 'node:child_process'
@@ -41,8 +43,14 @@ export const runChecks = (checks, { start, log = console.log, now = Date.now }) 
   const seconds = Math.round((now() - began) / 1000)
   log('::endgroup::')
   log(ok ? `ok ${seconds} s  ${check.name}` : `::error title=Desktop flows::${check.name} ${skipped ? 'was skipped, nothing was checked' : `failed after ${seconds} s`}`)
-  return { name: check.name, ok, skipped, seconds, planned: check.seconds }
+  return { name: check.name, ok, skipped, seconds, planned: check.seconds, open: check.open ?? '' }
 })
+
+/** What fails the run. A known open item that fails does not fail a pull request; a skipped one always counts. */
+export const verdict = (results, pullRequest) => {
+  const waits = results.filter((item) => item.open && !item.ok && !item.skipped)
+  return { waits, failed: results.filter((item) => !item.ok && !(pullRequest && waits.includes(item))) }
+}
 
 const main = () => {
   const argument = (name) => { const index = process.argv.indexOf(name); return index === -1 ? '' : process.argv[index + 1] ?? '' }
@@ -64,8 +72,9 @@ const main = () => {
   if (process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `| Result | Seconds | Planned | Check |\n| --- | ---: | ---: | --- |\n${results.map((item) => `| ${item.ok ? 'ok' : item.skipped ? '**skipped**' : '**failed**'} | ${item.seconds} | ${item.planned} | ${item.name.replaceAll('|', '\\|')} |`).join('\n')}\n`)
   }
-  const failed = results.filter((item) => !item.ok)
+  const { failed, waits } = verdict(results, process.env.GITHUB_EVENT_NAME === 'pull_request')
   console.log(`\n${results.length - failed.length} of ${results.length} checks passed.${failed.map((item) => `\n${item.skipped ? 'SKIPPED' : 'FAILED'}: ${item.name}`).join('')}`)
+  for (const item of waits) console.log(`::warning title=Known open item::${item.name}: ${item.open}`)
   if (failed.length) process.exitCode = 1
 }
 

@@ -2,6 +2,7 @@
 //
 // A check nobody runs looks like protection and is none: 113 of 737 had ended up that way, and some of them were red.
 //   node scripts/check-checks-run.mjs
+import { verdict } from './run-desktop-flows.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -75,6 +76,20 @@ for (const [file, reason] of Object.entries(byHand)) {
 // A check that runs only its small part unless a switch is set, and nobody sets it: green, and the app was never started.
 const halves = [...found].filter((file) => file !== 'check-checks-run.mjs').flatMap((file) => partSwitches(read(`scripts/${file}`)).filter((name) => !switches.has(name)).map((name) => `${file} (${name})`)).sort()
 assert.deepEqual(halves, [], 'no workflow sets the switch these checks need for their part in the app: run them with it too')
+
+// A known fault of the app may wait only in the nightly list, with the commit it came with; there it stays red, and only a pull request goes on.
+for (const file of flows) for (const { name, open } of JSON.parse(read(`scripts/${file}`))) {
+  if (open === undefined) continue
+  assert.equal(file, 'nightly-flows.json', `${name}: a check every pull request needs cannot be a known open item`)
+  assert.match(open, /\b[0-9a-f]{9}\b.{20,}/u, `${name}: name the commit and what is wrong`)
+}
+{
+  const known = { name: 'a', ok: false, skipped: false, open: 'x' }
+  const names = (results, pullRequest) => verdict(results, pullRequest).failed.map((item) => item.name)
+  assert.deepEqual(names([known], false), ['a'], 'the nightly run stays red')
+  assert.deepEqual(names([known, { name: 'b', ok: false, skipped: false, open: '' }], true), ['b'], 'a pull request goes on past the known item only')
+  assert.deepEqual(names([{ ...known, skipped: true }], true), ['a'], 'a skipped check guarded nothing')
+}
 
 const units = fs.readdirSync(path.join(root, 'electron'), { recursive: true }).map(String).filter((file) => /\.test\.[cm]js$/.test(file))
 assert.deepEqual(units.filter((file) => !tests.has(path.basename(file))).sort(), [], 'no workflow runs these unit tests: add each to check:main-units or check:audit in package.json')
