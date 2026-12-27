@@ -40,6 +40,8 @@ on:
       - 'fanotes/scripts/check-typed-text-kept-electron.mjs'
       - 'fanotes/scripts/check-list-arrival-electron.mjs'
       - 'fanotes/scripts/check-late-note-writes-electron.mjs'
+      - 'fanotes/scripts/check-companion-lock-electron.mjs'
+      - 'fanotes/scripts/lib/hold-note-write.*'
       - 'fanotes/scripts/check-replaced-note*.mjs'
       - 'fanotes/scripts/check-start-keeps-page-electron.mjs'
       - 'fanotes/scripts/check-own-note-yields-electron.mjs'
