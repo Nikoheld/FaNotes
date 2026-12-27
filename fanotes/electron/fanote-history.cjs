@@ -193,10 +193,20 @@ const recordSnapshot = async ({ root, relative, bytes, manifest, force = false, 
     const newestAt = newest ? Date.parse(newest.at) : NaN
     if (Number.isFinite(newestAt)) pace.set(directory, newestAt)
     if (paced()) return { paced: true }
-    const documentSha = manifest.entries[DOCUMENT]?.sha256 ?? null
-    if (newest && files.has(newest.id) && newest.contentHash === manifest.contentHash && newest.documentSha256 === documentSha) return undefined
-    // An archive that was not read as a whole comes with its entries, read when they are asked for.
+    // An archive that was not read as a whole comes with its entries, read when they are asked for. It is one FaNotes wrote.
     const archive = bytes instanceof Uint8Array ? core.openFanote(bytes) : bytes
+    const kept = () => {
+      const documentSha = manifest.entries[DOCUMENT]?.sha256 ?? null
+      return Boolean(newest) && files.has(newest.id) && newest.contentHash === manifest.contentHash && newest.documentSha256 === documentSha
+    }
+    if (!store.lostEntries(archive).length && kept()) return undefined
+    if (bytes instanceof Uint8Array) {
+      // Another program can have taken an entry out or changed one: listed as before, this version could never be read again.
+      const matching = await store.matchingManifest(archive)
+      if (matching !== archive.manifest) manifest = matching
+      if (kept()) return undefined
+    }
+    const documentSha = manifest.entries[DOCUMENT]?.sha256 ?? null
     const holder = documentSha ? await documentHolder(directory, index.snapshots, documentSha) : null
     const zipEntries = [{ name: 'manifest.json', data: new TextEncoder().encode(core.canonicalJson(manifest)), method: core.METHOD_DEFLATED }]
     let documentIncluded = false
@@ -387,4 +397,18 @@ const readVersion = async (root, folder, id, { only = null, documentIn = null } 
   })
 }
 
-module.exports = { HISTORY_KEEP, SNAPSHOT_ID, FOLDER, attribute, catalog, readVersion, recordSnapshot, removeVersions }
+/** The bytes of an entry that is gone from the note, from the newest kept version that has exactly these; null without one. */
+const findEntry = async ({ root, relative, name, sha256 }) => {
+  const directory = folderOf(root, relative)
+  return exclusive(directory, async () => {
+    const { index, files } = await loadHistory(directory, relative)
+    for (const { id } of [...index.snapshots].reverse()) {
+      if (!files.has(id)) continue
+      const found = await store.readFanoteEntries(snapshotPath(directory, id), [name]).then(({ entries }) => entries.get(name), () => null)
+      if (found && await core.sha256Hex(found) === sha256) return found
+    }
+    return null
+  })
+}
+
+module.exports = { findEntry, HISTORY_KEEP, SNAPSHOT_ID, FOLDER, attribute, catalog, readVersion, recordSnapshot, removeVersions }
