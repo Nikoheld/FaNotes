@@ -28,6 +28,14 @@ try {
   assert.ok(now - dirtySince <= INK_AUTOSAVE_MAX_WAIT_MS, 'within the max wait')
   assert.equal(autosaveDelayMs(dirtySince + INK_AUTOSAVE_MAX_WAIT_MS + 5_000, dirtySince), 0, 'past the cap the write is due at once')
 
+  const { autosaveWaitsForStroke, INK_AUTOSAVE_STROKE_WAIT_MS } = await server.ssrLoadModule('/src/lib/inkAutosave.ts')
+  const never = () => { throw new Error('the strokes are not counted before it matters') }
+  assert.equal(autosaveWaitsForStroke(9_000, 8_000, 8_000, never), true, 'a page that became unsaved with the stroke waits for its end')
+  assert.equal(autosaveWaitsForStroke(1_000 + INK_AUTOSAVE_STROKE_WAIT_MS - 1, 1_000, 2_000, never), true, 'ink from before waits a few seconds')
+  assert.equal(autosaveWaitsForStroke(1_000 + INK_AUTOSAVE_STROKE_WAIT_MS, 1_000, 2_000, () => false), false, 'then it is saved during the stroke')
+  assert.equal(autosaveWaitsForStroke(1_000 + INK_AUTOSAVE_STROKE_WAIT_MS, 1_000, 2_000, () => true), true, 'but not on a very full page')
+  assert.equal(autosaveWaitsForStroke(1_000 + INK_AUTOSAVE_MAX_WAIT_MS, 1_000, 2_000, never), false, 'nothing waits longer than the longest wait')
+
   const root = join(dirname(fileURLToPath(import.meta.url)), '..')
   const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
   assert.match(board, /autosaveDelayMs\(performance\.now\(\), dirtySinceRef\.current\)/, 'the autosave timer uses the capped delay')
