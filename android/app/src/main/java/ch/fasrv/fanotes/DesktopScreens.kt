@@ -3623,7 +3623,7 @@ private fun CalendarEventEditor(
                         if (draft.notePath.isNotBlank()) {
                             CalEditorAction(ch.fasrv.fanotes.desk.CAL_EDITOR_OPEN_NOTE, Icons.Filled.CalendarMonth, onClick = onOpenNote)
                         }
-                        CalEditorAction(ch.fasrv.fanotes.desk.CAL_EDITOR_DELETE_ONE, Icons.Filled.Delete, danger = true, onClick = onDeleteOne)
+                        CalEditorAction(if (draft.recurrence == "none") "Löschen" else ch.fasrv.fanotes.desk.CAL_EDITOR_DELETE_ONE, Icons.Filled.Delete, danger = true, onClick = onDeleteOne)
                         if (draft.recurrence != "none") {
                             CalEditorAction(ch.fasrv.fanotes.desk.CAL_EDITOR_DELETE_SERIES, danger = true, onClick = onDeleteSeries)
                         }
