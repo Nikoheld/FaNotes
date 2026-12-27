@@ -19,6 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildVault, UNICODE_NOTE, todayStem } from './lib-latency-vault.mjs'
+import { referenceLoopMs } from './lib/convert-page-probe.mjs'
 import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -157,7 +158,12 @@ const act = async (name, run, settleMs = 1400) => {
   const metricsAfter = await metrics()
   const spent = (key) => Math.round((metricsAfter[key] - metricsBefore[key]) * 1000)
   const parts = { scriptMs: spent('ScriptDuration'), layoutMs: spent('LayoutDuration'), styleMs: spent('RecalcStyleDuration') }
-  clicks.push({ name, blockMs, totalMs, tasks: long.length, error, wall: Date.now() - started, ...parts })
+  // A slower machine gets a longer limit, by the time a fixed loop takes right after the click, under the same throttle
+  // (GitHub machines: 90 to 130 ms, two slower kinds 148 and 223 ms).
+  // At most 1.5 times: the slowest kind needs 1363 ms, and a hang during the loop or 600 ms more per click must not pass there.
+  const referenceMs = blockMs > MAX_CLICK_BLOCK_MS ? Math.round(await referenceLoopMs(page)) : 0
+  const limitMs = Math.round(MAX_CLICK_BLOCK_MS * Math.min(1.5, Math.max(1, referenceMs / 130)))
+  clicks.push({ name, blockMs, limitMs, referenceMs, totalMs, tasks: long.length, error, wall: Date.now() - started, ...parts })
   if (report) console.log(`${String(blockMs).padStart(5)} ms  total ${String(totalMs).padStart(5)}  tasks ${long.length}  js ${parts.scriptMs} layout ${parts.layoutMs} style ${parts.styleMs}  ${name}${error ? `  ERROR ${error}` : ''}`)
 }
 
@@ -272,9 +278,9 @@ await sample('after index rebuild')
 await snapshot('3-after-rebuild')
 if (report) console.log(`peak heap while opening notes + rebuild: ${peakHeap} MB`)
 
-const heaviest = clicks.filter((click) => click.blockMs > MAX_CLICK_BLOCK_MS)
+const heaviest = clicks.filter((click) => click.blockMs > click.limitMs)
 const summary = { clicks: clicks.length, worstClick: clicks.reduce((a, b) => (b.blockMs > a.blockMs ? b : a), clicks[0]), memory, peakHeap }
-console.log(JSON.stringify({ ...summary, clicks: undefined, over: heaviest.map((click) => `${click.name} ${click.blockMs} ms`) }))
+console.log(JSON.stringify({ ...summary, clicks: undefined, over: heaviest.map((click) => `${click.name} ${click.blockMs} ms (limit ${click.limitMs}, reference ${click.referenceMs})`) }))
 clearTimeout(watchdog)
 cleanup()
 assert.equal(clicks.filter((click) => click.error && !/ERROR_OK/.test(click.error)).length, 0, `clicks failed: ${clicks.filter((click) => click.error).map((click) => `${click.name}: ${click.error}`).join('; ')}`)
@@ -283,15 +289,15 @@ const startHeap = memory[0].heapMb
 assert.ok(settled <= startHeap + MAX_HEAP_GROWTH_MB, `renderer heap grew from ${startHeap} MB to ${settled} MB after opening ${opened} notes, 12 PDFs and rebuilding the index (limit +${MAX_HEAP_GROWTH_MB} MB)`)
 assert.ok(peakHeap <= MAX_HEAP_MB, `renderer heap peaked at ${peakHeap} MB (limit ${MAX_HEAP_MB} MB)`)
 
-const over = heaviest.map((click) => `${click.name} ${click.blockMs} ms`).join(', ')
+const over = heaviest.map((click) => `${click.name} ${click.blockMs} ms (limit ${click.limitMs}, reference ${click.referenceMs})`).join(', ')
 const first = process.env.FANOTES_LATENCY_FIRST
-const figures = clicks.filter((click) => (first ? JSON.parse(first) : heaviest.map((item) => item.name)).includes(click.name)).map((click) => `${click.name} ${click.blockMs} ms`).join(', ')
-if (first) console.log(`second run, limit ${MAX_CLICK_BLOCK_MS} ms: ${figures}${over && over !== figures ? `; over: ${over}` : ''}`)
+const figures = clicks.filter((click) => (first ? JSON.parse(first) : heaviest.map((item) => item.name)).includes(click.name)).map((click) => `${click.name} ${click.blockMs} ms (limit ${click.limitMs}, reference ${click.referenceMs})`).join(', ')
+if (first) console.log(`second run: ${figures}${over && over !== figures ? `; over: ${over}` : ''}`)
 else if (over) {
-  const warning = `The window was blocked for longer than ${MAX_CLICK_BLOCK_MS} ms: ${figures}. Measured once more in a fresh app.`
-  console.log(`first run, limit ${MAX_CLICK_BLOCK_MS} ms: ${figures}\n::warning title=Large vault, first run over the limit::${warning}`)
+  const warning = `The window was blocked for longer than the limit: ${figures}. Measured once more in a fresh app.`
+  console.log(`first run: ${figures}\n::warning title=Large vault, first run over the limit::${warning}`)
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n> [!WARNING]\n> ${warning}\n\n`)
   process.exit(spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { stdio: 'inherit', env: { ...process.env, FANOTES_LATENCY_FIRST: JSON.stringify(heaviest.map((click) => click.name)) } }).status ?? 1)
 }
-assert.equal(over, '', `clicks block the main thread for more than ${MAX_CLICK_BLOCK_MS} ms, in both runs`)
+assert.equal(over, '', `clicks block the main thread for longer than the limit, in both runs`)
 console.log('desktop latency: ok')
