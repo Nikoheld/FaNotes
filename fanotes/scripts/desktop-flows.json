@@ -124,6 +124,7 @@
   {"name": "Opening a note that is already being opened (start, double click, another note in between)", "run": "npm run check:open-note-twice", "seconds": 40},
   {"name": "Opening a note writes nothing (.md with ink, .famd, PDF, text boxes, .fanote, two devices); ink beyond the page edge is shown, printed and written beside; places held on screen survive another device's version", "run": "npm run check:open-writes-nothing-electron", "seconds": 210},
   {"name": "Organisation QoL checks", "run": "npm run check:qol-night-organisation-desktop || { echo \"::warning::organisation qol check failed once; retrying\"; npm run check:qol-night-organisation-desktop; }", "seconds": 10},
+  {"name": "PDF, tables and text boxes with the keyboard: paging and find right after opening, undo for marks and boxes, find from a table cell", "run": "npm run check:qol-pdf-text-electron || { echo \"::warning::pdf and text qol check failed once; retrying\"; npm run check:qol-pdf-text-electron; }", "seconds": 60},
   {"name": "Password protected PDF note (refused password is reported, right one opens, default export hands out the file)", "run": "npm run check:pdf-encrypted-desktop || { echo \"::warning::pdf encrypted check failed once; retrying\"; npm run check:pdf-encrypted-desktop; }", "seconds": 29},
   {"name": "PDF find unit checks (pattern validation, regex replace, replace all)", "run": "npm run check:pdf-find", "seconds": 1},
   {"name": "PDF important marks (AI prompt and quote parsing, source wiring)", "run": "npm run check:pdf-important-marks", "seconds": 1},

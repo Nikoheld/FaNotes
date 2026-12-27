@@ -123,6 +123,7 @@
     "check:editor-drag-scroll": "node scripts/check-editor-drag-scroll.mjs",
     "check:editor-find": "node --experimental-strip-types scripts/check-editor-find.mjs",
     "check:qol-night-pdf-desktop": "node scripts/check-qol-night-pdf-desktop.mjs",
+    "check:qol-pdf-text-electron": "node scripts/check-qol-pdf-text-electron.mjs",
     "check:qol-night-pdf": "node scripts/check-qol-night-pdf.mjs",
     "check:pdf-find": "node --experimental-strip-types scripts/check-pdf-find.mjs",
     "check:find-bar": "node scripts/check-find-bar-desktop.mjs",
