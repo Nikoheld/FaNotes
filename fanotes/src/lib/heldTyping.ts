@@ -118,6 +118,12 @@ export class HeldTyping {
     else this.push({ at: null, text })
   }
 
+  /** A key that waited during a switch from another note. */
+  holdKey(view: EditorView, event: KeyboardEvent) {
+    this.noteCaret(view)
+    this.push({ at: null, event })
+  }
+
   /** A caret that is not where the last waiting key left it is a step of its own. */
   private noteCaret(view: EditorView) {
     const now = view.state.selection
