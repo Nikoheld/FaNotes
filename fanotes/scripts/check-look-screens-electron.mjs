@@ -3,6 +3,7 @@
  *  - the study time page shows all its cards, none lies over another or over the ✕, and the ✕ closes it,
  *  - "Gliederung anzeigen" in the note menu opens the outline, also with the old switch showOutline off,
  *    and with that switch off it stays closed until it is asked for.
+ *  - on a phone-wide screen the headings of the settings are not cut off ("Ko…" at the sign-in box).
  * Needs a build (dist/), xvfb-run and playwright-core. FANOTES_LOOK_SHOTS=dir keeps the pictures.
  */
 import fs from 'node:fs'
@@ -57,6 +58,25 @@ try {
   await page.locator('.editor-more-menu button', { hasText: 'Gliederung anzeigen' }).click()
   check('the outline opens from the note menu', await page.locator('.right-inspector', { hasText: 'Zweiter Teil' }).waitFor({ timeout: 4000 }).then(() => true, () => false))
   await shot('Gliederung')
+
+  await page.keyboard.press('Control+,')
+  await page.locator('.settings-nav nav button[aria-label^="Konto & Sync"]').first().click()
+  await page.locator('.sync-mode-switch').waitFor()
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    await sleep(500)
+    const cut = await page.evaluate(() => {
+      const card = document.querySelector('.sync-account-card').getBoundingClientRect()
+      const titles = [...document.querySelectorAll('.setting-card-title')].filter((node) => node.getClientRects().length)
+      return {
+        titles: titles.length,
+        cut: titles.flatMap((node) => [...node.children]).filter((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).display !== 'inline').map((node) => node.textContent.trim()),
+        outside: [...document.querySelectorAll('.sync-account-card .setting-card-title *')].filter((node) => node.getBoundingClientRect().right > card.right + 1).length,
+      }
+    })
+    check(`settings at ${width} px: the heading of the sign-in box is there in full, with its switch inside the box`, cut.titles > 0 && cut.cut.length === 0 && cut.outside === 0, JSON.stringify(cut))
+    await shot(`Konto-${width}`)
+  }
 } finally {
   await stop(app, browser)
   profile.dispose()

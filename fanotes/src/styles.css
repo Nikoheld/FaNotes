@@ -5005,8 +5005,9 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 
 /* Cards */
 .setting-card { border-radius: var(--radius-panel); background: var(--panel); }
-.setting-card-title { height: 44px; gap: var(--set-2); padding: 0 var(--set-4); color: var(--text); font-size: 13px; font-weight: 650; letter-spacing: 0; text-transform: none; }
-.setting-card-title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The heading is always there in full: what stands beside it moves below when both do not fit, a long heading wraps. */
+.setting-card-title { height: auto; min-height: 44px; flex-wrap: wrap; gap: var(--set-2); padding: 7px var(--set-4); color: var(--text); font-size: 13px; font-weight: 650; letter-spacing: 0; text-transform: none; }
+.setting-card-title > span { flex: 1 1 0; min-width: min-content; overflow-wrap: break-word; }
 .setting-card-title svg { flex: none; }
 .setting-row { min-height: 56px; gap: var(--set-5); padding: var(--set-3) var(--set-4); }
 .setting-copy { min-width: 0; flex: 1 1 0; }
