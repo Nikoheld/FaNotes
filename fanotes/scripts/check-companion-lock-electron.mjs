@@ -4,6 +4,7 @@
 //   the download held in that gap, as the cloud sync (compare and swap) and as a share writes it
 //   text is on the disk at once, also while a write of the handwriting hangs
 //   a folder is renamed while a text save in it is written: both come to an end
+//   the same while the note is open and typed in: the window says nothing of a save that failed, and writes nothing under the old name
 //   many text saves, downloads and link changes at once: all end, nothing is missing; how long a text save takes
 // Run: node scripts/check-companion-lock-electron.mjs   (COMPANION_LOCK_ROUNDS=200)
 import { spawnSync } from 'node:child_process'
@@ -11,7 +12,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 import { holdNoteWrite } from './lib/hold-note-write.mjs'
 
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -33,8 +34,8 @@ const textOf = (name) => `# ${name}\n\nText\n`
 const profile = createProfile('companion-lock-', {})
 const file = (name) => path.join(profile.vault, name)
 fs.writeFileSync(file('Anfang.md'), '# Anfang\n\nText\n')
-fs.mkdirSync(file('Alt'))
-for (const name of ['Wolke', 'Freigabe', 'Haengt', 'Alt/Ordner', 'Viele', 'Allein']) {
+for (const folder of ['Alt', 'Heft', 'Mappe']) fs.mkdirSync(file(folder))
+for (const name of ['Wolke', 'Freigabe', 'Haengt', 'Alt/Ordner', 'Heft/Selbst', 'Mappe/Fremd', 'Viele', 'Allein']) {
   const stem = path.basename(name)
   fs.writeFileSync(file(`${name}.md`), textOf(stem))
   fs.writeFileSync(file(`${name}.famd`), serializeFamd(textOf(stem), { ...emptyFamdPayload(AT), ink: { schemaVersion: 1, title: 'Handschrift', paperStyle: 'lines', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: AT, strokes: [line(1000), line(2000)] }, noteLinks: [link(name)] }))
@@ -106,8 +107,56 @@ try {
   held.release()
   const [folder, saved] = [await renamed.end(15_000), await inside.end(5000)]
   const texts = ['Alt', 'Neu'].map((name) => { try { return fs.readdirSync(file(name)).filter((entry) => !entry.startsWith('.')).sort().join(' ') } catch { return null } })
-  ok('a folder renamed while a text save in it is written: both come to an end', Boolean(folder && saved && !folder.error), JSON.stringify([folder ?? 'still running', saved ?? 'still running']))
+  ok('a folder renamed while a text save in it is written: both come to an end, and the save has not failed', Boolean(folder && saved && !folder.error && !saved.error), JSON.stringify([folder ?? 'still running', saved ?? 'still running']))
   if (folder && saved) ok('and the note is there once, with that text and its handwriting', texts[0] === null && texts[1] === 'Ordner.famd Ordner.md' && fs.readFileSync(file('Neu/Ordner.md'), 'utf8').includes('vor dem Umbenennen') && strokes('Neu/Ordner').length === 2, JSON.stringify(texts))
+
+  // What the window makes of it: the note is open, its save is under way, and the folder gets another name. In the window itself, and
+  // over the bare call (another window: this one hears of it from the disk only).
+  await view.evaluate(() => {
+    window.__said = []
+    new MutationObserver((changes) => { for (const change of changes) for (const node of change.addedNodes) if (node.nodeType === 1) for (const hit of [node, ...node.querySelectorAll('*')]) if (hit.matches('.toast, [role=dialog], [role=alertdialog]')) window.__said.push(hit.textContent) }).observe(document.body, { childList: true, subtree: true })
+  })
+  const typeAtEnd = async (words) => {
+    await view.evaluate(() => {
+      const editor = document.querySelector('.cm-content')
+      editor.focus()
+      document.getSelection().selectAllChildren(editor.lastElementChild)
+      document.getSelection().collapseToEnd()
+    })
+    await view.keyboard.insertText(words)
+  }
+  for (const [who, from, name, to, rename] of [
+    ['renamed in the window', 'Heft', 'Selbst', 'Heft neu', async () => {
+      await view.locator('.file-tree__entry-button[data-path="Heft"]').first().click({ button: 'right' })
+      await view.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().click()
+      await view.locator('.file-tree__rename-input').fill('Heft neu')
+      await view.locator('.file-tree__rename-input').press('Enter')
+    }],
+    ['renamed by another window', 'Mappe', 'Fremd', 'Mappe neu', () => { void view.evaluate(() => window.fanotes.renameEntry('Mappe', 'Mappe neu')).catch(() => undefined) }],
+  ]) {
+    await openFile(view, name, from)
+    await view.locator('.note-tab.active').filter({ hasText: name }).first().waitFor({ timeout: 10_000 })
+    await sleep(1500)
+    await view.evaluate(() => { window.__said.length = 0 })
+    held.arm(`${name}.md`, 'gap')
+    await typeAtEnd(' Vorher.')
+    await held.reached()
+    await rename()
+    await sleep(500)
+    await typeAtEnd(' Nachher.')
+    held.release()
+    const text = () => { try { return fs.readFileSync(file(`${to}/${name}.md`), 'utf8') } catch { return '' } }
+    // A window that did not rename keeps what is typed after it in the tab and asks (the file it knows is gone).
+    const own = from === 'Heft'
+    const words = own ? 'Vorher. Nachher.' : 'Vorher.'
+    const kept = await until(() => text().includes(words), 'the words at the new place', 15_000).catch(() => false)
+    await sleep(2500)
+    const said = await view.evaluate(() => window.__said.splice(0))
+    const shown = await view.locator('.cm-content').first().innerText()
+    ok(`the folder of an open note ${who} during its save: what was typed is at the new place, once, and in the window`, kept && text().split(words).length === 2 && shown.includes('Vorher. Nachher.') && strokes(`${to}/${name}`).length === 2, JSON.stringify([text(), shown]))
+    ok(`${who}: nothing is written under the old name`, !fs.existsSync(file(from)), fs.existsSync(file(from)) ? fs.readdirSync(file(from)).join(' ') : '')
+    ok(`${who}: and the window speaks of no save that failed`, !said.some((message) => /während des Speicherns|nicht (?:vollständig )?gespeichert|fehlgeschlagen|konnte/iu.test(message)) && (!own || !said.some((message) => /ausserhalb/iu.test(message))), said.join(' | '))
+  }
 
   const timed = async (name, rounds) => view.evaluate(async ([target, times]) => {
     const took = []

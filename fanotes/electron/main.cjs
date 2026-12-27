@@ -6664,6 +6664,8 @@ function registerIpcHandlers() {
 
         /** The `.famd` part of this save, once its text is written; null when nothing was. */
         let writeCompanion = null
+        let saved = null
+        let newInk = false
         const answer = await queueFileWrite(target, () => savingSeenFile(requestedVaultPath, normalizedRelativePath, async () => {
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const parent = path.dirname(target)
@@ -6779,6 +6781,8 @@ function registerIpcHandlers() {
             ...(companionInk && typeof guard?.inkBase === 'string' ? { inkBase: guard.inkBase } : {}),
           })
           if (isFamdFile) await writeCompanion(target)
+          newInk = companionInk !== undefined
+          saved = await fsp.stat(target)
           return null
         }))
         if (answer) return answer
@@ -6793,10 +6797,14 @@ function registerIpcHandlers() {
             assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
             return companion ? queueFileWrite(companion, () => writeCompanion(companion)) : writeCompanion(null)
           })
+        }).catch(async (error) => {
+          // Another window renamed or deleted the note between the two parts. Its text went along, so nothing failed: the statistics
+          // go with the next save. Only handwriting that came with this save has to be reported.
+          const gone = await fsp.lstat(target).then(() => false, (missing) => missing?.code === 'ENOENT')
+          if (newInk || !gone) throw error
         })
         assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
-        const info = await fsp.stat(target)
-        return { modifiedAt: info.mtime.toISOString() }
+        return { modifiedAt: saved.mtime.toISOString() }
       },
     )
   })
