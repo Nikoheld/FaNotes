@@ -77,6 +77,7 @@
     "check:qa-linux-editor": "node scripts/check-qa-linux-editor.mjs",
     "check:ui-search": "node scripts/check-ui-search.mjs",
     "check:ui-search-electron": "node scripts/check-ui-search-electron.mjs",
+    "check:organise-electron": "node scripts/check-organise-electron.mjs",
     "check:tree-sidecars": "node scripts/check-tree-sidecars.mjs",
     "check:qa-editor-files": "node scripts/check-qa-editor-files.mjs",
     "check:editor-perf": "node scripts/check-editor-perf.mjs",

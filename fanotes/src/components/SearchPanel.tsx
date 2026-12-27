@@ -66,6 +66,16 @@ export function SearchPanel({
   const pendingFocus = useRef<number | null>(null)
   useEffect(() => { setRowLimit(FIRST_ROWS); setOpenedNotes(new Set()) }, [query])
   useEffect(() => { resultRefs.current.length = rows.length }, [rows.length])
+  /** Enter was pressed for this query before its hits were there: the first one opens as soon as they are. */
+  const [enterFor, setEnterFor] = useState<string | null>(null)
+  const settled = !loading && deferredQuery === query
+  const first = rows[0]?.kind === 'hit' ? rows[0].hit : null
+  useEffect(() => {
+    if (enterFor === null) return
+    if (enterFor === query && !settled) return
+    setEnterFor(null)
+    if (enterFor === query && first) onOpen(first)
+  }, [enterFor, first, onOpen, query, settled])
   useEffect(() => {
     if (pendingFocus.current === null) return
     resultRefs.current[pendingFocus.current]?.focus()
@@ -73,6 +83,7 @@ export function SearchPanel({
   }, [openedNotes, rowLimit])
   const visibleRows = rows.length > rowLimit ? rows.slice(0, rowLimit) : rows
   const focusResult = (index: number) => {
+    setEnterFor(null)
     if (!rows.length) return
     const target = (index + rows.length) % rows.length
     if (target >= rowLimit) {
@@ -88,7 +99,7 @@ export function SearchPanel({
   return (
     <aside className="search-panel" aria-label="Vault-Suche">
       <header><div><span className="eyebrow">Im gesamten Vault</span><h2>Notizen durchsuchen</h2></div><button className="icon-button" type="button" title="Suche schließen (Esc)" aria-label="Suche schließen" onClick={onClose}><X size={17} /></button></header>
-      <div className="sidebar-search" role="search"><Search aria-hidden="true" size={15} /><input ref={inputRef} value={query} aria-label="Suchbegriff" placeholder="Text, Dateinamen, Handschrift …" onChange={(event) => onQueryChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'ArrowDown' && hits.length) { event.preventDefault(); focusResult(0) } }} />{loading && <LoaderCircle className="spin" aria-label="Suche läuft" size={15} />}{query && !loading && <button className="search-clear" type="button" aria-label="Suchbegriff löschen" title="Suche leeren" onClick={() => onQueryChange('')}><X size={13} /></button>}</div>
+      <div className="sidebar-search" role="search"><Search aria-hidden="true" size={15} /><input ref={inputRef} value={query} aria-label="Suchbegriff" placeholder="Text, Dateinamen, Handschrift …" onChange={(event) => onQueryChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'ArrowDown' && hits.length) { event.preventDefault(); focusResult(0) } else if (event.key === 'Enter' && !event.repeat && !event.nativeEvent.isComposing && query.trim().length >= 2) { event.preventDefault(); setEnterFor(query) } }} />{loading && <LoaderCircle className="spin" aria-label="Suche läuft" size={15} />}{query && !loading && <button className="search-clear" type="button" aria-label="Suchbegriff löschen" title="Suche leeren" onClick={() => onQueryChange('')}><X size={13} /></button>}</div>
       <DocSearchStatus onIndexChanged={bumpIndex} />
       <div className="search-summary" aria-live="polite">{failed && !loading ? 'Die Suche ist fehlgeschlagen.' : query.trim().length >= 2 && !loading ? `${hits.length} ${hits.length === 1 ? 'Treffer' : 'Treffer'}` : 'Text und unsichtbare Handschrift'}</div>
       <div className="search-results" onScroll={(event) => growRows(event.currentTarget)}>
