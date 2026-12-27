@@ -42,6 +42,10 @@ The debug APK is `android/app/build/outputs/apk/github/debug/app-github-debug.ap
 
 `:core:test` does not need a device. It checks the FAMD codec, the ink JSON shape, palm rejection, vault round-trips, the WebCrypto sync vectors, and a two-device sync against an in-memory server.
 
+### Core tests in groups
+
+`./core-test-groups.sh` runs `:core:test` in four parts (the three long classes and the rest), each as its own Gradle run, and on a shared build machine as its own `heavy` job. `./core-test-groups.sh check` only checks that every test class is in exactly one group; it runs first every time and stops the run when a class is in none or in two. GitHub still runs `:core:test` as a whole.
+
 ## GitHub and Google Play builds
 
 `:app` has two product flavors (dimension `distribution`) of the same app: applicationId `ch.fasrv.fanotes`, the same release key and the same versionCode.
