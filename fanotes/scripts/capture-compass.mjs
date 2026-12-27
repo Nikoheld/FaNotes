@@ -65,7 +65,7 @@ for (const theme of ['light', 'dark', 'oled']) {
         await page.mouse.move(sheet.x + sheet.width / 2, sheet.y + sheet.height / 2)
         await page.keyboard.down('Control')
         for (let i = 0; i < 120; i += 1) {
-          const now = Number((await page.locator('button', { hasText: /^\d+%$/ }).first().textContent()).replace('%', ''))
+          const now = Number((await page.locator('button', { hasText: /^\d+\s?%$/u }).first().textContent()).replace('%', ''))
           if (now >= 200) break
           await page.mouse.wheel(0, -6); await sleep(350)
         }
@@ -73,7 +73,7 @@ for (const theme of ['light', 'dark', 'oled']) {
         await sleep(800)
       }
       const shot = async (name) => page.screenshot({ path: path.join(outDir, `${prefix}-${theme}-${zoom * 100}-${name}.png`) })
-      console.log(theme, zoom, await page.locator('button', { hasText: /^\d+%$/ }).first().textContent().catch(() => '?'))
+      console.log(theme, zoom, await page.locator('button', { hasText: /^\d+\s?%$/u }).first().textContent().catch(() => '?'))
       await shot('idle')
       const hits = await page.evaluate(() => [...document.querySelectorAll('.lw-compass-hit')].map((e) => { const r = e.getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)}` }))
       console.log(theme, zoom, 'hit areas (screen px):', hits.join(' '))

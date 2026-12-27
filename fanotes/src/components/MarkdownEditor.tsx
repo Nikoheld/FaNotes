@@ -72,6 +72,7 @@ import {
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
 import { listTabCommand } from '../lib/listIndent'
 import { HeldTyping } from '../lib/heldTyping'
+import { typeHeldKeys } from '../lib/heldKeys'
 import { recallNoteCaret, rememberNoteCaret } from '../lib/noteCaretMemory'
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
@@ -152,7 +153,7 @@ import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type 
 import { hydrateVaultImages } from '../lib/study/imageTools'
 import { readStudyBlock, renderStudyBlockHtml } from '../lib/study/registry'
 import { keyOf } from '../lib/shortcutGuards'
-import { focusIsAtTabOrBody, guardEditorFocus, textEditorArrived, traceHandoff } from '../lib/editorHandoff'
+import { guardEditorFocus, personIsInField, textEditorArrived, traceHandoff, typingNotTaken, type HeldKey } from '../lib/editorHandoff'
 
 const LazyMarkdownPreview = lazy(() => import('./MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
@@ -2150,6 +2151,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const unsentRef = useRef<ChangeSet | null>(null)
   const initialConfigurationAppliedRef = useRef(false)
   const heldTyping = useMemo(() => new HeldTyping(), [])
+  /** The person is in a field when this note appears: it does not take the keyboard from there. */
+  const leaveFocusRef = useRef(false)
   useLayoutEffect(() => { heldTyping.onHeld = onTypingHeld ?? null }, [heldTyping, onTypingHeld])
   // Before the editor mounts: keys held during a note switch arrive with the mount.
   useLayoutEffect(() => { if (joining) heldTyping.holding = true }, [heldTyping, joining])
@@ -2648,18 +2651,20 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
     foldView = view
-    // The editor is rebuilt for every note it shows. A user who typed on while the next note's editor was being mounted (a tab
-    // switch, a slow machine) had focus dropped to the page body with the old editor; the keys held meanwhile (lib/editorHandoff)
-    // are typed here, and the new editor takes the focus.
-    const heldKeys = box ? null : textEditorArrived()
-    traceHandoff(`mount active=${document.activeElement?.tagName} held=${heldKeys === null ? 'none' : heldKeys.join('')}`)
-    if (heldKeys !== null) {
-      const typeHere = (text: string) => { if (heldTyping.holding) heldTyping.hold(view, text); else if (view.dom.isConnected && !view.state.readOnly) view.dispatch(view.state.replaceSelection(text), { userEvent: 'input.type', scrollIntoView: true }) }
-      if (focusIsAtTabOrBody()) {
-        view.focus()
-        if (heldKeys.length > 0 && view.contentDOM.contains(document.activeElement)) typeHere(heldKeys.join(''))
+    // What was typed since this note was chosen waited for its editor (lib/editorHandoff): it goes in at the caret the note opens
+    // with, as one step for undo, and the editor takes the focus unless the person went to a field meanwhile.
+    const arrived = box ? null : textEditorArrived(notePath)
+    leaveFocusRef.current = !box && personIsInField()
+    traceHandoff(`mount active=${document.activeElement?.tagName} held=${arrived ? arrived.keys.length : 'none'}`)
+    if (arrived) {
+      const typeHere = (keys: HeldKey[]) => {
+        if (heldTyping.holding) { for (const key of keys) { if (typeof key === 'string') heldTyping.hold(view, key); else heldTyping.holdKey(view, key) } }
+        else if (!view.dom.isConnected || view.state.readOnly) typingNotTaken(keys)
+        else typeHeldKeys(view, keys)
       }
-      guardEditorFocus(() => { if (view.dom.isConnected) view.focus() }, typeHere, () => view.dom.isConnected)
+      if (arrived.focus) view.focus()
+      if (arrived.keys.length > 0) typeHere(arrived.keys)
+      if (arrived.focus) guardEditorFocus(() => { if (view.dom.isConnected) view.focus() }, typeHere, () => view.dom.isConnected)
     }
     // A note that already holds a damaged ink anchor is repaired once on open (same link, never doubled); the
     // change travels the normal way, so the repaired text is what autosave writes.
@@ -2891,7 +2896,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
   useEffect(() => {
     if (focusToken === undefined) return
-    const frame = window.requestAnimationFrame(() => viewRef.current?.focus())
+    if (leaveFocusRef.current) { leaveFocusRef.current = false; return }
+    const frame = window.requestAnimationFrame(() => { if (!personIsInField()) viewRef.current?.focus() })
     return () => window.cancelAnimationFrame(frame)
   }, [focusToken])
 
