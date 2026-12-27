@@ -1,4 +1,4 @@
-// What someone typed and has not saved yet. One rule for the dialogs and forms of tasks, calendar and quick capture:
+// What someone typed and has not saved yet. One rule for the forms of tasks and calendar:
 // only "Cancel" and the close button drop it. A click beside a dialog or Escape closes it only while nothing was changed,
 // and what was typed on a page is still there after leaving it for a note and coming back.
 import { useCallback, useState, type Dispatch, type SetStateAction } from 'react'
