@@ -1065,6 +1065,9 @@ fun SearchScreen(
     }
 }
 
+/** The choice kept under [key] on this tablet, else the first of [allowed]. */
+internal fun lastChoice(settings: Map<String, String>, key: String, allowed: List<String>): String = settings[key]?.takeIf { it in allowed } ?: allowed.first()
+
 @Composable
 fun HomeworkScreen(model: FaNotesViewModel) {
     val document by model.homework.collectAsStateWithLifecycle()
@@ -1080,8 +1083,9 @@ fun HomeworkScreen(model: FaNotesViewModel) {
     var title by typed.title
     var subject by typed.subject
     var due by typed.due
-    var planner by remember { mutableStateOf("list") }
-    var filter by remember { mutableStateOf("open") }
+    // The last choice, as on the computer; it stays on this tablet.
+    var planner by remember { mutableStateOf(lastChoice(settings, "homework-view", listOf("list", "week", "month"))) }
+    var filter by remember { mutableStateOf(lastChoice(settings, "homework-filter", listOf("open", "homework", "appointment", "done", "all"))) }
     var showDone by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(LocalDate.now()) }
     // The task tapped in the week or month: its form in the list below is brought into sight.
@@ -1165,7 +1169,10 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                     "month" to ch.fasrv.fanotes.desk.HOMEWORK_VIEW_MONTH,
                 ),
                 planner,
-            ) { planner = it }
+            ) {
+                planner = it
+                model.updateDesk("homework-view", it)
+            }
             HomeworkChoiceRow(
                 listOf(
                     "open" to ch.fasrv.fanotes.desk.HOMEWORK_FILTER_OPEN,
@@ -1175,7 +1182,10 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                     "all" to ch.fasrv.fanotes.desk.HOMEWORK_FILTER_ALL,
                 ),
                 filter,
-            ) { filter = it }
+            ) {
+                filter = it
+                model.updateDesk("homework-filter", it)
+            }
             if (planner != "list") {
                 val days = ch.fasrv.fanotes.desk.homeworkPlannerDays(cursor, planner)
                 val byDate = shownTasks.filter { it.dueDate != null }.groupBy { it.dueDate }
@@ -2283,7 +2293,8 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
     var anchor by remember { mutableStateOf(LocalDate.now()) }
     // What was today when the calendar was opened or "Heute" was tapped: left open over night it still means today.
     var todayShown by remember { mutableStateOf(anchor) }
-    var view by remember { mutableStateOf("month") }
+    // The last view picked, as on the computer. A look at one day from the month is no choice and is not kept.
+    var view by remember { mutableStateOf(lastChoice(model.deskSettings.value, "calendar-view", listOf("month", "day", "three", "week", "agenda"))) }
     var recurrence by remember { mutableStateOf("none") }
     var calendarQuery by remember { mutableStateOf("") }
     val calendarId = document.calendars.firstOrNull { it.visible }?.id ?: document.calendars.firstOrNull()?.id ?: "personal"
@@ -2352,6 +2363,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                     "next" -> shiftCalendar(1)
                     "day", "three", "week", "month", "agenda" -> {
                         view = action
+                        model.updateDesk("calendar-view", action)
                         if (action == "month") month = YearMonth.from(anchor)
                     }
                 }
@@ -2515,6 +2527,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                     Box(
                         Modifier.height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP)).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent).clickable {
                             view = id
+                            model.updateDesk("calendar-view", id)
                             if (id == "month") month = YearMonth.from(anchor)
                         }.padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,

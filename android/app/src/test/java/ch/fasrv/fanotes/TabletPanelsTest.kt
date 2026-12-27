@@ -1488,6 +1488,41 @@ class TabletPanelsTest {
         assertFalse("the day of a new task is not touched", model.typedTask().due.value == today)
     }
 
+    @Test
+    fun theViewOfTheCalendarAndTheListOfTheTasksAreRemembered() {
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz")))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        val today = java.time.LocalDate.now()
+        val week = ch.fasrv.fanotes.desk.calendarHeading("week", today)
+        val heading = ch.fasrv.fanotes.desk.calendarHeading("month", today)
+        // The small month at the side has the same heading.
+        fun inMonth() = texts().count { it == heading } == 2
+        model.showDestination("calendar")
+        settle("the month") { inMonth() }
+        tap("Woche")
+        find(week)
+        model.showDestination("tasks")
+        settle("the task") { shownTasks() == setOf("Aufsatz") }
+        press("Erledigt")
+        settle("no done task") { "Aufsatz" !in texts() }
+        model.showDestination("calendar")
+        settle("the week again, on screen: ${texts()}") { week in texts() }
+        model.showDestination("tasks")
+        rest()
+        assertFalse("still the done ones", "Aufsatz" in texts())
+        // A look at one day from the month is no choice.
+        model.showDestination("calendar")
+        tap("Monat")
+        settle("the month") { inMonth() }
+        seen().filter { today.dayOfMonth.toString() in it.says() }.maxByOrNull { it.box.left }!!.let { tap(it.box.center.x, it.box.center.y) }
+        settle("the day") { !inMonth() }
+        model.showDestination("notes")
+        rest(300)
+        model.showDestination("calendar")
+        settle("the month again, not the day") { inMonth() }
+    }
+
     // ---- sharing in ----
 
     @Test
