@@ -147,6 +147,11 @@ internal class TrashRestore(
         val chosen = LinkedHashMap<String, String>()
         val standingOf = units.keys.associateWith { standing(roots, it) }
         val claimed = HashSet<String>()
+        // What stands in the folders this goes back to. `Blatt` is taken by `blatt` too (see [nameKey]).
+        val beside = HashMap<String, Map<String, List<String>>>()
+        fun otherSpelling(target: String, own: Set<String>): Boolean = beside.getOrPut(parentOf(target)) {
+            io.list(parentOf(target)).map { it.path.trim('/') }.groupBy(::nameKey)
+        }[nameKey(target)].orEmpty().any { it != target && it !in own }
         for ((unit, parts) in units) claimed += parts.filter { it.file in source }.map { destination(it, root, namesOf(unit).last()) }
 
         // Nothing can stand in a folder that is not there yet (every look at the storage costs a listing on Android).
@@ -164,7 +169,7 @@ internal class TrashRestore(
                 var newer = false
                 for (part in pending) {
                     val target = destination(part, root, name)
-                    if (target in claimed) return Verdict.TAKEN
+                    if (target in claimed || otherSpelling(target, standingPaths)) return Verdict.TAKEN
                     if (!io.exists(target)) continue
                     // The same bytes are our own move cut off half way, so only on a later try. Two empty files are equal
                     // and prove nothing about a note.
@@ -177,6 +182,7 @@ internal class TrashRestore(
                         if (parts.any { it.file.endsWith(".pdf", ignoreCase = true) }) listOf("$PDF_SIDE_ROOT/$stem$SIDE_SUFFIX") else emptyList()
                     for (other in others) {
                         if (pending.any { destination(it, root, name) == other }) continue
+                        if (otherSpelling(other, standingPaths)) return Verdict.TAKEN
                         if (other in standingPaths || !io.exists(other)) continue
                         if (inkAt(other) !in ink.getValue(unit)) return Verdict.TAKEN
                     }

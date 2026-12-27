@@ -6479,6 +6479,20 @@ export default function App({ startupBootstrap }: AppProps) {
     return () => { if (activePathRef.current === path) rememberNoteTextFields(path, noteTextFieldsRef.current.filter((entry) => entry.id !== field.id), true) }
   }, [rememberNoteTextFields])
 
+  /** The typed title of a dissolved section, as a text box in its place. Taken out again (undo) only as long as nobody changed its text. */
+  const sectionTitleToTextBox = useCallback((title: string, place: { x: number; y: number; aspect: number }) => {
+    const path = activePathRef.current
+    // Boxes not read yet: a list written now would stand for the whole list of the note.
+    if (!path || isPdfNotePath(path) || textFieldsReadOnlyRef.current || !textFieldBasesRef.current.has(path) || noteTextFieldsRef.current.length >= 200) return null
+    const placed = placeNoteTextField({ page: 1, ...place })
+    const field: NoteTextField = { ...placed, y: Math.max(0, Math.min(1, place.y)), text: title, fontSize: 20, bold: true }
+    rememberNoteTextFields(path, [...noteTextFieldsRef.current, field], true)
+    return () => {
+      if (activePathRef.current !== path || noteTextFieldsRef.current.find((entry) => entry.id === field.id)?.text !== title) return
+      rememberNoteTextFields(path, noteTextFieldsRef.current.filter((entry) => entry.id !== field.id), true)
+    }
+  }, [rememberNoteTextFields])
+
   const changeTextFieldText = useCallback((id: string, text: string) => {
     const path = activePathRef.current
     if (!path) return
@@ -12401,6 +12415,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         onNoteLinksExtent={remapPlacedNoteLinks}
                         textFields={noteTextFields}
                         onTextFieldsExtent={remapPlacedTextFields}
+                        onSectionTitleOut={sectionTitleToTextBox}
                         onPlacesOfFile={placesOfFile}
                         onPageBoxApplied={() => setInkPagePath(activeTab.path)}
                         onInkActivity={handleInkActivity}
