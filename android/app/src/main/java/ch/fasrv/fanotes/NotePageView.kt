@@ -2740,6 +2740,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         penKit.vertical = barPosition.vertical
         penKit.colors = penChromeColors(themeId, systemDark, dark, ink.accentColor)
         penButtons.clear()
+        keepOnBar.clear()
         widthDot = null
         builtPaper = paper
         builtFinger = fingerDraws
@@ -2790,6 +2791,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     private var moreButton: View? = null
     private var overflowViews: List<View> = emptyList()
+    /** Items that stay on a narrow bar while others move behind "Mehr": copy, colour and delete of a selection, and undo beside them. */
+    private val keepOnBar = HashSet<View>()
     private var fitWidth = -1
 
     /**
@@ -2810,14 +2813,15 @@ class NotePageView(context: Context) : FrameLayout(context) {
             tools.measure(spec, spec)
             return tools.measuredWidth
         }
-        var index = items.lastIndex
-        while (natural() > available && index >= 0) {
-            items[index].visibility = GONE
-            index--
+        // The actions of a selection go last: hidden behind "Mehr" they cost a second tap each time.
+        for (item in items.asReversed().sortedBy { it in keepOnBar }) {
+            if (natural() <= available) break
+            item.visibility = GONE
         }
         items.forEachIndexed { position, view ->
             if (!divider(view)) return@forEachIndexed
-            val before = items.take(position).any { !divider(it) && it.visibility == VISIBLE }
+            // Never two lines side by side when everything between them moved behind "Mehr".
+            val before = items.take(position).lastOrNull { it.visibility == VISIBLE }?.let { !divider(it) } == true
             val after = items.drop(position + 1).any { !divider(it) && it.visibility == VISIBLE }
             view.visibility = if (before && after) VISIBLE else GONE
         }
@@ -2943,7 +2947,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                         ink.onInkNotice(ch.fasrv.fanotes.ink.InkNotice("success", ch.fasrv.fanotes.ink.lassoActionNotice(action)))
                         ink.onSelection(session.selection.size)
                     }
-                })
+                }.also { if (action != "move") keepOnBar += it })
             }
             // Quarter turns about the middle of the selection (the round handle above it turns freely); one undo step each.
             listOf(Triple("rotate-ccw", "-90° drehen", -90.0), Triple("rotate-cw", "90° drehen", 90.0)).forEach { (icon, label, degrees) ->
@@ -2958,6 +2962,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                     }
                 }
             }
+            penButtons["undo"]?.let { keepOnBar += it }
         }
     }
 

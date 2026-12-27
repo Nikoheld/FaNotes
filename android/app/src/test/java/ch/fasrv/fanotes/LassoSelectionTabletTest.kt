@@ -127,4 +127,22 @@ class LassoSelectionTabletTest {
         assertEquals("the copy moves", from + 0.2, left(page, 2), 0.005)
         assertEquals("the original stays", 0.2, left(page, 0), 0.0)
     }
+
+    @Test fun theButtonsOfTheSelectionAreInTheBar() {
+        for (width in listOf(1280, 960)) {
+            tool = InkTool.LASSO
+            val page = page(bar(0.2, 0.1), bar(0.2, 0.13), width = width)
+            circle(page)
+            assertEquals(width, page.width)
+            System.getenv("QOL_SHOTS")?.let { dir ->
+                val picture = android.graphics.Bitmap.createBitmap(width, 800, android.graphics.Bitmap.Config.ARGB_8888)
+                page.draw(android.graphics.Canvas(picture))
+                java.io.File(dir, "tablet-selection-$width.png").outputStream().use { picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            for (name in listOf("Kopieren", "Färben", "Löschen", "Lasso: Handschrift frei umfahren und auswählen", "Rückgängig")) {
+                val view = button(page, name)
+                assertEquals("$name at $width dp", View.VISIBLE, view?.visibility)
+            }
+        }
+    }
 }
