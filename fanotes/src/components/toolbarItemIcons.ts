@@ -3,7 +3,7 @@
 import {
   Archive, Bold, BookOpen, Bot, Braces, Brush, CalendarDays, ChartSpline, Calculator, Clock, ClipboardCopy, Code, Columns2, Compass, Crosshair, Diameter,
   Download, Eraser, Files, FileText, FileInput, FileUp, FolderOpen, Hand, Heading, Highlighter, History, Italic, Lasso, LayoutGrid, Link2, List, ListChecks, ListCollapse,
-  ListOrdered, ListTree, Maximize, Maximize2, Minus, MoveHorizontal, PaintBucket, PanelLeft, PanelRightOpen, PenLine, Pilcrow, Quote, Ruler, RotateCw,
+  ListOrdered, ListTree, Maximize, Maximize2, Minus, MoveHorizontal, PaintBucket, PanelLeft, PanelRightOpen, PenLine, Pilcrow, Quote, RectangleEllipsis, Ruler, RotateCw,
   ScanSearch, Search, Shapes, TextCursorInput, Sigma, SquareArrowOutUpRight, SquareSplitHorizontal, Sparkles, Strikethrough, Subscript, Superscript, Table, Tag, Triangle, Type, Underline, SquareDashed,
   type LucideIcon,
 } from 'lucide-react'
@@ -26,7 +26,7 @@ const ICONS: Record<ToolbarSurfaceId, Record<string, LucideIcon>> = {
     convertArea: ScanSearch, convertPage: Sparkles, penOnly: Hand,
   },
   pdf: {
-    search: Search, thumbs: PanelLeft, markSelection: Highlighter, sidePages: SquareSplitHorizontal, outline: ListTree, rotate: RotateCw,
+    search: Search, thumbs: PanelLeft, markSelection: Highlighter, sidePages: SquareSplitHorizontal, formFields: RectangleEllipsis, outline: ListTree, rotate: RotateCw,
     organize: LayoutGrid, copyLink: ClipboardCopy, fitWidth: MoveHorizontal, fitPage: Maximize2,
   },
 }

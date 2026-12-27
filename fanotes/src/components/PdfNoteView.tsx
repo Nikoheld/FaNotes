@@ -31,7 +31,7 @@ import {
   RotateCw,
   Search,
   SquareSplitHorizontal,
-  TextCursorInput,
+  RectangleEllipsis,
   X,
   ZoomIn,
   ZoomOut,
@@ -68,6 +68,7 @@ import {
   pdfColumnCentreScrollLeft,
   pdfFitPageZoom,
   pdfFitWidthZoom,
+  pdfPageInView,
   pdfPageTopScrollTop,
   pdfScrollTopWithoutGap,
   pdfZoomModeForZoom,
@@ -528,7 +529,6 @@ const PdfPage = memo(function PdfPage({
   password,
   onRatio,
   onReady,
-  onVisible,
 }: {
   pdf: PDFDocumentProxy
   number: number
@@ -544,7 +544,6 @@ const PdfPage = memo(function PdfPage({
   password?: string
   onRatio: (number: number, ratio: number) => void
   onReady: () => void
-  onVisible: (number: number, ratio: number) => void
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
   const legacyFrame = useContext(PdfFrameContext)
@@ -579,7 +578,6 @@ const PdfPage = memo(function PdfPage({
         // Reading the first left pages that flew past mounted, each holding its bitmaps.
         const latest = entries[entries.length - 1]
         const next = Boolean(latest?.isIntersecting)
-        const visibility = latest?.intersectionRatio ?? 0
         if (next) {
           if (hideTimerRef.current !== null) {
             window.clearTimeout(hideTimerRef.current)
@@ -591,7 +589,6 @@ const PdfPage = memo(function PdfPage({
               setMounted(true)
             }, SHOW_DELAY_MS)
           }
-          if (visibility >= 0.35) onVisible(number, visibility)
           return
         }
         cancelShow()
@@ -609,7 +606,7 @@ const PdfPage = memo(function PdfPage({
       cancelShow()
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current)
     }
-  }, [number, onVisible])
+  }, [])
 
   // The page jumped to (page box, outline, thumbnail, search) paints without the delay.
   useEffect(() => {
@@ -1356,14 +1353,29 @@ export function PdfNoteView({
     else if (mode === 'fit-page') applyCameraZoom(fit.page, 'fit-page', { hold: 'top' })
   }, [applyCameraZoom, cameraHosted, fit, pdf])
 
+  const chosenPageRef = useRef<{ page: number; top: number | null } | null>(null)
+  const chosenRestRef = useRef(0)
+  const restAtChosenPage = useCallback((chosen: { page: number; top: number | null }) => {
+    window.clearTimeout(chosenRestRef.current)
+    chosenRestRef.current = window.setTimeout(() => {
+      if (chosenPageRef.current === chosen) chosen.top = (resolvePaperZoomScroller(pagesRef.current) ?? viewRef.current)?.scrollTop ?? null
+    }, 250)
+  }, [])
+  const choosePage = useCallback((page: number) => {
+    chosenPageRef.current = { page, top: null }
+    restAtChosenPage(chosenPageRef.current)
+    setCurrentPage(page)
+    setPageDraft(String(page))
+  }, [restAtChosenPage])
+  useEffect(() => () => window.clearTimeout(chosenRestRef.current), [])
+
   const scrollToPage = useCallback((page: number, options: { history?: boolean; jump?: boolean } = {}) => {
     const target = Math.max(1, Math.min(pageCount || 1, Math.round(page)))
     if (options.history !== false) jumpHistoryRef.current = recordPdfJump(jumpHistoryRef.current, currentPageRef.current, target)
     const node = pagesRef.current?.querySelector(`[data-pdf-page="${target}"]`)
     node?.scrollIntoView({ block: pdfPageScrollIntoViewBlock('center'), behavior: options.jump ? 'instant' : 'smooth' })
-    setCurrentPage(target)
-    setPageDraft(String(target))
-  }, [pageCount])
+    choosePage(target)
+  }, [choosePage, pageCount])
   scrollToPageRef.current = scrollToPage
 
   const onOpenUrlRef = useRef(onOpenUrl)
@@ -1376,11 +1388,40 @@ export function PdfNoteView({
     viewRef.current?.focus({ preventScroll: true })
   }, [])
 
-  const handleVisible = useCallback((page: number, ratio: number) => {
-    if (ratio < 0.35) return
-    setCurrentPage((current) => current === page ? current : page)
-    setPageDraft((current) => current === String(page) ? current : String(page))
-  }, [])
+  // The page number names the page that fills most of the window. (The pages' own observers look 400 px beyond the window
+  // and speak only at a few steps, so a page scrolled through could stay unmentioned and the number stood still.)
+  // A page chosen by the app (page box, find, thumbnail) keeps its number until the user scrolls on from there.
+  useEffect(() => {
+    const scroller = resolvePaperZoomScroller(pagesRef.current) ?? viewRef.current
+    if (!pdf || !scroller) return undefined
+    let frame = 0
+    const read = () => {
+      frame = 0
+      const pages = pagesRef.current?.querySelectorAll<HTMLElement>('.pdf-note-page')
+      if (!pages?.length) return
+      const chosen = chosenPageRef.current
+      // Still on its way there, or arrived: the place counts once the scrolling has stopped.
+      if (chosen && chosen.page === currentPageRef.current) {
+        if (chosen.top === null) { restAtChosenPage(chosen); return }
+        if (Math.abs(scroller.scrollTop - chosen.top) < 24) return
+      }
+      chosenPageRef.current = null
+      const top = scroller.getBoundingClientRect().top
+      const next = pdfPageInView(pages.length, (index) => pages[index].getBoundingClientRect(), top, top + scroller.clientHeight, currentPageRef.current)
+      if (next === currentPageRef.current) return
+      setCurrentPage(next)
+      if (document.activeElement !== pageInputRef.current) setPageDraft(String(next))
+    }
+    const onScroll = () => { if (!frame) frame = window.requestAnimationFrame(read) }
+    const onWheel = (event: WheelEvent) => { if (!event.ctrlKey && !event.metaKey) chosenPageRef.current = null }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    scroller.addEventListener('wheel', onWheel, { passive: true })
+    return () => {
+      scroller.removeEventListener('scroll', onScroll)
+      scroller.removeEventListener('wheel', onWheel)
+      window.cancelAnimationFrame(frame)
+    }
+  }, [cameraHosted, pdf, restAtChosenPage])
 
   const handlePageRatio = useCallback((page: number, ratio: number) => {
     if (page === 1) setPageRatio(ratio)
@@ -1471,8 +1512,7 @@ export function PdfNoteView({
     onReplaceField: onReplaceTextField,
     onPage: (page) => {
       jumpHistoryRef.current = recordPdfJump(jumpHistoryRef.current, currentPageRef.current, page)
-      setCurrentPage(page)
-      setPageDraft(String(page))
+      choosePage(page)
     },
   })
 
@@ -1500,8 +1540,7 @@ export function PdfNoteView({
         stable = 0
         if (node) {
           node.scrollIntoView({ block: 'center' })
-          setCurrentPage(target)
-          setPageDraft(String(target))
+          choosePage(target)
         }
       }
       tries += 1
@@ -1988,7 +2027,7 @@ export function PdfNoteView({
     copyLink: onCopyPageLink ? { icon: ClipboardCopy, label: 'Link zu dieser Seite kopieren', title: 'Link zu dieser Seite kopieren', disabled: !pdf, onClick: () => onCopyPageLink(currentPageRef.current) } : null,
     organize: canOrganize ? { icon: LayoutGrid, label: 'Seiten verwalten', title: 'Seiten verwalten (löschen, anordnen)', disabled: !pdf, onClick: () => setOrganizerOpen(true) } : null,
     sidePages: onToggleSidePages ? { icon: SquareSplitHorizontal, label: 'Leere Seiten daneben', title: 'Leere Seiten daneben', active: sidePages, pressed: sidePages, disabled: !pdf, onClick: onToggleSidePages } : null,
-    formFields: onToggleFormFields ? { icon: TextCursorInput, label: 'Formularfelder', title: 'Formularfelder: Linien, Kästchen und Felder im PDF anklicken und passend hineinschreiben', active: Boolean(formFields), pressed: Boolean(formFields), disabled: !pdf, onClick: onToggleFormFields } : null,
+    formFields: onToggleFormFields ? { icon: RectangleEllipsis, label: 'Formularfelder', title: 'Formularfelder: Linien, Kästchen und Felder im PDF anklicken und passend hineinschreiben', active: Boolean(formFields), pressed: Boolean(formFields), disabled: !pdf, onClick: onToggleFormFields } : null,
   }
   const pdfBarIds = pdfLayout.bar.filter((id) => pdfTools[id])
   const pdfMoreIds = pdfLayout.more.filter((id) => pdfTools[id])
@@ -2154,7 +2193,6 @@ export function PdfNoteView({
                   password={password}
                   onRatio={handlePageRatio}
                   onReady={handlePageReady}
-                  onVisible={handleVisible}
                 />
               )
               if (!sideActive || !knownRatio) return pdfPage

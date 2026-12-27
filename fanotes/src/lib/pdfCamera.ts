@@ -97,3 +97,35 @@ export const pdfScrollTopWithoutGap = (
 ) => (firstPage.height > 0 && firstPage.top - scrollerTop > gutter + 1
   ? pdfPageTopScrollTop(scroller, scrollerTop, firstPage, gutter)
   : scroller.scrollTop)
+
+/**
+ * The page (1-based) that fills most of the window between `top` and `bottom`. The one shown now stays while no other
+ * is seen better, so two pages that are both in full view do not take turns.
+ */
+export const pdfPageInView = (
+  count: number,
+  boxOf: (index: number) => { top: number; bottom: number },
+  top: number,
+  bottom: number,
+  current: number,
+) => {
+  // The pages stand one below the other: the first one that reaches into the window is found without measuring them all.
+  let low = 0
+  let high = count - 1
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (boxOf(middle).bottom <= top) low = middle + 1
+    else high = middle
+  }
+  let best = current
+  let most = 0
+  for (let index = low; index < count; index += 1) {
+    const box = boxOf(index)
+    if (box.top >= bottom) break
+    const seen = Math.min(box.bottom, bottom) - Math.max(box.top, top)
+    // Seen in full counts as much as filling the window: a small page is not outdone by the slice of a big one.
+    const share = seen / Math.max(1, Math.min(box.bottom - box.top, bottom - top))
+    if (share > most + 0.01 || (index + 1 === current && share >= most - 0.01)) { most = share; best = index + 1 }
+  }
+  return best
+}

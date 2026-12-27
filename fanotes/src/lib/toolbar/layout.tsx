@@ -5,8 +5,8 @@ import { defaultSurface, type ResolvedSurface } from './profiles'
 export type ToolbarLayoutValue = {
   /** The layout of a toolbar for the note in view (its folder's profile, or the default). */
   resolve: (surface: ToolbarSurfaceId) => ResolvedSurface
-  /** Opens the "Customize toolbar" dialog; absent where profiles cannot be stored (web). */
-  customize?: () => void
+  /** Opens the "Customize toolbar" dialog at the given toolbar; absent where profiles cannot be stored (web). */
+  customize?: (surface: ToolbarSurfaceId) => void
 }
 
 const DEFAULTS: Record<ToolbarSurfaceId, ResolvedSurface> = {
@@ -26,6 +26,6 @@ export function ToolbarLayoutProvider({ value, children }: { value: ToolbarLayou
 export function useToolbarSurface(surface: ToolbarSurfaceId): ResolvedSurface & { customize?: () => void } {
   const value = useContext(ToolbarLayoutContext)
   const resolved = value.resolve(surface)
-  const customize = value.customize
-  return useMemo(() => ({ ...resolved, customize }), [resolved, customize])
+  const open = value.customize
+  return useMemo(() => ({ ...resolved, customize: open ? () => open(surface) : undefined }), [resolved, open, surface])
 }

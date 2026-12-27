@@ -23,6 +23,7 @@ import {
   SquareArrowOutUpRight,
   SquareSplitHorizontal,
   TextCursorInput,
+  RectangleEllipsis,
   Command,
   Copy,
   Database,
@@ -100,6 +101,7 @@ import { FolderPathDialog } from './components/FolderPathDialog'
 import { FANOTES_DRAG_TYPE, FileTree, type FileTreeProps } from './components/FileTree'
 import { EditorExportControls } from './components/EditorExportControls'
 import { ToolbarActionButton, ToolbarActionRow, type ToolbarAction } from './components/ToolbarAction'
+import type { ToolbarSurfaceId } from './lib/toolbar/registry'
 import { ToolbarLayoutProvider, type ToolbarLayoutValue } from './lib/toolbar/layout'
 import { toolbarProfilesAvailable, useToolbarProfiles } from './lib/toolbar/store'
 import { FormattingToolbar } from './components/FormattingToolbar'
@@ -1862,11 +1864,11 @@ export default function App({ startupBootstrap }: AppProps) {
     : htmlActivePath ? stripExtension(fileName(htmlActivePath)) : activeTab?.title
   useEffect(() => { document.title = windowTitleFor(titleNote) }, [titleNote])
   // Toolbar profiles (.fanotes/toolbar.json): the note in view picks its folder's profile.
-  const [toolbarDialog, setToolbarDialog] = useState<{ kind: 'customize' } | { kind: 'folder'; folder: string } | null>(null)
+  const [toolbarDialog, setToolbarDialog] = useState<{ kind: 'customize'; surface?: ToolbarSurfaceId } | { kind: 'folder'; folder: string } | null>(null)
   const toolbarFolderList = useMemo(() => collectFolderPaths(tree), [tree])
   const folderPathSet = useMemo(() => new Set(toolbarFolderList), [toolbarFolderList])
   const toolbarProfiles = useToolbarProfiles(activePath ?? null, toolbarFolderList.join('\n'), (folder) => folderPathSet.size === 0 || folderPathSet.has(folder), (message) => toast(message, 'error'))
-  const openToolbarCustomize = useCallback(() => setToolbarDialog({ kind: 'customize' }), [])
+  const openToolbarCustomize = useCallback((surface?: ToolbarSurfaceId) => setToolbarDialog({ kind: 'customize', surface }), [])
   const toolbarLayoutValue = useMemo<ToolbarLayoutValue>(() => ({
     resolve: toolbarProfiles.resolve,
     customize: toolbarProfiles.available ? openToolbarCustomize : undefined,
@@ -10757,7 +10759,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'overview', label: 'Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
     { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: openStudy },
     ...(pdfSide.available ? [{ id: 'pdf-side-pages', label: pdfSide.shown ? 'Leere Seiten daneben ausblenden' : 'Leere Seiten daneben', detail: 'Neben jeder PDF-Seite eine leere Schreibseite gleicher Grösse', group: 'Ansicht', keywords: 'pdf leer seite daneben rechts notizen schreiben platz side blank page', icon: <SquareSplitHorizontal size={15} />, run: () => { if (isPdfActive) void pdfSide.toggle(); else toast('Öffne zuerst ein PDF.', 'info') } }] : []),
-    ...(isWeb ? [] : [{ id: 'pdf-form-fields', label: settings.pdfFormFields ? 'Formularfelder ausschalten' : 'Formularfelder einschalten', detail: 'Linien, Kästchen und Felder im PDF erkennen und passend hineinschreiben', group: 'Ansicht', keywords: 'pdf formular feld felder ausfüllen arbeitsblatt linie kästchen tippen form fill field worksheet', icon: <TextCursorInput size={15} />, run: togglePdfFormFields }]),
+    ...(isWeb ? [] : [{ id: 'pdf-form-fields', label: settings.pdfFormFields ? 'Formularfelder ausschalten' : 'Formularfelder einschalten', detail: 'Linien, Kästchen und Felder im PDF erkennen und passend hineinschreiben', group: 'Ansicht', keywords: 'pdf formular feld felder ausfüllen arbeitsblatt linie kästchen tippen form fill field worksheet', icon: <RectangleEllipsis size={15} />, run: togglePdfFormFields }]),
     { id: 'flashcard-from-selection', label: 'Karteikarte aus Auswahl', detail: 'Markierter „Begriff: Definition“ wird Frage und Antwort', group: 'Lernen', keywords: 'flashcard karteikarte auswahl begriff definition', icon: <Sparkles size={15} />, run: () => addCardFromSelection('pair') },
     { id: 'flashcard-cloze', label: 'Lückenkarte aus Auswahl', detail: 'Markiertes Wort im Satz wird zur Lücke', group: 'Lernen', keywords: 'cloze lücke lückentext karteikarte', icon: <Sparkles size={15} />, run: () => addCardFromSelection('cloze') },
     { id: 'flashcards', label: 'Karteikarten', detail: activeTab && !isPdfNotePath(activeTab.path) && hasStudyCards(activeTab.content) ? `Karteikarten dieser Notiz wiederholen · ${dueCards(cardsFromMarkdown(activeTab.content)).length} fällig` : 'Karteikarten dieser Notiz wiederholen', group: 'Lernen', keywords: 'flashcards karten spaced', icon: <Sparkles size={15} />, run: () => { editorRef.current?.flushChanges(); setCardsOpen(true) } },
@@ -11446,6 +11448,8 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (lmStudioOpen) setLmStudioOpen(false)
         else if (kantiOpen) setKantiOpen(false)
         else if (studyOpen) setStudyOpen(false)
+        // A dialog above the page answers Escape itself: the page and pen mode under it stay.
+        else if (event.defaultPrevented || window.document.querySelector('[aria-modal="true"]')) return
         else if (htmlActivePath) setHtmlActivePath(null)
         else if (calendarOpen) setCalendarOpen(false)
         else if (homeworkOpen) setHomeworkOpen(false)
@@ -12334,6 +12338,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 className={`unified-note-view ${splitTab ? 'is-main-pane' : ''} paper-${isPdfActive ? 'blank' : activePaper} ${drawingOpen ? 'is-inking' : ''} ${isPdfActive ? 'is-pdf-note' : ''}`}
                 viewKey={activeTab.path}
                 showHud={!drawingOpen}
+                hudTurnsOnly={isPdfActive}
                 globalShortcuts={!splitTab || focusedPane === 'main'}
                 onEdgeSwipe={(direction) => void navigateHistory(direction === 'back' ? -1 : 1)}
                 onPointerDownCapture={() => setFocusedPane('main')}
@@ -12849,6 +12854,7 @@ export default function App({ startupBootstrap }: AppProps) {
             doc={toolbarProfiles.doc}
             active={toolbarProfiles.active}
             activePath={activePath ?? null}
+            initialSurface={toolbarDialog.surface}
             onChange={toolbarProfiles.update}
             onClose={() => setToolbarDialog(null)}
           />
