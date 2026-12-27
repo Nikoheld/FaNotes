@@ -17,7 +17,7 @@ import * as Y from 'yjs'
 import { decryptBytes, encryptBytes, fromBase64, toBase64, type SyncKeys } from '../sync/crypto'
 import { sameEditAt } from '../sameEdit'
 import { minimalReplacement } from '../textReplacement'
-import { endedLike, plainLines, withoutEnd } from '../sync/liveText'
+import { plainLines, withoutEnd } from '../sync/liveText'
 import { fileUpdate, spanUpdate, unsentText } from './fileIntoLive'
 import { LiveAwareness, type LivePresenceState } from './liveAwareness'
 
@@ -312,7 +312,8 @@ export class LiveChannel {
   private takeIn(text: string, base: string | null, state: Uint8Array | null = null, cached: string | null = null): string | null {
     let update: Uint8Array | null | undefined
     if (state && base !== null && cached !== null && withoutEnd(cached) === withoutEnd(base)) {
-      const file = endedLike(plainLines(text), cached)
+      // The text comes from the window, as the live document does: what it ends with was typed.
+      const file = plainLines(text)
       const before = new Y.Doc()
       Y.applyUpdate(before, state)
       const rest = remainderOf(before, cached, minimalReplacement(cached, file), this.doc)

@@ -12,7 +12,7 @@ export const withoutEnd = (text: string) => plainLines(text).trimEnd()
 const endOf = (text: string) => /(?:\n[^\S\n]*)*$/u.exec(text)?.[0] ?? ''
 
 /** `text`, ending as `like` ends. */
-export const endedLike = (text: string, like: string) => (like.trim() ? text.slice(0, text.length - endOf(text).length) + endOf(like) : text)
+const endedLike = (text: string, like: string) => (like.trim() ? text.slice(0, text.length - endOf(text).length) + endOf(like) : text)
 
 /** True when what `other` adds to `base` is in `text` already, by another way (long matches only, see sameEdit.ts). */
 export const hasEdit = (base: string, text: string, other: string) => {
