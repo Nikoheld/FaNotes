@@ -123,4 +123,30 @@ await uiFlow('organise electron', {
     ok('a search goes first', /Garten/u.test(await chosen.innerText()), await chosen.innerText())
     await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' })
   })
+
+  await step('back to the text after the search', async () => {
+    await row('Alpha').click(); await activeIs('a note is open', 'Alpha.md')
+    for (const [how, close] of [['Escape', () => page.keyboard.press('Escape')], ['the cross', () => panel.locator('header button').click()]]) {
+      await page.locator('.cm-content').click(); await page.keyboard.press('Control+End')
+      await page.keyboard.press('Control+Shift+F'); await field.waitFor()
+      await page.keyboard.type('Satz'); await hits.first().waitFor()
+      await close(); await panel.waitFor({ state: 'detached' })
+      await page.keyboard.type(` weiter mit ${how}`)
+      ok(`closed with ${how}, typing goes on in the note`, (await editorText()).trimEnd().endsWith(`weiter mit ${how}`), JSON.stringify((await editorText()).slice(-60)))
+    }
+  })
+
+  await step('back to the text after the quick capture', async () => {
+    const capture = page.locator('.quick-capture__text')
+    const viaKeys = () => page.keyboard.press('Control+Shift+N')
+    const viaPalette = async () => { await page.keyboard.press('Control+p'); await page.locator('.command-palette input').waitFor(); await page.keyboard.type('Schnellerfassung'); await page.locator('.palette-results button.selected', { hasText: 'Schnellerfassung' }).waitFor(); await page.keyboard.press('Enter') }
+    for (const [how, open, word] of [['the keys', viaKeys, 'Velo'], ['the command palette', viaPalette, 'Helm']]) {
+      await page.locator('.cm-content').click(); await page.keyboard.press('Control+End')
+      await open(); await capture.waitFor(); await sleep(150)
+      await page.keyboard.type(`${word} flicken`); await page.keyboard.press('Control+Enter'); await capture.waitFor({ state: 'detached' })
+      await page.keyboard.type(` nach ${word}`)
+      ok(`opened with ${how}, typing goes on in the note`, (await editorText()).trimEnd().endsWith(`nach ${word}`), JSON.stringify((await editorText()).slice(-60)))
+      ok('the thought is in the inbox', fs.readFileSync(file('Inbox.md'), 'utf8').includes(`${word} flicken`))
+    }
+  })
 })
