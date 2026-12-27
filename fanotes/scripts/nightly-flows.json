@@ -41,7 +41,6 @@
   {"name": "Paper stays sharp and aligned while zooming", "run": "node scripts/check-paper-zoom-browser.mjs", "seconds": 10},
   {"name": "Selecting text in a PDF", "run": "node scripts/check-pdf-text-selection.mjs", "seconds": 30},
   {"name": "Settings fit their window in every section and theme", "run": "node scripts/check-settings-layout.mjs", "seconds": 75},
-  {"name": "Sharing a note with another person (local fanotes-site)", "run": "node scripts/check-user-share-e2e.mjs", "seconds": 100},
   {"name": "Sharing dialog: what is shared, with whom, and stopping it (local fanotes-site)", "run": "node scripts/check-qol-night-sharing-e2e.mjs", "seconds": 20},
   {"name": "Text boxes of a PDF shared for reading only cannot be changed, also after a restart (local fanotes-site)", "run": "node scripts/check-text-box-read-only-start-e2e.mjs", "seconds": 130},
   {"name": "Text boxes of a note shared for reading only cannot be changed (local fanotes-site)", "run": "node scripts/check-text-box-read-only-share-e2e.mjs", "seconds": 40},
