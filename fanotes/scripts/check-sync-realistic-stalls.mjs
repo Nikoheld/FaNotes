@@ -33,7 +33,7 @@ import { descendants, memory as processMemory } from './bench-desktop/lib/procs.
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !has('openssl') ? 'no openssl' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skip) { console.log(`sync realistic stalls: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`sync realistic stalls: skipped (${skip})`); process.exit(77) }
 
 const CYCLES = Number(process.env.SYNC_REAL_CYCLES || 6)
 const PDFS = Number(process.env.SYNC_REAL_PDFS || 20)

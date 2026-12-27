@@ -13,7 +13,7 @@ const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
   console.log('settings layout check skipped (no chromium / playwright-core)')
-  process.exit(0)
+  process.exit(77)
 }
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -96,7 +96,7 @@ try {
           active: document.querySelectorAll('.settings-nav nav button.active').length,
         }))
         assert.ok(content.title && content.cards > 0 && content.scrollable && content.active === 1, `${tag}: section renders ${JSON.stringify(content)}`)
-        if (shots && index === 0) await page.screenshot({ path: join(shots, `settings-${width}-${id}.png`) })
+        if (shots && (index === 0 || index === 3)) await page.screenshot({ path: join(shots, `settings-${width}-${id}${index ? '-pen' : ''}.png`) })
       }
       if (id === 'oled') {
         await page.locator('.settings-nav nav button', { hasText: 'Darstellung' }).first().click()
@@ -123,6 +123,33 @@ try {
       })
     }
   }
+
+  // The other languages: their words are longer.
+  for (const [language, label] of [['en', 'English'], ['fr', 'Français|French'], ['it', 'Italiano|Italien']]) {
+    await page.setViewportSize({ width: 1400, height: 900 })
+    if (!await page.locator('.settings-modal').count()) await page.keyboard.press('Control+,')
+    await page.locator('.settings-modal').waitFor()
+    await page.locator('.settings-nav nav button').first().click()
+    await page.locator('.settings-modal button', { hasText: new RegExp(`^(?:${label})$`, 'u') }).click()
+    await page.waitForFunction((value) => document.documentElement.lang.startsWith(value), language, { timeout: 30_000 })
+    for (const [width, height] of [[1400, 900], [800, 600], [640, 480], [533, 400]]) {
+      await page.setViewportSize({ width, height })
+      const sections = await page.locator('.settings-nav nav button').count()
+      for (let index = 0; index < sections; index += 1) {
+        const button = page.locator('.settings-nav nav button').nth(index)
+        await button.scrollIntoViewIfNeeded()
+        await button.click()
+        const state = await overflow()
+        const tag = `${language} ${width}px section ${index}`
+        assert.deepEqual(state.bad, [], `${tag}: elements outside the dialog`)
+        assert.ok(state.scrollX <= 1 && state.modalX <= 1, `${tag}: horizontal overflow ${state.scrollX}/${state.modalX}`)
+        if (shots && index === 3) await page.screenshot({ path: join(shots, `settings-${width}-${language}-pen.png`) })
+      }
+    }
+  }
+
+  await page.setViewportSize({ width: 1400, height: 900 })
+  await page.keyboard.press('Escape')
 
   // OLED is remembered and applied before React mounts.
   const stored = await page.evaluate(() => localStorage.getItem('fanotes.theme'))

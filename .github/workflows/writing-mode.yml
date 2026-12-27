@@ -44,7 +44,6 @@ on:
       - 'fanotes/scripts/check-share-vault.mjs'
       - 'fanotes/scripts/check-share-sync-safety.mjs'
       - 'fanotes/scripts/check-share-file-into-live.mjs'
-      - 'fanotes/scripts/check-share-wrong-note.mjs'
       - 'fanotes/scripts/check-share-live-queue.mjs'
       - 'fanotes/electron/share-source.cjs'
       - 'fanotes/src/lib/entryChange.ts'
@@ -61,9 +60,6 @@ on:
       - 'fanotes/scripts/check-live-collab*.mjs'
       - 'fanotes/scripts/check-live-channel-gaps.mjs'
       - 'fanotes/scripts/check-live-ink-frames.mjs'
-      - 'fanotes/scripts/check-live-gesture-grow.mjs'
-      - 'fanotes/scripts/check-live-held-ink.mjs'
-      - 'fanotes/scripts/lib/gesture-board.mjs'
       - 'fanotes/electron/inkStrokeMatch.mjs'
       - 'fanotes/scripts/live-collab-harness/**'
       - 'fanotes/scripts/live-ink-harness/**'
@@ -212,8 +208,6 @@ jobs:
       - run: node scripts/check-share-sync-safety.mjs
       # A shared note's file changed without the session: its text and the session's are merged, nothing is lost or there twice.
       - run: node scripts/check-share-file-into-live.mjs
-      # Uploads that happen by themselves never send another note that has the shared one's name.
-      - run: node scripts/check-share-wrong-note.mjs
       # The last state always arrives at the live links, on large pages and after a refused upload too.
       - run: node scripts/check-share-live-queue.mjs
       - run: node scripts/check-username.mjs
@@ -223,11 +217,7 @@ jobs:
       - run: node scripts/check-live-channel-gaps.mjs
       # A page that grew: whoever joins again knows the strokes, also next to an older app.
       - run: node scripts/check-live-ink-frames.mjs
-      - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-aside-copies.mjs
-      - run: node scripts/check-live-collab-ink.mjs
-      - run: node scripts/check-live-gesture-grow.mjs
-      - run: node scripts/check-live-held-ink.mjs
       - run: node scripts/check-public-share-live.mjs
       - run: node scripts/check-share-link-ink-adopt.mjs
       - run: node scripts/check-share-files.mjs

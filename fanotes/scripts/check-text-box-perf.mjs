@@ -17,7 +17,7 @@ const app = await startTextBoxApp({
   label: 'text box perf',
   notes: { Viele: { body: `# Viele\n\n${Array.from({ length: 30 }, (_, i) => paragraph(i + 1)).join('\n\n')}\n`, boxes } },
 })
-if (!app) process.exit(0)
+if (!app) process.exit(77)
 const { page } = app
 let failure = null
 try {

@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import ts from 'typescript'
 
 const root = new URL('..', import.meta.url)
 const board = readFileSync(new URL('../src/components/PdfNoteView.tsx', import.meta.url), 'utf8')
@@ -20,17 +21,7 @@ assert.match(source, /className = 'endOfContent'/)
 const contract = css.indexOf('/* pdf.js TextLayer contract')
 const layerStart = css.lastIndexOf('.pdf-note-text-layer {', contract)
 const layerCss = css.slice(layerStart, css.indexOf('\n.pdf-note-sidebar {', contract))
-const browserSource = `${source
-  .replace(/\/\*\*[\s\S]*?\*\//g, '')
-  .replace(/export const /g, 'const ')
-  .replace(/: HTMLElement \| null/g, '')
-  .replace(/: HTMLElement/g, '')
-  .replace(/: Selection/g, '')
-  .replace(/: Node \| null/g, '')
-  .replace(/: AbortController \| null/g, '')
-  .replace(/: Range \| null/g, '')
-  .replace(/let range: Range/g, 'let range')
-  .replace(/<HTMLElement(?:, HTMLElement)?>/g, '')}
+const browserSource = `${ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export /gmu, '')}
 window.bindPdfTextSelection = bindPdfTextSelection
 window.releasePdfTextSelection = releasePdfTextSelection
 `
@@ -64,7 +55,7 @@ const chrome = spawn('/usr/bin/chromium', [
 
 let stderr = ''
 const port = await new Promise((resolve, reject) => {
-  const timer = setTimeout(() => reject(new Error(`chromium debug port missing\n${stderr}`)), 15000)
+  const timer = setTimeout(() => reject(new Error(`chromium debug port missing\n${stderr}`)), 60_000) // the first start of Chrome on a runner takes more than 15 s
   chrome.stderr.on('data', (chunk) => {
     stderr += chunk.toString()
     const match = stderr.match(/127\.0\.0\.1:(\d+)\//)
@@ -178,6 +169,9 @@ try {
   console.log('pdf text selection ok')
   socket.close()
 } finally {
+  // Chromium writes into its profile until it has ended.
+  const ended = chrome.exitCode !== null || new Promise((resolve) => chrome.once('exit', resolve))
   chrome.kill('SIGTERM')
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) // Chromium may still be writing into the profile
+  await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 10_000).unref())])
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }

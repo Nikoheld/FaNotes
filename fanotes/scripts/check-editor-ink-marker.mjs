@@ -6,7 +6,7 @@
 //         in Markdown mode and after typing; and in pen mode the active-line, caret and selection highlights are gone.
 // Run: node scripts/check-editor-ink-marker.mjs   (INK_FUZZ_SEED / INK_FUZZ_ROUNDS; FANOTES_SKIP_BROWSER=1; FANOTES_SHOT_DIR=...)
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -15,6 +15,7 @@ import { EditorSelection, EditorState } from '@codemirror/state'
 import { markdown, insertNewlineContinueMarkup } from '@codemirror/lang-markdown'
 import { history, undo, redo, insertNewlineAndIndent, deleteCharBackward, deleteCharForward } from '@codemirror/commands'
 import { noFileWatcher } from './lib/vite-no-watch.mjs'
+import { chromium, leaveOutBrowser, playwrightEntry, runsBrowser } from './lib/browser-part.mjs'
 
 // A stuck step fails within minutes with a message, never sits until CI cancels the job: every check and every
 // cleanup step has a time limit, and a watchdog ends the whole run after printing what it was doing and what still
@@ -51,6 +52,8 @@ const server = await createServer({
 await server.listen()
 
 let failed = 0
+/** 77 when the browser part could not run. */
+let notRun = 0
 const test = async (name, body) => {
   phase = name
   try { await bounded(Promise.resolve().then(body), TEST_MS, name); console.log(`PASS  ${name}`) } catch (error) { failed += 1; console.log(`FAIL  ${name}\n      ${String(error?.stack ?? error).split('\n').slice(0, 8).join('\n      ')}`) }
@@ -319,10 +322,8 @@ try {
   })
 
   // ---- Part 2: the real editor in Chromium ---------------------------------
-  const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
-  const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
-  if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
-    console.log('SKIP  browser part (no chromium / playwright-core)')
+  if (!runsBrowser) {
+    notRun = leaveOutBrowser()
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     phase = 'launching Chromium'
@@ -440,11 +441,11 @@ try {
 }
 phase = 'exiting'
 if (failed) console.log(`\n${failed} check(s) failed`)
-else console.log('\nAll ink marker checks passed')
+else if (!notRun) console.log('\nAll ink marker checks passed')
 // Everything is closed, so the process should end by itself now. If a handle still keeps it alive (the Vite watcher
 // race in scripts/lib/vite-no-watch.mjs), say what it is and exit with the checks' result instead of hanging.
 setTimeout(() => {
   console.log(`note: the process did not end by itself after the checks; still open: ${aliveReport()}`)
-  process.exit(failed ? 1 : 0)
+  process.exit(failed ? 1 : notRun)
 }, 3000).unref()
-process.exitCode = failed ? 1 : 0
+process.exitCode = failed ? 1 : notRun

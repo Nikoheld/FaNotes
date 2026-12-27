@@ -9,8 +9,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createServer as createNetServer } from 'node:net'
-import { createServer } from 'vite'
+import { viteInThread } from './lib/vite-thread.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => readFileSync(join(root, file), 'utf8')
@@ -39,21 +38,13 @@ const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
   console.log('static touch checks passed; browser part skipped (no chromium / playwright-core)')
-  process.exit(0)
+  process.exit(77)
 }
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
 
-const freePort = await new Promise((resolve) => {
-  const probe = createNetServer().listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) })
-})
-const server = await createServer({
-  root,
-  appType: 'spa',
-  logLevel: 'error',
-  server: { host: '127.0.0.1', port: freePort, strictPort: true, fs: { strict: false } },
-})
-await server.listen()
-const url = `http://127.0.0.1:${server.httpServer.address().port}/`
+// In a thread of its own: compiling must not hold up the finger of this check.
+const server = await viteInThread({ root, logLevel: 'error', server: { fs: { strict: false } } })
+const { url } = server
 
 const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
 let failed = null

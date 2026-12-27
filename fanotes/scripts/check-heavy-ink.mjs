@@ -155,8 +155,8 @@ assert.ok(extentStart > 0 && extent.length > 0)
 assert.doesNotMatch(extent, /forEachTrackedPoint\(\(point\) => \{\s*point\.[xy] = keepMarkOnPage\(/, 'no wasm call per point in a page grow')
 assert.match(extent, /growRemapRef\.current = activeStrokeRef\.current/, 'a grow under the pen hands the redraw its remap')
 assert.match(board, /\} else if \(cachedInk && restoreCachedInk\(cachedInk\)\) \{/, 'a note switch back may take the cached page')
-assert.match(board, /cachedCandidate\.signature === inkModelSignature\(strokesRef\.current\)/, 'only for the same ink')
-assert.match(board, /if \(zoomed\) inkBitmapCache\.clear\(\)/, 'a zoom drops the cache')
+assert.match(board, /cachedCandidate\.signature === inkModelSignature\(paintStrokes\(\)\)/, 'only for the same ink')
+assert.match(board, /if \(zoomed\) \{\s*inkBitmapCache\.clear\(\)/, 'a zoom drops the cache')
 assert.match(board, /cachePaperStyleRef\.current = paperStyle\s*inkBitmapCache\.clear\(\)/, 'a paper change drops the cache')
 const redrawStart = board.indexOf('const redraw = useCallback(')
 const redraw = board.slice(redrawStart, board.indexOf('\n  }, [', redrawStart))
@@ -173,7 +173,7 @@ const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.sit
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
   console.log('browser part skipped (no chromium / playwright-core)')
   await server.close()
-  process.exit(0)
+  process.exit(77)
 }
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
 

@@ -47,7 +47,7 @@ for (const file of fs.readdirSync(path.join(root, 'electron')).filter((name) => 
 assert.match(fs.readFileSync(path.join(root, 'electron', 'markdown-default.cjs'), 'utf8'), /ms-settings:defaultapps\?registeredAppUser=/u)
 
 if (process.platform !== 'win32') {
-  console.log('markdown windows: installer text ok (registry part skipped, not Windows)')
+  console.log('markdown windows: installer text ok (the registry part runs on Windows only, see os-search.yml)')
   process.exit(0)
 }
 

@@ -542,7 +542,7 @@ const electron = path.join(root, 'node_modules', 'electron', 'dist', process.pla
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 if (process.env.FANOTES_OFFICE_DESKTOP !== '1' || process.env.FANOTES_SKIP_BROWSER === '1' || !xvfb || !fs.existsSync(electron)) {
   console.log(`office to pdf: desktop parts skipped (${process.env.FANOTES_OFFICE_DESKTOP !== '1' ? 'set FANOTES_OFFICE_DESKTOP=1 to run them' : process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : 'no electron'})`)
-  process.exit(0)
+  process.exit(process.env.FANOTES_OFFICE_DESKTOP === '1' ? 77 : 0) // asked for and not run: skipped
 }
 const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const pdfInfo = async (bytes) => {
@@ -616,6 +616,7 @@ if (builtRenderer) {
   try { playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { /* skipped below */ }
 }
 if (!builtRenderer || !playwright) {
+  process.exitCode = 77
   console.log(`office to pdf: app part skipped (${!builtRenderer ? 'no dist/ (run vite build)' : 'no playwright-core; set PLAYWRIGHT_CORE'})`)
 } else {
   const chromium = playwright.chromium ?? playwright.default.chromium
@@ -816,4 +817,4 @@ if (!builtRenderer || !playwright) {
 }
 const failed = results.filter((pass) => !pass).length
 console.log(`office to pdf: ${results.length - failed}/${results.length} desktop checks passed`)
-process.exit(failed ? 1 : 0)
+process.exit(failed ? 1 : process.exitCode ?? 0)

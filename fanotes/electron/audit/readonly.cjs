@@ -235,24 +235,26 @@ const readBefore = new Set()
 const locked = new Map()
 /** A folder changed this recently can change once more without a new time. */
 const SETTLED_MS = 1000
+/** FAT and exFAT (a USB stick) never change the time of a folder for what happens in it, so no list is used for longer. */
+const LISTED_MS = 5000
 const listed = new Map()
 /**
  * The names in the folder of a missing file. A record that never existed is asked for in every call, and on a slow disk a list
  * each time would leave no time for the notes: so a list is used again for as long as the folder has not changed, which it does
- * when a new version is put beside a file. A folder that is not there is not listed at all.
+ * when a new version is put beside a file. A folder that is not there is not listed at all. `fresh`: never one from before.
  */
-const namesIn = (folder) => {
+const namesIn = (folder, fresh) => {
   const info = statOf(folder)
   if (!info?.isDirectory()) { listed.delete(folder.abs); return [] }
   const id = identityOf(info)
   const known = listed.get(folder.abs)
-  if (known?.id === id) return known.names
+  if (!fresh && known?.id === id && performance.now() - known.at < LISTED_MS) return known.names
   const settled = Math.abs(Date.now() - info.mtimeMs) > SETTLED_MS
   let names
   try { names = entriesIn(folder).map((item) => item.name) } catch { return [] }
   listed.delete(folder.abs)
   if (listed.size >= 50) listed.clear()
-  if (settled) listed.set(folder.abs, { id, names })
+  if (settled) listed.set(folder.abs, { id, names, at: performance.now() })
   return names
 }
 /**
@@ -262,7 +264,8 @@ const namesIn = (folder) => {
 const beingReplaced = (place) => {
   const name = place.parts.at(-1)
   const folder = new Place(place.root, path.dirname(place.abs), place.parts.slice(0, -1))
-  return namesIn(folder).some((item) => {
+  // A file that was read before is seldom away: its folder is always looked at itself.
+  return namesIn(folder, readBefore.has(place.abs)).some((item) => {
     if (item === name) return true
     if (!item.endsWith('.tmp') || !(item.startsWith(`${name}.`) || item.startsWith('.fanotes-'))) return false
     const info = statOf(folder.at(item))
@@ -273,7 +276,7 @@ const beingReplaced = (place) => {
  * `{ value }`, `{ missing: true }`, or `{ error: word }` for a file that is there and cannot be used. `missing` is only said
  * of a file that is certainly not there. While the app puts a new version in place, Windows has no file of that name for a
  * moment, or refuses to open it: then it is looked for again, and what still cannot be read is `in-use`. A file that was
- * never there costs no wait, and a look into its folder only after that has changed.
+ * never there costs no wait, and a look into its folder only after that has changed, or every few seconds.
  */
 const readJson = (place, max) => {
   let text

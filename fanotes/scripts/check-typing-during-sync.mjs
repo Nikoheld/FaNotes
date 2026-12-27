@@ -26,7 +26,7 @@ import { connect, createProfile, createReporter, dismissNotices, electronBinary,
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !has('openssl') ? 'no openssl' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skip) { console.log(`typing during sync: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`typing during sync: skipped (${skip})`); process.exit(77) }
 
 const KINDS = (process.env.TYPING_SYNC_KINDS || 'fanote,famd').split(',')
 const PHASES = new Set((process.env.TYPING_SYNC_PHASES || 'arrival,typing,both,moment,split').split(','))

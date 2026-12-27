@@ -95,7 +95,7 @@ const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.sit
 if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
   console.log('zoom anchor: browser part skipped (no chromium / playwright-core)')
   await server.close()
-  process.exit(0)
+  process.exit(77)
 }
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
 const base = `http://127.0.0.1:${server.httpServer.address().port}`

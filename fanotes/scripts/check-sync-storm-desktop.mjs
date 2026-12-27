@@ -20,7 +20,7 @@ const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skip) {
   console.log(`sync storm (desktop): skipped (${skip})`)
-  process.exit(0)
+  process.exit(77)
 }
 const baseline = process.env.STORM_BASELINE === '1'
 const OPEN_SECONDS = Number(process.env.STORM_SECONDS) || 90

@@ -1,7 +1,7 @@
 // The real desktop app (Electron under Xvfb, temp profile, synthetic vault): a note that is moved or renamed is
 // never listed at its old place after the app is killed right away, and an entry of the stored start list whose PDF is gone
 // (moved while the app was closed) is no note one can write into: it disappears and leaves no empty note behind.
-// Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-moved-note-start-e2e.mjs
+// Runs nightly (nightly-flows.json; needs Xvfb and a vite build): npx vite build && node scripts/check-moved-note-start-e2e.mjs
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, quit, sleep, stop, until } from './lib/desktop-flow.mjs'

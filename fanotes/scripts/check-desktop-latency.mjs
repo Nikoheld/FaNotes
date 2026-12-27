@@ -7,6 +7,9 @@
 //   FANOTES_LATENCY_REPORT=1                               print every click and the memory table
 //   FANOTES_LATENCY_PROFILE=<dir>                          save a CPU profile for every click above 300 ms
 //   FANOTES_LATENCY_HEAP=<dir>                             save heap snapshots (after warm-up, after opening notes, after rebuild)
+//   FANOTES_LATENCY_SLOW_MS=600                            counter-test: a note's editor takes that much longer to appear, must go red
+// A click over the limit is measured once more in a fresh app, and only both together are red: the runner may have been slow.
+// The first run over the limit always leaves a warning in the job summary.
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
@@ -16,12 +19,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildVault, UNICODE_NOTE, todayStem } from './lib-latency-vault.mjs'
+import { referenceLoopMs } from './lib/convert-page-probe.mjs'
 import { connectApp } from './lib/connect-app.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
-const skip = (why) => { console.log(`desktop latency: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`desktop latency: skipped (${why})`); process.exit(77) }
 if (process.env.FANOTES_SKIP_BROWSER === '1') skip('FANOTES_SKIP_BROWSER=1')
 if (!xvfb) skip('no xvfb-run')
 if (!fs.existsSync(electron)) skip('no electron')
@@ -110,6 +114,14 @@ await page.evaluate(() => {
   window.__long = []
   new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__long.push({ at: entry.startTime, ms: entry.duration }) }).observe({ type: 'longtask', buffered: false })
 })
+const SLOW_MS = Number(process.env.FANOTES_LATENCY_SLOW_MS || 0)
+// Runs at the end of the very task that puts the editor there, so that task gets longer.
+if (SLOW_MS) await page.evaluate((ms) => {
+  new MutationObserver((records) => {
+    if (!records.some((record) => [...record.addedNodes].some((node) => node.nodeType === 1 && (node.matches('.cm-editor') || node.querySelector('.cm-editor'))))) return
+    for (const until = performance.now() + ms; performance.now() < until;);
+  }).observe(document.body, { childList: true, subtree: true })
+}, SLOW_MS)
 const cdp = await page.context().newCDPSession(page)
 await cdp.send('Profiler.enable')
 await cdp.send('HeapProfiler.enable')
@@ -120,7 +132,7 @@ await sleep(2500) // let startup work (tree scan, indexing kick-off) finish befo
 
 // Expand every folder (bottom-up so row positions above stay put).
 for (const folder of ['Ünï Fächer', 'Tagesnotizen', 'Gross', 'PDFs', 'Mathe', 'Inbox', 'Handschrift', 'Geschichte', 'Biologie']) {
-  await page.locator('[role=treeitem]', { hasText: folder }).first().click({ timeout: 8000 }).catch(() => {})
+  await page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).first().click({ timeout: 8000 }).catch(() => {})
   await sleep(150)
 }
 if (report) console.log('tree rows after expanding:', await page.locator('[role=treeitem]').count())
@@ -146,12 +158,24 @@ const act = async (name, run, settleMs = 1400) => {
   const metricsAfter = await metrics()
   const spent = (key) => Math.round((metricsAfter[key] - metricsBefore[key]) * 1000)
   const parts = { scriptMs: spent('ScriptDuration'), layoutMs: spent('LayoutDuration'), styleMs: spent('RecalcStyleDuration') }
-  clicks.push({ name, blockMs, totalMs, tasks: long.length, error, wall: Date.now() - started, ...parts })
+  // A slower machine gets a longer limit, by the time a fixed loop takes right after the click, under the same throttle
+  // (GitHub machines: 90 to 130 ms, two slower kinds 148 and 223 ms).
+  // At most 1.5 times: the slowest kind needs 1363 ms, and a hang during the loop or 600 ms more per click must not pass there.
+  const referenceMs = blockMs > MAX_CLICK_BLOCK_MS ? Math.round(await referenceLoopMs(page)) : 0
+  const limitMs = Math.round(MAX_CLICK_BLOCK_MS * Math.min(1.5, Math.max(1, referenceMs / 130)))
+  clicks.push({ name, blockMs, limitMs, referenceMs, totalMs, tasks: long.length, error, wall: Date.now() - started, ...parts })
   if (report) console.log(`${String(blockMs).padStart(5)} ms  total ${String(totalMs).padStart(5)}  tasks ${long.length}  js ${parts.scriptMs} layout ${parts.layoutMs} style ${parts.styleMs}  ${name}${error ? `  ERROR ${error}` : ''}`)
 }
 
-const tree = (text) => page.locator('[role=treeitem]', { hasText: text }).first()
-const openTreeItem = (text) => async () => { await tree(text).click({ timeout: 8000 }) }
+// The row of the note itself: a folder's tree item also holds the names of everything in it.
+const tree = (text) => page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: text }).first()
+const openTreeItem = (text) => async () => {
+  // Nobody clicks in the very frame in which the list jumped there: the row is drawn first (rows out of view are only a name).
+  await tree(text).scrollIntoViewIfNeeded({ timeout: 8000 })
+  await page.locator('.file-tree__row:not([data-kind="folder"]):not(.is-far)', { hasText: text }).first().waitFor({ timeout: 8000 })
+  await tree(text).click({ timeout: 8000 })
+  await page.locator('.note-tab-main[aria-current="true"]', { hasText: text }).first().waitFor({ timeout: 8000 })
+}
 const closeTab = () => async () => { await page.locator('.note-tab-main[aria-current="true"] + .tab-close').first().click({ timeout: 8000 }) }
 const ribbon = (label) => async () => { await page.locator(`button[aria-label="${label}"]`).first().click({ timeout: 8000 }) }
 
@@ -178,7 +202,12 @@ await act('close calendar', ribbon('Kalender öffnen'))
 await act('open note for pen tools', openTreeItem('Notiz 005'))
 await act('pen mode (Ctrl+D)', async () => { await page.keyboard.press('Control+d') }, 2500)
 for (const title of ['Handschrift schreiben', 'Lasso (L)', 'Lineal einblenden', 'Geodreieck einblenden', 'Radierer']) {
-  await act(`pen tool: ${title}`, async () => { await page.locator(`[title^="${title}"]`).first().click({ timeout: 5000 }) })
+  await act(`pen tool: ${title}`, async () => {
+    const button = page.locator(`[title^="${title}"]`).first()
+    // Rare tools are in the "…" menu of the pen bar.
+    if (!await button.count()) await page.locator('.lw-ink-more > button').first().click({ timeout: 5000 })
+    await button.click({ timeout: 5000 })
+  })
 }
 await act('pen mode off (Ctrl+D)', async () => { await page.keyboard.press('Control+d') }, 1500)
 await act('open Aufgaben', ribbon('Aufgaben: Hausaufgaben und Termine öffnen'), 2000)
@@ -213,7 +242,7 @@ await sleep(2500)
 await sample('50,000-line note open')
 await page.locator('.note-tab-main[aria-current="true"] + .tab-close').first().click({ timeout: 4000 }).catch(() => {})
 await sleep(800)
-const noteNames = await page.evaluate(() => [...document.querySelectorAll("[role=treeitem]")].map((el) => el.textContent.trim()).filter((text) => /^(Notiz|Nötiz)/.test(text)))
+const noteNames = await page.evaluate(() => [...document.querySelectorAll('.file-tree__row:not([data-kind="folder"])')].map((el) => el.textContent.trim()).filter((text) => /^(Notiz|Nötiz)/.test(text)))
 let peakHeap = 0
 for (let round = 0; round < 3; round += 1) {
   for (const label of ['Klein 5 Seiten', 'Mittel 40 Seiten', 'Gross 250 Seiten', 'Gescannt']) {
@@ -249,15 +278,26 @@ await sample('after index rebuild')
 await snapshot('3-after-rebuild')
 if (report) console.log(`peak heap while opening notes + rebuild: ${peakHeap} MB`)
 
-const heaviest = clicks.filter((click) => click.blockMs > MAX_CLICK_BLOCK_MS)
+const heaviest = clicks.filter((click) => click.blockMs > click.limitMs)
 const summary = { clicks: clicks.length, worstClick: clicks.reduce((a, b) => (b.blockMs > a.blockMs ? b : a), clicks[0]), memory, peakHeap }
-console.log(JSON.stringify({ ...summary, clicks: undefined, over: heaviest.map((click) => `${click.name} ${click.blockMs} ms`) }))
+console.log(JSON.stringify({ ...summary, clicks: undefined, over: heaviest.map((click) => `${click.name} ${click.blockMs} ms (limit ${click.limitMs}, reference ${click.referenceMs})`) }))
 clearTimeout(watchdog)
 cleanup()
 assert.equal(clicks.filter((click) => click.error && !/ERROR_OK/.test(click.error)).length, 0, `clicks failed: ${clicks.filter((click) => click.error).map((click) => `${click.name}: ${click.error}`).join('; ')}`)
-assert.deepEqual(heaviest.map((click) => `${click.name} ${click.blockMs} ms`), [], `clicks block the main thread for more than ${MAX_CLICK_BLOCK_MS} ms`)
 const settled = memory.at(-1).heapMb
 const startHeap = memory[0].heapMb
 assert.ok(settled <= startHeap + MAX_HEAP_GROWTH_MB, `renderer heap grew from ${startHeap} MB to ${settled} MB after opening ${opened} notes, 12 PDFs and rebuilding the index (limit +${MAX_HEAP_GROWTH_MB} MB)`)
 assert.ok(peakHeap <= MAX_HEAP_MB, `renderer heap peaked at ${peakHeap} MB (limit ${MAX_HEAP_MB} MB)`)
+
+const over = heaviest.map((click) => `${click.name} ${click.blockMs} ms (limit ${click.limitMs}, reference ${click.referenceMs})`).join(', ')
+const first = process.env.FANOTES_LATENCY_FIRST
+const figures = clicks.filter((click) => (first ? JSON.parse(first) : heaviest.map((item) => item.name)).includes(click.name)).map((click) => `${click.name} ${click.blockMs} ms (limit ${click.limitMs}, reference ${click.referenceMs})`).join(', ')
+if (first) console.log(`second run: ${figures}${over && over !== figures ? `; over: ${over}` : ''}`)
+else if (over) {
+  const warning = `The window was blocked for longer than the limit: ${figures}. Measured once more in a fresh app.`
+  console.log(`first run: ${figures}\n::warning title=Large vault, first run over the limit::${warning}`)
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n> [!WARNING]\n> ${warning}\n\n`)
+  process.exit(spawnSync(process.execPath, [fileURLToPath(import.meta.url)], { stdio: 'inherit', env: { ...process.env, FANOTES_LATENCY_FIRST: JSON.stringify(heaviest.map((click) => click.name)) } }).status ?? 1)
+}
+assert.equal(over, '', `clicks block the main thread for longer than the limit, in both runs`)
 console.log('desktop latency: ok')

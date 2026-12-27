@@ -68,4 +68,5 @@ jobs:
       - run: node scripts/check-writing-assist.mjs
       - run: node scripts/check-context-recognition.mjs
       - run: node scripts/check-markdown.mjs
-      - run: node scripts/check-markdown-table.mjs
+      # The table itself in Chrome runs in word-editor.yml.
+      - run: FANOTES_SKIP_BROWSER=1 node scripts/check-markdown-table.mjs

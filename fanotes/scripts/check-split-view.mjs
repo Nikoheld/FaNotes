@@ -7,28 +7,18 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createServer as createNetServer } from 'node:net'
 import { createServer } from 'vite'
+import { viteInThread } from './lib/vite-thread.mjs'
 
-// Vite treats port 0 as its default 5173, which another dev server may own.
-const port = await new Promise((resolve) => {
-  const probe = createNetServer().listen(0, '127.0.0.1', () => {
-    const { port: free } = probe.address()
-    probe.close(() => resolve(free))
-  })
-})
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const server = await createServer({
-  root,
-  appType: 'spa',
-  logLevel: 'error',
-  server: { host: '127.0.0.1', port, strictPort: true, fs: { strict: false } },
-})
-await server.listen()
+// For the rules of part 1 only.
+const modules = await createServer({ root, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
+// The app comes from a thread of its own: compiling must not hold up the finger, which has to move 250 to 500 ms after it went down.
+let server = null
 
 try {
   // ---- Part 1: pure rules ------------------------------------------------
-  const nav = await server.ssrLoadModule('/src/lib/workspaceNav.ts')
+  const nav = await modules.ssrLoadModule('/src/lib/workspaceNav.ts')
   const box = { left: 100, top: 50, width: 1000, height: 800 }
   assert.equal(nav.splitDropZone(box, { x: 120, y: 450 }), 'left')
   assert.equal(nav.splitDropZone(box, { x: 1090, y: 450 }), 'right')
@@ -61,10 +51,12 @@ try {
   const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
   if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !existsSync(playwrightEntry)) {
     console.log('split-view ok (browser part skipped: no chromium / playwright-core)')
+    process.exitCode = 77
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
-    const url = `http://127.0.0.1:${server.httpServer.address().port}/?web`
+    server = await viteInThread({ root, logLevel: 'error', server: { fs: { strict: false } } })
+    const url = `${server.url}?web`
     // Through the first-run screen to an open note, and until the page stops loading. A cold dev server reloads the
     // page whenever it has to bundle another dependency ("optimized dependencies changed"), which can bring the
     // first-run screen back, so it is answered for as long as it keeps showing up.
@@ -361,5 +353,6 @@ try {
     }
   }
 } finally {
-  await server.close()
+  await modules.close()
+  await server?.close()
 }

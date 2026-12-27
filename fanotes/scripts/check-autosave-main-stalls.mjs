@@ -22,7 +22,7 @@ import { connect, createProfile, dismissNotices, electronBinary, launch, root, r
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
-if (skip) { console.log(`autosave main stalls: skipped (${skip})`); process.exit(0) }
+if (skip) { console.log(`autosave main stalls: skipped (${skip})`); process.exit(77) }
 const baseline = process.env.FANOTES_AUTOSAVE_STALLS_BASELINE === '1'
 const report = process.env.FANOTES_AUTOSAVE_STALLS_REPORT === '1'
 const NOTES = Number(process.env.FANOTES_AUTOSAVE_STALLS_NOTES || 3000)

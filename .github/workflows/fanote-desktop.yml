@@ -131,6 +131,22 @@ jobs:
         run: npm run check:onenote
       - name: The AI access (new notes in the format of the app, only the text of an archive changes)
         run: npm run check:local-mcp
+
+  # The app itself, beside the checks above: one after the other they took 22 to 27 minutes, and a single repeat reached the limit.
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
       - run: npm run build:spelling
       - run: node scripts/stage-main-i18n.cjs
       - name: Root packages the renderer imports (hershey)

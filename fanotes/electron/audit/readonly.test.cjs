@@ -130,7 +130,8 @@ test('a file that is missing only while it is replaced is looked for again, and 
   held.hold(100)
   assert.deepEqual(readJson(place, 1000), value, 'one that was never read')
   for (const code of ['ENOENT', 'EBUSY']) { held.code = code; held.hold(300); assert.deepEqual(readJson(place, 1000), value, code) }
-  // Known from before, and not even in the list for a moment.
+  // Known from before, and not even in the list for a moment. The folder is at rest by now, so its list would be kept.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100)
   Object.assign(held, { code: 'ENOENT', hidden: true })
   held.hold(300)
   assert.deepEqual(readJson(place, 1000), value, 'not in the list')
@@ -200,6 +201,36 @@ test('a file that is missing only while it is replaced is looked for again, and 
   Object.assign(held, { looks: 0, lists: 0 })
   assert.deepEqual(readJson(place, 1000), { missing: true })
   assert.deepEqual([held.looks, held.lists], [1, 0])
+})
+
+test('a folder whose time stays the same whatever happens in it (FAT, exFAT) does not keep an old list', (context) => {
+  const { parts, readJson, rootOf } = require('./readonly.cjs')
+  const area = space(context)
+  const swaps = parts.swaps
+  parts.swaps = true
+  context.after(() => { parts.swaps = swaps })
+  const folder = fs.realpathSync.native(area.profile)
+  const put = (name) => fs.writeFileSync(path.join(folder, name), '{"a":1}')
+  const read = (name) => readJson(rootOf(folder).at(name), 1000)
+  const long = new Date(Date.now() - DAY)
+  put('gone.json')
+  fs.utimesSync(folder, long, long)
+  const [still, lstatSync, readdirSync, clock] = [fs.lstatSync(folder), fs.lstatSync, fs.readdirSync, performance.now.bind(performance)]
+  let [lists, later] = [0, 0]
+  context.mock.method(fs, 'lstatSync', (file, ...rest) => (file === folder ? still : lstatSync(file, ...rest)))
+  context.mock.method(fs, 'readdirSync', (file, ...rest) => { if (file === folder) lists += 1; return readdirSync(file, ...rest) })
+  context.mock.method(performance, 'now', () => clock() + later)
+
+  assert.deepEqual(read('gone.json'), { value: { a: 1 } })
+  // Records that never existed: one look into the folder for all of them.
+  for (let call = 0; call < 20; call += 1) assert.deepEqual(read(`never-${call}.json`), { missing: true })
+  assert.equal(lists, 1)
+  fs.rmSync(path.join(folder, 'gone.json'))
+  assert.deepEqual(read('gone.json'), { missing: true }, 'read before and deleted since: not "in use"')
+  // A new version waits beside a file that was never read: seen after a few seconds at the latest.
+  put('swap.json.77.abcdef.tmp')
+  later += 5100
+  assert.deepEqual(read('swap.json'), { error: 'in-use' })
 })
 
 test('a record of the sync that cannot be read just now is never "never synced"', { timeout: 60_000 }, async (context) => {

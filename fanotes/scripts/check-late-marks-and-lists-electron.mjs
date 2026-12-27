@@ -10,7 +10,7 @@ import { connect, createProfile, createReporter, dismissNotices, electronBinary,
 import { charBox, dragBetween, findSpan, storedMarks } from './lib/pdf-mark-drag.mjs'
 import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
 
-const skip = (why) => { console.log(`late-marks-and-lists: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`late-marks-and-lists: skipped (${why})`); process.exit(77) }
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
 if (!fs.existsSync(electronBinary)) skip('no electron')

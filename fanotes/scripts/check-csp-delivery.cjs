@@ -71,7 +71,7 @@ const directives = (policy) => new Map(policy.split(';').map((entry) => entry.tr
   assert.match(main, /require\('\.\/content-security-policy\.cjs'\)/u)
   assert.match(main, /installSecurityHeaders\(currentSession,/u, 'installSecurityPolicy installs the shared policy on the default session')
   assert.doesNotMatch(main, /['"]Content-Security-Policy['"]/u, 'no second, hand-written policy in main.cjs')
-  assert.match(main, /installSecurityPolicy\(\)\s*registerIpcHandlers\(\)\s*await createWindow\(\)/u, 'the policy is installed before the first window is created')
+  assert.match(main, /installSecurityPolicy\(\)\s*registerIpcHandlers\(\)\s*(?:await accessibilityGuard\?\.beforeFirstWindow\(\)\s*)?await createWindow\(\)/u, 'the policy is installed before the first window is created')
   assert.equal([...main.matchAll(/new BrowserWindow\(/gu)].length, 3, 'three windows exist: two use the default session, the third is the hidden note-export print window')
   // The print window loads one generated, script-free page from a temp file. It needs its own in-memory partition,
   // because it cancels every request except that page and data: URLs (that must not touch the app's session), and it
@@ -93,15 +93,18 @@ const directives = (policy) => new Map(policy.split(';').map((entry) => entry.tr
     }
   }
   walk(path.join(root, 'src'))
-  assert.deepEqual(frames.map((frame) => frame.file).sort(), ['GlyphenWerkWorkspace.tsx', 'WorksheetLayer.tsx'], 'a new iframe needs a look at frame-src first')
+  assert.deepEqual(frames.map((frame) => frame.file).sort(), ['GlyphenWerkWorkspace.tsx', 'HtmlFileView.tsx', 'WorksheetLayer.tsx'], 'a new iframe needs a look at frame-src first')
   for (const { file, tag } of frames) {
     assert.doesNotMatch(tag, /\bsrc=\{(?:`|')?(?:data|blob):/u, `${file}: a data: or blob: frame source is refused by frame-src 'self'`)
-    if (file === 'WorksheetLayer.tsx') {
+    if (file === 'HtmlFileView.tsx') {
+      // The user's own HTML file: text handed over directly, without scripts, forms or the app's origin.
+      assert.match(tag, /\ssrcDoc=\{/u, `${file}: the page comes as srcDoc, which needs no frame-src entry`)
+      assert.match(tag, /\ssandbox="allow-popups"/u, `${file}: the frame may open links and nothing else`)
+    } else if (file === 'WorksheetLayer.tsx') {
       assert.match(tag, /sandbox=""/u, 'worksheet pages stay in a frame without any permission')
       assert.match(tag, /\bsrcDoc=\{/u, 'the OneNote page is shown through srcDoc, which frame-src does not cover')
       assert.doesNotMatch(tag, /\bsrc=/u, 'no src on the worksheet frame')
-    }
-    else assert.match(tag, /src=\{`\.\/glyphenwerk\//u, 'GlyphenWerk is loaded from the app itself')
+    } else assert.match(tag, /src=\{`\.\/glyphenwerk\//u, 'GlyphenWerk is loaded from the app itself')
   }
 }
 
@@ -110,6 +113,7 @@ const requireElectron = process.env.FANOTES_CHECK_CSP_REQUIRE_ELECTRON === '1'
 const skip = (reason) => {
   if (requireElectron) throw new Error(`CSP delivery check cannot run: ${reason}`)
   console.log(`CSP delivery: static checks passed; live load-path check skipped (${reason}).`)
+  process.exitCode = 77
 }
 
 const PAGES = {

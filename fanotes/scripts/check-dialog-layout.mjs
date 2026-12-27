@@ -9,7 +9,7 @@ import { createServer } from 'vite'
 
 const chromiumPath = process.env.FANOTES_CHROMIUM ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 let chromium
-try { ({ chromium } = createRequire(import.meta.url)(process.env.FANOTES_PLAYWRIGHT ?? 'playwright-core')) } catch { console.log('dialog-layout: skipped (no playwright-core)'); process.exit(0) }
+try { ({ chromium } = createRequire(import.meta.url)(process.env.FANOTES_PLAYWRIGHT ?? 'playwright-core')) } catch { console.log('dialog-layout: skipped (no playwright-core)'); process.exit(77) }
 const shots = process.env.FANOTES_SHOTS
 if (shots) mkdirSync(shots, { recursive: true })
 const server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? 5353) } })
