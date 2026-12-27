@@ -211,6 +211,7 @@
     "check:select-lasso": "node scripts/check-select-lasso.mjs",
     "check:lasso-electron": "node scripts/check-lasso-electron.mjs",
     "check:lasso-turn-logic": "node scripts/check-lasso-turn-logic.mjs",
+    "check:lasso-colours-electron": "node scripts/check-lasso-colours-electron.mjs",
     "check:lasso-chrome-electron": "node scripts/check-lasso-chrome-electron.mjs",
     "check:lasso-turn-scale-electron": "node scripts/check-lasso-turn-scale-electron.mjs",
     "check:turn-snap-electron": "node scripts/check-turn-snap-electron.mjs",

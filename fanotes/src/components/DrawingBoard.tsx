@@ -12296,15 +12296,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionRect((current) => current && { ...current, x: clamp(current.x + shift.dx), y: clamp(current.y + shift.dy, 0, 8) })
   }, [commitTransformedInk, pushInkUndo])
 
-  /** Paints the selected strokes in the current pen color (one undo step). */
-  const recolorSelectedInk = useCallback(() => {
+  /** Paints the selected strokes in `color`, else in the current pen color (one undo step). The pen keeps its own color. */
+  const recolorSelectedInk = useCallback((color: string = penColor) => {
     // Construction strokes keep the colour of their layer; only ordinary strokes of the selection are repainted.
     const indexes = new Set(selectedStrokeIndexesRef.current.filter((index) => strokesRef.current[index]?.construction !== true))
-    if (!indexes.size) return
+    if (!indexes.size || [...indexes].every((index) => strokesRef.current[index].color.toLowerCase() === color.toLowerCase())) return
     pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
-    commitTransformedInk(strokesRef.current.map((stroke, index) => (indexes.has(index) ? { ...stroke, color: penColor } : stroke)), true)
+    commitTransformedInk(strokesRef.current.map((stroke, index) => (indexes.has(index) ? { ...stroke, color } : stroke)), true)
   }, [commitTransformedInk, penColor, pushInkUndo])
 
   /**
@@ -14448,6 +14448,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // sectionBandsKey stands for `sections`, also when their edges were moved in place.
   ), [sectionBandsKey, sectionTitleHost, mergePicking, mergePickIds, mergePlan, mergeKeeperId, inline, inputActive, titledSectionIds])
 
+  /** The lasso holds ink: the bar of the selection is shown. */
+  const inkSelected = tool === 'select' && selectionPurpose === 'edit' && !selectionMode && Boolean(selectionRect)
   const paintToolClass = selectionMode
     ? 'tool-select'
     : tool === 'pen' && inkMode === 'drawing'
@@ -14522,7 +14524,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           })}
         </div>}
 
-        {(tool === 'pen' || tool === 'eraser' || tool === 'laser') && <i className="ftb-sep" aria-hidden="true" />}
+        {(tool === 'pen' || tool === 'eraser' || tool === 'laser' || inkSelected) && <i className="ftb-sep" aria-hidden="true" />}
         {tool === 'pen' && inkMode === 'writing' ? (
           <div className="lw-pen-strip" data-ink-surface="pen-strip" aria-label="Stift">
           <div className="lw-draw-toolgroup lw-colors" aria-label="Stiftfarbe">
@@ -14685,6 +14687,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 aria-label={`Laserfarbe ${color.label}`}
                 style={{ '--ink-color': color.hex } as React.CSSProperties}
                 onClick={() => { setLaserColorId(color.id); saveLaserColorId(color.id) }}
+              />
+            ))}
+          </div>
+        ) : inkSelected ? (
+          // The pen's colours stay in their place while ink is selected: one click paints the selection, the pen keeps its colour.
+          <div className="lw-draw-toolgroup lw-colors" role="group" aria-label="Färben" data-ink-surface="selection-colors">
+            {[...colorChoices, ...recentColors].map((color) => (
+              <button
+                key={color}
+                type="button"
+                aria-label={`Farbe ${color}`}
+                style={{ '--ink-color': color } as React.CSSProperties}
+                onClick={() => { recolorSelectedInk(color); keepBoardKeys() }}
               />
             ))}
           </div>
@@ -15455,7 +15470,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   <button type="button" onClick={() => { rotateSelectedInk(-90); keepBoardKeys() }} title="Auswahl um 90° nach links drehen (Strg+Umschalt+R)" aria-label="-90° drehen" data-rotate-step="-90"><RotateCcw size={14} /></button>
                   <button type="button" onClick={() => { rotateSelectedInk(90); keepBoardKeys() }} title="Auswahl um 90° nach rechts drehen (Strg+R)" aria-label="90° drehen" data-rotate-step="90"><RotateCw size={14} /></button>
                   <button type="button" onClick={copySelectedInk} title="Auswahl duplizieren (D)" aria-label="Duplizieren"><Copy size={14} /></button>
-                  <button type="button" onClick={recolorSelectedInk} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
+                  <button type="button" onClick={() => recolorSelectedInk()} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
                   <button type="button" className="lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen (Entf)" aria-label="Löschen"><Trash2 size={14} /></button>
                 </div>
                 </SelectionBar>
