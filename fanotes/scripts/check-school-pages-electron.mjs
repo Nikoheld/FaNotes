@@ -95,6 +95,18 @@ try {
     ok('1 day and time fields have one height', sizes.length > 0 && new Set(sizes).size === 1, sizes.join(','))
     const actions = await page.evaluate(() => [...document.querySelectorAll('.cal-editor-actions button')].map((button) => [button.textContent, Math.round(button.getBoundingClientRect().top)]))
     ok('1 its buttons stand in one row, and one that does not repeat is just deleted', new Set(actions.map(([, top]) => top)).size === 1 && actions.some(([label]) => label === 'Löschen'), JSON.stringify(actions))
+    const full = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+    await page.setViewportSize({ width: 900, height: 420 })
+    await sleep(300)
+    const low = await page.evaluate(() => {
+      const form = document.querySelector('.cal-editor')
+      form.scrollTop = form.scrollHeight
+      const inside = (node) => { const { top, bottom } = node.getBoundingClientRect(); return top >= 0 && bottom <= innerHeight }
+      return [inside(form), inside(form.querySelector('button[type=submit]'))]
+    })
+    ok('1 in a low window it scrolls, so its buttons can be reached', low.every(Boolean), low.join())
+    await page.setViewportSize(full)
+    await sleep(300)
     await cancel()
     const column = page.locator('.cal-day-col').first()
     await column.click({ button: 'right', position: { x: 200, y: 12 * 48 + 10 } })
