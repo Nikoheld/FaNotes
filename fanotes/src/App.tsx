@@ -593,8 +593,6 @@ const NO_PALETTE_ACTIONS: PaletteAction[] = []
 const PAGE_STATS_MIN_DWELL_DELTA_MS = 3_000
 type AppProps = { startupBootstrap?: Promise<BootstrapData> }
 
-/** An entry that was moved, before and after. */
-
 type SaveState = 'saved' | 'saving' | 'error'
 /** How long a toast with an undo button stays; the removed file is deleted after the same time. */
 /** A PDF waiting for the "PDF einfügen" dialog: where it goes and what the dialog may offer. */
