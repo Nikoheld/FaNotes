@@ -195,7 +195,7 @@ try {
 }
 
 // ---- Part 2: desktop -----------------------------------------------------
-const skip = (why) => { console.log(`hyperlinks desktop: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`hyperlinks desktop: skipped (${why})`); process.exit(77) }
 if (process.env.FANOTES_SKIP_BROWSER === '1') skip('FANOTES_SKIP_BROWSER=1')
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')

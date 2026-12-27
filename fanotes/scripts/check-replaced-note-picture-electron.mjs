@@ -18,8 +18,8 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : null
-if (skip) { console.log(`replaced note, picture: skipped (${skip})`); process.exit(0) }
-try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('replaced note, picture: skipped (no playwright-core; set PLAYWRIGHT_CORE)'); process.exit(0) }
+if (skip) { console.log(`replaced note, picture: skipped (${skip})`); process.exit(77) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('replaced note, picture: skipped (no playwright-core; set PLAYWRIGHT_CORE)'); process.exit(77) }
 
 const require = createRequire(import.meta.url)
 const store = require('../electron/fanote-store.cjs')

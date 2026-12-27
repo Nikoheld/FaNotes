@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 import { BENCH_WRITERS, Page } from './lib/recognition-bench-pages.mjs'
 
-if (process.env.FANOTES_SKIP_BROWSER === '1') { console.log('skipped (FANOTES_SKIP_BROWSER=1)'); process.exit(0) }
+if (process.env.FANOTES_SKIP_BROWSER === '1') { console.log('skipped (FANOTES_SKIP_BROWSER=1)'); process.exit(77) }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const chromiumPath = process.env.FANOTES_CHROMIUM ?? (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined)
 const { chromium } = createRequire(import.meta.url)(process.env.FANOTES_PLAYWRIGHT ?? 'playwright-core')

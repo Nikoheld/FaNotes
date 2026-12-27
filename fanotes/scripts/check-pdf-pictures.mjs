@@ -29,7 +29,7 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skipReason) {
   console.log(`pdf pictures: skipped (${skipReason})`)
-  process.exit(0)
+  process.exit(77)
 }
 let pdfLib
 try {
@@ -37,7 +37,7 @@ try {
   pdfLib = await import('pdf-lib')
 } catch {
   console.log('pdf pictures: skipped (no playwright-core; set PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const scale = Number(process.env.FANOTES_PDF_PICTURES_SCALE) || 1

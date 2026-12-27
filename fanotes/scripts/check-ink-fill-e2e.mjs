@@ -18,7 +18,7 @@ let chromium
 try { ({ chromium } = entry.startsWith('/') ? await import(entry) : require(entry)) } catch {
   if (process.env.CI) throw new Error('playwright-core is required in CI')
   console.log('ink fill e2e skipped (playwright-core is not installed)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const buildPdf = () => {

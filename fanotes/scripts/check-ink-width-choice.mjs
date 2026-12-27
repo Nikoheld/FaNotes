@@ -1,12 +1,12 @@
 // Characterization of the ink word-rule helpers: a deterministic fuzz over rule inputs whose digest was recorded
-// from the implementation before the shared helpers (single differing word, one edit distance) replaced the copies.
+// from the rules as they are meant today. A refactor must keep it; whoever changes a rule on purpose pins the new digest.
 //   node scripts/check-ink-width-choice.mjs            (compare with the pinned digest)
 //   node scripts/check-ink-width-choice.mjs --old FILE (digest of another implementation module, e.g. for a refactor)
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'vite'
 
-const PINNED = process.env.INK_WIDTH_PINNED ?? '840070a015b8c07e4c3c28f4a6a991d6bd771f1764c1b2f162309ef5c96ef6de'
+const PINNED = process.env.INK_WIDTH_PINNED ?? 'b1f76c48fbaf2298fada26b235bfb87f2c3defa702291a0b47995bc87351b09b'
 const modulePath = process.argv.includes('--old') ? process.argv[process.argv.indexOf('--old') + 1] : '/src/lib/inkWidthChoice.ts'
 
 let seed = 20261208

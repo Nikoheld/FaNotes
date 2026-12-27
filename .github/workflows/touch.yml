@@ -13,6 +13,7 @@ on:
       - 'fanotes/electron/startup-preflight.cjs'
       - 'fanotes/scripts/check-touch-everywhere.mjs'
       - 'fanotes/scripts/check-touch-hold-time.mjs'
+      - 'fanotes/scripts/lib/vite-thread.mjs'
       - 'fanotes/scripts/check-tap-after-long-press.mjs'
       - 'fanotes/scripts/check-ui-text-select.mjs'
       - '.github/workflows/touch.yml'

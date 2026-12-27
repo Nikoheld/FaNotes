@@ -25,11 +25,11 @@ const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROW
       : !fs.existsSync(electronBinary) ? 'no electron' : ''
 if (skipReason) {
   console.log(`text to handwriting flow: skipped (${skipReason})`)
-  process.exit(0)
+  process.exit(77)
 }
 try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch {
   console.log('text to handwriting flow: skipped (no playwright-core; set PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const require = createRequire(import.meta.url)

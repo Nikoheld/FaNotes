@@ -80,7 +80,7 @@ if (process.env.FANOTES_QOL_TREE_DESKTOP === '1' && fs.existsSync(path.join(root
 }
 if (!playwright || !xvfb || !fs.existsSync(electron)) {
   console.log('qol tree: desktop part skipped (set FANOTES_QOL_TREE_DESKTOP=1, run vite build, and provide xvfb-run + PLAYWRIGHT_CORE)')
-  process.exit(0)
+  process.exit(process.env.FANOTES_QOL_TREE_DESKTOP === '1' ? 77 : 0) // asked for and not run: skipped
 }
 
 // ---- Part 2: the real app ------------------------------------------------------------------------------------------
@@ -192,7 +192,7 @@ try {
   await pause(1200)
   ok('an unsupported file is refused with a message and not copied', !fs.existsSync(v('Fach', 'Programm.exe')) && /nicht importiert|lässt sich nicht importieren/u.test((await toastTexts()).join(' ')), (await toastTexts()).join(' | '))
   await drop('Fach', [{ name: 'Mitschrift.md', data: Buffer.from('# zweite\n') }])
-  await pause(1500)
+  for (let tries = 0; tries < 60 && fs.readdirSync(v('Fach')).filter((name) => /^Mitschrift.*\.md$/u.test(name)).length < 2; tries += 1) await pause(250)
   ok('a name clash gets a numbered name instead of overwriting', fs.readFileSync(v('Fach', 'Mitschrift.md'), 'utf8').includes('Text') && fs.readdirSync(v('Fach')).filter((name) => /^Mitschrift.*\.md$/u.test(name)).length === 2, fs.readdirSync(v('Fach')).join(','))
 
   // Sort toggle.

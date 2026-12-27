@@ -164,7 +164,7 @@ import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
 import { takeReplacedNote, type ReplacedNoteProgress, type TakenNote } from './lib/replacedNote'
 import { forgetHistoryState } from './lib/editorHistoryCache'
-import { chosenNoteMoved, forgetTyping, noSwitchTo, noteChosen, noteNotOpened, onTypingLost } from './lib/editorHandoff'
+import { chosenNoteMoved, forgetTyping, holdTypingForNewNote, newNoteIs, newNoteWaits, noNewNote, noSwitchTo, takeNewNoteTyping, noteChosen, noteNotOpened, onTypingLost } from './lib/editorHandoff'
 import { isMissingFileError, useExternalTabChanges, useTabHolds, type TabHold } from './lib/useExternalTabChanges'
 import { externalNoteTooltip, isExternalNotePath, loadExternalNoteInfo } from './lib/externalNote'
 import { useExternalFilePolling } from './lib/useExternalFilePolling'
@@ -5269,7 +5269,24 @@ export default function App({ startupBootstrap }: AppProps) {
     toast(uiFormat('Den Standardordner „{p1}“ gibt es nicht. Die Notiz liegt im Hauptordner.', 'The default folder “{p1}” does not exist. The note is in the main folder.', { p1: folder }), 'info', { label: uiText('Einstellung öffnen', 'Open setting'), run: () => openSettingsRef.current?.('files', 'settings-files') })
   }, [toast])
 
-  const createNote = useCallback(async (parent?: string, startRename = false) => {
+  /** The note at `path` was just made or named: the person goes on writing at the end of its text (lib/editorHandoff). */
+  const writeInNewNote = useCallback((path: string) => {
+    const attempt = () => {
+      if (!newNoteWaits()) return
+      const main = activePathRef.current === path
+      // Pages, a PDF and the pen tools take no text, and another note may have been opened meanwhile.
+      if ((!main && splitPathRef.current !== path) || isPdfNotePath(path) || drawingOpenRef.current) { noNewNote(); return }
+      const editor = main ? editorRef.current : splitEditorRef.current
+      const shown = editor?.getText()
+      const text = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content
+      // Only once the heading has the new name: a change of the text from outside must not meet what is being typed.
+      if (editor && typeof shown === 'string' && text !== undefined && sameNoteText(shown, text) && editor.continueAtEnd(path, takeNewNoteTyping)) return
+      window.setTimeout(attempt, 16)
+    }
+    attempt()
+  }, [])
+
+  const makeNote = useCallback(async (parent?: string, startRename = false) => {
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
     const home = parent === undefined ? defaultFolderIn(tree) : null
@@ -5313,19 +5330,28 @@ export default function App({ startupBootstrap }: AppProps) {
     if (session !== vaultSessionGenerationRef.current) return
     try {
       freshNoteRef.current = { path: result.relativePath, stem: stripExtension(fileName(result.relativePath)) }
+      // An active tag filter hides the new note, and with it the field for its name.
+      if (startRename) clearTagFilter()
+      else newNoteIs(result.relativePath)
       // The title is selected: what is typed first replaces it (it stood before the "#" and broke the heading).
       if (!startRename) rememberNoteCaret(result.relativePath, { anchor: 2, head: 2 + freshNoteRef.current.stem.length })
       await openNote(result.relativePath)
       if (startRename) setRenameRequest({ path: result.relativePath, token: Date.now() })
       toast('Neue Notiz erstellt.', 'success')
       tellMissingFolder(home?.missing ?? '')
+      return true
     } catch (error) {
       toast(
         `Die Notiz wurde erstellt, konnte aber nicht geöffnet werden: ${error instanceof Error ? error.message : 'Unbekannter Fehler'}`,
         'error',
       )
     }
-  }, [openNote, refreshTree, tellMissingFolder, toast, tree])
+  }, [clearTagFilter, openNote, refreshTree, tellMissingFolder, toast, tree])
+  const createNote = useCallback(async (parent?: string, startRename = false) => {
+    // What is typed from now on is the name or the title of the new note, not text of the one on the screen.
+    if (startRename || !drawingOpenRef.current) holdTypingForNewNote()
+    if (!await makeNote(parent, startRename).catch((error) => { noNewNote(); throw error })) noNewNote()
+  }, [makeNote])
 
   const copyPlainText = useCallback(async (value: string, success: string) => {
     try {
@@ -6720,9 +6746,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const createFolder = useCallback(async (parent?: string, startRename = false) => {
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
+    if (startRename) holdTypingForNewNote()
     try {
       const created = await window.fanotes.createFolder(parent)
-      if (session !== vaultSessionGenerationRef.current) return
+      if (session !== vaultSessionGenerationRef.current) { noNewNote(); return }
       vaultStructureRevisionRef.current += 1
       // An active tag filter hides folders without matching notes: the new folder must stay visible.
       clearTagFilter()
@@ -6731,6 +6758,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (startRename) setRenameRequest({ path: created.relativePath, token: Date.now() })
       toast(parent ? `Unterordner in „${parent.split('/').pop()}“ erstellt.` : 'Neuer Ordner erstellt.', 'success')
     } catch (error) {
+      noNewNote()
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Ordner konnte nicht erstellt werden.', 'error')
     }
   }, [refreshTree, toast])
@@ -7121,7 +7149,11 @@ export default function App({ startupBootstrap }: AppProps) {
     for (const path of [...reusedPathsRef.current]) if (path === from || path.startsWith(`${from}/`)) reusedPathsRef.current.delete(path)
     remapSavedPaperViewMemory(from, to)
     remapSavedNoteCarets(from, to)
+    // The open note may have no mode on record yet (a new one goes on with the mode in use): the pen stays out when it gets its name.
+    const modePath = modePathRef.current && remapPath(modePathRef.current, from, to)
+    if (modePath) writeDocInputMode(modePathRef.current!, drawingOpenRef.current)
     remapDocInputModes(from, to)
+    if (modePath) modePathRef.current = modePath
     remapSavedPdfTurns(from, to)
     // An open web page (.html) follows its file like a note tab does.
     setHtmlTabs((current) => current.some((tab) => remapPath(tab.path, from, to) !== null) ? current.map((tab) => {
@@ -10776,11 +10808,13 @@ export default function App({ startupBootstrap }: AppProps) {
       icon: <FilePlus2 size={15} />,
       run: () => {
         const home = activePathRef.current ? { folder: parentPath(activePathRef.current), missing: '' } : defaultFolderIn(treeRef.current)
+        if (!drawingOpenRef.current) holdTypingForNewNote()
         void window.fanotes.createNote(home.folder || undefined, template.fileName).then(async (created) => {
           tellMissingFolder(home.missing)
           await window.fanotes.writeFile(created.relativePath, template.markdown)
           await openNoteRef.current(created.relativePath)
-        }).catch((error) => toast(error instanceof Error ? error.message : 'Vorlage konnte nicht angelegt werden.', 'error'))
+          writeInNewNote(created.relativePath)
+        }).catch((error) => { noNewNote(); toast(error instanceof Error ? error.message : 'Vorlage konnte nicht angelegt werden.', 'error') })
       },
     }
     }),
@@ -11653,6 +11687,8 @@ export default function App({ startupBootstrap }: AppProps) {
     onSetFileColor: window.fanotes?.setFileColor ? setFileColor : undefined,
     onEditFolderPath: openFolderPath,
     onRename: renameEntry,
+    onNewNoteNaming: () => { if (!drawingOpenRef.current) holdTypingForNewNote() },
+    onNewNoteNamed: writeInNewNote,
     onMove: moveEntry,
     onMoveMany: moveEntries,
     onTrash: trashEntry,

@@ -16,7 +16,7 @@ const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.sit
 if (!existsSync(chromium) || !existsSync(playwrightEntry)) {
   if (process.env.CI) assert.fail('no chromium / playwright-core: this check needs a browser')
   console.log('touch-hold-time skipped: no chromium / playwright-core')
-  process.exit(0)
+  process.exit(77)
 }
 
 const bundle = await build({ entryPoints: [join(root, 'src/lib/touchInput.ts')], bundle: true, write: false, format: 'iife', globalName: 'touchInput' })

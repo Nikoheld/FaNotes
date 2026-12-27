@@ -9,7 +9,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 const appRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
-const skip = (why) => { console.log(`note-popout-electron: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`note-popout-electron: skipped (${why})`); process.exit(77) }
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
 if (!fs.existsSync(path.join(appRoot, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
 let flow

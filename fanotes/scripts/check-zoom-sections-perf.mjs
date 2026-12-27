@@ -54,7 +54,7 @@ const missing = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER
         : !playwright ? 'no playwright-core (set PLAYWRIGHT_CORE)' : ''
 if (missing) {
   console.log(`zoom sections perf: skipped (${missing})`)
-  process.exit(0)
+  process.exit(77)
 }
 const report = process.env.FANOTES_ZOOM_PERF_REPORT === '1'
 const traceCase = process.env.FANOTES_ZOOM_PERF_TRACE || ''
