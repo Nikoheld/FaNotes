@@ -12,6 +12,7 @@ import { conflictCopyPath } from './sync/engine'
 import { numberedVariant } from './sync/conflicts'
 import { mergeArrivedText } from './arrivedText'
 import { keepTypedVersion } from './tabSaveFlow'
+import { stepOver, stepRuns } from './noteInsert/stepGate'
 import {
   companionToFollow,
   conflictCopyBase,
@@ -124,6 +125,8 @@ type Job = {
   before: Map<string, FileSignature>
   /** Only what the files hold is asked; one that is not there may be on its way to a new name, which the watcher reports. */
   presentOnly?: boolean
+  /** Only this note: its look waited for a step of an inserted note (stepGate.ts) and is made now, whatever runs. */
+  only?: string
 }
 type TreeSnapshot = { present: Set<string>; signatures: Map<string, FileSignature> }
 
@@ -313,6 +316,14 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     }, LOOK_AGAIN_MS)
   }
 
+  /** An inserted note is just being put in, taken out or brought back there: the look at this note follows; others go on. */
+  const waitsForStep = (path: string, job: Job) => {
+    if (job.only === path || !stepRuns(path)) return false
+    const session = depsRef.current.vaultSessionGenerationRef.current
+    void stepOver(path).then(() => { if (session === depsRef.current.vaultSessionGenerationRef.current) void enqueueRef.current({ ...job, only: path }) })
+    return true
+  }
+
   /** In the trash in a moment, or on its way to another name: the file is missing here because the app itself moves it. */
   const isBusy = (path: string) => Boolean(noteAfterMove(path)) || [...depsRef.current.mutatingEntryPathsRef.current].some((entry) => path === entry || path.startsWith(`${entry}/`))
 
@@ -397,7 +408,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const session = d.vaultSessionGenerationRef.current
     d.flushEditors()
     const open = d.tabsRef.current.map((tab) => tab.path).filter((path) => noteFamily(path) !== '')
-    const targets = implicatedTabPaths(open, job.change).filter((path) => !isBusy(path))
+    const targets = implicatedTabPaths(open, job.change).filter((path) => (!job.only || job.only === path) && !isBusy(path) && !waitsForStep(path, job))
     if (!targets.length) return
     let tree: TreeSnapshot | null | undefined
     const snapshotOnce = async () => {
@@ -427,6 +438,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const snapshot = vanished ? await snapshotOnce() : null
     if (session !== d.vaultSessionGenerationRef.current) return
     for (const [path, disk] of reads) {
+      // A step that began while the files were read: what was read can be half of it.
+      if (waitsForStep(path, job)) continue
       const seen = await readBetweenSaves(path, { disk, stamp: stamps.get(path) })
       if (session !== d.vaultSessionGenerationRef.current) return
       if (seen) await reconcileTab(path, seen.disk, job, snapshot)
@@ -727,7 +740,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
    * save may run inside a queued job), so that the next save carries both texts.
    */
   const settlePath = useCallback((path: string): Promise<void> => (
-    runJobRef.current({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map() }).catch(() => undefined)
+    // Refused because of a half-written step: what was typed is put together with all of it. (The step of a PDF closes the note
+    // itself, and that waits for this save.)
+    (isPdfNotePath(path) ? Promise.resolve() : stepOver(path)).then(() => runJobRef.current({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map(), only: path })).catch(() => undefined)
   ), [])
 
   return { busyPath, writeConflictCopy, checkPath, settlePath, treeShown, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }

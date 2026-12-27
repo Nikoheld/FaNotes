@@ -13,6 +13,7 @@ import ch.fasrv.fanotes.vault.DirectoryVault
 import ch.fasrv.fanotes.vault.NoteStore
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.sync.Mutex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -40,12 +41,15 @@ class AutosaveLimitTest {
         assertTrue("timed out waiting for $what", until())
     }
 
-    /** Real time for the writes on the IO thread; the main looper's clock stands still meanwhile. */
-    private fun letWritesEnd() {
-        repeat(8) {
-            Thread.sleep(5)
-            shadowOf(Looper.getMainLooper()).idle()
+    /**
+     * Waits for the real end of a save that has begun, however long the machine takes for it; the main looper's clock
+     * stands still meanwhile, so only the app's own waiting counts. A save that has not begun is not waited for.
+     */
+    private fun letWritesEnd(model: FaNotesViewModel) {
+        val saves = listOf("saveMutex", "splitSaveMutex").map { name ->
+            FaNotesViewModel::class.java.getDeclaredField(name).apply { isAccessible = true }.get(model) as Mutex
         }
+        settle("the end of a save") { saves.none { it.isLocked } }
     }
 
     private fun file(path: String) = java.io.File(graph.defaultRoot, path)
@@ -73,19 +77,19 @@ class AutosaveLimitTest {
     )
 
     /** One stroke of 400 ms with a gap of 100 ms before the next one. The pen stays down while time passes. */
-    private fun stroke(session: InkSession, number: Int, edited: () -> Unit) {
+    private fun stroke(model: FaNotesViewModel, session: InkSession, number: Int, edited: () -> Unit) {
         session.beginStroke()
         repeat(POINTS / 2) { sample(session, number, it) }
         val live = session.livePoints
         advance(400)
-        letWritesEnd()
+        letWritesEnd(model)
         assertSame("a save ended the stroke under the pen", live, session.livePoints)
         assertEquals(POINTS / 2, live.size)
         repeat(POINTS / 2) { sample(session, number, POINTS / 2 + it) }
         session.endStroke(StrokeStyle(), "2026-12-23T12:00:00.000Z")
         edited()
         advance(100)
-        letWritesEnd()
+        letWritesEnd(model)
     }
 
     /** Runs [step] (half a second each) for 45 s and returns the longest time an edit was missing on disk. */
@@ -109,7 +113,7 @@ class AutosaveLimitTest {
     @Test
     fun strokesWithoutAPauseReachTheDisk() {
         val (model, _) = started()
-        assertWithinLimit(longestLoss({ stroke(model.session, it, model::inkEdited) }) { strokesOnDisk("A.md").size })
+        assertWithinLimit(longestLoss({ stroke(model, model.session, it, model::inkEdited) }) { strokesOnDisk("A.md").size })
         assertEquals(setOf(POINTS), strokesOnDisk("A.md").map { it.points.size }.toSet())
         advance(750)
         settle("the last strokes after a pause") { strokesOnDisk("A.md").size == 90 && !model.unsaved.value }
@@ -121,7 +125,7 @@ class AutosaveLimitTest {
         assertWithinLimit(longestLoss({
             model.updateMarkdown(model.markdown.value + "x")
             advance(500)
-            letWritesEnd()
+            letWritesEnd(model)
         }) { file("A.md").readText().count { it == 'x' } })
     }
 
@@ -135,7 +139,7 @@ class AutosaveLimitTest {
         assertWithinLimit(longestLoss({
             model.updateNoteTextFieldText("a", "o" + "x".repeat(it + 1))
             advance(500)
-            letWritesEnd()
+            letWritesEnd(model)
         }) { parseNoteTextFields(onDisk("A.md").payload.array("textFields")).single().text.count { it == 'x' } })
     }
 
@@ -144,7 +148,7 @@ class AutosaveLimitTest {
         val (model, _) = started()
         model.loadSplit("B.md")
         settle("split") { model.splitMarkdown.value.startsWith("# B") }
-        assertWithinLimit(longestLoss({ stroke(model.splitSession, it, model::splitChanged) }) { strokesOnDisk("B.md").size })
+        assertWithinLimit(longestLoss({ stroke(model, model.splitSession, it, model::splitChanged) }) { strokesOnDisk("B.md").size })
         assertEquals(setOf(POINTS), strokesOnDisk("B.md").map { it.points.size }.toSet())
     }
 
@@ -156,7 +160,7 @@ class AutosaveLimitTest {
         assertWithinLimit(longestLoss({
             model.updateSplitMarkdown(model.splitMarkdown.value + "x")
             advance(500)
-            letWritesEnd()
+            letWritesEnd(model)
         }) { file("B.md").readText().count { it == 'x' } })
     }
 
@@ -172,7 +176,7 @@ class AutosaveLimitTest {
         gated.holdWrite = null
         gated.release.countDown()
         settle("first write") { writes.get() == 1 }
-        repeat(5) { letWritesEnd() }
+        repeat(5) { letWritesEnd(model) }
         assertEquals("# A\n\none", file("A.md").readText().trimEnd())
         assertEquals(1, writes.get())
         assertTrue(model.unsaved.value)
