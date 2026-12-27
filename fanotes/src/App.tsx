@@ -453,6 +453,7 @@ import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSea
 import { readNoteTags, TAG_SCAN_BATCH } from './lib/noteTagScan'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
+import { setTypedTextScope } from './lib/typedText'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
 import { useArchiveReadOnly } from './lib/useArchiveReadOnly'
 import { windowTitleFor } from './lib/windowTitle'
@@ -1200,6 +1201,7 @@ export default function App({ startupBootstrap }: AppProps) {
   // Heading-fold memory is scoped per vault (hash of the vault path).
   const headingFoldScopeRef = useRef('')
   headingFoldScopeRef.current = headingFoldScope(bootstrap?.vaultPath)
+  setTypedTextScope(bootstrap?.vaultPath ?? '')
   const [foldSlot, setFoldSlot] = useState<HTMLElement | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [lmStudioOpen, setLmStudioOpen] = useState(false)
@@ -12214,6 +12216,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   onOpenLesson={(subject, when, courseId) => openLessonNote(subject, when, courseId)}
                   onOpenExam={(exam) => openSchoolNote({ kind: 'exam', ...exam })}
                   focusDay={calendarFocus}
+                  onTasksPersisted={(document) => { void syncPublishedHomework(settingsRef.current, document) }}
                 />
               </SafeBoundary>
             ) : kantiOpen ? (
@@ -12253,7 +12256,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 <StudyOverview entries={tree} onClose={() => setStudyOpen(false)} />
               </SafeBoundary>
             ) : overviewOpen ? (
-              <VaultOverview entries={tree} openTabs={visibleTabs(tabs)} onOpen={(path) => { setOverviewOpen(false); return openNote(path) }} onCreateNote={() => createNote()} onClose={() => setOverviewOpen(false)} />
+              <VaultOverview entries={tree} openTabs={visibleTabs(tabs)} onOpen={(path) => { setOverviewOpen(false); return openNote(path) }} onCreateNote={(folder) => createNote(folder)} onClose={() => setOverviewOpen(false)} />
             ) : activeTab ? (
               <>
               <div

@@ -32,7 +32,8 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
   const [name, setName] = useState('')
   const [permission, setPermission] = useState<SharePermission>('read')
   const [found, setFound] = useState<Found | null>(null)
-  const [lookupState, setLookupState] = useState<'idle' | 'busy' | 'missing' | 'nokey' | 'limited'>('idle')
+  const [lookupState, setLookupState] = useState<'idle' | 'busy' | 'missing' | 'nokey' | 'limited' | 'failed'>('idle')
+  const [attempt, setAttempt] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [claimName, setClaimName] = useState('')
@@ -61,12 +62,12 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
         const status = (reason as { status?: number } | null)?.status
         // The server's code for "this name exists, the person has not set up sharing yet" (the status stays 404 for older apps).
         const code = (reason as { body?: { code?: unknown } | null } | null)?.body?.code
-        setLookupState(status === 429 ? 'limited' : code === 'no-sharing-key' ? 'nokey' : 'missing')
+        setLookupState(status === 429 ? 'limited' : code === 'no-sharing-key' ? 'nokey' : status === 404 ? 'missing' : 'failed')
       })
     }, 500)
     return () => { cancelled = true; window.clearTimeout(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lookupInput.name, nameProblem])
+  }, [lookupInput.name, nameProblem, attempt])
 
   const existing = state.shares.filter((share) => share.role === 'owner' && share.sourcePath === target.path && share.vault !== 'other')
 
@@ -154,6 +155,7 @@ export function ShareWithUserDialog({ target, signedIn, onClose, onOpenAccountSe
                 {found && <span data-i18n-ignore>{uiText('Gefunden: ', 'Found: ')}<strong>{found.username}</strong>{uiText(' · Schlüssel ', ' · key ')}{found.fingerprint}</span>}
                 {lookupState === 'missing' && !found && 'Kein Konto mit genau diesem Benutzernamen. Prüfe die Schreibweise. Wenn die Person noch keinen Benutzernamen hat, muss sie ihn in den Einstellungen unter „Konto & Sync“ → „Konto & Sicherheit“ festlegen.'}
                 {lookupState === 'nokey' && !found && 'Diesen Benutzernamen gibt es, aber Teilen ist dort noch nicht eingerichtet. Die Person muss FaNotes einmal auf einem Computer öffnen und mit eingeschaltetem Sync angemeldet sein. Danach kannst du ihr etwas teilen.'}
+                {lookupState === 'failed' && <>Die Suche hat nicht geklappt. Prüfe die Internetverbindung. <button type="button" className="settings-link-button" onClick={() => setAttempt((count) => count + 1)}>Erneut versuchen</button></>}
                 {lookupState === 'limited' && 'Zu viele Suchen. Bitte später erneut versuchen.'}
                 {lookupState === 'idle' && !found && name.trim() && nameProblem}
               </p>
