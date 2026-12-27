@@ -315,6 +315,12 @@ export type MarkdownFormatAction =
 export type MarkdownEditorHandle = {
   format: (action: MarkdownFormatAction) => boolean
   focus: () => void
+  /**
+   * The person goes on typing in a note they have just named: the caret goes to the end of its text (below the heading, when it
+   * ends with one) and what `take` returns is typed there. False when this editor is not that of `path` or the note
+   * cannot be written in yet; `take` is not called then.
+   */
+  continueAtEnd: (path: string, take: () => HeldKey[]) => boolean
   flushChanges: () => void
   /** For leaving, saving or closing the note: ends the wait of keys typed while it is being joined, then `flushChanges`. */
   settleHeldTyping: () => void
@@ -2127,6 +2133,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 }: MarkdownEditorProps, forwardedRef) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
+  /** Types what waited for this note at the caret, and keeps the keyboard here for a moment. */
+  const typeHereRef = useRef<((keys: HeldKey[]) => void) | null>(null)
   const syncingExternalContent = useRef(false)
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
@@ -2223,6 +2231,17 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       return formatTableCell(view, action) ?? applyMarkdownFormat(view, action)
     },
     focus: () => viewRef.current?.focus(),
+    continueAtEnd: (path, take) => {
+      const view = viewRef.current
+      if (!view || notePath !== path || readOnly || view.state.readOnly || !typeHereRef.current) return false
+      const end = view.state.doc.length
+      const insert = /^#{1,6}\s/u.test(view.state.doc.lineAt(end).text) ? '\n\n' : ''
+      // The empty lines are no step of the person: undo takes back what was typed, not the room for it.
+      view.dispatch({ changes: { from: end, insert }, selection: { anchor: end + insert.length }, scrollIntoView: true, annotations: Transaction.addToHistory.of(false) })
+      view.focus()
+      typeHereRef.current(take())
+      return true
+    },
     flushChanges: () => {
       const view = viewRef.current
       if (view) flushTableEdits(view)
@@ -2396,7 +2415,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       if (!view || readOnly) return false
       return toggleTasksInView(view)
     },
-  }), [readOnly])
+  }), [readOnly, notePath])
 
   // The note tab is visible in the same commit. CodeMirror's content node has
   // to exist before that commit yields, or the first keystrokes miss the editor.
@@ -2656,12 +2675,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     const arrived = box ? null : textEditorArrived(notePath)
     leaveFocusRef.current = !box && personIsInField()
     traceHandoff(`mount active=${document.activeElement?.tagName} held=${arrived ? arrived.keys.length : 'none'}`)
+    const typeHere = (keys: HeldKey[]) => {
+      if (heldTyping.holding) { for (const key of keys) { if (typeof key === 'string') heldTyping.hold(view, key); else heldTyping.holdKey(view, key) } }
+      else if (!view.dom.isConnected || view.state.readOnly) typingNotTaken(keys)
+      else typeHeldKeys(view, keys)
+    }
+    typeHereRef.current = (keys) => {
+      if (keys.length > 0) typeHere(keys)
+      guardEditorFocus(() => { if (view.dom.isConnected) view.focus() }, typeHere, () => view.dom.isConnected)
+    }
     if (arrived) {
-      const typeHere = (keys: HeldKey[]) => {
-        if (heldTyping.holding) { for (const key of keys) { if (typeof key === 'string') heldTyping.hold(view, key); else heldTyping.holdKey(view, key) } }
-        else if (!view.dom.isConnected || view.state.readOnly) typingNotTaken(keys)
-        else typeHeldKeys(view, keys)
-      }
       if (arrived.focus) view.focus()
       if (arrived.keys.length > 0) typeHere(arrived.keys)
       if (arrived.focus) guardEditorFocus(() => { if (view.dom.isConnected) view.focus() }, typeHere, () => view.dom.isConnected)
@@ -2720,6 +2743,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       changeScheduler.flush()
       changeSchedulerRef.current = null
       viewRef.current = null
+      typeHereRef.current = null
       rememberHistoryState(historyKey, view.state)
       // Only a switch to a note that mounts a text editor holds keys; a PDF, or an editor closed on its own, holds nothing.
       view.destroy()
