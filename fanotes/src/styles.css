@@ -3996,6 +3996,7 @@ label.cal-icon { position: relative; }
 .cal-when { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 8px; }
 .cal-when input { height: 32px; }
 .cal-editor-actions { flex-wrap: wrap; }
+.cal-editor-actions button:disabled { opacity: .5; cursor: default; }
 .cal-editor-actions .is-danger { color: var(--danger); }
 .cal-editor-actions span { flex: 1; }
 .cal-scope { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 6px 0 2px; border: 0; font-size: 12px; }
