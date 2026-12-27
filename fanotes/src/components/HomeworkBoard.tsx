@@ -92,6 +92,7 @@ const HOMEWORK_COPY = {
     loading: 'Hausaufgaben werden geladen …',
     emptyTitle: 'Noch keine Einträge',
     emptyBody: 'Lege deine erste Hausaufgabe oder den nächsten Termin oben an.',
+    emptyFilterTitle: 'Keine passenden Einträge',
     overdue: 'Überfällig',
     upcoming: 'Demnächst',
     undated: 'Ohne Termin',
@@ -159,6 +160,7 @@ const HOMEWORK_COPY = {
     loading: 'Loading homework…',
     emptyTitle: 'No entries yet',
     emptyBody: 'Add your first homework or next appointment above.',
+    emptyFilterTitle: 'No matching entries',
     overdue: 'Overdue',
     upcoming: 'Upcoming',
     undated: 'No date',
@@ -247,7 +249,7 @@ const writeChoice = (name: string, value: string) => {
   try { window.localStorage.setItem(`fanotes.homework.${name}`, value) } catch { /* ignore */ }
 }
 
-type TaskDraft = { title: string; subject: string; dueDate: string; dueTime: string }
+type TaskDraft = { title: string; subject: string; dueDate: string; dueTime: string; notes: string }
 /** The task being changed, as its form was opened and as it stands. */
 type TaskEditing = { id: string; opened: TaskDraft; draft: TaskDraft; /** Its id if it has to become a task of its own: the same at every try, so there is never a second one. */ ownId: string }
 const isChanged = (editing: TaskEditing | null) => Boolean(editing && !sameTyped(editing.opened, editing.draft))
@@ -432,7 +434,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   /** The form of one task is open at a time: opening another one saves the first, like its button. */
   const startEdit = async (task: HomeworkTask) => {
     if (editingRef.current?.id === task.id || !await saveEdit()) return
-    const values = { title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '' }
+    const values = { title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '', notes: task.notes }
     setEditing({ id: task.id, opened: values, draft: values, ownId: crypto.randomUUID() })
   }
 
@@ -454,6 +456,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     if (draft.subject.trim() !== opened.subject) patch.subject = draft.subject.trim()
     if (draft.dueDate !== opened.dueDate) patch.dueDate = draft.dueDate || null
     if (draft.dueTime !== opened.dueTime || !draft.dueDate) patch.dueTime = draft.dueDate ? (draft.dueTime || null) : null
+    if (draft.notes !== opened.notes) patch.notes = draft.notes
     const before = store.pending()
     // Deleted meanwhile (another device): what was typed becomes a task of its own.
     const next = patchHomeworkTask(before, id, patch)
@@ -480,6 +483,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
         <button type="submit" className="homework-primary" disabled={!draft.title.trim()}>{homeworkText().saveEdit}</button>
         <button type="button" className="homework-secondary" onClick={() => setEditing(null)}>{homeworkText().cancel}</button>
       </div>
+      <textarea aria-label={homeworkText().notes} placeholder={homeworkText().notes} value={draft.notes} rows={2} onChange={(event) => changeDraft({ notes: event.target.value })} />
       {error && <p className="homework-edit-error" role="alert">{error}</p>}
     </form>
   )
@@ -530,6 +534,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
             type="button"
             className="homework-delete"
             aria-label={homeworkText().deleteEntry}
+            title={homeworkText().deleteEntry}
             onClick={() => void removeTask(task.id)}
           >
             <Trash2 size={15} />
@@ -756,7 +761,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
               <button type="button" onClick={() => shiftCalendar(-1)} aria-label={copy.previous}>‹</button>
               <strong>{calendarLabel}</strong>
               <button type="button" onClick={() => shiftCalendar(1)} aria-label={copy.next}>›</button>
-              <button type="button" className="homework-linkish" onClick={() => setCalendarCursor(new Date())}>{copy.today}</button>
+              <button type="button" className="homework-secondary" onClick={() => setCalendarCursor(new Date())}>{copy.today}</button>
             </div>
             <div className="homework-calendar-weekdays">
               {mondayWeekdayLabels().map((label) => <span key={label}>{label}</span>)}
@@ -797,8 +802,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
         ) : visibleTasks.length === 0 ? (
           <div className="homework-empty">
             <ClipboardList size={28} />
-            <strong>{copy.emptyTitle}</strong>
-            <p>{copy.emptyBody}</p>
+            <strong>{tasks.length ? copy.emptyFilterTitle : copy.emptyTitle}</strong>
+            {!tasks.length && <p>{copy.emptyBody}</p>}
           </div>
         ) : (
           <div className="homework-lists">
@@ -873,7 +878,7 @@ const homeworkStyles = `
 .homework-calendar{margin:4px 0 18px;padding:12px;border:1px solid var(--border);border-radius:var(--radius-panel);background:color-mix(in srgb,var(--panel-strong) 82%,transparent)}
 .homework-calendar-nav{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .homework-calendar-nav strong{flex:1;text-align:center;font-size:13px}
-.homework-calendar-nav>button{width:32px;height:32px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--panel);color:var(--text);cursor:pointer}
+.homework-calendar-nav>button:not(.homework-secondary){width:32px;height:32px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--panel);color:var(--text);cursor:pointer}
 .homework-calendar-weekdays{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-bottom:6px;color:var(--text-muted);font-size: 12px;font-weight:720;text-transform:uppercase;letter-spacing:.06em;text-align:center}
 .homework-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
 .homework-day{min-height:86px;display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:7px;border:1px solid var(--border);border-radius:var(--radius-card);background:color-mix(in srgb,var(--bg) 80%,transparent);color:inherit;text-align:left;cursor:pointer;transition:transform var(--dur-2) cubic-bezier(.22,1,.36,1),border-color var(--dur-2) ease,background var(--dur-2) ease,box-shadow var(--dur-2) ease}
@@ -915,7 +920,7 @@ const homeworkStyles = `
 .homework-card--typed{margin-bottom:16px}
 .homework-card-body .homework-edit-error{color:var(--danger)}
 .homework-edit{display:grid;gap:6px}
-.homework-edit input{min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg);color:var(--text);font:inherit;font-size:12px}
+.homework-edit input,.homework-edit textarea{min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg);color:var(--text);font:inherit;font-size:12px}
 .homework-edit-title{font-size:13px!important;font-weight:700}
 .homework-edit-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .homework-edit-row input[list]{flex:1 1 120px}

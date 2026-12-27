@@ -138,6 +138,8 @@ try {
   assert.match(board, /undoRef\.current = history\.undo/)
   assert.match(board, /redoRef\.current = history\.redo/)
   assert.match(board, /const changesInk = \(entry: InkStroke\[\]\) => conversionStepsRef\.current\.get\(entry\)\?\.cleared !== false/)
+  // A dissolved section is a step without ink: stored, it would cost a Ctrl+Z that does nothing.
+  assert.match(board, /const changesInk = .*&& !resizeStepsRef\.current\.get\(entry\)\?\.bands$/m)
   assert.match(board, /const inkHistory = encodePersistedInkHistory\(strokesRef\.current, undoRef\.current\.filter\(changesInk\), redoable\.filter\(changesInk\), \(entry\) => resizeStepsRef\.current\.has\(entry\)\)/)
 
   // A section move or resize is replayed from memory only: a reloaded history starts after the newest one.

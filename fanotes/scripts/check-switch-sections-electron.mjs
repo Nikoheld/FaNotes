@@ -108,7 +108,7 @@ async function makeProfile(label, extra) {
   fs.writeFileSync(path.join(profile.userData, 'config.json'), `${JSON.stringify({
     version: 3,
     vaultPath: profile.vault,
-    settings: { uiLanguage: 'de', experimentalFanoteFormat: true, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, reduceMotion: true },
+    settings: { uiLanguage: 'de', experimentalFanoteFormat: true, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, diagnosticsSettingsVersion: 1, diagnosticsNoticeSeen: true, reduceMotion: true },
     onboarding: { version: 1, completed: true },
   }, null, 2)}\n`, { mode: 0o600 })
   return profile
@@ -459,6 +459,91 @@ try {
     ok(`ink sections (touch, ${name} mode): a tap on the arrow toggles`, (await expandedOf(1)) !== before, `${before} -> ${await expandedOf(1)}`)
     await tap(toggles.nth(1))
   }
+
+  // 2c. A press held near the edge of the page. A drag of selected text scrolls along there; a press on a section
+  // button or with the pen does not: it moved the caret away, or selected text that the next letter then replaced.
+  const editor = () => page2.evaluate(() => {
+    const node = document.querySelector('.cm-content')
+    const view = node?.cmTile?.view ?? node?.cmTile?.root?.view ?? node?.cmView?.view ?? node?.cmView?.rootView?.view
+    if (!view) return null
+    const { anchor, head } = view.state.selection.main
+    return { anchor, head, text: view.state.doc.toString(), top: Math.round(document.querySelector('.paper-view').scrollTop) }
+  })
+  const places = ({ anchor, head, top }) => JSON.stringify({ anchor, head, top })
+  // Puts the element's top this far below the upper edge of the page and waits until it stands still.
+  const nearEdge = async (locator, gap) => {
+    await locator.evaluate((node, distance) => {
+      const paper = document.querySelector('.paper-view')
+      paper.scrollTop += node.getBoundingClientRect().top - paper.getBoundingClientRect().top - distance
+    }, gap)
+    let box = await locator.boundingBox()
+    for (let calm = 0, turn = 0; calm < 4 && turn < 60; turn += 1) {
+      await sleep(50)
+      const next = await locator.boundingBox()
+      calm = Math.abs(next.y - box.y) < 0.5 ? calm + 1 : 0
+      box = next
+    }
+    return box
+  }
+  const line = (n) => page2.locator('.cm-line', { hasText: `Bereiche Absatz ${n}:` }).first()
+  const HOLD_MS = 250
+  await setMode(page2, false)
+  await page2.evaluate(() => { document.querySelector('.paper-view').scrollTop = 0 })
+  await sleep(300)
+  for (const index of [0, 1, 2]) if ((await expandedOf(index)) !== 'true') { await clickAt(toggles.nth(index)); await sleep(500) }
+  for (const edge of ['upper', 'lower']) {
+    const label = `press near the ${edge} edge`
+    const textBox = await nearEdge(line(3), 300)
+    await page2.mouse.click(textBox.x + 60, textBox.y + 12)
+    await sleep(300)
+    const high = await page2.evaluate(() => document.querySelector('.paper-view').clientHeight)
+    const heldBox = await nearEdge(toggles.nth(0), edge === 'upper' ? 30 : high - 60)
+    const [x, y] = [heldBox.x + heldBox.width / 2, heldBox.y + heldBox.height / 2]
+    const start = await editor()
+    ok(`${label}: the caret is in paragraph 3`, Boolean(start) && start.anchor === start.head && start.text.slice(start.text.lastIndexOf('\n', start.head - 1) + 1).startsWith('Bereiche Absatz 3:'), start && places(start))
+    await page2.mouse.move(x, y)
+    ok(`${label}: the pointer is on the section button`, await page2.evaluate(([px, py]) => Boolean(document.elementFromPoint(px, py)?.closest('.lw-ink-section-toggle')), [x, y]))
+    await page2.mouse.down()
+    await sleep(HOLD_MS)
+    const held = await editor()
+    ok(`${label}: holding a section button moves neither page nor caret`, places(held) === places(start), `${places(start)} -> ${places(held)}`)
+    await shot(page2, `4-${edge}-edge-button-held`)
+    await page2.mouse.up()
+    await sleep(500)
+    ok(`${label}: the section folds`, (await expandedOf(0)) === 'false')
+    if ((await expandedOf(0)) === 'false') { await clickAt(toggles.nth(0)); await sleep(500) }
+    await page2.keyboard.type('Q')
+    await sleep(200)
+    const typed = await editor()
+    ok(`${label}: a letter typed after it replaces no text`, typed.text === `${start.text.slice(0, start.head)}Q${start.text.slice(start.head)}`, `${start.text.length} -> ${typed.text.length} characters`)
+    await page2.keyboard.press('Control+z')
+    await sleep(200)
+    ok(`${label}: Ctrl+Z brings the text back`, (await editor()).text === start.text, `${(await editor()).text.length} characters`)
+  }
+  // The drag of selected text itself still scrolls along.
+  const dragBox = await nearEdge(line(6), 200)
+  const beforeDrag = await editor()
+  const paperTop = await page2.evaluate(() => document.querySelector('.paper-view').getBoundingClientRect().top)
+  await page2.mouse.move(dragBox.x + 60, dragBox.y + 12)
+  await page2.mouse.down()
+  await page2.mouse.move(dragBox.x + 60, paperTop + 60, { steps: 5 })
+  await page2.mouse.move(dragBox.x + 60, paperTop + 12, { steps: 3 })
+  await sleep(500)
+  const dragged = await editor()
+  await page2.mouse.up()
+  ok('drag of text to the edge: the page scrolls along and the text is selected', dragged.top < beforeDrag.top && dragged.head < dragged.anchor, `${places(beforeDrag)} -> ${places(dragged)}`)
+  // With the pen: a stroke that starts near the edge.
+  await clickAt(line(6), 0)
+  await setMode(page2, true)
+  await nearEdge(toggles.nth(1), 300)
+  const beforePen = await editor()
+  await page2.mouse.move(700, paperTop + 30)
+  await page2.mouse.down()
+  await page2.mouse.move(720, paperTop + 34, { steps: 3 })
+  await sleep(HOLD_MS)
+  const penHeld = await editor()
+  await page2.mouse.up()
+  ok('press near the edge with the pen: neither page nor caret moves', places(penHeld) === places(beforePen), `${places(beforePen)} -> ${places(penHeld)}`)
   await app2.quit()
   }
 } catch (error) {
