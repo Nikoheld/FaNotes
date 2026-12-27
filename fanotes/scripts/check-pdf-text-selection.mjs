@@ -55,7 +55,7 @@ const chrome = spawn('/usr/bin/chromium', [
 
 let stderr = ''
 const port = await new Promise((resolve, reject) => {
-  const timer = setTimeout(() => reject(new Error(`chromium debug port missing\n${stderr}`)), 15000)
+  const timer = setTimeout(() => reject(new Error(`chromium debug port missing\n${stderr}`)), 60_000) // the first start of Chrome on a runner takes more than 15 s
   chrome.stderr.on('data', (chunk) => {
     stderr += chunk.toString()
     const match = stderr.match(/127\.0\.0\.1:(\d+)\//)

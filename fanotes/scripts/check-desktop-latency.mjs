@@ -120,7 +120,7 @@ await sleep(2500) // let startup work (tree scan, indexing kick-off) finish befo
 
 // Expand every folder (bottom-up so row positions above stay put).
 for (const folder of ['Ünï Fächer', 'Tagesnotizen', 'Gross', 'PDFs', 'Mathe', 'Inbox', 'Handschrift', 'Geschichte', 'Biologie']) {
-  await page.locator('[role=treeitem]', { hasText: folder }).first().click({ timeout: 8000 }).catch(() => {})
+  await page.locator('.file-tree__row[data-kind="folder"]', { hasText: folder }).first().click({ timeout: 8000 }).catch(() => {})
   await sleep(150)
 }
 if (report) console.log('tree rows after expanding:', await page.locator('[role=treeitem]').count())
@@ -150,8 +150,15 @@ const act = async (name, run, settleMs = 1400) => {
   if (report) console.log(`${String(blockMs).padStart(5)} ms  total ${String(totalMs).padStart(5)}  tasks ${long.length}  js ${parts.scriptMs} layout ${parts.layoutMs} style ${parts.styleMs}  ${name}${error ? `  ERROR ${error}` : ''}`)
 }
 
-const tree = (text) => page.locator('[role=treeitem]', { hasText: text }).first()
-const openTreeItem = (text) => async () => { await tree(text).click({ timeout: 8000 }) }
+// The row of the note itself: a folder's tree item also holds the names of everything in it.
+const tree = (text) => page.locator('.file-tree__row:not([data-kind="folder"])', { hasText: text }).first()
+const openTreeItem = (text) => async () => {
+  // Nobody clicks in the very frame in which the list jumped there: the row is drawn first (rows out of view are only a name).
+  await tree(text).scrollIntoViewIfNeeded({ timeout: 8000 })
+  await page.locator('.file-tree__row:not([data-kind="folder"]):not(.is-far)', { hasText: text }).first().waitFor({ timeout: 8000 })
+  await tree(text).click({ timeout: 8000 })
+  await page.locator('.note-tab-main[aria-current="true"]', { hasText: text }).first().waitFor({ timeout: 8000 })
+}
 const closeTab = () => async () => { await page.locator('.note-tab-main[aria-current="true"] + .tab-close').first().click({ timeout: 8000 }) }
 const ribbon = (label) => async () => { await page.locator(`button[aria-label="${label}"]`).first().click({ timeout: 8000 }) }
 
@@ -178,7 +185,12 @@ await act('close calendar', ribbon('Kalender öffnen'))
 await act('open note for pen tools', openTreeItem('Notiz 005'))
 await act('pen mode (Ctrl+D)', async () => { await page.keyboard.press('Control+d') }, 2500)
 for (const title of ['Handschrift schreiben', 'Lasso (L)', 'Lineal einblenden', 'Geodreieck einblenden', 'Radierer']) {
-  await act(`pen tool: ${title}`, async () => { await page.locator(`[title^="${title}"]`).first().click({ timeout: 5000 }) })
+  await act(`pen tool: ${title}`, async () => {
+    const button = page.locator(`[title^="${title}"]`).first()
+    // Rare tools are in the "…" menu of the pen bar.
+    if (!await button.count()) await page.locator('.lw-ink-more > button').first().click({ timeout: 5000 })
+    await button.click({ timeout: 5000 })
+  })
 }
 await act('pen mode off (Ctrl+D)', async () => { await page.keyboard.press('Control+d') }, 1500)
 await act('open Aufgaben', ribbon('Aufgaben: Hausaufgaben und Termine öffnen'), 2000)
@@ -213,7 +225,7 @@ await sleep(2500)
 await sample('50,000-line note open')
 await page.locator('.note-tab-main[aria-current="true"] + .tab-close').first().click({ timeout: 4000 }).catch(() => {})
 await sleep(800)
-const noteNames = await page.evaluate(() => [...document.querySelectorAll("[role=treeitem]")].map((el) => el.textContent.trim()).filter((text) => /^(Notiz|Nötiz)/.test(text)))
+const noteNames = await page.evaluate(() => [...document.querySelectorAll('.file-tree__row:not([data-kind="folder"])')].map((el) => el.textContent.trim()).filter((text) => /^(Notiz|Nötiz)/.test(text)))
 let peakHeap = 0
 for (let round = 0; round < 3; round += 1) {
   for (const label of ['Klein 5 Seiten', 'Mittel 40 Seiten', 'Gross 250 Seiten', 'Gescannt']) {
