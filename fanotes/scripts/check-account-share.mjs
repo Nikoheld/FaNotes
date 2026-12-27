@@ -751,7 +751,8 @@ run: try {
     const packing = await ben.shares.openLive(bpath, () => typed)
     ben.app.prepare = async () => undefined
     assert.ok(packing.note)
-    assert.equal(packing.note.diverged, typed, 'text typed while the file was packed is kept (as a copy), not replaced by the shared text')
+    assert.equal(packing.note.ytext.toString(), typed, 'text typed while the file was packed is in the shared text')
+    assert.equal(packing.note.diverged, null, 'and needs no copy')
     await packing.note.close()
     ben.host.put(bpath, start)
 

@@ -9,7 +9,7 @@ export const SAME_EDIT_MIN_CHARS = 8
 const WORD = /[\p{L}\p{N}_]/u
 
 /** True when `text` is cut at `at` between words, not inside one. */
-const wordBoundary = (text: string, at: number) => at <= 0 || at >= text.length || !(WORD.test(text[at - 1]) && WORD.test(text[at]))
+export const wordBoundary = (text: string, at: number) => at <= 0 || at >= text.length || !(WORD.test(text[at - 1]) && WORD.test(text[at]))
 
 /**
  * Where `part` is the same edit as the start or the end of `whole`: 'start', 'end' or null. It has to be at least
