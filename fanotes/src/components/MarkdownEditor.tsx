@@ -1773,11 +1773,24 @@ function lineNumberExtensions(enabled: boolean): Extension {
   return [lineNumbers(), highlightActiveLineGutter()]
 }
 
+/** How far a pressed pointer moves before the press counts as a drag, in px. */
+const SELECTION_DRAG_START_PX = 4
+
+/**
+ * Scrolls the page along while a text selection is dragged to its upper or lower edge. A press alone never does
+ * anything here: near the edge it used to scroll the page away under the pointer and select text, which the next
+ * letter then replaced.
+ */
 const selectionDragAutoScroll = ViewPlugin.fromClass(class {
   private activePointer: number | null = null
+  /** Where the selection starts when the press was beside the text; null: the editor's own selection counts. */
   private anchor: number | null = null
+  private pressed: EditorSelection | null = null
+  private startX = 0
+  private startY = 0
   private clientX = 0
   private clientY = 0
+  private dragging = false
   private animationFrame = 0
   private readonly pointerSurface: HTMLElement
 
@@ -1791,21 +1804,26 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
   }
 
   private pointerDown = (event: PointerEvent) => {
-    if (event.button !== 0 || this.view.state.readOnly) return
-    // A press on a text box (its move and resize handles) belongs to the box:
-    // dragging it across the typed text must not start a selection there.
-    if (event.target instanceof Element && event.target.closest('.note-text-field')) return
+    if (event.button !== 0 || this.view.state.readOnly || !(event.target instanceof Element)) return
+    const inText = this.view.contentDOM.contains(event.target)
+    // Only the text itself or the empty paper around it. What lies on the paper (text boxes, pictures, the ink
+    // board with its section buttons) and what stands in the text as an element (tick, picture, table, link
+    // button) keeps its press. A finger beside the text moves the page.
+    if (!inText && (event.pointerType === 'touch' || !event.target.contains(this.view.dom))) return
+    if (inText && event.target.closest('[contenteditable="false"], button, input, select, textarea')) return
+    this.stop()
     this.activePointer = event.pointerId
-    this.clientX = event.clientX
-    this.clientY = event.clientY
-    this.anchor = this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
-      ?? this.view.state.selection.main.anchor
+    this.startX = this.clientX = event.clientX
+    this.startY = this.clientY = event.clientY
+    this.pressed = this.view.state.selection
+    this.anchor = inText ? null : this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false)
     window.addEventListener('pointermove', this.pointerMove, { passive: true })
     // Not `once`: another pointer's release (a palm, a second finger) would consume the listener and the
     // tracked pointer's own release would never arrive. `stop` removes both.
     window.addEventListener('pointerup', this.pointerUp)
     window.addEventListener('pointercancel', this.pointerUp)
-    this.schedule()
+    // The window loses the pointer without a release (another window comes up).
+    window.addEventListener('blur', this.stop)
   }
 
   private pointerMove = (event: PointerEvent) => {
@@ -1816,7 +1834,8 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
     }
     this.clientX = event.clientX
     this.clientY = event.clientY
-    this.schedule()
+    this.dragging ||= Math.hypot(this.clientX - this.startX, this.clientY - this.startY) >= SELECTION_DRAG_START_PX
+    if (this.dragging) this.schedule()
   }
 
   private pointerUp = (event: PointerEvent) => {
@@ -1845,6 +1864,12 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
   private tick = () => {
     this.animationFrame = 0
     if (this.activePointer === null) return
+    // A press in the text: only once the editor has begun a selection with this drag (a finger that moves the page has not).
+    const { main } = this.view.state.selection
+    if (this.anchor === null && (main.empty || (this.pressed && this.view.state.selection.eq(this.pressed)))) {
+      this.schedule()
+      return
+    }
     const scroller = this.scrollContainer()
     const bounds = scroller.getBoundingClientRect()
     const edge = Math.min(84, Math.max(38, bounds.height * 0.14))
@@ -1861,9 +1886,8 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
           x: Math.max(bounds.left + 3, Math.min(bounds.right - 3, this.clientX)),
           y: direction < 0 ? bounds.top + 3 : bounds.bottom - 3,
         }, false)
-        const selection = this.view.state.selection.main
-        const anchor = this.anchor ?? selection.anchor
-        if (head !== null && head !== selection.head) {
+        const anchor = this.anchor ?? main.anchor
+        if (head !== null && head !== main.head) {
           this.view.dispatch({ selection: EditorSelection.single(anchor, head) })
         }
       }
@@ -1874,9 +1898,12 @@ const selectionDragAutoScroll = ViewPlugin.fromClass(class {
   private stop = () => {
     this.activePointer = null
     this.anchor = null
+    this.pressed = null
+    this.dragging = false
     window.removeEventListener('pointermove', this.pointerMove)
     window.removeEventListener('pointerup', this.pointerUp)
     window.removeEventListener('pointercancel', this.pointerUp)
+    window.removeEventListener('blur', this.stop)
     if (this.animationFrame) window.cancelAnimationFrame(this.animationFrame)
     this.animationFrame = 0
   }
