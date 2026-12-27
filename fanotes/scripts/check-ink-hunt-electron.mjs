@@ -121,21 +121,22 @@ try {
     })
     await drag(scribble)
     if (fraction > 0.3) continue
-    // The pen goes on at once with a long stroke. What it erased before is saved meanwhile, not only once it is lifted.
+    // The pen goes on at once with a long stroke. What it erased before is saved after 5 s of waiting (inkAutosave.ts), not only
+    // once the pen is lifted or after the longest wait of 20 s, and not at every stroke either.
     const pen = { button: 'left', pointerType: 'pen', force: 0.5 }
     const spot = (k) => ({ x: box.x + box.w * 0.75 + 60 * Math.sin(k / 9), y: box.y + box.h * 0.2 + 25 * Math.cos(k / 7) })
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...spot(0), buttons: 1, clickCount: 1, ...pen })
     const down = Date.now()
     let savedAfter = 0
     let k = 0
-    while (!savedAfter && Date.now() - down < 12_000) {
+    while (!savedAfter && Date.now() - down < 14_000) {
       k += 1
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...spot(k), buttons: 1, ...pen })
       await sleep(30)
       if (k % 8 === 0 && !layerIdsOf(savedInk()).includes('open')) savedAfter = Date.now() - down
     }
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...spot(k), buttons: 0, clickCount: 1, ...pen })
-    check('an erased stroke is saved while the pen draws the next one', savedAfter > 0, savedAfter ? `${savedAfter} ms after pen-down` : 'not within 12 s')
+    check('an erased stroke is saved while the pen draws the next one', savedAfter > 3_500, savedAfter ? `${savedAfter} ms after pen-down` : 'not within 14 s')
     await sleep(400)
   }
   // The scribbles over the two protected layers stay as lines: with them and the long stroke the page is saved completely.
@@ -187,7 +188,7 @@ try {
   await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...way(0), buttons: 1, clickCount: 1, ...long })
   let during = 0
   let moves = 0
-  for (const end = Date.now() + 5_000; Date.now() < end;) {
+  for (const end = Date.now() + 10_000; Date.now() < end;) {
     moves += 1
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...way(moves), buttons: 1, ...long })
     await sleep(30)

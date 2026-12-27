@@ -370,7 +370,7 @@ import {
 } from '../lib/inkWindowPlan'
 import { mapClientToSheet } from '../lib/paperCanvas'
 import { watchPointerLift } from '../lib/tapLift'
-import { autosaveDelayMs } from '../lib/inkAutosave'
+import { autosaveDelayMs, autosaveWaitsForStroke } from '../lib/inkAutosave'
 import { noteMoveTurn } from '../lib/noteMoves'
 import { inkAfterPause, isPalmBesidePause, pausedInkPointer, penRestsOn, type PausedInkPointer } from '../lib/inkPointerSession'
 import {
@@ -12474,10 +12474,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     let saveTimer = 0
     const waitForRest = () => {
       saveTimer = window.setTimeout(() => {
-        // The page grew at pen-down and the pen still writes: it is saved once, with the stroke (or after the longest wait).
-        // What was drawn or erased before this stroke does not wait for its end, but on a very full page, where a save makes the pen lag.
-        if (activeStrokeRef.current && autosaveDelayMs(performance.now(), dirtySinceRef.current) > 0
-          && ((dirtySinceRef.current ?? Infinity) >= lastPenStroke.at || inkPageIsHeavy(strokesRef.current))) {
+        if (activeStrokeRef.current && autosaveWaitsForStroke(performance.now(), dirtySinceRef.current, lastPenStroke.at, () => inkPageIsHeavy(strokesRef.current))) {
           waitForRest()
           return
         }
