@@ -23,6 +23,7 @@ import {
   SquareArrowOutUpRight,
   SquareSplitHorizontal,
   TextCursorInput,
+  RectangleEllipsis,
   Command,
   Copy,
   Database,
@@ -100,6 +101,7 @@ import { FolderPathDialog } from './components/FolderPathDialog'
 import { FANOTES_DRAG_TYPE, FileTree, type FileTreeProps } from './components/FileTree'
 import { EditorExportControls } from './components/EditorExportControls'
 import { ToolbarActionButton, ToolbarActionRow, type ToolbarAction } from './components/ToolbarAction'
+import type { ToolbarSurfaceId } from './lib/toolbar/registry'
 import { ToolbarLayoutProvider, type ToolbarLayoutValue } from './lib/toolbar/layout'
 import { toolbarProfilesAvailable, useToolbarProfiles } from './lib/toolbar/store'
 import { FormattingToolbar } from './components/FormattingToolbar'
@@ -611,23 +613,23 @@ const DOUBLE_CLICK_OVER_MS = 600
 const LIGHT_THEMES: string[] = ['light', 'sepia', 'snow']
 /** Shortcuts that are handled outside the command list (tabs, zoom, dialogs), so the overview is complete. */
 const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; keywords?: string }> = [
-  { label: 'Befehlspalette', shortcut: 'Ctrl P', group: 'Navigation', keywords: 'command palette befehle' },
-  { label: 'Tastenkürzel anzeigen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht' },
-  { label: 'Nächster Tab', shortcut: 'Ctrl Tab', group: 'Navigation', keywords: 'tab wechseln' },
-  { label: 'Vorheriger Tab', shortcut: 'Ctrl ⇧ Tab', group: 'Navigation', keywords: 'tab wechseln' },
-  { label: 'Tab 1 bis 8 öffnen', shortcut: 'Ctrl 1 … 8', group: 'Navigation', keywords: 'tab nummer' },
-  { label: 'Letzten Tab öffnen', shortcut: 'Ctrl 9', group: 'Navigation', keywords: 'tab letzter' },
-  { label: 'Tab schließen', shortcut: 'Ctrl W', group: 'Navigation', keywords: 'tab zumachen' },
-  { label: 'Blatt vergrößern / verkleinern', shortcut: 'Ctrl + / Ctrl −', group: 'Ansicht', keywords: 'zoom blatt seite' },
-  { label: 'Fett', shortcut: 'Ctrl B', group: 'Text', keywords: 'bold formatieren' },
-  { label: 'Kursiv', shortcut: 'Ctrl I', group: 'Text', keywords: 'italic formatieren' },
-  { label: 'Unterstrichen', shortcut: 'Ctrl U', group: 'Text', keywords: 'underline formatieren' },
-  { label: 'Text hochgestellt', shortcut: 'Ctrl ⇧ +', group: 'Text', keywords: 'superscript hochstellen exponent' },
-  { label: 'Text tiefgestellt', shortcut: 'Ctrl #', group: 'Text', keywords: 'subscript tiefstellen index' },
-  { label: 'Link einfügen', shortcut: 'Ctrl K', group: 'Text', keywords: 'link verlinken url' },
-  { label: 'Formatierungszeichen anzeigen', shortcut: 'Ctrl ⇧ 8', group: 'Text', keywords: 'markdown zeichen absatzmarke pilcrow' },
-  { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Ctrl 0', group: 'Ansicht', keywords: 'zoom blatt seite' },
-  { label: 'Einstellungen durchsuchen', shortcut: 'Ctrl F', group: 'Einstellungen', keywords: 'einstellungen suche optionen' },
+  { label: 'Befehlspalette', shortcut: 'Strg+P', group: 'Navigation', keywords: 'command palette befehle' },
+  { label: 'Tastenkürzel anzeigen', shortcut: 'Strg+/', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht' },
+  { label: 'Nächster Tab', shortcut: 'Strg+Tab', group: 'Navigation', keywords: 'tab wechseln' },
+  { label: 'Vorheriger Tab', shortcut: 'Strg+Umschalt+Tab', group: 'Navigation', keywords: 'tab wechseln' },
+  { label: 'Tab 1 bis 8 öffnen', shortcut: 'Strg+1 … 8', group: 'Navigation', keywords: 'tab nummer' },
+  { label: 'Letzten Tab öffnen', shortcut: 'Strg+9', group: 'Navigation', keywords: 'tab letzter' },
+  { label: 'Tab schließen', shortcut: 'Strg+W', group: 'Navigation', keywords: 'tab zumachen' },
+  { label: 'Blatt vergrößern / verkleinern', shortcut: 'Strg++ / Strg+−', group: 'Ansicht', keywords: 'zoom blatt seite' },
+  { label: 'Fett', shortcut: 'Strg+B', group: 'Text', keywords: 'bold formatieren' },
+  { label: 'Kursiv', shortcut: 'Strg+I', group: 'Text', keywords: 'italic formatieren' },
+  { label: 'Unterstrichen', shortcut: 'Strg+U', group: 'Text', keywords: 'underline formatieren' },
+  { label: 'Text hochgestellt', shortcut: 'Strg+Umschalt++', group: 'Text', keywords: 'superscript hochstellen exponent' },
+  { label: 'Text tiefgestellt', shortcut: 'Strg+#', group: 'Text', keywords: 'subscript tiefstellen index' },
+  { label: 'Link einfügen', shortcut: 'Strg+K', group: 'Text', keywords: 'link verlinken url' },
+  { label: 'Formatierungszeichen anzeigen', shortcut: 'Strg+Umschalt+8', group: 'Text', keywords: 'markdown zeichen absatzmarke pilcrow' },
+  { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Strg+0', group: 'Ansicht', keywords: 'zoom blatt seite' },
+  { label: 'Einstellungen durchsuchen', shortcut: 'Strg+F', group: 'Einstellungen', keywords: 'einstellungen suche optionen' },
   { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
 ]
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
@@ -886,6 +888,9 @@ const readCompanionFields = async (path: string): Promise<NoteCompanionFields> =
  * typed until then (lib/heldTyping.ts). An archive note of the web app stays read-only.
  */
 const noteLockHoldsKeys = (mutating: boolean, hold: TabHold | undefined) => mutating || (hold !== undefined && hold.kind !== 'archive')
+
+/** A page of ink that could not be sent, as a save would send it. */
+const unsentInk = ({ inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...ink }: DrawingSavePayload, note: string) => ({ ...ink, noteRelativePath: note })
 
 const attachNoteInk = (content: string, id: string) => {
   if (noteInkId(content)) return content
@@ -1859,11 +1864,11 @@ export default function App({ startupBootstrap }: AppProps) {
     : htmlActivePath ? stripExtension(fileName(htmlActivePath)) : activeTab?.title
   useEffect(() => { document.title = windowTitleFor(titleNote) }, [titleNote])
   // Toolbar profiles (.fanotes/toolbar.json): the note in view picks its folder's profile.
-  const [toolbarDialog, setToolbarDialog] = useState<{ kind: 'customize' } | { kind: 'folder'; folder: string } | null>(null)
+  const [toolbarDialog, setToolbarDialog] = useState<{ kind: 'customize'; surface?: ToolbarSurfaceId } | { kind: 'folder'; folder: string } | null>(null)
   const toolbarFolderList = useMemo(() => collectFolderPaths(tree), [tree])
   const folderPathSet = useMemo(() => new Set(toolbarFolderList), [toolbarFolderList])
   const toolbarProfiles = useToolbarProfiles(activePath ?? null, toolbarFolderList.join('\n'), (folder) => folderPathSet.size === 0 || folderPathSet.has(folder), (message) => toast(message, 'error'))
-  const openToolbarCustomize = useCallback(() => setToolbarDialog({ kind: 'customize' }), [])
+  const openToolbarCustomize = useCallback((surface?: ToolbarSurfaceId) => setToolbarDialog({ kind: 'customize', surface }), [])
   const toolbarLayoutValue = useMemo<ToolbarLayoutValue>(() => ({
     resolve: toolbarProfiles.resolve,
     customize: toolbarProfiles.available ? openToolbarCustomize : undefined,
@@ -1937,8 +1942,11 @@ export default function App({ startupBootstrap }: AppProps) {
     flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
   }, [boardInUse])
   const readOpeningPageRef = useRef<(requestId: number, path: string, content: string) => void>(() => undefined)
-  /** The page the app itself wrote into the open note: always a new board, never one that has the page from before. */
-  const showWrittenInk = useCallback(async (path: string, content: string) => {
+  /**
+   * The page the app itself wrote into the open note: always a new board, never one that has the page from before.
+   * `along`: what changes on the screen together with the board.
+   */
+  const showWrittenInk = useCallback(async (path: string, content: string, along?: () => void) => {
     const document = await readNoteInk(path, content, { fresh: true, sure: true }).catch(() => undefined)
     if (activePathRef.current !== path) return
     await handOverBoard(path)
@@ -1947,11 +1955,17 @@ export default function App({ startupBootstrap }: AppProps) {
     const requestId = ++drawingLoadRequestRef.current
     drawingDirtyRef.current = false
     if (document === undefined) {
-      flushSync(() => setDrawingSession({ key: requestId, document: null, path, pending: true }))
+      flushSync(() => {
+        along?.()
+        setDrawingSession({ key: requestId, document: null, path, pending: true })
+      })
       readOpeningPageRef.current(requestId, path, content)
       return
     }
-    flushSync(() => setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path }))
+    flushSync(() => {
+      along?.()
+      setDrawingSession({ ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)), path })
+    })
   }, [handOverBoard])
   /** The open board could not take a changed page in place: it is made again. */
   const reloadOpenBoardInk = useCallback(() => {
@@ -2701,14 +2715,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const payload = drawingBoardRef.current?.unsavedInk()
     const note = payload?.notePath ?? activePathRef.current
     if (!payload || !note) return
-    const { inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...held } = payload
-    heldInkRef.current.set(note, { ...held, noteRelativePath: note })
+    heldInkRef.current.set(note, unsentInk(payload, note))
   }, [])
   /** `withPen`: the page goes now, so the stroke under the pen is unsaved ink as well; else it is finished first and saved then. */
   const flushDrawing = useCallback(async (withPen = false) => {
     if (withPen && drawingBoardRef.current?.penDown()) drawingDirtyRef.current = true
     // Strokes of the open note that still wait for its board are unsaved ink: whoever leaves it or closes the app waits for them.
-    const waiting = () => [...keptStrokesRef.current].some((kept) => kept.path === activePathRef.current && kept.off())
+    // Not while the note is open without its pen layer: no board takes them then, and closing the app tells of them (`flushForClose`).
+    const waiting = () => drawingOpenRef.current && [...keptStrokesRef.current].some((kept) => kept.path === activePathRef.current && kept.off())
     for (const until = performance.now() + KEPT_STROKES_FLUSH_MS; waiting();) {
       if (performance.now() > until) {
         toast('Handschrift konnte nicht gespeichert werden.', 'error')
@@ -3119,13 +3133,24 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     return true
   }, [flushLayersNow, penUp, sayNoteStays])
-  /** Pen strokes made when the screen shows the next note already (its picture, or its sheet or PDF pages without a board) go onto that note. */
-  const keepStrokesFor = useCallback((path: string) => {
+  /**
+   * Pen strokes made when the screen shows the next note already (its picture, or its sheet or PDF pages without a board) go onto that note.
+   * `away`: the app closes the note itself and opens it again. Until `deliver` every stroke belongs to it, also over the note
+   * that shows meanwhile.
+   */
+  const keepStrokesFor = useCallback((path: string, away = false) => {
     // Locked, because another note takes its place: nothing may be written for it any more.
-    if (!inputModeOfNote(path) || tabHoldsRef.current[path]?.kind === 'resolving') return null
+    if (!away && (!inputModeOfNote(path) || tabHoldsRef.current[path]?.kind === 'resolving')) return null
     const pdf = isPdfNotePath(path)
     const view = () => unifiedPaperRef.current?.closest('.unified-note-view') ?? null
+    // Without the pen layer nothing is kept, but the note that shows meanwhile gets nothing either.
+    const NO_PLACE = new DOMRect(-1, -1, 0, 0)
+    /** Set by `deliver`: the app is through with the note. Until it is true the strokes still belong to it. */
+    let left: (() => boolean) | null = null
+    const place = (drawingOpenRef.current ? view()?.getBoundingClientRect() : null) ?? NO_PLACE
     const { gestures, stop } = keepStrokes(() => {
+      // A click beside a dialog that is over the note is no stroke.
+      if (away) return left?.() ? null : isModalOpen() ? NO_PLACE : place
       if ((activePathRef.current !== path && !tabSnapshotShown()) || (renderedActivePathRef.current === path && !drawingOpenRef.current)) return null
       // A PDF that asks for its password or does not open has no pages to write on.
       return pdf && view()?.querySelector('.pdf-note-password, .pdf-note-error') ? null : view()?.getBoundingClientRect() ?? null
@@ -3136,7 +3161,8 @@ export default function App({ startupBootstrap }: AppProps) {
      */
     const since = performance.now()
     let delivered = false
-    const kept = { path, waits: () => gestures.length > 0 || performance.now() - since < KEPT_STROKES_WAIT_MS, off: () => gestures.length > 0 && !delivered, end: () => { stop(); keptStrokesRef.current.delete(kept) } }
+    const turn = noteMoveTurn()
+    const kept = { path, waits: () => gestures.length > 0 || performance.now() - since < KEPT_STROKES_WAIT_MS, off: () => gestures.length > 0 && !delivered && (!away || Boolean(left)), end: () => { stop(); keptStrokesRef.current.delete(kept) } }
     keptStrokesRef.current.add(kept)
     /**
      * A board is there before the pen reaches it: it stays hidden while the pages of a PDF get their size, and lets everything
@@ -3146,38 +3172,58 @@ export default function App({ startupBootstrap }: AppProps) {
       const sheet = view()?.querySelector('.lw-drawing-board .lw-canvas-surface')
       return Boolean(sheet && getComputedStyle(sheet).visibility === 'visible' && !view()?.hasAttribute('data-camera-restoring'))
     }
-    /** The strokes have nowhere to go: their note does not open after all, or was left before it had a board. */
-    const drop = () => {
+    let told = false
+    /** The note of these strokes is not on the screen: they wait until it is opened again. Closing FaNotes says that they are not saved. */
+    const wait = () => {
       stop()
-      keptStrokesRef.current.delete(kept)
-      for (const gesture of gestures) gesture.stop()
-      if (gestures.length) toast(uiFormat('Was du gerade geschrieben hast, konnte nicht in die Notiz „{p1}“ übernommen werden.', 'What you just wrote could not be put into the note “{p1}”.', { p1: stripExtension(fileName(path)) }), 'error')
+      kept.path = notePathNow(path, turn) ?? path
+      if (gestures.length && !told) toast(uiFormat('Was du gerade geschrieben hast, ist noch nicht gespeichert. Es kommt auf die Seite, sobald du „{p1}“ öffnest.', 'What you just wrote is not saved yet. It is put on the page as soon as you open “{p1}”.', { p1: stripExtension(fileName(kept.path)) }), 'error')
+      told = true
+      if (gestures.length) window.setTimeout(look, 200)
+      else keptStrokesRef.current.delete(kept)
+    }
+    const look = () => {
+      if (!keptStrokesRef.current.has(kept)) return
+      // The note was deleted, or another folder of notes is open: a note of the same name there is another one.
+      if (notePathNow(path, turn) === null) {
+        stop()
+        keptStrokesRef.current.delete(kept)
+        if (gestures.length) toast(uiFormat('Was du gerade geschrieben hast, konnte nicht in die Notiz „{p1}“ übernommen werden.', 'What you just wrote could not be put into the note “{p1}”.', { p1: stripExtension(fileName(path)) }), 'error')
+        return
+      }
+      const open = kept.path
+      const board = drawingOpenRef.current && renderedActivePathRef.current === open && drawingSessionRef.current.path === open ? drawingBoardRef.current : null
+      if (board && takesPen()) {
+        stop()
+        board.replay(gestures)
+        delivered = true
+        // On the board, but not in the file yet; without one of its own strokes there is nothing to wait for.
+        const saved = () => {
+          if (gestures.length && drawingBoardRef.current === board && activePathRef.current === open && (drawingDirtyRef.current || board.penDown() || board.penRests())) window.setTimeout(saved, 50)
+          else keptStrokesRef.current.delete(kept)
+        }
+        saved()
+      } else if (activePathRef.current !== open) wait()
+      // Without its pen layer no board is on its way: that can last as long as the note is open.
+      else if (drawingOpenRef.current) soon()
+      else window.setTimeout(look, 200)
+    }
+    // A hidden window gives no frames; the strokes are waited for there, too (`flushDrawing`).
+    const soon = () => {
+      const timer = window.setTimeout(() => { window.cancelAnimationFrame(frame); look() }, 200)
+      const frame = window.requestAnimationFrame(() => { window.clearTimeout(timer); look() })
     }
     return {
-      drop,
-      // However long the board takes: the strokes wait for it as long as their note is open.
-      deliver: () => {
-        const look = () => {
-          const board = drawingOpenRef.current && renderedActivePathRef.current === path && drawingSessionRef.current.path === path ? drawingBoardRef.current : null
-          if (board && takesPen()) {
-            stop()
-            board.replay(gestures)
-            delivered = true
-            // On the board, but not in the file yet; without one of its own strokes there is nothing to wait for.
-            const saved = () => {
-              if (gestures.length && drawingBoardRef.current === board && activePathRef.current === path && (drawingDirtyRef.current || board.penDown() || board.penRests())) window.setTimeout(saved, 50)
-              else keptStrokesRef.current.delete(kept)
-            }
-            saved()
-          } else if (activePathRef.current === path) soon()
-          else drop()
+      drop: wait,
+      // However long the board takes: the strokes wait for it, and only for that of their note.
+      deliver: (when: () => boolean = () => true) => {
+        left = when
+        const go = () => {
+          if (!when()) { window.setTimeout(go, 16); return }
+          away = false
+          soon()
         }
-        // A hidden window gives no frames; the strokes are waited for there, too (`flushDrawing`).
-        const soon = () => {
-          const timer = window.setTimeout(() => { window.cancelAnimationFrame(frame); look() }, 200)
-          const frame = window.requestAnimationFrame(() => { window.clearTimeout(timer); look() })
-        }
-        soon()
+        go()
       },
     }
   }, [tabHoldsRef, toast])
@@ -8874,7 +8920,11 @@ export default function App({ startupBootstrap }: AppProps) {
     // Under the name of the copy: the shared note itself is not this text's place.
     for (const copy of asideCopies.unwritten()) notes.push({ path: copy.name, content: copy.text, unsaved: true })
     holdBlockedInk()
-    return { activePath: activePathRef.current, notes, ink: [...heldInkRef.current.values()], stories: unsavedStoryFiles() }
+    const ink = new Map(heldInkRef.current)
+    // The app closes while a save of the open page hangs or fails: what was drawn since is only on the board.
+    const page = closeInProgressRef.current && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) : null
+    if (page?.notePath) ink.set(page.notePath, unsentInk(page, page.notePath))
+    return { activePath: activePathRef.current, notes, ink: [...ink.values()], stories: unsavedStoryFiles() }
   }, [asideCopies, holdBlockedInk, tabHoldsRef])
 
   // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
@@ -8916,7 +8966,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const parts = { ink: true, worksheets: true, fields: true, done: false }
     const layers = Promise.all([
       // Strokes drawn during such a step that have no board yet (its note could not be opened again) are not saved.
-      (stepDone ? flushDrawing(true) : Promise.resolve(false)).then((saved) => { parts.ink = saved && !carriedInkRef.current }),
+      (stepDone ? flushDrawing(true) : Promise.resolve(false)).then((saved) => { parts.ink = saved && !carriedInkRef.current && ![...keptStrokesRef.current].some((kept) => kept.off()) }),
       flushWorksheets().then((saved) => { parts.worksheets = saved }),
       flushNoteTextFieldsRef.current().then((saved) => { parts.fields = saved }),
     ]).then(() => { parts.done = true })
@@ -8940,7 +8990,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return {
       ...unsaved,
       notes: notesSaved ? unsaved.notes.map((note) => ({ ...note, unsaved: false })) : unsaved.notes,
-      ink: parts.ink ? [] : [...heldInkRef.current.values()],
+      ink: parts.ink ? [] : unsaved.ink,
       failed: [...failed, ...(layersFailed && active ? [{ path: active, message: gone }] : [])],
       settings: settingsLost,
     }
@@ -9475,8 +9525,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     // The note's file is gone: saving the strokes would create its handwriting file again as a note of its own.
     if (notePath && tabHoldsRef.current[notePath]?.kind === 'deleted') {
-      const { inkSummary: _summary, boardKey: _board, notePath: _note, noteTurn: _turn, ...held } = payload
-      heldInkRef.current.set(notePath, { ...held, noteRelativePath: notePath })
+      heldInkRef.current.set(notePath, unsentInk(payload, notePath))
       throw new Error('Diese Notiz wurde ausserhalb von FaNotes gelöscht. Stelle sie wieder her oder speichere sie unter neuem Namen, damit die Handschrift gesichert werden kann.')
     }
     const { inkSummary, boardKey, notePath: _boardNote, noteTurn: _boardTurn, ...drawing } = payload
@@ -10431,8 +10480,11 @@ export default function App({ startupBootstrap }: AppProps) {
     return created.map((item) => item.id)
   }, [placeWorksheetMarkers])
 
-  /** A PDF note whose PDF was rewritten: closed and opened again at `page`. */
+  /** Counts up when the PDF of the open note was rewritten but its tab could not be closed: its view reads it again. */
+  const [pdfFileTurn, setPdfFileTurn] = useState(0)
+  /** Closes a PDF note whose PDF was rewritten and opens it again at `page` (`showRewrittenPdf`). */
   const reopenPdfNote = useCallback(async (path: string, page: number) => {
+    const [{ count }, session] = [choicesRef.current, vaultSessionGenerationRef.current]
     const prepare = await import('./lib/pdfPrepare')
     const { requestPdfReveal } = await import('./lib/docSearch/reveal')
     // A stroke that began while the tab was being closed is let finish: the board that goes would cut it off.
@@ -10442,11 +10494,19 @@ export default function App({ startupBootstrap }: AppProps) {
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
     prepare.discardPreparedPdfDocument()
     if (tabsRef.current.some((tab) => tab.path === path) && activePathRef.current === path) {
-      // The tab would not close (a failed save keeps it): the view keeps what it has.
-      toast('Öffne die Notiz neu, um die angehängten Seiten zu sehen.', 'info')
-      return
+      // The tab would not close (a failed save keeps it): its pages and its board are made again in it.
+      await refreshNoteTextFields()
+      await showWrittenInk(path, latestNoteContent(path) ?? '', () => setPdfFileTurn((turn) => turn + 1))
+    } else {
+      // The app closed it: it comes back, behind a view the user opened (`own`). Called off by something else, it is tried again,
+      // but not once another note was chosen (every way to one is counted there), is shown, or another folder of notes is open.
+      const next = activePathRef.current
+      const wanted = () => choicesRef.current.count === count && activePathRef.current === next && session === vaultSessionGenerationRef.current
+      for (let tries = 0; !await openNoteUntracked(path, true) && tries < 5 && wanted(); tries += 1) {
+        await new Promise((resolve) => { window.setTimeout(resolve, 300) })
+        if (!wanted()) break
+      }
     }
-    await openNoteUntracked(path)
     // Until the page is there and stands still: a stroke begun before would lose its start, or lie where the page was.
     let shown = false
     requestPdfReveal(path, page, '', () => { shown = true })
@@ -10457,7 +10517,35 @@ export default function App({ startupBootstrap }: AppProps) {
       calm = shown && top === last ? calm + 1 : 0
       last = top
     }
-  }, [closeTabNow, openNoteUntracked, penLifted, toast])
+  }, [closeTabNow, latestNoteContent, openNoteUntracked, penLifted, refreshNoteTextFields, showWrittenInk])
+  /** A PDF note whose PDF the app rewrote, on the screen again. Every way to `reopenPdfNote` goes through here. */
+  const showRewrittenPdf = useCallback(async (path: string, page: number) => {
+    // Another note is open: what is written on that one is its own.
+    if (activePathRef.current !== path) return reopenPdfNote(path, page)
+    // A step can write the text beside the PDF: what the tab writes while it closes is made from that one. Read before the
+    // board gives way: from then on a stroke is on no board.
+    await reloadCleanTab(path, false)
+    await handOverBoard(path)
+    // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
+    // It is kept and drawn on the reopened note, where the pen was on the screen.
+    const strokes = keepStrokesFor(path, true)
+    try { await reopenPdfNote(path, page) } finally {
+      // Another note was chosen meanwhile, and opens only now: until it is there, the one on the screen is the app's doing.
+      const shown = activePathRef.current
+      strokes?.deliver(() => shown === path || activePathRef.current !== shown || tabSnapshotShown() || !choicesRef.current.opening.size)
+    }
+  }, [handOverBoard, keepStrokesFor, reloadCleanTab, reopenPdfNote])
+  /** `write` rewrites the PDF of a note (pages at its end, and back). Until it is shown, the note is held as for an inserted note. */
+  const holdOpenNoteRef = useRef<() => Promise<(() => void) | null>>(async () => null)
+  const rewritePdfNote = useCallback(<T,>(path: string, page: number, write: () => Promise<T>): Promise<T> => noteInsertRef.current.alone(async () => {
+    let release: (() => void) | null = null
+    try {
+      if (activePathRef.current === path && !(release = await holdOpenNoteRef.current())) throw new Error('Die Notiz ließ sich nicht speichern. Es wurde nichts verändert.')
+      const written = await write()
+      await showRewrittenPdf(path, page)
+      return written
+    } finally { release?.() }
+  }), [showRewrittenPdf])
 
   /**
    * A PDF note: the pages go behind its last page. The note's PDF is read, extended in a worker and written back only
@@ -10476,16 +10564,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const { appendPagesOffThread } = await import('./lib/pdfInsertJob')
     const { bytes, oldCount } = await appendPagesOffThread(current, request.bytes, pages)
     setInsertPdfProgress(0.7)
-    const saved = await api.appendPdfNoteBytes({ relativePath: path, expectedSha256, bytes })
-    await reopenPdfNote(path, oldCount + 1)
+    const saved = await rewritePdfNote(path, oldCount + 1, () => api.appendPdfNoteBytes!({ relativePath: path, expectedSha256, bytes }))
     toast(pages.length === 1 ? '1 Seite am Ende angehängt.' : `${pages.length} Seiten am Ende angehängt.`, 'success', {
       label: 'Rückgängig',
       run: () => {
         void (async () => {
           try {
             if (!await flushDocumentLayers()) throw new Error('Die Notiz ließ sich nicht speichern.')
-            await api.restorePdfNoteBytes!({ relativePath: path, backupId: saved.backupId, expectedSha256: saved.sha256 })
-            await reopenPdfNote(path, Math.max(1, oldCount))
+            await rewritePdfNote(path, Math.max(1, oldCount), () => api.restorePdfNoteBytes!({ relativePath: path, backupId: saved.backupId, expectedSha256: saved.sha256 }))
           } catch (error) {
             toast(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Das Anhängen ließ sich nicht zurücknehmen.', 'error')
           }
@@ -10493,7 +10579,7 @@ export default function App({ startupBootstrap }: AppProps) {
       },
     })
     return []
-  }, [flushDocumentLayers, reopenPdfNote, toast])
+  }, [flushDocumentLayers, rewritePdfNote, toast])
 
   const confirmInsertPdf = useCallback(async (choice: InsertPdfChoice) => {
     const request = insertPdf
@@ -10543,7 +10629,8 @@ export default function App({ startupBootstrap }: AppProps) {
     paperRef: unifiedPaperRef, editorRef, boardRef: drawingBoardRef,
     ensureNoteFormat: () => ensureNoteFormatRef.current('pdf'),
     save: () => saveCurrentWork(),
-    hold: async () => {
+    stepDone: insertStepDone,
+    hold: holdOpenNoteRef.current = async () => {
       // A gesture under way is let finish: that save would cut it off. With nothing to save it does not touch a pen stroke,
       // which then belongs to the time after the step.
       await penLifted(!drawingDirtyRef.current)
@@ -10585,22 +10672,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setNoteLinks(links)
     },
     refreshTab: (path, text) => reloadCleanTab(path, true, text, true),
-    reopenPdf: async (path, page) => {
-      await handOverBoard(path)
-      // The step wrote the text beside the PDF: what the tab writes while it closes is made from that one.
-      await reloadCleanTab(path, false)
-      // The note is closed and opened again, and the note of the next tab shows for a moment: no stroke may land in that one.
-      // It is kept and drawn on the reopened note, where the pen was on the screen.
-      const { gestures: kept, stop } = keepStrokes(drawingOpenRef.current ? unifiedPaperRef.current?.closest('.unified-note-view')?.getBoundingClientRect() ?? null : null)
-      try {
-        await reopenPdfNote(path, page)
-        for (const end = performance.now() + 5000; kept.length && !drawingBoardRef.current && activePathRef.current === path && performance.now() < end;) await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()))
-      } finally {
-        stop()
-        if (kept.length && activePathRef.current === path && drawingBoardRef.current) drawingBoardRef.current.replay(kept)
-        else for (const gesture of kept) gesture.stop()
-      }
-    },
+    reopenPdf: showRewrittenPdf,
     joinCarried: () => drawingBoardRef.current?.joinCarried(),
     worksheetsRead: () => worksheetsReadRef.current === worksheetLoadRequestRef.current,
     openFile: (file) => { void window.fanotes.openFanoteFiles?.([file]).catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) },
@@ -10653,19 +10725,19 @@ export default function App({ startupBootstrap }: AppProps) {
   // the scope of the render that made them alive, and those scopes chain together, so the heap grew with every
   // keystroke and tab change (about 3.7 MB per minute of use) until the app was restarted.
   const buildPaletteActions = useCallback((): PaletteAction[] => [
-    { id: 'new-note', label: 'Neue Notiz', detail: 'Leere Notiz anlegen', shortcut: 'Ctrl N', group: 'Dateien', icon: <FilePlus2 size={15} />, run: () => void createNote() },
+    { id: 'new-note', label: 'Neue Notiz', detail: 'Leere Notiz anlegen', shortcut: 'Strg+N', group: 'Dateien', icon: <FilePlus2 size={15} />, run: () => void createNote() },
     // The id stays `import-pdf-note`: the Android command parity test and saved palette history know it.
     { id: 'import-pdf-note', label: 'Importieren', detail: 'PDF, Word, PowerPoint, Excel, Bilder, HTML, Markdown, Text und .fanote-Dateien', group: 'Dateien', keywords: 'import importieren pdf word docx doc rtf odt powerpoint pptx ppt odp excel xlsx xls ods bild html htm webseite markdown text fanote datei', icon: <FileInput size={15} />, run: () => void importFiles() },
     { id: 'new-folder', label: 'Neuer Ordner', detail: 'Fach auf oberster Ebene anlegen', group: 'Dateien', icon: <FolderPlus size={15} />, run: () => void createFolder() },
     { id: 'new-story', label: 'Neue Geschichte', detail: 'Schreibmodus mit Seiten, Kapiteln und Szenen', group: 'Dateien', keywords: 'geschichte roman buch schreiben story novel writing kapitel', icon: <BookOpen size={15} />, run: () => void createStory() },
     { id: 'import-story', label: 'Geschichte importieren …', detail: 'Word (.docx), Markdown oder Text als Geschichte öffnen', group: 'Dateien', keywords: 'import docx word markdown geschichte roman story', icon: <BookOpen size={15} />, run: () => setStoryImportParent('') },
-    { id: 'new-subfolder', label: 'Unterordner anlegen', detail: activeTab ? `In ${parentPath(activeTab.path) || 'Vault-Wurzel'}` : 'Rechtsklick auf einen Ordner oder hier nach dem Öffnen einer Notiz', group: 'Dateien', keywords: 'unterordner ordner verschachteln fach', icon: <FolderPlus size={15} />, run: () => void createFolder(activeTab ? parentPath(activeTab.path) || undefined : undefined) },
-    { id: 'save', label: 'Aktuelle Notiz speichern', detail: 'Text, Handschrift und Arbeitsblätter sichern', shortcut: 'Ctrl S', group: 'Dateien', icon: <Save size={15} />, run: () => { void saveCurrentWork(true) } },
+    { id: 'new-subfolder', label: 'Unterordner anlegen', detail: activeTab ? (parentPath(activeTab.path) ? uiFormat('In {p1}', 'In {p1}', { p1: parentPath(activeTab.path) }) : 'Auf der obersten Ebene') : 'Rechtsklick auf einen Ordner oder hier nach dem Öffnen einer Notiz', group: 'Dateien', keywords: 'unterordner ordner verschachteln fach', icon: <FolderPlus size={15} />, run: () => void createFolder(activeTab ? parentPath(activeTab.path) || undefined : undefined) },
+    { id: 'save', label: 'Aktuelle Notiz speichern', detail: 'Text, Handschrift und Arbeitsblätter sichern', shortcut: 'Strg+S', group: 'Dateien', icon: <Save size={15} />, run: () => { void saveCurrentWork(true) } },
     { id: 'whats-new', label: 'Was ist neu', detail: 'Neuigkeiten dieser Version ansehen', group: 'Navigation', keywords: 'neu neuigkeiten version release changelog news', icon: <Sparkles size={15} />, run: whatsNew.openManually },
-    { id: 'search', label: 'Im Vault suchen', shortcut: 'Ctrl ⇧ F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
-    { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Ctrl D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
+    { id: 'search', label: 'Im Vault suchen', shortcut: 'Strg+Umschalt+F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
+    { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Strg+D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
     { id: 'note-link', label: 'Verlinkung setzen', detail: 'Irgendwo auf der Seite eine neue Notiz verlinken', group: 'Werkzeuge', keywords: 'verlinkung link notiz pdf symbol text', icon: <Link2 size={15} />, run: startNoteLinkPlacement },
-    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt ⇧ T', run: startTextFieldPlacement },
+    { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt+Umschalt+T', run: startTextFieldPlacement },
     { id: 'subject-book', label: bookOpen ? 'Buch ausblenden' : 'Buch einblenden', detail: currentBook ? 'PDF-Buch des Fachs neben der Notiz' : 'Zuerst über das Fachmenü ein Buch hinzufügen', group: 'Werkzeuge', keywords: 'buch pdf fach links rechts oben unten auspoppen', icon: <BookOpen size={15} />, run: () => {
       if (!currentBook) {
         const subject = activePath ? parentPath(activePath) : ''
@@ -10675,19 +10747,19 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       toggleBookView()
     } },
-    { id: 'worksheet', label: 'Bild oder PDF als Arbeitsblatt', detail: 'In die aktuelle oder eine neue Notiz importieren und ausfüllen', shortcut: 'Ctrl ⇧ I', group: 'Werkzeuge', keywords: 'pdf bild import arbeitsblatt ausfüllen', icon: <FileUp size={15} />, run: openWorksheetImport },
+    { id: 'worksheet', label: 'Bild oder PDF als Arbeitsblatt', detail: 'In die aktuelle oder eine neue Notiz importieren und ausfüllen', shortcut: 'Strg+Umschalt+I', group: 'Werkzeuge', keywords: 'pdf bild import arbeitsblatt ausfüllen', icon: <FileUp size={15} />, run: openWorksheetImport },
     ...(isWeb ? [] : [{ id: 'insert-pdf', label: 'PDF in Notiz einfügen', detail: 'Seiten oder einen Seitenbereich eines PDFs in die offene Notiz einfügen', group: 'Werkzeuge', keywords: 'pdf einfügen seiten anhängen notiz ausdruck arbeitsblatt', icon: <FileUp size={15} />, run: () => void startInsertPdf() },
     { id: 'insert-note', label: 'Notiz in Notiz einfügen', detail: 'Eine andere Notiz oder eine .fanote-Datei in die offene Notiz übernehmen', group: 'Werkzeuge', keywords: 'notiz einfügen fanote importieren zusammenführen anhängen datei', icon: <FileInput size={15} />, run: () => noteInsertRef.current.start() }]),
     { id: 'onenote-import', label: 'Microsoft OneNote importieren', detail: 'Seiten und Zielordner wählen, Handschrift bleibt Handschrift', group: 'Dateien', keywords: 'one onetoc2 onepkg onedrive migration', icon: <NotebookTabs size={15} />, run: () => { void importOneNote().catch((error) => toast(error instanceof Error ? error.message : 'OneNote-Import fehlgeschlagen.', 'error')) } },
-    { id: 'ai-assistant', label: 'AI-Aktionen', detail: 'Auswahl oder Notiz umschreiben, erklären, Karteikarten erstellen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai aktionen umschreiben erklären zusammenfassen übersetzen rechtschreibung lernkarten quiz', icon: <Bot size={15} />, run: () => openAiActions() },
+    { id: 'ai-assistant', label: 'AI-Aktionen', detail: 'Auswahl oder Notiz umschreiben, erklären, Karteikarten erstellen', shortcut: 'Strg+Umschalt+A', group: 'Werkzeuge', keywords: 'ki ai aktionen umschreiben erklären zusammenfassen übersetzen rechtschreibung lernkarten quiz', icon: <Bot size={15} />, run: () => openAiActions() },
     { id: 'ai-provider', label: 'AI-Anbieter und Modell', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode verbinden', group: 'Werkzeuge', keywords: 'ki ai anbieter modell lm studio ollama openai gemini anthropic grok opencode', icon: <Bot size={15} />, run: openLmStudio },
     { id: 'ai-select-area', label: 'AI: Bereich auswählen', detail: 'Einen Ausschnitt der Seite als Bild fragen, erklären oder lösen lassen', group: 'Werkzeuge', keywords: 'ki ai bereich ausschnitt bild screenshot area select picture', icon: <SquareDashedMousePointer size={15} />, run: () => openAiActions(SELECT_AREA_ACTION) },
     ...AI_ACTIONS.map((action) => ({ id: `ai-action-${action.id}`, label: `AI: ${uiText(action.title[0], action.title[1])}`, detail: uiText(action.hint[0], action.hint[1]), group: 'Werkzeuge', keywords: `ki ai ${action.title[1]} ${action.hint[1]}`, icon: <Bot size={15} />, run: () => openAiActions(action.id) })),
-    { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Ctrl ⇧ G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
+    { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Strg+Umschalt+G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
     { id: 'overview', label: 'Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
     { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: openStudy },
     ...(pdfSide.available ? [{ id: 'pdf-side-pages', label: pdfSide.shown ? 'Leere Seiten daneben ausblenden' : 'Leere Seiten daneben', detail: 'Neben jeder PDF-Seite eine leere Schreibseite gleicher Grösse', group: 'Ansicht', keywords: 'pdf leer seite daneben rechts notizen schreiben platz side blank page', icon: <SquareSplitHorizontal size={15} />, run: () => { if (isPdfActive) void pdfSide.toggle(); else toast('Öffne zuerst ein PDF.', 'info') } }] : []),
-    ...(isWeb ? [] : [{ id: 'pdf-form-fields', label: settings.pdfFormFields ? 'Formularfelder ausschalten' : 'Formularfelder einschalten', detail: 'Linien, Kästchen und Felder im PDF erkennen und passend hineinschreiben', group: 'Ansicht', keywords: 'pdf formular feld felder ausfüllen arbeitsblatt linie kästchen tippen form fill field worksheet', icon: <TextCursorInput size={15} />, run: togglePdfFormFields }]),
+    ...(isWeb ? [] : [{ id: 'pdf-form-fields', label: settings.pdfFormFields ? 'Formularfelder ausschalten' : 'Formularfelder einschalten', detail: 'Linien, Kästchen und Felder im PDF erkennen und passend hineinschreiben', group: 'Ansicht', keywords: 'pdf formular feld felder ausfüllen arbeitsblatt linie kästchen tippen form fill field worksheet', icon: <RectangleEllipsis size={15} />, run: togglePdfFormFields }]),
     { id: 'flashcard-from-selection', label: 'Karteikarte aus Auswahl', detail: 'Markierter „Begriff: Definition“ wird Frage und Antwort', group: 'Lernen', keywords: 'flashcard karteikarte auswahl begriff definition', icon: <Sparkles size={15} />, run: () => addCardFromSelection('pair') },
     { id: 'flashcard-cloze', label: 'Lückenkarte aus Auswahl', detail: 'Markiertes Wort im Satz wird zur Lücke', group: 'Lernen', keywords: 'cloze lücke lückentext karteikarte', icon: <Sparkles size={15} />, run: () => addCardFromSelection('cloze') },
     { id: 'flashcards', label: 'Karteikarten', detail: activeTab && !isPdfNotePath(activeTab.path) && hasStudyCards(activeTab.content) ? `Karteikarten dieser Notiz wiederholen · ${dueCards(cardsFromMarkdown(activeTab.content)).length} fällig` : 'Karteikarten dieser Notiz wiederholen', group: 'Lernen', keywords: 'flashcards karten spaced', icon: <Sparkles size={15} />, run: () => { editorRef.current?.flushChanges(); setCardsOpen(true) } },
@@ -10713,38 +10785,38 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'homework', label: 'Hausaufgaben & Termine', detail: 'To-dos, Hausaufgaben und Termine mit Fälligkeit', group: 'Navigation', keywords: 'todo hausaufgaben schule termin fällig aufgabe checklist', icon: <ClipboardList size={15} />, run: openHomework },
     ...(schoolState.linked ? [{ id: 'kanti-plus', label: 'Kanti+', detail: 'Heute, Stundenplan, Noten und Prüfungen aus Kanti+', group: 'Navigation', keywords: 'kanti schule schulnetz noten stundenplan prüfungen heute grades timetable', icon: <GraduationCap size={15} />, run: () => openKanti() }] : []),
     { id: 'calendar', label: 'Kalender', detail: 'Tag, 3 Tage, Woche, Monat und Agenda', group: 'Navigation', keywords: 'kalender termin woche monat agenda notion calendar event', icon: <CalendarDays size={15} />, run: openCalendar },
-    { id: 'duplicate-note', label: 'Notiz duplizieren', detail: 'Text, Handschrift und Verlinkungen als neue Notiz', shortcut: 'Alt ⇧ D', group: 'Dateien', keywords: 'duplizieren kopie copy duplicate klonen', icon: <Files size={15} />, run: () => { if (activePath) void duplicateNote(activePath) } },
+    { id: 'duplicate-note', label: 'Notiz duplizieren', detail: 'Text, Handschrift und Verlinkungen als neue Notiz', shortcut: 'Alt+Umschalt+D', group: 'Dateien', keywords: 'duplizieren kopie copy duplicate klonen', icon: <Files size={15} />, run: () => { if (activePath) void duplicateNote(activePath) } },
     { id: 'move-note', label: 'Notiz verschieben nach …', detail: 'Zielordner suchen und die Notiz dorthin legen', group: 'Dateien', keywords: 'verschieben ordner move file ablegen', icon: <FolderInput size={15} />, run: () => { if (activePath) openMoveTo([activePath]); else toast('Öffne zuerst eine Notiz.', 'info') } },
-    { id: 'quick-capture', label: 'Schnellerfassung in den Posteingang', detail: 'Gedanken als To-do an die Notiz „Inbox“ anhängen', shortcut: 'Ctrl ⇧ N', group: 'Dateien', keywords: 'inbox posteingang capture schnell notiz idee aufgabe', icon: <Inbox size={15} />, run: () => setQuickCaptureOpen(true) },
+    { id: 'quick-capture', label: 'Schnellerfassung in den Posteingang', detail: 'Gedanken als To-do an die Notiz „Inbox“ anhängen', shortcut: 'Strg+Umschalt+N', group: 'Dateien', keywords: 'inbox posteingang capture schnell notiz idee aufgabe', icon: <Inbox size={15} />, run: () => setQuickCaptureOpen(true) },
     { id: 'copy-wiki-link', label: 'Wiki-Link kopieren', detail: '[[Titel]] in die Zwischenablage', group: 'Dateien', keywords: 'wiki link kopieren verweis', icon: <Link2 size={15} />, run: () => { if (activePath) copyWikiLink(activePath) } },
-    { id: 'insert-date', label: 'Datum einfügen', detail: 'Setzt das Datumsformat an der Schreibmarke ein', shortcut: 'Ctrl ⇧ D', group: 'Werkzeuge', keywords: 'datum date stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(false) },
+    { id: 'insert-date', label: 'Datum einfügen', detail: 'Setzt das Datumsformat an der Schreibmarke ein', shortcut: 'Strg+Umschalt+D', group: 'Werkzeuge', keywords: 'datum date stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(false) },
     { id: 'insert-date-time', label: 'Datum und Uhrzeit einfügen', detail: 'Datum plus Stunde und Minute', group: 'Werkzeuge', keywords: 'datum uhrzeit date time stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(true) },
-    { id: 'toggle-task', label: 'Aufgabe umschalten', detail: 'Die Aufgabe der aktuellen Zeile umschalten', shortcut: 'Ctrl Enter', group: 'Schreiben', keywords: 'aufgabe checkbox todo erledigt task', icon: <ListChecks size={15} />, run: toggleTask },
-    { id: 'export-note', label: 'Notiz exportieren …', detail: 'PDF, Word, LaTeX oder Markdown', shortcut: 'Ctrl ⇧ X', group: 'Dateien', keywords: 'pdf export drucken print formel word docx latex tex markdown md', icon: <FileDown size={15} />, run: () => openExportDialog() },
+    { id: 'toggle-task', label: 'Aufgabe umschalten', detail: 'Die Aufgabe der aktuellen Zeile umschalten', shortcut: 'Strg+Enter', group: 'Schreiben', keywords: 'aufgabe checkbox todo erledigt task', icon: <ListChecks size={15} />, run: toggleTask },
+    { id: 'export-note', label: 'Notiz exportieren …', detail: 'PDF, Word, LaTeX oder Markdown', shortcut: 'Strg+Umschalt+X', group: 'Dateien', keywords: 'pdf export drucken print formel word docx latex tex markdown md', icon: <FileDown size={15} />, run: () => openExportDialog() },
     { id: 'history', label: 'Versionsverlauf', detail: 'Frühere Stände dieser Notiz ansehen und wiederherstellen', group: 'Dateien', keywords: 'history version wiederherstellen', icon: <History size={15} />, run: () => void openHistory() },
     ...(!isWeb && window.fanotes.pickFanoteFiles ? [{ id: 'open-fanote-files', label: 'Notizdateien öffnen …', detail: 'Eine oder mehrere .fanote-Dateien wählen, jede in einem eigenen Tab', group: 'Dateien', keywords: 'fanote datei öffnen mehrere extern open file', icon: <FolderOpen size={15} />, run: () => { void window.fanotes.pickFanoteFiles?.().catch(() => toast('Die Notizen konnten nicht geöffnet werden.', 'error')) } }] : []),
-    { id: 'quick-open', label: 'Notiz öffnen …', detail: 'Schnell zu einer Notiz springen', shortcut: 'Ctrl O', group: 'Navigation', keywords: 'quick open switcher wechseln springen', icon: <Files size={15} />, run: () => { setPaletteMode('notes'); setPaletteOpen(true) } },
+    { id: 'quick-open', label: 'Notiz öffnen …', detail: 'Schnell zu einer Notiz springen', shortcut: 'Strg+O', group: 'Navigation', keywords: 'quick open switcher wechseln springen', icon: <Files size={15} />, run: () => { setPaletteMode('notes'); setPaletteOpen(true) } },
     { id: 'nav-back', label: 'Zurück', detail: 'Zur zuvor geöffneten Notiz', shortcut: 'Alt ←', group: 'Navigation', keywords: 'zurück verlauf history', icon: <ArrowLeft size={15} />, run: () => void navigateHistory(-1) },
     { id: 'nav-forward', label: 'Vorwärts', detail: 'Wieder zur nächsten Notiz im Verlauf', shortcut: 'Alt →', group: 'Navigation', keywords: 'vorwärts verlauf history', icon: <ArrowRight size={15} />, run: () => void navigateHistory(1) },
-    { id: 'close-all-tabs', label: 'Alle Notizen schließen', detail: 'Schließt alle offenen Tabs außer den angehefteten', shortcut: 'Ctrl ⇧ W', group: 'Navigation', keywords: 'tabs alle zumachen schließen close all', icon: <ListX size={15} />, run: () => void closeAllTabs() },
-    { id: 'reopen-tab', label: 'Geschlossenen Tab wieder öffnen', shortcut: 'Ctrl ⇧ T', group: 'Navigation', keywords: 'tab wieder öffnen geschlossen', icon: <History size={15} />, run: () => void reopenClosedTab() },
-    ...(popouts.available ? [{ id: 'pop-out', label: 'In eigenem Fenster öffnen', detail: 'Die Notiz oder das PDF neben dem Hauptfenster lesen', shortcut: 'Ctrl ⇧ O', group: 'Ansicht', keywords: 'fenster popout pop out window pdf zweites abtrennen', icon: <SquareArrowOutUpRight size={15} />, run: popOutActive }] : []),
-    { id: 'split', label: splitPath ? 'Geteilte Ansicht schließen' : 'Geteilte Ansicht öffnen', detail: 'Zwei Notizen nebeneinander oder untereinander', shortcut: 'Ctrl \\', group: 'Ansicht', keywords: 'split teilen nebeneinander zweite spalte', icon: <Columns2 size={15} />, run: toggleSplit },
+    { id: 'close-all-tabs', label: 'Alle Notizen schließen', detail: 'Schließt alle offenen Tabs außer den angehefteten', shortcut: 'Strg+Umschalt+W', group: 'Navigation', keywords: 'tabs alle zumachen schließen close all', icon: <ListX size={15} />, run: () => void closeAllTabs() },
+    { id: 'reopen-tab', label: 'Geschlossenen Tab wieder öffnen', shortcut: 'Strg+Umschalt+T', group: 'Navigation', keywords: 'tab wieder öffnen geschlossen', icon: <History size={15} />, run: () => void reopenClosedTab() },
+    ...(popouts.available ? [{ id: 'pop-out', label: 'In eigenem Fenster öffnen', detail: 'Die Notiz oder das PDF neben dem Hauptfenster lesen', shortcut: 'Strg+Umschalt+O', group: 'Ansicht', keywords: 'fenster popout pop out window pdf zweites abtrennen', icon: <SquareArrowOutUpRight size={15} />, run: popOutActive }] : []),
+    { id: 'split', label: splitPath ? 'Geteilte Ansicht schließen' : 'Geteilte Ansicht öffnen', detail: 'Zwei Notizen nebeneinander oder untereinander', shortcut: 'Strg+\\', group: 'Ansicht', keywords: 'split teilen nebeneinander zweite spalte', icon: <Columns2 size={15} />, run: toggleSplit },
     ...(splitPath ? [
-      { id: 'split-swap', label: 'Geteilte Ansicht tauschen', detail: 'Linke und rechte Notiz wechseln die Seite', shortcut: 'Ctrl ⇧ \\', group: 'Ansicht', keywords: 'split tauschen wechseln', icon: <ArrowLeftRight size={15} />, run: () => void swapSplitPanes() },
+      { id: 'split-swap', label: 'Geteilte Ansicht tauschen', detail: 'Linke und rechte Notiz wechseln die Seite', shortcut: 'Strg+Umschalt+\\', group: 'Ansicht', keywords: 'split tauschen wechseln', icon: <ArrowLeftRight size={15} />, run: () => void swapSplitPanes() },
       { id: 'split-orientation', label: splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen', group: 'Ansicht', keywords: 'split zeilen spalten anordnung', icon: splitLayout.orientation === 'columns' ? <Rows2 size={15} /> : <Columns2 size={15} />, run: toggleSplitOrientation },
     ] : []),
     { id: 'sidebar', label: 'Dateileiste umschalten', group: 'Ansicht', icon: <PanelLeftClose size={15} />, run: () => setSidebarVisible((value) => !value) },
     { id: 'inspector', label: 'Gliederung umschalten', group: 'Ansicht', icon: <PanelRightClose size={15} />, run: () => setInspectorVisible((value) => !value) },
     ...(isWeb ? [] : [{ id: 'pen-buttons', label: 'Stift- und Tablett-Tasten belegen …', detail: '3D-Ansicht des Tabletts: Tasten, Ring und Stift mit Aktionen belegen', group: 'Werkzeuge', keywords: 'stift tablett wacom express taste knopf barrel huion xp-pen belegen konfigurieren pen buttons bindings', icon: <PenLine size={15} />, run: () => setPenDialogOpen(true) }]),
-    { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
+    { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Strg+/', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
     { id: 'toggle-theme', label: isLightTheme(effectiveTheme(settings, systemDark, desktopTheme), desktopTheme) ? 'Dunkles Design' : 'Helles Design', detail: 'Zwischen hell und dunkel wechseln', group: 'Ansicht', keywords: 'theme design dunkel hell dark light modus', icon: <Sun size={15} />, run: () => applySettings({ ...settingsRef.current, theme: isLightTheme(effectiveTheme(settingsRef.current, systemDark, desktopTheme), desktopTheme) ? 'dark' : 'light' }) },
     ...(window.fanotes.uiZoom ? [
       { id: 'ui-zoom-in', label: 'Oberfläche vergrößern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom größer schrift oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('in') } },
       { id: 'ui-zoom-out', label: 'Oberfläche verkleinern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom kleiner schrift oberfläche interface', icon: <ZoomOut size={15} />, run: () => { void window.fanotes.uiZoom?.('out') } },
       { id: 'ui-zoom-reset', label: 'Oberfläche auf 100 % zurücksetzen', group: 'Ansicht', keywords: 'zoom zurücksetzen standard oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('reset') } },
     ] : []),
-    { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
+    { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Strg+,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
     ...SETTINGS_DEEP_LINKS.filter((link) => !(isWeb && (link.desktopOnly || link.section === 'addons'))).map((link) => ({ id: `settings-${link.target}`, label: link.label, detail: link.detail, group: 'Einstellungen', keywords: `einstellungen optionen ${link.keywords}`, icon: <Settings size={15} />, run: () => openSettings(link.section, link.target) })),
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
     ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Konto & Sync' : 'Anmelden & Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login profil benutzername username', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
@@ -10752,9 +10824,9 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(isWeb ? [] : [{ id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) }]),
     ...addonPaletteActions,
     { id: 'reveal', label: isWeb ? 'Notiz herunterladen' : 'Im Dateimanager zeigen', detail: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der geöffneten Notiz öffnen', group: 'Dateien', keywords: 'ordner explorer finder dateimanager download export', icon: isWeb ? <Download size={15} /> : <FolderOpen size={15} />, run: () => { if (activePath) void (isExternalNotePath(activePath) ? window.fanotes.externalFile?.reveal(activePath) : window.fanotes.revealInFolder(activePath)) } },
-    ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
+    ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Strg+Umschalt+B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
-    { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
+    { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Strg+Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
   ], [openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
@@ -11082,7 +11154,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const shortcutOverviewActions = useMemo<PaletteAction[]>(() => [
     ...paletteActions.filter((action) => action.shortcut),
-    ...EXTRA_SHORTCUTS.map((entry) => ({ id: `extra:${entry.shortcut}`, label: entry.label, shortcut: entry.shortcut, group: entry.group, keywords: entry.keywords, run: () => {} })),
+    ...EXTRA_SHORTCUTS.map((entry) => ({ id: `extra:${entry.shortcut}`, label: entry.label, shortcut: entry.shortcut, group: entry.group, keywords: entry.keywords, icon: <Keyboard size={15} />, run: () => {} })),
   ].sort((left, right) => left.group.localeCompare(right.group, 'de')), [paletteActions])
 
   const closePalette = useCallback(() => {
@@ -11376,6 +11448,8 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (lmStudioOpen) setLmStudioOpen(false)
         else if (kantiOpen) setKantiOpen(false)
         else if (studyOpen) setStudyOpen(false)
+        // A dialog above the page answers Escape itself: the page and pen mode under it stay.
+        else if (event.defaultPrevented || window.document.querySelector('[aria-modal="true"]')) return
         else if (htmlActivePath) setHtmlActivePath(null)
         else if (calendarOpen) setCalendarOpen(false)
         else if (homeworkOpen) setHomeworkOpen(false)
@@ -11636,8 +11710,8 @@ export default function App({ startupBootstrap }: AppProps) {
       <nav className="ribbon" aria-label="Hauptnavigation">
         <button type="button" title={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} aria-label={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} onClick={() => setSidebarVisible((value) => !value)}>{sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}</button>
         <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !studyOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
-        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg ⇧ F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
-        <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Hausaufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
+        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg+Umschalt+F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
+        <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Aufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
         <button type="button" className={calendarOpen ? 'active' : ''} title="Kalender" data-tooltip="Kalender" aria-label="Kalender öffnen" onClick={openCalendar}><CalendarDays size={14} /><span className="ribbon-label">Kalender</span></button>
         {schoolState.linked && <button type="button" className={kantiOpen ? 'active' : ''} title="Kanti+" data-tooltip="Kanti+" aria-label="Kanti+ öffnen" onClick={() => openKanti()}><GraduationCap size={14} /><span className="ribbon-label">Kanti+</span></button>}
         <div className="ribbon-spacer" />
@@ -11656,7 +11730,7 @@ export default function App({ startupBootstrap }: AppProps) {
           <div className="ribbon-extras" role="group" aria-label="Weitere Werkzeuge">
             <button type="button" className={overviewOpen ? 'active' : ''} title="Übersicht" data-tooltip="Übersicht" aria-label="Übersicht öffnen" onClick={openOverview}><Network size={14} /><span className="ribbon-label">Übersicht</span></button>
             <button type="button" className={glyphenWerkOpen ? 'active' : ''} title="GlyphenWerk" data-tooltip="GlyphenWerk" aria-label="GlyphenWerk öffnen" onClick={openGlyphenWerk}><Database size={14} /><span className="ribbon-label">GlyphenWerk</span></button>
-            <button type="button" title="Befehlspalette (Strg+P)" data-tooltip="Befehle · Strg P" aria-label="Befehle: Befehlspalette öffnen" onClick={() => setPaletteOpen(true)}><Command size={14} /><span className="ribbon-label">Befehle</span></button>
+            <button type="button" title="Befehlspalette (Strg+P)" data-tooltip="Befehle · Strg+P" aria-label="Befehle: Befehlspalette öffnen" onClick={() => setPaletteOpen(true)}><Command size={14} /><span className="ribbon-label">Befehle</span></button>
           </div>
         )}
         <div className="ribbon-status">
@@ -11678,7 +11752,7 @@ export default function App({ startupBootstrap }: AppProps) {
             )
           })()}
         </div>
-        <button type="button" title="Einstellungen (Strg+,)" data-tooltip="Einstellungen · Strg ," aria-label="Einstellungen öffnen" onClick={() => openSettings()}><Settings size={14} /><span className="ribbon-label">Einstellungen</span></button>
+        <button type="button" title="Einstellungen (Strg+,)" data-tooltip="Einstellungen · Strg+," aria-label="Einstellungen öffnen" onClick={() => openSettings()}><Settings size={14} /><span className="ribbon-label">Einstellungen</span></button>
       </nav>
 
       <div className="app-body" style={{ gridTemplateColumns: `${sidebarVisible ? 'var(--sidebar-width)' : '0px'} minmax(420px, 1fr) auto` }}>
@@ -12081,22 +12155,22 @@ export default function App({ startupBootstrap }: AppProps) {
                 const closeMenu = () => setEditorMenuOpen(false)
                 const actions: Record<string, ToolbarAction | null> = {
                   linkPlace: { icon: Link2, title: 'Verlinkung setzen', short: 'Verlinkung', hint: 'Einen Bereich mit einer anderen Notiz verbinden', pressed: noteLinkPlacing, disabled: !activeTab, onClick: startNoteLinkPlacement },
-                  textField: { icon: TextCursorInput, title: textFieldPlacing ? 'Textfeld einfügen beenden (Esc)' : 'Textfeld einfügen (Alt+Umschalt+T)', aria: 'Textfeld einfügen', short: 'Textfeld', hint: 'Klicken zum Setzen, Ziehen für die Breite', kbd: '⌥⇧T', className: 'tool-text-field', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
+                  textField: { icon: TextCursorInput, title: textFieldPlacing ? 'Textfeld einfügen beenden (Esc)' : 'Textfeld einfügen (Alt+Umschalt+T)', aria: 'Textfeld einfügen', short: 'Textfeld', hint: 'Klicken zum Setzen, Ziehen für die Breite', kbd: 'Alt+Umschalt+T', className: 'tool-text-field', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
                   importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
                   ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
                   fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
                   outline: { icon: inspectorVisible ? PanelRightClose : PanelRightOpen, title: inspectorVisible ? 'Gliederung ausblenden' : 'Gliederung anzeigen', hint: 'Überschriften und Dokumentinfo', checked: inspectorVisible, switchOn: inspectorVisible, onClick: () => setInspectorVisible((value) => !value) },
-                  insertDate: { icon: CalendarDays, title: 'Datum einfügen', hint: 'Setzt das Datumsformat an der Schreibmarke ein', kbd: '⌃⇧D', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(false) },
+                  insertDate: { icon: CalendarDays, title: 'Datum einfügen', hint: 'Setzt das Datumsformat an der Schreibmarke ein', kbd: 'Strg+Umschalt+D', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(false) },
                   insertDateTime: { icon: Clock, title: 'Datum und Uhrzeit einfügen', hint: 'Datum plus Stunde und Minute', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(true) },
                   insertPdf: isWeb ? null : { icon: FileUp, title: 'PDF einfügen', hint: isPdfActive ? 'Seiten eines PDFs hinter die letzte Seite anhängen' : 'Seiten eines PDFs an der Schreibmarke einfügen', disabled: !activeTab, onClick: () => { void startInsertPdf() } },
                   insertNote: window.fanotes.noteInsert ? { icon: FileInput, title: 'Notiz einfügen', hint: 'Inhalt einer anderen Notiz oder .fanote-Datei übernehmen', disabled: !activeTab, onClick: noteInsert.start } : null,
-                  toggleTask: { icon: ListChecks, title: 'Aufgabe umschalten', hint: 'Erledigt oder offen', kbd: '⌃↵', disabled: !activeTab || isPdfActive, onClick: toggleTask },
-                  duplicate: { icon: Files, title: 'Notiz duplizieren', hint: 'Text, Handschrift, Verlinkungen und Textfelder als neue Notiz', kbd: '⌥⇧D', disabled: !activePath || isPdfActive, onClick: () => { if (activePath) void duplicateNote(activePath) } },
+                  toggleTask: { icon: ListChecks, title: 'Aufgabe umschalten', hint: 'Erledigt oder offen', kbd: 'Strg+Enter', disabled: !activeTab || isPdfActive, onClick: toggleTask },
+                  duplicate: { icon: Files, title: 'Notiz duplizieren', hint: 'Text, Handschrift, Verlinkungen und Textfelder als neue Notiz', kbd: 'Alt+Umschalt+D', disabled: !activePath || isPdfActive, onClick: () => { if (activePath) void duplicateNote(activePath) } },
                   wikiLink: { icon: Link2, title: 'Wiki-Link kopieren', hint: '[[Titel]] in die Zwischenablage', disabled: !activePath, onClick: () => { if (activePath) copyWikiLink(activePath) } },
                   export: { icon: Download, title: 'Exportieren', menuRow: <EditorExportControls disabled={!activeTab} onExport={() => { setEditorMenuOpen(false); openExportDialog() }} />, onClick: openExportDialog },
                   history: { icon: History, title: 'Versionsverlauf', hint: 'Frühere Stände wiederherstellen', disabled: !activePath, onClick: () => { void openHistory() } },
                   split: { icon: Columns2, title: splitPath ? 'Teilung schließen' : 'Geteilte Ansicht', hint: 'Zwei Notizen nebeneinander oder untereinander', onClick: toggleSplit },
-                  popOut: popouts.available ? { icon: SquareArrowOutUpRight, title: 'In eigenem Fenster öffnen', hint: 'Liest sich neben dem Hauptfenster weiter', kbd: '⌃⇧O', disabled: !canPopOut(activePath), onClick: popOutActive } : null,
+                  popOut: popouts.available ? { icon: SquareArrowOutUpRight, title: 'In eigenem Fenster öffnen', hint: 'Liest sich neben dem Hauptfenster weiter', kbd: 'Strg+Umschalt+O', disabled: !canPopOut(activePath), onClick: popOutActive } : null,
                   reveal: { icon: isWeb ? Download : FolderOpen, title: isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen', hint: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen', disabled: !activePath, onClick: () => { if (activePath) void (isExternalNotePath(activePath) ? window.fanotes.externalFile?.reveal(activePath) : window.fanotes.revealInFolder(activePath)) } },
                 }
                 const menuGroups: Array<{ section: string; ids: string[] }> = []
@@ -12125,7 +12199,7 @@ export default function App({ startupBootstrap }: AppProps) {
                       ))}
                       {toolbarProfilesAvailable() && <>
                         {menuGroups.length > 0 ? <span className="editor-menu-separator" role="separator" /> : null}
-                        <button type="button" role="menuitem" onClick={() => { setEditorMenuOpen(false); setToolbarDialog({ kind: 'customize' }) }}><span><SlidersHorizontal size={15} /></span><span><strong>Werkzeugleiste anpassen …</strong><small>Symbole ein- und ausblenden, ordnen, Profile pro Ordner</small></span></button>
+                        <button type="button" role="menuitem" title="Symbole ein- und ausblenden, ordnen, Profile pro Ordner" onClick={() => { setEditorMenuOpen(false); setToolbarDialog({ kind: 'customize' }) }}><SlidersHorizontal size={15} aria-hidden="true" /><span>Werkzeugleiste anpassen …</span></button>
                       </>}
                     </div>}
                   </div>
@@ -12264,6 +12338,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 className={`unified-note-view ${splitTab ? 'is-main-pane' : ''} paper-${isPdfActive ? 'blank' : activePaper} ${drawingOpen ? 'is-inking' : ''} ${isPdfActive ? 'is-pdf-note' : ''}`}
                 viewKey={activeTab.path}
                 showHud={!drawingOpen}
+                hudTurnsOnly={isPdfActive}
                 globalShortcuts={!splitTab || focusedPane === 'main'}
                 onEdgeSwipe={(direction) => void navigateHistory(direction === 'back' ? -1 : 1)}
                 onPointerDownCapture={() => setFocusedPane('main')}
@@ -12274,6 +12349,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     <Suspense fallback={<div className="pdf-note-status"><LoaderCircle className="spin" size={20} /> PDF wird geladen …</div>}>
                       <SafeBoundary name="PDF-Notiz" fallbackTitle="Der PDF-Viewer ist abgestürzt">
                         <PdfNoteView
+                          key={pdfFileTurn}
                           path={activeTab.path}
                           title={activeTab.title}
                           inputDisabled={drawingOpen || activeEntryMutating || activeHeld}
@@ -12562,7 +12638,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     ))}
                   </div>
                 )}
-                <button className="placeholder-command" type="button" onClick={() => setPaletteOpen(true)}><Command size={13} /> Alle Aktionen mit <kbd>Strg P</kbd></button>
+                <button className="placeholder-command" type="button" onClick={() => setPaletteOpen(true)}><Command size={13} /> Alle Aktionen mit <kbd>Strg+P</kbd></button>
               </div>
               )}
             </Suspense>
@@ -12570,7 +12646,7 @@ export default function App({ startupBootstrap }: AppProps) {
           </div>
         </main>
 
-        {inspectorVisible && settings.showOutline && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
+        {inspectorVisible && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
         {addonState.dockOpen && addonState.panels.length > 0 && !glyphenWerkOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Dock" fallbackTitle="Das Add-on-Dock ist abgestürzt"><AddonPanelDock panels={addonState.panels} activeKey={addonState.activePanel} runtime={addonRuntime} onClose={() => addonRuntime.setDockOpen(false)} /></SafeBoundary></Suspense>}
         {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} onQueryChange={setSearchQuery} onOpen={(hit) => { void openSearchHit(hit) }} onClose={() => setSearchOpen(false)} /></Suspense>}
       </div>
@@ -12660,7 +12736,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   className="secondary-button"
                   onClick={() => { void finishShareJoin(chooseShareFolder(shareJoin, folder)) }}
                 >
-                  {folder ? <span data-i18n-ignore="">{folder}</span> : 'Vault-Wurzel'}
+                  {folder ? <span data-i18n-ignore="">{folder}</span> : 'Oberste Ebene'}
                 </button>
               ))}
             </div>
@@ -12778,6 +12854,7 @@ export default function App({ startupBootstrap }: AppProps) {
             doc={toolbarProfiles.doc}
             active={toolbarProfiles.active}
             activePath={activePath ?? null}
+            initialSurface={toolbarDialog.surface}
             onChange={toolbarProfiles.update}
             onClose={() => setToolbarDialog(null)}
           />

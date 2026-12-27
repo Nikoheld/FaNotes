@@ -326,7 +326,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
   )
 
   const blocked = !signedIn
-    ? L('Melde dich unter „Sync“ an, um Konflikte zu lösen. Bis dahin bleiben beide Fassungen erhalten.', 'Sign in under “Sync” to resolve conflicts. Until then both versions are kept.')
+    ? L('Melde dich unter „Konto & Sync“ an, um Konflikte zu lösen. Bis dahin bleiben beide Fassungen erhalten.', 'Sign in under “Account & sync” to resolve conflicts. Until then both versions are kept.')
     : null
   const offlineNote = signedIn && !online
     ? L('Offline. Du kannst den Konflikt trotzdem lösen; die Entscheidung wird hochgeladen, sobald wieder eine Verbindung besteht.', 'Offline. You can still resolve the conflict; the decision is uploaded as soon as a connection is available.')
@@ -364,7 +364,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
                     <span className="conflict-list-copy">
                       <strong>{group.internal ? L('Handschrift-Daten', 'Handwriting data') : groupTitle(group)}</strong>
                       <small>
-                        {[folderOf(group.path) || L('Vault', 'Vault'), group.device ? L(`Kopie von ${group.device}`, `copy from ${group.device}`) : null, formatWhen(group.at)].filter(Boolean).join(' · ')}
+                        {[folderOf(group.path) || L('Oberste Ebene', 'Top level'), group.device ? L(`Kopie von ${group.device}`, `copy from ${group.device}`) : null, formatWhen(group.at)].filter(Boolean).join(' · ')}
                       </small>
                     </span>
                     <span className="conflict-list-action">{pending.has(group.id)

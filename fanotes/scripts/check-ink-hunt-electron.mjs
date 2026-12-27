@@ -2,6 +2,8 @@
 //   1. Ctrl+A in the select tool must not select (and so not delete or move) construction strokes of locked or hidden layers.
 //   2. A scribble with the pen must not delete construction strokes of locked or hidden layers.
 //   3. Undo after deleting a construction layer brings the layer back with its name, colour and lock.
+//   4. What was erased or drawn before a long stroke is saved while the pen draws it; a very full page (inkPageIsHeavy) is
+//      saved once the pen is lifted. Nothing is lost either way.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE).  Run: node scripts/check-ink-hunt-electron.mjs
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -43,7 +45,17 @@ fs.writeFileSync(notePath, serializeFamd('# Jagd\n\n', {
   paperStyle: 'plain',
   textFields: [],
 }))
-const savedInk = () => parseFamd(fs.readFileSync(notePath, 'utf8')).payload?.ink ?? {}
+// 300 strokes of 30 points: over the 8,000 points from which a page counts as very full (INK_PACK_POINTS).
+const FULL = 300
+const fullPath = path.join(profile.vault, 'Voll.famd')
+fs.writeFileSync(fullPath, serializeFamd('# Voll\n\n', {
+  ...emptyFamdPayload(at),
+  ink: { schemaVersion: 1, title: 'Voll', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: at, strokes: Array.from({ length: FULL }, (_, i) => ({ ...line(0.5), points: Array.from({ length: 30 }, (_, k) => point(0.05 + 0.03 * (i % 30) + 0.02 * k / 29, 0.5 + 0.02 * Math.floor(i / 30), k)) })) },
+  paperStyle: 'plain',
+  textFields: [],
+}))
+const inkIn = (file) => parseFamd(fs.readFileSync(file, 'utf8')).payload?.ink ?? {}
+const savedInk = () => inkIn(notePath)
 const layerIdsOf = (ink) => (ink.strokes ?? []).filter((stroke) => stroke.construction === true).map((stroke) => stroke.layerId).sort()
 const wait = async (predicate, timeout = 12_000) => {
   const end = Date.now() + timeout
@@ -108,9 +120,30 @@ try {
       return Array.from({ length: 6 }, (_, j) => ({ x: from.x + (to.x - from.x) * (j + 1) / 6, y: from.y + (to.y - from.y) * (j + 1) / 6 }))
     })
     await drag(scribble)
+    if (fraction > 0.3) continue
+    // The pen goes on at once with a long stroke. What it erased before is saved after 5 s of waiting (inkAutosave.ts), not only
+    // once the pen is lifted or after the longest wait of 20 s, and not at every stroke either.
+    const pen = { button: 'left', pointerType: 'pen', force: 0.5 }
+    const spot = (k) => ({ x: box.x + box.w * 0.75 + 60 * Math.sin(k / 9), y: box.y + box.h * 0.2 + 25 * Math.cos(k / 7) })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...spot(0), buttons: 1, clickCount: 1, ...pen })
+    const down = Date.now()
+    let savedAfter = 0
+    let k = 0
+    while (!savedAfter && Date.now() - down < 14_000) {
+      k += 1
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...spot(k), buttons: 1, ...pen })
+      await sleep(30)
+      if (k % 8 === 0 && !layerIdsOf(savedInk()).includes('open')) savedAfter = Date.now() - down
+    }
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...spot(k), buttons: 0, clickCount: 1, ...pen })
+    check('an erased stroke is saved while the pen draws the next one', savedAfter > 3_500, savedAfter ? `${savedAfter} ms after pen-down` : 'not within 14 s')
+    await sleep(400)
   }
-  await sleep(2500)
-  ink = savedInk()
+  // The scribbles over the two protected layers stay as lines: with them and the long stroke the page is saved completely.
+  // An autosave comes up to 3.4 s after the last lift (0.9 s rest, 2.5 s for an idle moment), so this waits for it and not for a time.
+  const drawn = (doc) => (doc.strokes ?? []).filter((stroke) => !stroke.construction).length
+  ink = await wait(() => { const doc = savedInk(); return drawn(doc) === 4 && !layerIdsOf(doc).includes('open') ? doc : null }) ?? savedInk()
+  check('the long stroke and the two other scribbles are saved too', drawn(ink) === 4, String(drawn(ink)))
   check('control: a pen scribble deletes the stroke of the open layer', !layerIdsOf(ink).includes('open'), JSON.stringify(layerIdsOf(ink)))
   check('a pen scribble does not delete the locked layer stroke', layerIdsOf(ink).includes('locked'), JSON.stringify(layerIdsOf(ink)))
   check('a pen scribble does not delete the hidden layer stroke', layerIdsOf(ink).includes('shut'), JSON.stringify(layerIdsOf(ink)))
@@ -135,6 +168,35 @@ try {
   await page.keyboard.press('Control+Shift+z')
   ink = await wait(() => { const doc = savedInk(); return doc.constructionLayers?.length === 2 && !layerIdsOf(doc).includes('locked') ? doc : null }) ?? savedInk()
   check('redo deletes the layer and its stroke again', ink.constructionLayers?.length === 2 && !layerIdsOf(ink).includes('locked'), JSON.stringify(ink.constructionLayers?.map((layer) => layer.id)))
+
+  // ---- 4. A very full page is saved after the long stroke, not during it ----
+  await page.locator('.file-tree__row', { hasText: 'Voll' }).first().click()
+  await page.locator('.note-tab.active', { hasText: 'Voll' }).waitFor({ timeout: 15_000 })
+  await sleep(2500)
+  // Pen or keyboard is remembered per note.
+  if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) await page.keyboard.press('Control+d')
+  await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+  await sleep(700)
+  await page.keyboard.press('p')
+  await sleep(300)
+  const full = await canvasBox()
+  const count = () => (inkIn(fullPath).strokes ?? []).length
+  check('the full page has its strokes before', count() === FULL, String(count()))
+  await drag(Array.from({ length: 12 }, (_, k) => ({ x: full.x + full.w * 0.2 + k * 10, y: full.y + full.h * 0.2 })))
+  const long = { button: 'left', pointerType: 'pen', force: 0.5 }
+  const way = (k) => ({ x: full.x + full.w * 0.6 + 60 * Math.sin(k / 9), y: full.y + full.h * 0.22 + 25 * Math.cos(k / 7) })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...way(0), buttons: 1, clickCount: 1, ...long })
+  let during = 0
+  let moves = 0
+  for (const end = Date.now() + 10_000; Date.now() < end;) {
+    moves += 1
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...way(moves), buttons: 1, ...long })
+    await sleep(30)
+    if (moves % 8 === 0 && count() !== FULL) during += 1
+  }
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...way(moves), buttons: 0, clickCount: 1, ...long })
+  check('a very full page is not saved while the pen draws a long stroke', during === 0, String(during))
+  check('both strokes on the full page are saved after the pen is lifted', await wait(() => count() === FULL + 2), String(count()))
   await quit(app, page)
 } finally {
   await stop(app, browser)

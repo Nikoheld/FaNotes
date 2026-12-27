@@ -168,7 +168,8 @@ export function NoteExportDialog({ title, kind, sidePages = false, onExport, onC
                 )
               })}
             </div>
-            {current && <small className="note-export-dialog__hint">{current.hint}</small>}
+            {/* The text is about typed notes: a PDF note has its own choices below. */}
+            {current && kind !== 'pdf' && <small className="note-export-dialog__hint">{current.hint}</small>}
             <small className="note-export-dialog__file" data-i18n-ignore>{`${noteExportBaseName(title)}.${FILE_EXTENSION[effective.format]}`}</small>
           </fieldset>
           <fieldset className="note-export-dialog__group" disabled={busy || !paged}>

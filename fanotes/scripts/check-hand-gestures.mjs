@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -189,7 +189,7 @@ writeFileSync(join(probeDir, 'index.html'), `<!doctype html>
   document.getElementById('out').textContent = JSON.stringify(log)
 </script>
 `)
-const chromium = spawn('chromium', [
+const chromium = spawn(process.env.FANOTES_CHROMIUM || 'chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
   '--virtual-time-budget=3000',
   '--dump-dom',
@@ -198,6 +198,7 @@ const chromium = spawn('chromium', [
 let dom = ''
 chromium.stdout.on('data', (chunk) => { dom += chunk })
 const exitCode = await new Promise((resolve) => chromium.on('close', resolve))
+rmSync(probeDir, { recursive: true, force: true })
 assert.equal(exitCode, 0, 'Chromium probe failed')
 const match = dom.match(/<pre id="out">([^<]*)<\/pre>/u)
 assert.ok(match, `probe output missing: ${dom.slice(0, 500)}`)

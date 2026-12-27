@@ -26,6 +26,7 @@ const {
   pdfColumnCentreScrollLeft,
   pdfFitPageZoom,
   pdfFitWidthZoom,
+  pdfPageInView,
   pdfPageTopScrollTop,
   pdfScrollTopWithoutGap,
   pdfZoomModeForZoom,
@@ -271,6 +272,17 @@ assert.equal(pdfScrollTopWithoutGap({ scrollTop: 40 }, 55, { top: 197, height: 5
 assert.equal(pdfScrollTopWithoutGap({ scrollTop: 40 }, 55, { top: 55 + PDF_FIT_GUTTER, height: 520 }), 40)
 assert.equal(pdfScrollTopWithoutGap({ scrollTop: 900 }, 55, { top: -400, height: 520 }), 900)
 assert.equal(pdfScrollTopWithoutGap({ scrollTop: 40 }, 55, { top: 197, height: 0 }), 40, 'a page without a size moves nothing')
+
+// The page number names the page that is seen best. Pages of 1000 px with a gap of 10, a window of 600 px.
+{
+  const at = (scroll, current, height = 1000, window = 600) => pdfPageInView(20, (index) => ({ top: index * (height + 10) - scroll, bottom: index * (height + 10) + height - scroll }), 0, window, current)
+  assert.equal(at(0, 1), 1)
+  assert.equal(at(600, 1), 1, 'page 1 still fills more')
+  assert.equal(at(800, 1), 2)
+  assert.equal(at(1010 * 19, 1), 20)
+  assert.equal(at(0, 1, 250), 1, 'two whole pages in view: the current one stays')
+  assert.equal(at(0, 2, 250), 2, 'two whole pages in view: the current one stays')
+}
 
 await server.close()
 console.log('pdf-camera ok')

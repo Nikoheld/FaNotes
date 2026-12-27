@@ -215,7 +215,9 @@ export function usePdfFind(options: Options) {
     const scroller = resolvePaperZoomScroller(view) ?? scrollParentOf(view)
     if (!scroller) return false
     const area = scroller.getBoundingClientRect()
-    const dx = rect.left + rect.width / 2 - (area.left + area.width / 2)
+    // Sideways only when the hit is not in view: the sheet has room beside it, so centring a hit near an edge pushed the page half out of the window.
+    const inView = rect.left >= area.left + 8 && rect.left + rect.width <= area.left + scroller.clientWidth - 8
+    const dx = inView ? 0 : rect.left + rect.width / 2 - (area.left + area.width / 2)
     const dy = rect.top + rect.height / 2 - (area.top + area.height / 2)
     if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
       scroller.scrollBy({ left: dx, top: dy, behavior: 'auto' })

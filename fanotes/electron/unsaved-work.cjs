@@ -208,6 +208,14 @@ const inkStampOf = (payload) => {
   }
 }
 
+/** Two pages of one note from the same window: the one drawn later holds what the other holds. */
+const isLaterInk = (item, known) => {
+  const [stamp, other] = [inkStampOf(item.data), inkStampOf(known.data)]
+  return stamp !== null && (other === null || stamp > other)
+}
+/** `base`: the page this window saved last. One from before that is in the file already. Not to be asked of a page of another device: its clock may be ahead. */
+const isSavedInk = (item) => typeof item.base === 'string' && (inkStampOf(item.data) ?? '') <= item.base
+
 const isPdf = (notePath) => /\.pdf$/iu.test(notePath)
 const folderOf = (notePath) => notePath.split('/').slice(0, -1).join('/')
 const stemOf = (notePath) => (notePath.split('/').pop() ?? notePath).replace(/\.[^.]+$/u, '')
@@ -224,7 +232,7 @@ async function openParts(note, io) {
   if (note.ink && !note.ink.context) {
     const stored = await orMissing(io.readInk(note.path))
     const stamp = stored?.updatedAt ?? null
-    if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: note.ink.base !== undefined ? stamp === note.ink.base : stored === null }
+    if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: note.ink.base !== undefined ? stamp === note.ink.base : stored === null, version: stored ? stored.inkVersion : '' }
   }
   if (note.sidePages) {
     const disk = await orMissing(io.readSidePages(note.path))
@@ -248,7 +256,12 @@ async function restoreInPlace(note, parts, io) {
   if (parts.text) await io.writeText(note.path, note.text.data.content)
   if (parts.sidePages) await io.writeSidePages(note.path, note.sidePages.data.source)
   if (parts.ink) {
-    const saved = await io.saveInk({ ...note.ink.data, noteRelativePath: note.path })
+    // The file was the page these strokes were drawn on when it was looked at (`inPlace`): the save starts from the name it has
+    // now, so what another device writes meanwhile stays, and what was erased does not come back. The name of the last session
+    // (`inkBase`) means nothing any more.
+    const { inkBase: _inkBase, ...page } = note.ink.data
+    const { version } = parts.ink
+    const saved = await io.saveInk({ ...page, ...(typeof version === 'string' ? { inkBase: version } : {}), noteRelativePath: note.path })
     // The first ink of a note also adds its marker to the text, which the closing window never got to.
     if (!isPdf(note.path) && saved?.id) {
       const text = await io.readText(note.path)
@@ -397,4 +410,4 @@ async function exportBatch(items, parent, { folderName, serializeFamd, stripPayl
   return directory
 }
 
-module.exports = { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, groupByNote, inkStampOf, restoreBatch, sameText }
+module.exports = { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, groupByNote, inkStampOf, isLaterInk, isSavedInk, restoreBatch, sameText }

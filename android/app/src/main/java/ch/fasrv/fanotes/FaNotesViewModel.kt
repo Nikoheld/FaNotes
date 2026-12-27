@@ -2070,14 +2070,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         shownPage.left = open.value?.takeIf { keep }?.let {
             LeftNote(graph.boundVault(), it, markdown.value, foldedHeadings.value, session.document, noteTextFieldBase?.takeIf { base -> base.first == it.path }?.second)
         }
+        val before = shownPage
         shownPage = ShownPage()
+        before.turned.complete(Unit)
     }
 
     private fun turnSplit(keep: Boolean = true) {
         shownSplit.left = splitNote?.takeIf { keep }?.let {
             LeftNote(graph.boundVault(), it, splitMarkdown.value, splitFolded.value, splitSession.document, splitTextFieldBase?.takeIf { base -> base.first == it.path }?.second)
         }
+        val before = shownSplit
         shownSplit = ShownPage()
+        before.turned.complete(Unit)
     }
 
     /** The note was only read again, and its text is the one the page still shows. */
@@ -2928,6 +2932,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val splitSaveMutex = Mutex()
 
+    /** Set while the files of a conflict change under the split ([resolveConflict]): its saves wait for the end. */
+    private var splitChoice: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    /** How often the split's unsaved work went into the copy of such a choice. */
+    private var splitWorkTaken = 0
+
     /** Every move and rename of this run, old to new path, in order (see [writeSplit]). */
     private val relocations = ArrayList<Pair<String, String>>()
 
@@ -2937,6 +2947,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * shows the note as it is on disk again. Throws when nothing could be written.
      */
     private suspend fun writeSplit(asked: OpenNote, text: String, document: ch.fasrv.fanotes.ink.InkDocument, reloadOnConflict: Boolean = true) {
+        splitChoice?.let { choice ->
+            val taken = splitWorkTaken
+            choice.await()
+            // The work is in the conflict copy, and the pane shows the chosen version: this older text may not go over it.
+            if (taken != splitWorkTaken) return
+        }
         splitAutosaveLimit.taken()
         val known = relocations.size
         withContext(kotlinx.coroutines.NonCancellable) {
@@ -3669,11 +3685,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 insertNoteOf(markdown.value, session.document, note.payload)
             }
         }
+        override fun takeBackRubbing() = beforePageChange()
         override suspend fun saveForInsert(): Boolean {
             runCatching { saveNow() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             return !dirty
         }
         override fun showInserted(stamp: InsertTarget, result: ch.fasrv.fanotes.desk.InsertedNote): Boolean {
+            beforePageChange()
             if (insertTarget?.revision != stamp.revision) return false
             session.updateDocument(result.document)
             noteInsert.history.let { history ->
@@ -3836,7 +3854,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         noteChanged()
     }
 
+    /**
+     * Set by the page on show and by the split: takes a finger's running rubbing back ([InkSurfaceView.takeBackRubbing]). Called
+     * before the program changes that page, because a palm's lines can only go back to the page they were taken from.
+     */
+    var beforePageChange: () -> Unit = {}
+    var beforeSplitChange: () -> Unit = {}
+
     fun clearInk() {
+        beforePageChange()
         session.clearInk(isoNow())
         noteChanged()
     }
@@ -3846,6 +3872,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun insertSection(y: Double): String {
+        beforePageChange()
         val before = session.document
         val edit = ch.fasrv.fanotes.ink.insertSectionWithPictures(before, y, sectionPictureSpans(), textBoxes = sectionTextBoxSpans(before))
         val next = edit.document
@@ -3919,6 +3946,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun toggleSectionOf(target: ch.fasrv.fanotes.ink.InkSession, id: String) {
         val onOpenNote = target === session
+        if (onOpenNote) beforePageChange() else beforeSplitChange()
         val onSplitNote = !onOpenNote && target === splitSession && splitNote?.let { it.path != open.value?.path && it.kind != NoteKind.PDF } == true
         val sheets = when {
             onOpenNote -> placedSheets()
@@ -5444,6 +5472,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         aiAreaSelecting.value = false
         pageToolAction = null
         noteInsert.textHeight = null
+        beforePageChange = {}
     }
     val aiActions = AiActionsController(
         scope = viewModelScope,
@@ -7415,12 +7444,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadSplit(path: String, reload: Boolean = false) {
+        startSplit(path, reload)
+    }
+
+    private fun startSplit(path: String, reload: Boolean): Job? {
         // A restored workspace names the split before its note is read (A-14): a split without a note still loads.
-        if (path.isBlank() || (!reload && path == splitPath.value && splitNote != null)) return
+        if (path.isBlank() || (!reload && path == splitPath.value && splitNote != null)) return null
         val generation = ++splitGeneration
         val hold = graph.noteGate.hold(editorFiles(path))
         val saves = splitSaveGeneration
-        viewModelScope.launch {
+        return viewModelScope.launch {
             val read = try {
                 withContext(Dispatchers.IO) { hold.take(); readForPane(path, shown = splitNote?.path == path) }
             } catch (error: Exception) {
@@ -7433,6 +7466,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (reload && (splitUnsaved.value || saves != splitSaveGeneration || splitSession.livePoints.isNotEmpty())) return@launch
             awaitPenUp(splitSession, ::splitChanged)
             if (generation != splitGeneration) return@launch
+            if (reload && splitUnsaved.value) return@launch
             // Text typed into the old split note while this one was read is written to its note first, not replaced.
             var rounds = 0
             while (splitUnsaved.value) {
@@ -7482,7 +7516,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (read.missing != null) graph.busy.clear(SPLIT_BUSY_OWNER)
             refreshSplitBackdrop(note)
             persistWorkspace()
-        }.invokeOnCompletion { hold.release() }
+        }.also { it.invokeOnCompletion { hold.release() } }
     }
 
     fun toggleSplitSection(id: String) {
@@ -7966,77 +8000,234 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun sameNoteText(open: String, disk: String?): Boolean =
         disk != null && open.replace("\r\n", "\n").trimEnd('\n') == disk.replace("\r\n", "\n").trimEnd('\n')
 
+    /**
+     * Applies the choice made in the conflict review. Unsaved work of the note, in whichever pane shows it, survives:
+     * what the chosen version would replace is written to one complete conflict copy first (text, strokes, boxes, links),
+     * anything else is saved to the note first. No save of the panes runs between that and the change of the files, and
+     * what is written or drawn until the chosen version is on screen goes into the same copy. When the work cannot be
+     * kept, the files stay as they are and the note stays open and unsaved.
+     */
     fun resolveConflict(conflict: SyncConflict, choice: String) {
         viewModelScope.launch {
-            // Unsaved edits of the open note must survive the choice: other notes are untouched, a plain markdown
-            // note keeps them as a conflict copy of their own, anything else is saved before the files change.
-            val openNote = open.value?.takeIf { it.path == conflict.path }
-            var pendingText: String? = null
-            val localDocument = session.document
-            if (openNote != null && dirty) {
-                // An edit that left the text as it is on disk (a pen stroke, a moved box) has nothing to keep as a text
-                // copy: the reload would drop it. It is saved like any other note's edit, before the files change.
-                val textOnDisk = if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path)) {
-                    withContext(Dispatchers.IO) { runCatching { graph.vault.read(conflict.path)?.decodeToString() }.getOrNull() }
-                } else null
-                if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path) && openNote.kind != NoteKind.PDF && sameNoteText(markdown.value, textOnDisk).not()) {
-                    pendingText = markdown.value
-                } else {
-                    val saved = try { saveNow(); !dirty } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) { false }
-                    if (!saved) {
+            var rounds = 0
+            while (true) {
+                val pane = paneOfConflict(conflict.path)
+                if (pane != null && pane.waits && !choiceReplacesWork(pane, conflict.path, choice)) {
+                    val saved = try { pane.save(); true } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) { false }
+                    if (!saved || (pane.waits && ++rounds >= SAVE_ROUNDS)) {
                         message.value = "Die Notiz konnte nicht gespeichert werden."
                         return@launch
                     }
+                    if (pane.waits) continue
                 }
-            }
-            val now = java.time.Instant.now()
-            val deviceName = graph.deviceName()
-            var keptCopy: String? = null
-            var inkCopyFailed = false
-            val messageText = withContext(Dispatchers.IO) {
-                runCatching {
-                    keptCopy = ch.fasrv.fanotes.vault.resolveConflictKeepingPending(
-                        graph.vault, conflict.path, conflict.copyPath, choice, pendingText, now, deviceName,
-                    ) { copy -> kotlinx.coroutines.runBlocking { graph.engine.markDeleted(copy) } }
-                    // The copy is the complete local version: the ink goes beside its text, in the note's own format.
-                    val copy = keptCopy
-                    if (copy != null && localDocument.strokes.isNotEmpty()) {
-                        try {
-                            graph.store.save(graph.store.readNote(copy), localDocument, pendingText.orEmpty())
-                        } catch (error: Exception) {
-                            inkCopyFailed = true
-                        }
-                    }
-                    if (keptCopy != null) "Konflikt gelöst. Deine ungespeicherten Änderungen liegen in einer Konfliktkopie."
-                    else "Konflikt gelöst."
-                }.getOrElse { "Der Konflikt konnte nicht gelöst werden." }
-            }
-            if (inkCopyFailed) {
-                // The files are resolved, but the strokes are only in this editor: it stays open and unsaved.
-                refreshTree()
-                message.value = "Die Striche konnten nicht in die Konfliktkopie gespeichert werden. Die Notiz bleibt geöffnet."
-                return@launch
-            }
-            val resolved = messageText.startsWith("Konflikt gelöst.")
-            if (resolved) {
-                // An insertion that was not saved yet is in the kept copy now, with its pictures.
-                if (keptCopy != null) graph.pendingInserts.settled(conflict.path)
-                if (conflictReview.value?.copyPath == conflict.copyPath) conflictReview.value = null
-                graph.engine.dismissConflict(conflict.copyPath)
-                graph.engine.notifyLocalChange()
-                refreshTree()
-                if (open.value?.path == conflict.path) {
-                    if (keptCopy != null && pendingText == markdown.value) {
-                        // The unsaved edit is in the kept copy: the reload replaces it instead of keeping it open.
-                        saveJob?.cancel()
-                        dirty = false
-                        unsaved.value = false
-                        graph.busy.clear(EDITOR_BUSY_OWNER)
-                    }
-                    openPath(conflict.path, force = true, replacesChangedFile = true)
+                val done = saveMutex.withLock {
+                    withContext(kotlinx.coroutines.NonCancellable) { withSplitHeld(pane) { chooseVersion(pane, conflict, choice) } }
                 }
+                if (done) return@launch
             }
-            message.value = messageText
+        }
+    }
+
+    /** A pane that shows the note of a conflict. */
+    private inner class ConflictPane(val split: Boolean) {
+        val note get() = if (split) splitNote else open.value
+        val text get() = if (split) splitMarkdown.value else markdown.value
+        val document get() = if (split) splitSession.document else session.document
+        /** Unsaved work waits here. */
+        val waits get() = if (split) splitUnsaved.value else dirty
+        /** Counts every kind of edit: a letter, a stroke, a box. */
+        val edits get() = if (split) splitSaveGeneration else editRevision
+        val page get() = if (split) shownSplit else shownPage
+        /** Changes when a note is asked for in this pane. */
+        val asked get() = if (split) splitGeneration else openGeneration
+
+        suspend fun save() {
+            if (!split) return saveNow()
+            try { flushSplitNow() } catch (error: Exception) { scheduleSplitSave(); throw error }
+        }
+
+        /** All of the work is in the conflict copy. */
+        fun taken() {
+            if (split) {
+                splitSaveJob?.cancel()
+                splitWorkTaken += 1
+                splitUnsaved.value = false
+                graph.busy.clear(SPLIT_BUSY_OWNER)
+            } else {
+                saveJob?.cancel()
+                dirty = false
+                unsaved.value = false
+                graph.busy.clear(EDITOR_BUSY_OWNER)
+            }
+        }
+
+        fun reload(path: String): Job? =
+            if (split) startSplit(path, reload = true) else { openPath(path, force = true, replacesChangedFile = true); openJob }
+    }
+
+    private fun paneOfConflict(path: String): ConflictPane? {
+        fun shows(note: OpenNote?) = note != null && (note.path == path || isInkFileOf(note, path))
+        return if (shows(open.value)) ConflictPane(split = false) else if (shows(splitNote)) ConflictPane(split = true) else null
+    }
+
+    private fun isInkFileOf(note: OpenNote, path: String) =
+        path.endsWith(".famd") && !ch.fasrv.fanotes.vault.isFanotePath(note.path) && (note.path == path || companionPath(note.path, ".famd") == path)
+
+    /** Whether the file that changes is the one the unsaved work would be saved to: then a save would not keep it. */
+    private suspend fun choiceReplacesWork(pane: ConflictPane, path: String, choice: String): Boolean {
+        val note = pane.note ?: return false
+        if (ch.fasrv.fanotes.vault.isFanotePath(note.path)) return choice != "remote" && note.kind != NoteKind.PDF
+        if (isInkFileOf(note, path)) return choice != "remote"
+        if (!ch.fasrv.fanotes.desk.isMarkdownConflictPath(path) || note.kind == NoteKind.PDF) return false
+        // An edit that left the text as it is on disk (a stroke, a moved box) is saved beside it, in a file that stays.
+        val onDisk = withContext(Dispatchers.IO) { runCatching { graph.vault.read(path)?.decodeToString() }.getOrNull() }
+        return !sameNoteText(pane.text, onDisk)
+    }
+
+    /** The saves of the split wait while [work] runs, and the one that was running is over. */
+    private suspend fun withSplitHeld(pane: ConflictPane?, work: suspend () -> Boolean): Boolean {
+        if (pane?.split != true) return work()
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        splitChoice = held
+        return try {
+            splitSaveMutex.withLock { }
+            work()
+        } finally {
+            splitChoice = null
+            held.complete(Unit)
+        }
+    }
+
+    /** False: the pane shows another note by now, or has work that must be saved first. Nothing has changed then. */
+    private suspend fun chooseVersion(pane: ConflictPane?, conflict: SyncConflict, choice: String): Boolean {
+        val shown = pane?.note
+        if (paneOfConflict(conflict.path)?.split != pane?.split) return false
+        if (pane != null && pane.waits && !choiceReplacesWork(pane, conflict.path, choice)) return false
+        val asked = pane?.asked
+        var copy: WorkInCopy? = null
+        if (pane != null && shown != null && pane.waits) {
+            copy = WorkInCopy(pane, shown.path)
+            if (!copy.write()) {
+                copy.discard()
+                message.value = "Die Notiz konnte nicht gespeichert werden."
+                return true
+            }
+        }
+        val chosen = withContext(Dispatchers.IO) {
+            runCatching {
+                // What was saved but is not in the archive yet is in the copy too: it must not become a second one.
+                if (copy != null && ch.fasrv.fanotes.vault.isFanotePath(conflict.path)) graph.fanoteWorkspace.pack(conflict.path)
+                ch.fasrv.fanotes.vault.resolveConflictFiles(graph.vault, conflict.path, conflict.copyPath, choice) { gone ->
+                    kotlinx.coroutines.runBlocking { graph.engine.markDeleted(gone) }
+                }
+            }.isSuccess
+        }
+        if (!chosen) {
+            copy?.discard()
+            refreshTree()
+            message.value = "Der Konflikt konnte nicht gelöst werden."
+            return true
+        }
+        if (conflictReview.value?.copyPath == conflict.copyPath) conflictReview.value = null
+        graph.engine.dismissConflict(conflict.copyPath)
+        graph.engine.notifyLocalChange()
+        refreshTree()
+        if (pane != null && shown != null) showChosen(pane, shown.path, asked, copy)
+        message.value = if (copy != null) "Konflikt gelöst. Deine ungespeicherten Änderungen liegen in einer Konfliktkopie." else "Konflikt gelöst."
+        return true
+    }
+
+    /** Reads the note again. Work done until it is on screen goes into [copy]; without one, its own save makes it. */
+    private suspend fun showChosen(pane: ConflictPane, path: String, askedBefore: Int?, copy: WorkInCopy?) {
+        var asked = askedBefore
+        while (true) {
+            if (copy != null) {
+                // Not written: the work stays open and unsaved, and its save finds the changed file.
+                if (pane.note?.path == path && pane.waits && !copy.write()) return
+                // An insertion that was not saved yet is in the copy, with its pictures.
+                graph.pendingInserts.settled(path)
+                if (pane.note?.path == path) pane.taken()
+            }
+            // The user asked for another note meanwhile: that one comes, not this one.
+            if (pane.note?.path != path || pane.asked != asked) return
+            val page = pane.page
+            val reading = pane.reload(path) ?: return
+            asked = pane.asked
+            kotlinx.coroutines.selects.select<Unit> {
+                page.turned.onAwait { }
+                reading.onJoin { }
+            }
+            // The page is turned in the middle of the opening: that step ends first.
+            kotlinx.coroutines.yield()
+            if (pane.page !== page || copy == null || !pane.waits) return
+        }
+    }
+
+    /** The unsaved work of [pane] as one complete note beside [path]. */
+    private inner class WorkInCopy(private val pane: ConflictPane, private val path: String) {
+        private val made = java.util.concurrent.CopyOnWriteArrayList<String>()
+        private var note: OpenNote? = null
+        private var edits = -1
+
+        /** Writes until the copy has everything. False: it could not be written. */
+        suspend fun write(): Boolean {
+            while (true) {
+                if (!pane.split) flushPendingKeystrokes()
+                val now = pane.note?.takeIf { it.path == path } ?: return note != null
+                if (note != null && edits == pane.edits) return true
+                val text = pane.text
+                val document = pane.document
+                val seen = pane.edits
+                try {
+                    note = withContext(Dispatchers.IO) { put(now.copy(markdown = text), text, document) }
+                } catch (error: Exception) {
+                    graph.deviceJournal.saveFailed(path, error)
+                    return false
+                }
+                edits = seen
+            }
+        }
+
+        private fun put(now: OpenNote, text: String, document: ch.fasrv.fanotes.ink.InkDocument): OpenNote {
+            val had = note
+            val archive = ch.fasrv.fanotes.vault.isFanotePath(path)
+            val written = if (had != null) {
+                graph.store.save(had.copy(payload = now.payload), document, text)
+            } else {
+                val store = if (archive) graph.store else ch.fasrv.fanotes.vault.NoteStore(BesideNote(graph.vault, now, made), graph::noteSaved)
+                val target = try {
+                    // A stamp no file has: the store takes the note for changed on disk and writes its complete conflict copy.
+                    store.save(now.copy(diskStamp = ch.fasrv.fanotes.vault.NoteDiskStamp("", "")), document, text, guardDisk = true)
+                    throw IllegalStateException("No conflict copy was written.")
+                } catch (copied: ch.fasrv.fanotes.vault.NoteChangedOnDiskException) {
+                    copied.conflictPath
+                }
+                if (archive) made += target
+                graph.store.readNote(target)
+            }
+            // The pictures go into the archive when it is packed.
+            if (archive) graph.fanoteWorkspace.pack(written.path, force = true)
+            return written
+        }
+
+        /** The choice was not made: the work is still open, and its copy would be a second one. */
+        suspend fun discard() = withContext(Dispatchers.IO) {
+            for (file in made.distinct()) runCatching {
+                if (ch.fasrv.fanotes.vault.isFanotePath(file)) graph.store.delete(file)
+                else if (graph.vault.exists(file)) graph.vault.delete(file)
+            }
+            Unit
+        }
+    }
+
+    /** The vault for writing a copy of [note]: its ink file reads as changed, and [made] lists what was written. */
+    private class BesideNote(private val vault: ch.fasrv.fanotes.vault.VaultIo, note: OpenNote, private val made: MutableList<String>) : ch.fasrv.fanotes.vault.VaultIo by vault {
+        private val ink = if (note.path.endsWith(".famd")) note.path else companionPath(note.path, ".famd")
+        override fun read(path: String): ByteArray? = if (path == ink) null else vault.read(path)
+        override fun isReadOnly(path: String) = false
+        override fun write(path: String, bytes: ByteArray) {
+            made += path
+            vault.write(path, bytes)
         }
     }
 

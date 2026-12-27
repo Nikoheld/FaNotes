@@ -11,6 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { endWithCheck } from './end-with-check.mjs'
 import { connectApp } from './connect-app.mjs'
+import noLiveHost from './no-live-host.cjs'
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const electronBinary = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -81,10 +82,11 @@ export const createProfile = (prefix, extraSettings = {}) => {
  * be held by an app still shutting down from the previous check (CI 2026-12-11: "Electron did not open a debugging port").
  * `command`: another program than Electron itself; `keepDisplay`: the X server stays until stop(), for an app that starts itself again.
  */
-export const launch = (profile, extraArgs = [], { command, keepDisplay = false } = {}) => {
+/** The live host is blocked, unless the check maps it itself (startSyncFront) or asks for it with `liveHost: true`. */
+export const launch = (profile, extraArgs = [], { command, keepDisplay = false, liveHost = false } = {}) => {
   const program = command ?? [electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, '--remote-debugging-port=0', '--no-sandbox']
-  const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', ...(keepDisplay ? ['sh', '-c', '"$@"; exec sleep 600', 'sh'] : []), ...program, ...extraArgs], {
-    env: { ...process.env, HOME: profile.home, XDG_CONFIG_HOME: profile.configHome, XDG_RUNTIME_DIR: profile.runtime, FANOTES_TEST_DIALOGS: profile.dialogs, FANOTES_TEST_EXTERNAL: profile.external, FANOTES_TEST_DIAG: '1' },
+  const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', ...(keepDisplay ? ['sh', '-c', '"$@"; exec sleep 600', 'sh'] : []), ...program, ...noLiveHost.withLiveHostBlocked(extraArgs, liveHost)], {
+    env: { ...process.env, HOME: profile.home, XDG_CONFIG_HOME: profile.configHome, XDG_RUNTIME_DIR: profile.runtime, FANOTES_TEST_DIALOGS: profile.dialogs, FANOTES_TEST_EXTERNAL: profile.external, FANOTES_TEST_DIAG: '1', ...(liveHost ? { FANOTES_TEST_LIVE_HOST: '1' } : {}) },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   })
@@ -219,7 +221,7 @@ export const dismissNotices = async (page) => {
   await page.locator('button:has-text("Ausschalten")').first().click({ timeout: 2500 }).catch(() => {})
 }
 
-export const SYNC_HOST = 'fanotes.fasrv.ch'
+export const SYNC_HOST = noLiveHost.LIVE_HOST
 
 /**
  * The real fanotes-site/server.mjs on a spare local port with temp data directories. The desktop renderer
@@ -276,11 +278,11 @@ export const startSite = async (profileBase, preferredPort = Number(process.env.
 }
 
 /**
- * Launch argument for an app that syncs with a local server: the real sync host does not resolve. routeSyncTo starts
+ * What launch() passes by default, for checks that put their arguments together: the real sync host does not resolve. routeSyncTo starts
  * only once the window is there, and an app that is already signed in asks before that; the real server would end the
  * synthetic session (401). Unreachable means offline, which the app retries.
  */
-export const NO_REAL_SYNC_HOST = `--host-resolver-rules=MAP ${SYNC_HOST} ~NOTFOUND`
+export const NO_REAL_SYNC_HOST = noLiveHost.LIVE_HOST_BLOCK
 
 /** Sends every request the page makes to https://fanotes.fasrv.ch to the local site instead. */
 export const routeSyncTo = async (page, site) => {

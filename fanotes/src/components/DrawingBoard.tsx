@@ -370,7 +370,7 @@ import {
 } from '../lib/inkWindowPlan'
 import { mapClientToSheet } from '../lib/paperCanvas'
 import { watchPointerLift } from '../lib/tapLift'
-import { autosaveDelayMs } from '../lib/inkAutosave'
+import { autosaveDelayMs, autosaveWaitsForStroke } from '../lib/inkAutosave'
 import { noteMoveTurn } from '../lib/noteMoves'
 import { inkAfterPause, isPalmBesidePause, pausedInkPointer, penRestsOn, type PausedInkPointer } from '../lib/inkPointerSession'
 import {
@@ -1165,8 +1165,8 @@ export type DrawingSaveResult =
 
 export type DrawingBoardHandle = {
   flush: () => Promise<void>
-  /** The strokes of a board whose page is still not read, as the save it may not make. Null when nothing is held back. */
-  unsavedInk: () => DrawingSavePayload | null
+  /** The strokes of a board whose page is still not read, as the save it may not make. Null when nothing is held back. `closing`: the page of a read board, too. */
+  unsavedInk: (closing?: boolean) => DrawingSavePayload | null
   refreshTraining: () => Promise<void>
   supportSnapshot?: () => { tool: string; inkMode: string }
   applySupportTool?: (tool: string) => void
@@ -8068,6 +8068,39 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inline, inputActive, markPenContact, tool])
 
+  /**
+   * Paper and section room around ink that lands with one tap: a figure at the edge was cut off until the next stroke.
+   * Only what reaches past the sheet grows it. The margin a pen gets near an edge is for writing on, a figure is finished.
+   */
+  const makeRoomForPlaced = useCallback((strokes: readonly InkStroke[]) => {
+    const extentOf = (stroke: InkStroke) => {
+      const drawn = inkExtentOf(stroke)
+      if (drawn) return drawn
+      const line = strokePointBounds(stroke.points)
+      const x = stroke.baseWidth / 2 / Math.max(1, sourceWidthRef.current)
+      const y = stroke.baseWidth / 2 / Math.max(1, sourceHeightRef.current)
+      return { minX: line.minX - x, minY: line.minY - y, maxX: line.maxX + x, maxY: line.maxY + y }
+    }
+    const box = () => {
+      const all = strokes.map(extentOf)
+      return {
+        minX: Math.min(...all.map((extent) => extent.minX)), minY: Math.min(...all.map((extent) => extent.minY)),
+        maxX: Math.max(...all.map((extent) => extent.maxX)), maxY: Math.max(...all.map((extent) => extent.maxY)),
+      }
+    }
+    const over = (value: number) => value > 1 ? value : undefined
+    // Far corner first, then the near one: the sheet can grow to the left too, and moves the ink along.
+    const far = box()
+    ensureWriteRoom(over(far.maxY), over(far.maxX))
+    // To the left only by what sticks out: ensureWriteRoom adds the pen's margin, and that much more paper pushed pictures
+    // on the right against the end of the writing column. Not up: growing there shifts ink and sections against the text.
+    const near = box()
+    if (near.minX < 0) ensureWriteRoom(undefined, near.minX + WRITE_MARGIN_X / Math.max(1, sourceWidthRef.current))
+    const now = box()
+    const corner = strokes[0].points[0]
+    ensureSectionRoom({ ...strokes[0], points: [{ ...corner, y: Math.max(corner.y, now.minY) }, { ...corner, y: now.maxY }] })
+  }, [ensureSectionRoom, ensureWriteRoom, inkExtentOf])
+
   /** Puts the point-canvas drawing on the page as plain ink lines centred on `center` (0–1 page coordinates). */
   const placePointDrawingAt = useCallback((center: StrokePoint) => {
     const drawing = pointDrawingRef.current
@@ -8111,9 +8144,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
     setDirty(true)
     updateHistoryState()
+    makeRoomForPlaced(strokes)
     scheduleRedraw()
     return true
-  }, [artBrush, artColor, artEffect, artOpacity, artWidth, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, figureSize, inkMode, penColor, penWidth, scheduleRedraw, setDirty, sourceHeight, sourceWidth, updateHistoryState])
+  }, [artBrush, artColor, artEffect, artOpacity, artWidth, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, figureSize, inkMode, makeRoomForPlaced, penColor, penWidth, scheduleRedraw, setDirty, sourceHeight, sourceWidth, updateHistoryState])
 
   /** Test-only: a check sets `window.__inkDropTrace = []` and reads which guard ended a pointer-down without a stroke. Costs one property read. */
   const traceInkDrop = (reason: string): undefined => {
@@ -8164,7 +8198,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
     setDirty(true)
     updateHistoryState()
-  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, setDirty, updateHistoryState])
+    makeRoomForPlaced([stroke])
+  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, makeRoomForPlaced, setDirty, updateHistoryState])
 
   /** The next press of the tip draws a stroke: no eraser, lasso, stamp or anything else that is placed. */
   plainPenRef.current = () => tool === 'pen' && !selectionMode && !sectionPlacing && !tapToolRef.current
@@ -11041,8 +11076,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       throw new Error('Die Handschrift ändert sich noch – bitte kurz warten und erneut speichern.')
     },
-    unsavedInk: () => {
-      if (!inkPendingRef.current) return null
+    unsavedInk: (closing = false) => {
+      if (!inkPendingRef.current) return closing && !inkLoadBlocksSave() && inkPagePersists(strokesRef.current.length, inkRecordExists()) ? drawingPayload() : null
       // Strokes that still wait for the page go on the board now: from there they can be kept.
       if (pendingInkPointerRef.current.length) {
         inkReadyRef.current = true
@@ -12587,8 +12622,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     let saveTimer = 0
     const waitForRest = () => {
       saveTimer = window.setTimeout(() => {
-        // The page grew at pen-down and the pen still writes: it is saved once, with the stroke (or after the longest wait).
-        if (activeStrokeRef.current && autosaveDelayMs(performance.now(), dirtySinceRef.current) > 0) {
+        if (activeStrokeRef.current && autosaveWaitsForStroke(performance.now(), dirtySinceRef.current, lastPenStroke.at, () => inkPageIsHeavy(strokesRef.current))) {
           waitForRest()
           return
         }
