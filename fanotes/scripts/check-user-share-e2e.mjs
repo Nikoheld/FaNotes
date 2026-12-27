@@ -93,13 +93,17 @@ try {
     }
     throw new Error('link route done')
   }
+  const foundFriend = () => pageO.locator('.share-user-dialog .share-user-status', { hasText: 'Gefunden: ben.k' }).waitFor({ timeout: 30_000 })
+  /** The share is at the server once the app says so; how long that takes depends on the machine. */
+  const shared = () => until(async () => (await toasts(pageO)).some((text) => /wurde mit ben\.k geteilt/u.test(text)), 'shared', 60_000)
+    .catch(async (error) => { throw new Error(`${error.message}; dialog: ${(await shareDialogState(pageO)).slice(0, 300)}; toasts: ${JSON.stringify(await toasts(pageO)).slice(0, 300)}`) })
   // ---- decline first (an unknown sender needs approval): the friend declines, the owner sees it and removes the entry ----
   await contextOn(pageO, 'Plain')
   await pageO.locator('.file-tree__share-choice', { hasText: 'Mit FaNotes-Benutzer teilen' }).click()
   await pageO.locator('.share-user-dialog input[type=text]').fill('ben.k')
-  await sleep(1800)
+  await foundFriend()
   await pageO.locator('.share-user-dialog .primary-button', { hasText: 'Teilen' }).click()
-  await sleep(2000)
+  await shared()
   await pageO.keyboard.press('Escape')
   ok('friend sees the request', await until(async () => (await pageF.locator('.shared-with-me__request').count()) > 0, 'request 1', 90_000).then(() => true, () => false))
   await pageF.locator('.shared-with-me__request .secondary-button', { hasText: 'Ablehnen' }).first().click()
