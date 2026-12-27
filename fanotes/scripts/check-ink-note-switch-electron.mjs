@@ -4,6 +4,8 @@
 //   2. the pen is on the sheet when the switch would happen: the stroke is whole
 //   3. a stroke that takes longer than any wait of the app (12 s): the note changes only after it, and it is whole
 //   4. the way back, where the picture of the note is shown before its board: a stroke made on that picture is that note's
+//   7. a stroke on that picture, and then the note does not open after all (the other one is clicked again), or is left before it
+//      has its board: the message says that the stroke waits, and it is on its note, once, as soon as that is opened
 //   5. the old order, forced: the waiting for the leaving note is taken out, its board goes with the pen down and strokes unsaved
 //      while the next note is open already. Every save still writes the note its board was made for (`inkSaveNote`)
 //   6. strokes made while a PDF note opens are in one of the two notes afterwards, and stay on the sheet
@@ -155,6 +157,38 @@ try {
       if (hit) ok('a stroke on the picture of the next note is in that note', counts()[at] === before[at] + 1 && counts()[1 - at] === before[1 - at], `${target}: ${before} -> ${counts()}`)
     }
     ok('the picture of the next note was seen', hit)
+  }
+
+  // ---- 7. the next note does not open after all, or is left at once ---------------------------------------------------
+  for (const [what, leaves] of [['does not open after all', false], ['is left before it has its board', true]]) {
+    const WAITS = /ist noch nicht gespeichert\. Es kommt auf die Seite, sobald/u
+    let [seen, tried] = [0, 0]
+    const wrong = []
+    for (; tried < 4 && !seen; tried += 1) {
+      await page.waitForFunction(() => Number(document.documentElement.dataset.tabSnapshots) >= 2, null, { timeout: 12_000 }).catch(() => {})
+      const from = await openNow()
+      const target = from === 'Links' ? 'Rechts' : 'Links'
+      const at = NOTES.indexOf(target)
+      const before = counts()
+      await throttle(8)
+      await go(target)
+      if (!await page.waitForFunction(() => Boolean(document.querySelector('.tab-snapshot')), null, { timeout: 1500, polling: 'raf' }).then(() => true, () => false)) { await settle(); continue }
+      await stroke(4, 1)
+      if (leaves) await page.waitForFunction((name) => document.querySelector('.file-tree__item.is-active .file-tree__name')?.textContent === name, target, { timeout: 5000, polling: 'raf' }).catch(() => {})
+      await go(from)
+      const told = await page.waitForFunction((text) => new RegExp(text, 'u').test([...document.querySelectorAll('[class*="toast"]')].map((node) => node.innerText).join(' ')), WAITS.source, { timeout: 9000 }).then(() => true, () => false)
+      if (told) seen += 1
+      await throttle(1)
+      await sleep(1500)
+      if (counts()[1 - at] !== before[1 - at]) wrong.push(`${target}: in the other note`)
+      await go(target)
+      await settle(() => counts()[at] > before[at])
+      if (counts()[at] !== before[at] + 1 || counts()[1 - at] !== before[1 - at]) wrong.push(`${target}: ${before} -> ${counts()}`)
+    }
+    ok(`the next note ${what}: a stroke on its picture is in it, once`, tried > 0 && !wrong.length, wrong.join('; '))
+    // Left once it is shown, the note waits for the stroke itself, and mostly there is nothing to say.
+    if (!leaves) ok('and the message says that it waits for its note', seen > 0, `${seen} of ${tried}`)
+    made = sum(counts())
   }
 
   // ---- 5. the old order: the note goes while its board still has the pen and unsaved strokes -----------------------
