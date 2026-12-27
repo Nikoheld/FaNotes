@@ -3,6 +3,7 @@
 //   newevent  a new event is on the day that is shown
 //   search    Enter in the calendar's search goes to a match outside the days shown
 //   planner   in the week of the tasks a task opens with a click, and a click on a day leads to the title field
+//   edit      type and priority of a task can be changed later, Ctrl+Enter in its notes saves
 // One part alone: node scripts/check-school-qol-electron.mjs newevent      SCHOOL_QOL_SHOTS=<directory> keeps pictures
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
@@ -128,6 +129,23 @@ try {
     await page.keyboard.press('Enter')
     await settled('planner: Enter adds it on that day', () => list('Hausaufgaben.md', 'tasks').some((entry) => entry.title === 'Heft mitnehmen' && entry.dueDate === day(0)))
     await page.locator('.homework-views button', { hasText: 'Liste' }).click()
+  })
+
+  await part('edit', async () => {
+    await openTasks()
+    await page.locator('.homework-views button', { hasText: 'Liste' }).click()
+    const card = page.locator('.homework-card', { hasText: 'Gedicht lernen' })
+    await card.hover()
+    await card.getByRole('button', { name: 'Bearbeiten' }).click()
+    await shot('task-edit')
+    await edit.getByLabel('Priorität').selectOption('high')
+    await edit.getByLabel('Typ').selectOption('appointment')
+    await edit.locator('textarea').click()
+    await page.keyboard.type('Strophe 1')
+    await page.keyboard.press('Control+Enter')
+    await settled('edit: type, priority and notes are saved with Ctrl+Enter', () => { const { kind, priority, notes, subject, dueDate } = list('Hausaufgaben.md', 'tasks').find((entry) => entry.id === 't-2'); const now = [kind, priority, notes, subject, dueDate].join('|'); return now === 'appointment|high|Strophe 1|Deutsch|' || now })
+    await settled('edit: the form is closed', async () => await edit.count() === 0)
+    await shot('task-edited')
   })
 
 } catch (error) {
