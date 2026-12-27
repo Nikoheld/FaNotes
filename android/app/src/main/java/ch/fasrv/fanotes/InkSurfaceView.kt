@@ -4162,6 +4162,13 @@ class InkSurfaceView @JvmOverloads constructor(
         if (due.trySnap || due.showHint) invalidate()
     }
 
+    /** The page is about to change under a finger that rubs: nobody knows yet whether it is a palm, so what it took comes back. */
+    fun takeBackRubbing() {
+        if (inkPointer == MotionEvent.INVALID_POINTER_ID || !erasing || !inkIsFinger) return
+        finishInk(true)
+        inkPointer = MotionEvent.INVALID_POINTER_ID
+    }
+
     override fun onDetachedFromWindow() {
         // A gesture cannot continue on a detached view: end it (a stroke already drawn is kept, as for ACTION_CANCEL) so a
         // stale pen pointer does not swallow the next stroke, and let go of the tiles and the velocity tracker.

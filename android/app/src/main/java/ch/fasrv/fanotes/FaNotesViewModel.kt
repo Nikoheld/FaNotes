@@ -3685,11 +3685,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 insertNoteOf(markdown.value, session.document, note.payload)
             }
         }
+        override fun takeBackRubbing() = beforePageChange()
         override suspend fun saveForInsert(): Boolean {
             runCatching { saveNow() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
             return !dirty
         }
         override fun showInserted(stamp: InsertTarget, result: ch.fasrv.fanotes.desk.InsertedNote): Boolean {
+            beforePageChange()
             if (insertTarget?.revision != stamp.revision) return false
             session.updateDocument(result.document)
             noteInsert.history.let { history ->
@@ -3852,7 +3854,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         noteChanged()
     }
 
+    /**
+     * Set by the page on show and by the split: takes a finger's running rubbing back ([InkSurfaceView.takeBackRubbing]). Called
+     * before the program changes that page, because a palm's lines can only go back to the page they were taken from.
+     */
+    var beforePageChange: () -> Unit = {}
+    var beforeSplitChange: () -> Unit = {}
+
     fun clearInk() {
+        beforePageChange()
         session.clearInk(isoNow())
         noteChanged()
     }
@@ -3862,6 +3872,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun insertSection(y: Double): String {
+        beforePageChange()
         val before = session.document
         val edit = ch.fasrv.fanotes.ink.insertSectionWithPictures(before, y, sectionPictureSpans(), textBoxes = sectionTextBoxSpans(before))
         val next = edit.document
@@ -3935,6 +3946,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun toggleSectionOf(target: ch.fasrv.fanotes.ink.InkSession, id: String) {
         val onOpenNote = target === session
+        if (onOpenNote) beforePageChange() else beforeSplitChange()
         val onSplitNote = !onOpenNote && target === splitSession && splitNote?.let { it.path != open.value?.path && it.kind != NoteKind.PDF } == true
         val sheets = when {
             onOpenNote -> placedSheets()
@@ -5460,6 +5472,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         aiAreaSelecting.value = false
         pageToolAction = null
         noteInsert.textHeight = null
+        beforePageChange = {}
     }
     val aiActions = AiActionsController(
         scope = viewModelScope,

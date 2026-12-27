@@ -3349,6 +3349,9 @@ internal fun SplitPane(
                     view.refresh()
                 }
                 view.onToggleSection = { model.toggleSplitSection(it) }
+                // Weak: the view model outlives the pane.
+                val pane = java.lang.ref.WeakReference(view)
+                model.beforeSplitChange = { pane.get()?.takeBackRubbing() }
                 view.onHistoryRequest = { redo -> if (redo) model.redoSplit() else model.undoSplit() }
                 // Drawing here takes the keys from the page beside it, so Ctrl+Z undoes this ink. A text field keeps them.
                 view.onPageFocus = { if (view.rootView.findFocus()?.onCheckIsTextEditor() != true) view.requestFocus() }
@@ -4022,6 +4025,7 @@ private fun PageSurface(
             page.ink.onSwipeNote = { model.swipe(it) }
             page.ink.onEdgeHistory = { model.navigateHistory(it) }
             page.onUnfoldHeading = { model.unfoldHeading(it) }
+            model.beforePageChange = { page.ink.takeBackRubbing() }
             page.onToggleHeading = { model.toggleHeadingAtVisibleLine(it) }
             page.onAiSelection = { whole, from, to -> model.aiActions.open(whole, from, to) }
             model.aiEditor = AiEditorBridge(page::editorState, page::applyAiText, page::undoEditor)
