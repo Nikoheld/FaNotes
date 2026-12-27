@@ -1234,6 +1234,26 @@ export default function App({ startupBootstrap }: AppProps) {
   const [glyphenWerkView, setGlyphenWerkView] = useState<GlyphenWerkView>('teach')
   const [glyphenWerkSampleCount, setGlyphenWerkSampleCount] = useState<number | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const searchQueryRef = useRef('')
+  searchQueryRef.current = searchQuery
+  /** The words the last hit was opened from: they stand in the field, selected, when the search is opened the next time. */
+  const lastSearchRef = useRef('')
+  /** Those words, as long as the search shows them and nobody typed: closed like that, the sidebar field is empty again. */
+  const recalledSearchRef = useRef('')
+  const [searchFocus, setSearchFocus] = useState({ token: 0, select: false })
+  const openSearch = useCallback(() => {
+    if (!searchQueryRef.current && lastSearchRef.current) {
+      recalledSearchRef.current = lastSearchRef.current
+      setSearchQuery(lastSearchRef.current)
+    }
+    setSearchFocus((current) => ({ token: current.token + 1, select: true }))
+    setSearchOpen(true)
+  }, [])
+  useEffect(() => {
+    if (searchOpen) return
+    if (recalledSearchRef.current && searchQueryRef.current === recalledSearchRef.current) setSearchQuery('')
+    recalledSearchRef.current = ''
+  }, [searchOpen])
   const [searchHits, setSearchHits] = useState<SearchHit[]>([])
   const [searchFailed, setSearchFailed] = useState(false)
   const [inkReveal, setInkReveal] = useState<{ path: string; y: number; token: number } | null>(null)
@@ -8746,6 +8766,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setNoteHistory(EMPTY_NOTE_HISTORY)
       closedTabsRef.current = []
       workspaceRestoredRef.current = false
+      lastSearchRef.current = ''
       setSearchQuery('')
       setSearchHits([])
       setSearchFailed(false)
@@ -9345,6 +9366,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const openSearchHit = useCallback(async (hit: SearchHit) => {
     setSearchOpen(false)
+    lastSearchRef.current = searchQueryRef.current
     // The sidebar box is only a launcher for the vault search: a stale query would look like an active filter.
     setSearchQuery('')
     setSearchHits([])
@@ -10768,7 +10790,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'new-subfolder', label: 'Unterordner anlegen', detail: activeTab ? (parentPath(activeTab.path) ? uiFormat('In {p1}', 'In {p1}', { p1: parentPath(activeTab.path) }) : 'Auf der obersten Ebene') : 'Rechtsklick auf einen Ordner oder hier nach dem Öffnen einer Notiz', group: 'Dateien', keywords: 'unterordner ordner verschachteln fach', icon: <FolderPlus size={15} />, run: () => void createFolder(activeTab ? parentPath(activeTab.path) || undefined : undefined) },
     { id: 'save', label: 'Aktuelle Notiz speichern', detail: 'Text, Handschrift und Arbeitsblätter sichern', shortcut: 'Strg+S', group: 'Dateien', icon: <Save size={15} />, run: () => { void saveCurrentWork(true) } },
     { id: 'whats-new', label: 'Was ist neu', detail: 'Neuigkeiten dieser Version ansehen', group: 'Navigation', keywords: 'neu neuigkeiten version release changelog news', icon: <Sparkles size={15} />, run: whatsNew.openManually },
-    { id: 'search', label: 'Im Vault suchen', shortcut: 'Strg+Umschalt+F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
+    { id: 'search', label: 'Im Vault suchen', shortcut: 'Strg+Umschalt+F', group: 'Navigation', icon: <Search size={15} />, run: openSearch },
     { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Strg+D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
     { id: 'note-link', label: 'Verlinkung setzen', detail: 'Irgendwo auf der Seite eine neue Notiz verlinken', group: 'Werkzeuge', keywords: 'verlinkung link notiz pdf symbol text', icon: <Link2 size={15} />, run: startNoteLinkPlacement },
     { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt+Umschalt+T', run: startTextFieldPlacement },
@@ -10863,7 +10885,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Strg+Umschalt+B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Strg+Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [openSearch, openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
   // ---- Add-ons -------------------------------------------------------------
@@ -10886,7 +10908,7 @@ export default function App({ startupBootstrap }: AppProps) {
     'app.palette': () => { setPaletteMode('commands'); setPaletteOpen(true) },
     'app.save': () => { void saveCurrentWork(true) },
     'app.ai': () => openAiActions(),
-    'app.search': () => setSearchOpen(true),
+    'app.search': openSearch,
     'app.shortcuts': () => { setPaletteMode('shortcuts'); setPaletteOpen(true) },
     'app.settings': () => openSettings(),
     'app.sidebar': () => setSidebarVisible((value) => !value),
@@ -11421,7 +11443,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       if (mod && letterKey === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
-      if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); setSearchOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); openSearch() }
       if (mod && event.shiftKey && !event.altKey && event.code === 'Digit8' && !isModalOpen()) { event.preventDefault(); toggleFormattingMarks() }
       if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openAiActions() }
       if (mod && event.shiftKey && letterKey === 'g') { event.preventDefault(); openGlyphenWerk() }
@@ -11510,7 +11532,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSearch, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -11748,7 +11770,7 @@ export default function App({ startupBootstrap }: AppProps) {
       <nav className="ribbon" aria-label="Hauptnavigation">
         <button type="button" title={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} aria-label={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} onClick={() => setSidebarVisible((value) => !value)}>{sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}</button>
         <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !studyOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
-        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg+Umschalt+F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
+        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg+Umschalt+F" aria-label="Im gesamten Vault suchen" onClick={() => { openSearch(); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
         <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Aufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
         <button type="button" className={calendarOpen ? 'active' : ''} title="Kalender" data-tooltip="Kalender" aria-label="Kalender öffnen" onClick={openCalendar}><CalendarDays size={14} /><span className="ribbon-label">Kalender</span></button>
         {schoolState.linked && <button type="button" className={kantiOpen ? 'active' : ''} title="Kanti+" data-tooltip="Kanti+" aria-label="Kanti+ öffnen" onClick={() => openKanti()}><GraduationCap size={14} /><span className="ribbon-label">Kanti+</span></button>}
@@ -11827,7 +11849,7 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div className="sidebar-search" role="search" title="Notizen und Handschrift durchsuchen">
               <Search aria-hidden="true" size={14} />
-              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={() => setSearchOpen(!tagFilter)} />
+              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchFocus((current) => ({ token: current.token + 1, select: false })); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={() => { if (tagFilter) setSearchOpen(false); else openSearch() }} />
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>
@@ -12688,7 +12710,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
         {inspectorVisible && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
         {addonState.dockOpen && addonState.panels.length > 0 && !glyphenWerkOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Dock" fallbackTitle="Das Add-on-Dock ist abgestürzt"><AddonPanelDock panels={addonState.panels} activeKey={addonState.activePanel} runtime={addonRuntime} onClose={() => addonRuntime.setDockOpen(false)} /></SafeBoundary></Suspense>}
-        {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} onQueryChange={setSearchQuery} onOpen={(hit) => { void openSearchHit(hit) }} onClose={() => setSearchOpen(false)} /></Suspense>}
+        {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} focus={searchFocus} onQueryChange={(value) => { if (!value) lastSearchRef.current = ''; setSearchQuery(value) }} onOpen={(hit) => { void openSearchHit(hit) }} onClose={() => setSearchOpen(false)} /></Suspense>}
       </div>
 
       {exportDialog && <Suspense fallback={null}><NoteExportDialog title={exportDialog.title} kind={exportDialog.kind} sidePages={pdfSide.shown} onExport={runNoteExport} onClose={() => setExportDialog(null)} /></Suspense>}

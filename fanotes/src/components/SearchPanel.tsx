@@ -36,6 +36,7 @@ export function SearchPanel({
   hits: hostHitsInput,
   loading,
   failed = false,
+  focus,
   onQueryChange,
   onOpen,
   onClose,
@@ -44,6 +45,8 @@ export function SearchPanel({
   hits: SearchHit[]
   loading: boolean
   failed?: boolean
+  /** A new token puts the cursor into the field; `select` marks the words that are there, so typing replaces them. */
+  focus: { token: number; select: boolean }
   onQueryChange: (value: string) => void
   onOpen: (hit: SearchHit) => void
   onClose: () => void
@@ -61,7 +64,10 @@ export function SearchPanel({
   /** Notes whose further places were asked for. */
   const [openedNotes, setOpenedNotes] = useState<ReadonlySet<string>>(() => new Set())
   const rows = useMemo(() => searchRows(hits, openedNotes), [hits, openedNotes])
-  useEffect(() => { inputRef.current?.focus() }, [])
+  useEffect(() => {
+    inputRef.current?.focus()
+    if (focus.select) inputRef.current?.select()
+  }, [focus])
   const [rowLimit, setRowLimit] = useState(FIRST_ROWS)
   const pendingFocus = useRef<number | null>(null)
   useEffect(() => { setRowLimit(FIRST_ROWS); setOpenedNotes(new Set()) }, [query])
