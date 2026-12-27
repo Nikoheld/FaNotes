@@ -6,7 +6,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdf
 import type { WorksheetDocument, WorksheetPlacement, WorksheetTextBox } from '../types'
 import { pdfJsDocumentOptions } from '../lib/pdfDocument'
 import { WORKSHEET_INKING_CLASS } from '../lib/pdfInkHit'
-import { clampSheetAspect, clampSheetPlacement, measurePaperFrame, SHEET_ORIGIN_GROW_EVENT, SHEET_SECTION_PICTURES_EVENT, sectionHiddenPictures, sheetImageAfterOriginPad, sheetImageBottom, takeFreshSheetImage, type SheetSectionPicturesDetail } from '../lib/sheetImage'
+import { clampSheetAspect, clampSheetPlacement, measurePaperFrame, SHEET_LEFT_GROW_ASK_EVENT, SHEET_ORIGIN_GROW_EVENT, SHEET_SECTION_PICTURES_EVENT, sectionHiddenPictures, sheetImageAfterOriginPad, sheetImageBottom, sheetImageFollowsPad, takeFreshSheetImage, type SheetLeftGrowAsk, type SheetSectionPicturesDetail } from '../lib/sheetImage'
 import { createPdfPagePainter, type PdfPagePainter } from '../lib/pdfPagePainter'
 import { clampPagePlacement, isPagePlacement, legacyPlacementBox, pagePlacementBox, pageRectFor, pdfPageRects, placementOnPages, type PdfPageRect } from '../lib/pdfSheetImage'
 import { paperPagesSized, watchPaperPages } from '../lib/watchPaperPages'
@@ -764,6 +764,19 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     freshRef.current = false
     applyPlacement(clamped)
   }, [applyPlacement, aspect, pdfPages, shownPlacement])
+
+  // Before the sheet grows to the left: can this picture follow? A document or a picture between the lines has no place to lose.
+  useLayoutEffect(() => {
+    const paper = layerRef.current?.closest<HTMLElement>('.unified-paper')
+    if (!paper) return
+    const onAsk = (event: Event) => {
+      const { padX, unitPx, answers } = (event as CustomEvent<SheetLeftGrowAsk>).detail
+      const { id, placement: current } = documentRef.current
+      answers.set(id, !isImage || pdfPages || !current || isPagePlacement(current) || sheetImageFollowsPad(current, padX, unitPx))
+    }
+    paper.addEventListener(SHEET_LEFT_GROW_ASK_EVENT, onAsk)
+    return () => paper.removeEventListener(SHEET_LEFT_GROW_ASK_EVENT, onAsk)
+  }, [isImage, pdfPages])
 
   // The sheet grew to the left or top (the first stroke near an edge): the picture stays on its paper pixel.
   useEffect(() => {

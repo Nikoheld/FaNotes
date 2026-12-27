@@ -448,14 +448,19 @@ export const growPageAroundLiveMark = (
   mark: { x?: number; y?: number },
   painted: { width?: number; height?: number },
   minEdge: MinEdgeGrow = true,
-) => {
-  if (minEdge === true) return growPageFromMark({ width: page.width, height: page.height, originX: 0, originY: 0 }, mark, painted)
+  mayGrowLeft?: (padX: number) => boolean,
+): ReturnType<typeof growPageFromMark> => {
+  const box = { width: page.width, height: page.height, originX: 0, originY: 0 }
   // No pad above or left of the page (a PDF: its pages do not move with the
   // ink's origin, so a pad slid the whole document under the pen). A mark in
   // the near half never grows the far edge, so lifting it there keeps only
   // the bottom/right growth.
   const far = (value: number | undefined) => (value === undefined || !Number.isFinite(value) ? value : Math.max(value, 0.5))
-  return growPageFromMark({ width: page.width, height: page.height, originX: 0, originY: 0 }, { x: minEdge === 'left' ? mark.x : far(mark.x), y: far(mark.y) }, painted)
+  const y = minEdge === true ? mark.y : far(mark.y)
+  const grown = growPageFromMark(box, { x: minEdge === false ? far(mark.x) : mark.x, y }, painted)
+  // Asked only for a mark that would grow the left side. All of the pad or none.
+  if (grown.padX > 0 && mayGrowLeft && !mayGrowLeft(grown.padX)) return growPageFromMark(box, { x: far(mark.x), y }, painted)
+  return grown
 }
 
 export type WritePageExtent = {
@@ -536,6 +541,8 @@ export type LiveWriteStrokeInput<T extends { x: number; y: number }> = {
   stayPut?: StayPutState
   /** See minEdgeGrowOf. */
   minEdgeGrow?: MinEdgeGrow
+  /** Whether the sheet may get this much paper on the left (sheetMayGrowLeft). */
+  mayGrowLeft?: (padX: number) => boolean
 }
 
 /**
@@ -552,7 +559,7 @@ export const continueLiveWriteStroke = <T extends { x: number; y: number }>(
   }
   const lifted = overlaySampleOntoWritePage(input.current, input.page, input.painted)
   const current = remapSampleThroughStaleLayout(lifted, pendingIn, input.painted)
-  const grown = growPageAroundLiveMark(input.page, current, writePainted, input.minEdgeGrow ?? true)
+  const grown = growPageAroundLiveMark(input.page, current, writePainted, input.minEdgeGrow ?? true, input.mayGrowLeft)
   const grew = grown.height > input.page.height
     || grown.width > input.page.width
     || grown.padX > 0

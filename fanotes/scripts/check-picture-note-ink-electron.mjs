@@ -5,6 +5,8 @@
 //     the ink is seen where the pen was. Also after undo and after closing and opening again. In four text column widths.
 //   - The same with a picture pasted into the open note, and after it was removed again; a fast stroke; a sheet that
 //     changes its size under the pen; a held line; the eraser; ink moved with the lasso; a figure at the bottom edge.
+//   - The left edge with a picture that cannot move right by the new paper (at the end of the writing column, as wide as it,
+//     one of two, folded away, unreadable): no paper is added there, nothing moves, ink over the edge is kept.
 //   - Opening such a note changes nothing in it. The same note without a picture is the control.
 // Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
 import { spawnSync } from 'node:child_process'
@@ -45,23 +47,33 @@ const bar = {
   color: '#00ffff', baseWidth: 6, pressureEnabled: false, brush: 'fineliner', purpose: 'handwriting',
   points: Array.from({ length: 20 }, (_, k) => ({ x: 0.4 + 0.3 * k / 19, y: 0.3, t: k * 8, pressure: 0.5 })),
 }
+// Placed pictures of a note (x and width in widths of the writing column); the others have one far on the left.
+const PLACES = {
+  Rechts: [[0.85, 0.15]], 'Ein Schritt': [[0.62, 0.2]], Breit: [[0, 1]], 'Zwei Bilder': [[0.1, 0.15], [0.85, 0.15]],
+  Gefaltet: [[0.85, 0.15]], Unlesbar: [[0.1, 0.15]],
+}
 const file = (name) => path.join(profile.vault, `${name}.famd`)
 fs.mkdirSync(path.join(profile.vault, '.fanotes', 'worksheets'), { recursive: true })
-const NOTES = ['Spalte 820', 'Spalte 560', 'Spalte 900', 'Spalte 1200', 'Ohne Bild', 'Eingefuegt', 'Werkzeuge', 'Werkzeuge ohne Bild', 'Groesse', 'Ansicht', 'Nur offen']
+const NOTES = ['Spalte 820', 'Spalte 560', 'Spalte 900', 'Spalte 1200', 'Ohne Bild', 'Eingefuegt', 'Werkzeuge', 'Werkzeuge ohne Bild', 'Groesse', 'Ansicht', 'Nur offen', ...Object.keys(PLACES)]
 for (const [index, name] of NOTES.entries()) {
-  const id = `ws${index}`
+  const places = PLACES[name] ?? [[0.1, 0.15]]
+  const ids = places.map((_, k) => `ws${index}${k ? `n${k}` : ''}`)
   const withPicture = !/ohne Bild$/iu.test(name) && name !== 'Eingefuegt'
-  fs.writeFileSync(file(name), serializeFamd(`Getippter Satz\n\n${withPicture ? `<!-- fanotes-worksheet:${id} -->\n\n` : ''}`, {
+  fs.writeFileSync(file(name), serializeFamd(`Getippter Satz\n\n${withPicture ? ids.map((id) => `<!-- fanotes-worksheet:${id} -->\n\n`).join('') : ''}`, {
     ...emptyFamdPayload(at),
-    ink: { schemaVersion: 1, title: name, paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: at, strokes: [bar] },
-    paperStyle: 'plain', worksheets: withPicture ? [id] : [],
+    ink: { schemaVersion: 1, title: name, paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: at, strokes: [bar],
+      ...(name === 'Gefaltet' ? { sections: [{ id: 's1', top: 0.12, bodyTop: 0.16, collapsed: true, left: 0, width: 1, title: 'Zu', hidden: { widthPx: 900, heightPx: 200, strokes: [], sections: [], pictures: [{ id: ids[0], y: 0.3 }] } }] } : {}) },
+    paperStyle: 'plain', worksheets: withPicture ? ids : [],
   }))
-  if (!withPicture) continue
-  fs.writeFileSync(path.join(profile.vault, '.fanotes', 'worksheets', `${id}.png`), png(120, 90))
-  fs.writeFileSync(path.join(profile.vault, '.fanotes', 'worksheets', `${id}.json`), JSON.stringify({
-    schemaVersion: 1, id, title: 'Bild', kind: 'image', mimeType: 'image/png', sourceRelativePath: `.fanotes/worksheets/${id}.png`, dataRelativePath: `.fanotes/worksheets/${id}.json`,
-    createdAt: at, updatedAt: at, textBoxes: [], placement: { x: 0.1, y: 0.2, width: 0.15 }, aspect: 0.75,
-  }))
+  if (!withPicture || name === 'Unlesbar') continue
+  for (const [k, id] of ids.entries()) {
+    const [x, width] = places[k]
+    fs.writeFileSync(path.join(profile.vault, '.fanotes', 'worksheets', `${id}.png`), png(120, 90))
+    fs.writeFileSync(path.join(profile.vault, '.fanotes', 'worksheets', `${id}.json`), JSON.stringify({
+      schemaVersion: 1, id, title: 'Bild', kind: 'image', mimeType: 'image/png', sourceRelativePath: `.fanotes/worksheets/${id}.png`, dataRelativePath: `.fanotes/worksheets/${id}.json`,
+      createdAt: at, updatedAt: at, textBoxes: [], placement: { x, y: 0.2, width }, aspect: 0.75,
+    }))
+  }
 }
 fs.writeFileSync(path.join(profile.vault, 'Ziel.md'), '# Ziel\n')
 const app = launch(profile)
@@ -261,6 +273,83 @@ try {
       problems.push(...await strokes('changed back'))
       ok(`${what} changed while the pen grew the sheet, and back: the next strokes are whole and under the pen`, problems.length === 0, `${before} -> ${changed}: ${problems.join(' | ')}`)
     }
+  }
+
+  // ---- The left edge with a picture that cannot follow -------------------------------------------------------
+  for (const name of only(Object.keys(PLACES))) {
+    await open(name)
+    const ink = () => parseFamd(fs.readFileSync(file(name), 'utf8')).payload.ink
+    /** Pictures against the text, and the earlier strokes in px of the first sheet: neither may change. */
+    const places = async (count) => {
+      const pictures = await page.evaluate(() => {
+        const line = [...document.querySelectorAll('.paper-view .cm-line')].find((item) => item.textContent.includes('Getippter Satz'))
+        const range = document.createRange(); range.selectNodeContents(line); const text = range.getBoundingClientRect()
+        return [...document.querySelectorAll('.unified-paper .sheet-image')].filter((node) => node.offsetWidth > 0).flatMap((node) => { const box = node.getBoundingClientRect(); return [box.left - text.left, box.top - text.top] })
+      })
+      const { strokes, sourceWidth, sourceOriginX = 0 } = ink()
+      return [...pictures, ...strokes.slice(0, count).flatMap(({ points }) => [points[0], points.at(-1)].map(({ x }) => x * sourceWidth - sourceOriginX))]
+    }
+    const same = (a, b) => a.length === b.length && a.every((value, k) => Math.abs(value - b[k]) < 0.05)
+    const shift = (a, b) => JSON.stringify(a.map((value, k) => Math.round((b[k] - value) * 100) / 100))
+    const placements = () => fs.readdirSync(path.join(profile.vault, '.fanotes', 'worksheets')).filter((item) => new RegExp(`^ws${NOTES.indexOf(name)}(n\\d+)?\\.json$`, 'u').test(item)).map((item) => JSON.parse(fs.readFileSync(path.join(profile.vault, '.fanotes', 'worksheets', item), 'utf8')).placement)
+    const placedAt = JSON.stringify(placements())
+    /** The left edge of the sheet into view (it leaves it when the sheet grows there). */
+    const showLeft = async () => { await page.evaluate(() => { document.querySelector('.unified-note-view').scrollLeft += document.querySelector('.unified-paper').getBoundingClientRect().left - 420 }); await sleep(300) }
+    const marks = []; const problems = []
+    let count = 1
+    let before = await places(count)
+    const step = async (label, options) => {
+      await showLeft()
+      before = await places(count)
+      problems.push(...await write(marks, name, label, options))
+      await sleep(900)
+      const after = await places(count)
+      if (!same(before, after)) problems.push(`${label}: moved by ${shift(before, after)}`)
+      count += 1
+      before = await places(count)
+    }
+    await step('left 1', { edge: 'left', y: 480 })
+    await step('left 2', { edge: 'left', y: 560 })
+    await step('left 3', { edge: 'left', y: 640 })
+    const room = name === 'Ein Schritt' ? 108 : 0
+    const added = ink().sourceOriginX ?? 0
+    ok(`${name}: strokes near the left edge are whole and under the pen, and nothing moves`, problems.length === 0, problems.join(' | '))
+    ok(`${name}: the sheet gets ${room} px on the left, as far as every picture can follow`, added === room && (room > 0 || JSON.stringify(placements()) === placedAt), `${added} ${JSON.stringify(placements())}`)
+    problems.length = 0
+    // Out over the edge and on: 60 px inside to 60 px outside.
+    const out = { edge: 'left', y: 720, points: ({ x, y }) => Array.from({ length: 13 }, (_, k) => ({ x: x + 30 - k * 10, y: y + k * 0.4 })), probe: ({ x, y }) => ({ x: x + 10, y: y + 0.8 }) }
+    await step('over the edge', out)
+    const over = ink().strokes.at(-1).points
+    const reach = (over[0].x - over.at(-1).x) * ink().sourceWidth
+    if (Math.abs(reach - 120) > 1.6) problems.push(`over the edge: ${Math.round(reach)} of 120 px saved`)
+    await step('after it', { x: 500, y: 760 })
+    ok(`${name}: a stroke over the left edge is saved whole, the next one is right`, problems.length === 0, problems.join(' | '))
+    const kept = await places(count)
+    await page.keyboard.press('Control+z'); await sleep(1500)
+    marks.pop(); count -= 1
+    const undone = await places(count)
+    await reopen(name)
+    const again = await places(count)
+    const wrong = [...(same(kept.slice(0, -2), undone) ? [] : [`undo: ${shift(undone, kept)}`]), ...(same(undone, again) ? [] : [`opened again: ${shift(undone, again)}`]), ...await stillThere(marks)]
+    ok(`${name}: the same after undo and after opening again`, wrong.length === 0, wrong.join(' | '))
+    if (name !== 'Rechts') continue
+    // With the picture gone the sheet grows again, and the ink that lay over the edge comes into view. Measured on the
+    // sheet: without a picture it is painted as high as its page, and all ink stands lower against the text than before.
+    await bring('top', 130)
+    const spot = marks.at(-1)
+    const low = await sheet()
+    const down = (low.text.y + spot.y + 3.2 - low.top) / (low.bottom - low.top)
+    await page.keyboard.press('Control+d'); await sleep(500)
+    await page.locator('.sheet-image').first().click({ position: { x: 20, y: 20 } }); await sleep(300)
+    await page.keyboard.press('Delete')
+    await page.locator('.sheet-image').waitFor({ state: 'detached', timeout: 10_000 })
+    await sleep(800)
+    await open(name)
+    const late = await write([], name, 'left again', { edge: 'left', y: 480 })
+    await showLeft(); await sleep(500)
+    const full = await sheet()
+    const hidden = await inkFrom({ x: full.text.x + spot.x - 80, y: full.top + down * (full.bottom - full.top) })
+    ok('picture gone: the sheet grows on the left again and shows the ink that lay over the edge', late.length === 0 && (ink().sourceOriginX ?? 0) > 0 && onPen(hidden), `${late.join(' | ')} ${ink().sourceOriginX} ${hidden}`)
   }
 
   // ---- The other ways to put or take ink at the bottom edge ----------------------------------------------------

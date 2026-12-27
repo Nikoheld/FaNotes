@@ -53,6 +53,28 @@ export const sheetImageAfterOriginPad = (
   return { ...placement, x: moved.x, y: moved.y }
 }
 
+/** Whether a placed picture can move right by all of `padX`: past the end of the writing column it would be pushed. */
+export const sheetImageFollowsPad = (placement: WorksheetPlacement, padX: number, unitPx: number): boolean => (
+  unitPx > 0 && placement.x + padX / unitPx + placement.width <= 1 + 1e-6
+)
+
+/** Asked on the paper before it grows to the left; every worksheet layer answers, also one folded away in a section. */
+export const SHEET_LEFT_GROW_ASK_EVENT = 'fanotes:sheet-left-grow-ask'
+export type SheetLeftGrowAsk = { padX: number; unitPx: number; answers: Map<string, boolean> }
+
+/**
+ * Whether the paper may grow by `padX` on the left: only when every picture can follow by all of it, or it would slide
+ * against its ink. `data-worksheet-count` (App) is the number of worksheets the note names: one that does not answer
+ * (still loading, unreadable) is at an unknown place, and the paper stays.
+ */
+export const sheetMayGrowLeft = (paper: HTMLElement, padX: number): boolean => {
+  const answers: SheetLeftGrowAsk['answers'] = new Map()
+  const expected = Number(paper.dataset.worksheetCount ?? 0)
+  if (expected === 0 && !paper.classList.contains('has-worksheet')) return true
+  paper.dispatchEvent(new CustomEvent<SheetLeftGrowAsk>(SHEET_LEFT_GROW_ASK_EVENT, { detail: { padX, unitPx: sheetPictureUnitPx(paper), answers } }))
+  return answers.size >= expected && [...answers.values()].every(Boolean)
+}
+
 /** The bottom edge of a placed picture in paper widths. */
 export const sheetImageBottom = (placement: WorksheetPlacement, aspect: number) => placement.y + placement.width * clampSheetAspect(aspect)
 

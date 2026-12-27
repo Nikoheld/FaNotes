@@ -84,6 +84,18 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
     const low = growPageAroundLiveMark(page, { x: 0.01, y: 0.02 }, painted, 'left')
     assert.ok(low.padX > 0 && low.padY === 0 && low.height === page.height, 'such a sheet grows to the left, not up')
     assert.ok(growPageAroundLiveMark(page, { x: 0.5, y: 0.99 }, painted, 'left').height > page.height, 'and down')
+    // A placed picture that could not follow by all of the pad: no paper on the left, the other sides as ever, and it is asked only there.
+    const asked = []
+    const no = (padX) => { asked.push(padX); return false }
+    const refused = growPageAroundLiveMark(page, { x: 0.01, y: 0.99 }, painted, true, no)
+    assert.deepEqual([refused.padX, refused.width, refused.height > page.height, asked.length], [0, page.width, true, 1])
+    growPageAroundLiveMark(page, { x: 0.5, y: 0.5 }, painted, true, no)
+    assert.ok(growPageAroundLiveMark(page, { x: 0.99, y: 0.5 }, painted, true, no).width > page.width)
+    assert.equal(asked.length, 1, 'only for a mark that would grow the left side')
+    const { sheetImageFollowsPad } = await ssr.ssrLoadModule('/src/lib/sheetImage.ts')
+    assert.equal(sheetImageFollowsPad({ x: 0.62, y: 0, width: 0.2 }, 108, 820), true)
+    assert.equal(sheetImageFollowsPad({ x: 0.62, y: 0, width: 0.25 }, 108, 820), false, 'two px short is a no: all of the pad or none')
+    assert.equal(sheetImageFollowsPad({ x: Number.NaN, y: 0, width: 0.2 }, 108, 820), false)
   } finally {
     await ssr.close()
   }
