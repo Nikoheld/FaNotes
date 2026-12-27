@@ -5602,7 +5602,7 @@ function noteLoadedVersion(channel, args, result) {
 function describeUnsavedWrite(channel, args) {
   const item = (kind, notePath, data, base) => ({ kind, key: `${kind}\0${notePath}`, path: notePath, data, ...(base !== undefined ? { base } : {}) })
   const loaded = (kind, notePath) => loadedVersions.get(versionKey(kind, notePath))
-  if (channel === IPC.writeFile && typeof args[0] === 'string' && typeof args[1] === 'string') return item('text', args[0], { content: args[1] })
+  if (channel === IPC.writeFile && typeof args[0] === 'string' && typeof args[1] === 'string') return { ...item('text', args[0], { content: args[1] }), ...(args[2]?.statisticsOnly === true ? { statisticsOnly: true } : {}) }
   if (channel === IPC.saveDrawing && typeof args[0]?.noteRelativePath === 'string' && typeof args[0].drawingJson === 'string') {
     const { imageData: _image, ...payload } = args[0]
     return item('ink', payload.noteRelativePath, payload, loaded('ink', payload.noteRelativePath))
@@ -5616,6 +5616,21 @@ function describeUnsavedWrite(channel, args) {
 }
 
 const writeCapture = unsavedWork.createWriteCapture(describeUnsavedWrite)
+
+/** An ink item with the date of the page its strokes were drawn on: a recovery puts them there only while the file still is that page. */
+function withInkBase(item) {
+  const name = item.data.inkBase
+  if (typeof name !== 'string') return item
+  const { base: _base, ...rest } = item
+  const source = inkVersions.fileOf(name)
+  if (source === null) return rest
+  try {
+    const page = source ? parseFamd(source, { unpack: false }).payload : null
+    return { ...rest, base: page?.ink ? drawingLibraryMetadata(page.ink, FAMD_INK_ID, page.updatedAt).updatedAt : null }
+  } catch {
+    return rest
+  }
+}
 
 /**
  * The drive can go away between the look at the vault and the write, which then lands in the empty folder at its mount point.
@@ -5640,8 +5655,8 @@ function collectUnsaved(report, { hung = false } = {}) {
   const items = new Map()
   for (const item of writeCapture.items({ hung })) {
     // The window knows which text is really unsaved; a save of the statistics alone is not worth a question.
-    if (!hung && item.kind === 'text') continue
-    items.set(item.key, item.kind === 'worksheet' && !item.path ? { ...item, path: report?.activePath ?? '' } : item)
+    if (item.kind === 'text' && (!hung || item.statisticsOnly)) continue
+    items.set(item.key, item.kind === 'worksheet' && !item.path ? { ...item, path: report?.activePath ?? '' } : item.kind === 'ink' ? withInkBase(item) : item)
   }
   for (const note of Array.isArray(report?.notes) ? report.notes : []) {
     if (typeof note?.path !== 'string' || typeof note.content !== 'string') continue
@@ -5651,8 +5666,12 @@ function collectUnsaved(report, { hung = false } = {}) {
     items.set(`text\0${note.path}`, { kind: 'text', key: `text\0${note.path}`, path: note.path, data: { content: stripFamdPayload(note.content) }, base: typeof note.base === 'string' ? stripFamdPayload(note.base) : undefined, error: failed?.error ?? null, ...(context ? { context: true } : {}) })
   }
   for (const payload of Array.isArray(report?.ink) ? report.ink : []) {
-    const item = describeUnsavedWrite(IPC.saveDrawing, [payload])
-    if (item && !items.has(item.key)) items.set(item.key, { ...item, error: null })
+    const described = describeUnsavedWrite(IPC.saveDrawing, [payload])
+    const item = described && withInkBase(described)
+    if (!item || (inkVersions.isOwn(payload.inkBase) && unsavedWork.isSavedInk(item))) continue
+    // Strokes drawn while a save hangs are only in the window's page.
+    const known = items.get(item.key)
+    if (!known || unsavedWork.isLaterInk(item, known)) items.set(item.key, { ...item, error: known?.error ?? null })
   }
   for (const file of Array.isArray(report?.stories) ? report.stories : []) {
     const item = describeUnsavedWrite(IPC.storyWrite, [file?.path, file?.content])

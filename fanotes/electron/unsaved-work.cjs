@@ -208,6 +208,14 @@ const inkStampOf = (payload) => {
   }
 }
 
+/** Two pages of one note from the same window: the one drawn later holds what the other holds. */
+const isLaterInk = (item, known) => {
+  const [stamp, other] = [inkStampOf(item.data), inkStampOf(known.data)]
+  return stamp !== null && (other === null || stamp > other)
+}
+/** `base`: the page this window saved last. One from before that is in the file already. Not to be asked of a page of another device: its clock may be ahead. */
+const isSavedInk = (item) => typeof item.base === 'string' && (inkStampOf(item.data) ?? '') <= item.base
+
 const isPdf = (notePath) => /\.pdf$/iu.test(notePath)
 const folderOf = (notePath) => notePath.split('/').slice(0, -1).join('/')
 const stemOf = (notePath) => (notePath.split('/').pop() ?? notePath).replace(/\.[^.]+$/u, '')
@@ -248,7 +256,10 @@ async function restoreInPlace(note, parts, io) {
   if (parts.text) await io.writeText(note.path, note.text.data.content)
   if (parts.sidePages) await io.writeSidePages(note.path, note.sidePages.data.source)
   if (parts.ink) {
-    const saved = await io.saveInk({ ...note.ink.data, noteRelativePath: note.path })
+    // The file is the page these strokes were drawn on (`inPlace`). The name the page had in the last session (`inkBase`) means
+    // nothing now: with it the save would bring back what was erased.
+    const { inkBase: _inkBase, ...page } = note.ink.data
+    const saved = await io.saveInk({ ...page, noteRelativePath: note.path })
     // The first ink of a note also adds its marker to the text, which the closing window never got to.
     if (!isPdf(note.path) && saved?.id) {
       const text = await io.readText(note.path)
@@ -397,4 +408,4 @@ async function exportBatch(items, parent, { folderName, serializeFamd, stripPayl
   return directory
 }
 
-module.exports = { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, groupByNote, inkStampOf, restoreBatch, sameText }
+module.exports = { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, groupByNote, inkStampOf, isLaterInk, isSavedInk, restoreBatch, sameText }

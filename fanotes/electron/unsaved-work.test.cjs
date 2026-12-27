@@ -7,7 +7,8 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
-const { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, restoreBatch } = require('./unsaved-work.cjs')
+const { batchIsSettled, createUnsavedStore, createWriteCapture, digest, exportBatch, failureReason, isLaterInk, isSavedInk, restoreBatch } = require('./unsaved-work.cjs')
+const { createInkVersions } = require('./ink-versions.cjs')
 
 const temporary = (t) => {
   const directory = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-unsaved-'))
@@ -155,6 +156,42 @@ test('handwriting: in place on the same version, as a copy with its own drawing 
   assert.equal(copy.updatedAt, mine)
   assert.notEqual(copy.id, 'ink-1')
   assert.ok(second.vault.files['a (wiederhergestellt).md'].includes(copy.id))
+})
+
+test('handwriting on its own page: the name that page had in the last session is not given back', async () => {
+  const { io, vault } = fakeVault({ 'a.md': 'Text\n<!-- fanotes-ink:ink-1 -->\n' })
+  const old = '2026-01-01T00:00:00.000Z'
+  vault.ink['a.md'] = { id: 'ink-1', updatedAt: old }
+  const saved = []
+  const item = ink('a.md', '2026-01-02T00:00:00.000Z', old)
+  item.data.inkBase = 'a page of the last session'
+  await restoreBatch({ id: 'x', items: [item] }, { ...io, saveInk: async (payload) => { saved.push(payload); return { id: payload.id } } })
+  assert.deepEqual(saved.map((payload) => 'inkBase' in payload), [false])
+})
+
+test('of two pages of one note the later one is kept, and none that is in the file already', () => {
+  const [one, two] = [ink('a.md', '2026-01-01T00:00:00.000Z', null), ink('a.md', '2026-01-02T00:00:00.000Z', null)]
+  assert.equal(isLaterInk(two, one), true)
+  assert.equal(isLaterInk(one, two), false)
+  assert.equal(isLaterInk(one, one), false)
+  assert.equal(isLaterInk({ data: { drawingJson: '{' } }, one), false)
+  assert.equal(isSavedInk({ ...one, base: '2026-01-02T00:00:00.000Z' }), true)
+  assert.equal(isSavedInk({ ...two, base: '2026-01-01T00:00:00.000Z' }), false)
+  assert.equal(isSavedInk(one), false)
+  assert.equal(isSavedInk({ ...one, base: undefined }), false)
+})
+
+test('a page is only named after the file while the file holds exactly that page', () => {
+  const versions = createInkVersions()
+  const [first, second] = [{ ino: 1, size: 1, mtimeMs: 1 }, { ino: 2, size: 2, mtimeMs: 2 }]
+  const loaded = versions.add('a.famd', first, 'one')
+  assert.equal(versions.fileOf(loaded), 'one')
+  assert.equal(versions.fileOf(versions.saved(loaded, 'a.famd', second, 'two')), 'two')
+  assert.equal(versions.fileOf(versions.saved(loaded, 'a.famd', null, 'what the window has of it')), null, 'strokes of another device are in the file too')
+  assert.equal(versions.fileOf(versions.saved(loaded, 'b.famd', second, 'two')), null, 'written into another file')
+  assert.equal(versions.fileOf(''), '')
+  assert.deepEqual([loaded, versions.saved(loaded, 'a.famd', second, 'two'), '', 'unknown'].map(versions.isOwn), [false, true, false, false])
+  assert.equal(versions.fileOf('unknown'), null)
 })
 
 test('a worksheet is replaced only in the version it was loaded with, stories are left to the window', async () => {
