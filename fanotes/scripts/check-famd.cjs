@@ -173,7 +173,9 @@ assert.match(app, /pageStatsUnreadableRef/u)
 assert.match(app, /remapPageStats\(path, nextPath\)/u)
 assert.match(app, /if \(hit\.notePath\)/u)
 const writeFileHandler = main.slice(main.indexOf('handle(IPC.writeFile'), main.indexOf('handle(IPC.createNote'))
-assert.match(writeFileHandler, /await writeFamdCompanion\(normalizedRelativePath, content, companionInk/u)
+// The handwriting part of a text save is awaited, and runs under the lock of the `.famd`: the sync writes the file under that one.
+assert.match(writeFileHandler, /writeCompanion = \(heldQueueTarget\) => writeFamdCompanion\(normalizedRelativePath, content, companionInk/u)
+assert.match(writeFileHandler, /await queueLogicalFileWrite\(requestedVaultPath, requestedVaultGeneration, companionNotePath\(normalizedRelativePath, '\.famd'\), async \(\) => \{[\s\S]*?writeCompanion\(companion\)/u)
 assert.doesNotMatch(writeFileHandler, /Begleiter konnte nicht geschrieben werden/u)
 const searchHandler = main.slice(main.indexOf('handle(IPC.search'), main.indexOf('handle(IPC.saveDrawing'))
 // Drawing owners: the first note naming a drawing (marker or ink id) opens it from search. The index keeps the ids per note.

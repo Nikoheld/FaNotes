@@ -3994,11 +3994,13 @@ async function keepStatsLocal(markdownRelativePath, famdRelativePath, target, co
 /**
  * `options.inkJson` is the text of `ink`: a large drawing is composed from it in the famd worker. `options.unedited`: text and
  * ink are what the file holds, only the page statistics are new. Nothing else is added to the note then.
+ * `options.held`: the caller holds the `.famd` (`holdingNote`) already. The sync writes it under that lock.
  */
 async function writeFamdCompanion(markdownRelativePath, markdown, ink = undefined, options = {}) {
   const extension = path.extname(markdownRelativePath).toLocaleLowerCase('en-US')
   if (!isNoteExtension(extension)) return
   const famdRelativePath = companionNotePath(markdownRelativePath, '.famd')
+  if (!options.held) return holdingNote(famdRelativePath, () => writeFamdCompanion(markdownRelativePath, markdown, ink, { ...options, held: true }))
   const { target } = await noteInkFile(markdownRelativePath)
   const inkJson = ink !== undefined && typeof options.inkJson === 'string' ? options.inkJson : undefined
   if (ink === undefined && (extension === '.md' || extension === '.markdown') && await keepStatsLocal(markdownRelativePath, famdRelativePath, target, markdown, options.unedited === true)) return
@@ -6660,7 +6662,9 @@ function registerIpcHandlers() {
         }
         assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
 
-        return queueFileWrite(target, () => savingSeenFile(requestedVaultPath, normalizedRelativePath, async () => {
+        /** The `.famd` part of this save, once its text is written; null when nothing was. */
+        let writeCompanion = null
+        const answer = await queueFileWrite(target, () => savingSeenFile(requestedVaultPath, normalizedRelativePath, async () => {
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
           const parent = path.dirname(target)
           const realParent = await fsp.realpath(parent)
@@ -6764,8 +6768,9 @@ function registerIpcHandlers() {
           // is the new handwriting and has to replace it.
           const incomingInk = incomingPayload(content)?.ink
           const companionInk = incomingInk && typeof incomingInk === 'object' ? incomingInk : undefined
-          await writeFamdCompanion(normalizedRelativePath, content, companionInk, {
-            heldQueueTarget: target,
+          writeCompanion = (heldQueueTarget) => writeFamdCompanion(normalizedRelativePath, content, companionInk, {
+            held: true,
+            heldQueueTarget,
             statisticsOnly: unchanged,
             // Also when a tab is closed or the app quits: those saves carry the statistics of a note nobody typed in.
             unedited: sameText && companionInk === undefined,
@@ -6773,10 +6778,25 @@ function registerIpcHandlers() {
             // Handwriting that arrived since the window read it stays, as for a save of the board.
             ...(companionInk && typeof guard?.inkBase === 'string' ? { inkBase: guard.inkBase } : {}),
           })
-          assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
-          const info = await fsp.stat(target)
-          return { modifiedAt: info.mtime.toISOString() }
+          if (isFamdFile) await writeCompanion(target)
+          return null
         }))
+        if (answer) return answer
+        // The `.famd` beside the note has a lock of its own, and the sync writes it under that one: without it another device's
+        // strokes could land between this save's last look at the file and its rename, and be written away. Taken after the note's
+        // (the order of file-write-coordinator.cjs) and after the text is on the disk: text never waits for an ink save that hangs.
+        // The note's file is queued as well, so a rename or a delete of the note waits for this part too.
+        if (!allowCreateFamd) await queueLogicalFileWrite(requestedVaultPath, requestedVaultGeneration, companionNotePath(normalizedRelativePath, '.famd'), async () => {
+          assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
+          const { target: companion } = await noteInkFile(normalizedRelativePath)
+          await queueFileWrite(target, () => {
+            assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
+            return companion ? queueFileWrite(companion, () => writeCompanion(companion)) : writeCompanion(null)
+          })
+        })
+        assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
+        const info = await fsp.stat(target)
+        return { modifiedAt: info.mtime.toISOString() }
       },
     )
   })
@@ -7716,6 +7736,7 @@ function registerIpcHandlers() {
           const markdownPath = noteMarkdownSourcePath(notePath)
           const ownText = markdownPath === famdRelativePath
           inkSaved = await queueFileWrite(famdTarget, () => writeFamdCompanion(notePath, ownText ? null : async () => stripFamdPayload((await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''), drawingDocument, {
+            held: true,
             heldQueueTarget: famdTarget,
             ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
             ...(typeof payload.inkBase === 'string' ? { inkBase: payload.inkBase } : {}),
@@ -9986,7 +10007,7 @@ function registerIpcHandlers() {
         assertNotePath(notePath)
         return notePath
       },
-      queueLogicalFileWrite: (notePath, operation) => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, notePath, operation),
+      queueLogicalFileWrites: (paths, operation) => queueLogicalFileWrites(currentVaultPath, currentVaultGeneration, paths, operation),
       readRegularFile: (target, maxBytes = MAX_FAMD_BYTES) => readRegularFileNoFollow(target, maxBytes),
       snapshotNoteHistory: (notePath, options) => snapshotNoteHistory(notePath, options),
       pending: pendingInserts,
