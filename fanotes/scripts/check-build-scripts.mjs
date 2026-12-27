@@ -10,7 +10,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { pdfjsAssetPath } from './pdfjs-assets-plugin.mjs'
+import { build, createServer } from 'vite'
+import { pdfjsAssetPath, pdfjsAssetsPlugin } from './pdfjs-assets-plugin.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const appRoot = path.resolve(here, '..')
@@ -23,6 +24,20 @@ assert.equal(pdfjsAssetPath('/pdfjs/cmaps/%E0%A4%A', packageRoot), null, 'A malf
 assert.equal(pdfjsAssetPath('/pdfjs/cmaps/%', packageRoot), null)
 assert.equal(pdfjsAssetPath('/pdfjs/cmaps/a%2Fb', packageRoot), null, 'An encoded slash cannot leave the directory.')
 assert.equal(pdfjsAssetPath('/pdfjs/cmaps/78-EUC-H.bcmap', packageRoot), path.join(packageRoot, 'cmaps', '78-EUC-H.bcmap'))
+
+// ---- pdf.js files are copied into the built folder by a build, never by a dev server: about 200 checks start one, and each
+// wrote into the dist/ that an app under test may be reading.
+fs.writeFileSync(path.join(scratch, 'entry.js'), 'export default 1\n')
+const viteWith = (outDir) => ({
+  root: appRoot, configFile: false, logLevel: 'error', publicDir: false, plugins: [pdfjsAssetsPlugin()], optimizeDeps: { noDiscovery: true },
+  build: { outDir, emptyOutDir: true, rollupOptions: { input: path.join(scratch, 'entry.js') } },
+})
+const served = path.join(scratch, 'served')
+await (await createServer({ ...viteWith(served), server: { middlewareMode: true, ws: false } })).close()
+assert.equal(fs.existsSync(served), false, 'A dev server writes nothing into the built folder.')
+const built = path.join(scratch, 'built')
+await build(viteWith(built))
+assert.ok(fs.existsSync(path.join(built, 'pdfjs/cmaps/78-EUC-H.bcmap')), 'A build brings the pdf.js files along.')
 
 // ---- update manifests
 const version = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8')).version
