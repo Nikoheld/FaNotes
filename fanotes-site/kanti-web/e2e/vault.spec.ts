@@ -3,6 +3,9 @@ import { EVENT_TITLE, NOTE_PATH, OWN_MARK_TITLE, PASSWORD, STORY_TEXT, TASK_TITL
 import { CALENDAR_NOTE_PATH, GRADE_BOOK_PATH, HOMEWORK_NOTE_PATH, emptyCalendar, loadCalendar, loadHomework, parseGradeBook, serializeCalendar, serializeGradeBook, serializeHomework } from '../src/vault/files'
 import { syncBodyLimit } from './nginx.mjs'
 
+// A test may end while a route handler of its own still answers a request; that is no failure of the test.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
+
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
 
 const watch = (page: Page) => {

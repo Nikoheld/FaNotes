@@ -5,6 +5,9 @@ import { crc32 } from 'node:zlib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { PASSWORD, vaultAccount } from './seed'
 
+// A test may end while a route handler of its own still answers a request; that is no failure of the test.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
+
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
 const signIn = async (page: Page, email: string) => {
   await page.goto('/')
