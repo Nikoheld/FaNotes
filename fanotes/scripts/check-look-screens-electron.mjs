@@ -8,14 +8,14 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, launch, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, launch, NO_REAL_SYNC_HOST, sleep, stop, until } from './lib/desktop-flow.mjs'
 
 const shots = process.env.FANOTES_LOOK_SHOTS
 const profile = createProfile('fanotes-look-', { showOutline: false })
 fs.writeFileSync(path.join(profile.vault, 'Fuchs.md'), '# Fuchs\n\nEin Satz.\n\n## Zweiter Teil\n')
 fs.mkdirSync(path.join(profile.vault, 'Deutsch'), { recursive: true })
 const { ok: check, failed, count } = createReporter()
-const app = launch(profile)
+const app = launch(profile, [NO_REAL_SYNC_HOST])
 let browser
 try {
   const connected = await connect(app)

@@ -123,6 +123,7 @@ const styles = `
 .vault-overview {
   --vault-overview-card-radius: 10px;
   --page-inset: max(20px, calc((100% - 980px) / 2));
+  container: vaultoverview / inline-size;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -327,15 +328,15 @@ const styles = `
 }
 @media (max-width: 860px) {
   .vault-overview { --page-inset: 14px; }
-  .vault-overview__shell { width: calc(100% - 28px); padding-top: 20px; }
+  .vault-overview__shell { width: calc(100% - 28px); }
+}
+/* The width of the page counts, not of the window: the sidebar may stand beside it. */
+@container vaultoverview (max-width: 760px) {
   .vault-overview__top-grid { grid-template-columns: 1fr; }
   .vault-overview__list-head, .vault-overview__folder-row { grid-template-columns: minmax(0, 1.4fr) 52px minmax(0, 1fr); }
   .vault-overview__date { display: none; }
 }
-@media (max-width: 640px) {
-  .vault-overview__header { gap: 10px; }
-  .vault-overview__new-note span { display: none; }
-  .vault-overview__new-note { width: 32px; justify-content: center; padding: 0; }
+@container vaultoverview (max-width: 520px) {
   .vault-overview__list-head, .vault-overview__folder-row { grid-template-columns: minmax(0, 1fr) 48px; }
   .vault-overview__latest { display: none; }
 }

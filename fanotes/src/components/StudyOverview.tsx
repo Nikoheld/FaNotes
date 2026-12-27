@@ -78,7 +78,7 @@ export function StudyOverview({
         .study-week i{display:block;border-radius:var(--radius-md) var(--radius-md) var(--radius-xs) var(--radius-xs);background:var(--accent)}
         .study-week b{display:block;margin-top:4px;color:var(--text-muted);font-size:11px;text-align:center}
         .study-subjects{display:grid;gap:8px}
-        .study-subjects div{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(4,minmax(0,.7fr));gap:8px;font-size:13px}
+        .study-subjects div{display:grid;grid-template-columns:minmax(0,1.2fr) repeat(3,minmax(0,1fr));gap:8px;font-size:13px}
         @media(max-width:800px){.study-columns{grid-template-columns:1fr}.study-subjects div{grid-template-columns:1fr 1fr}}
       `}</style>
       <header className="page-head">

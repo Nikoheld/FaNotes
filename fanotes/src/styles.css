@@ -3969,6 +3969,7 @@ label.cal-icon { position: relative; }
 .cal-editor-main { display: flex; gap: 8px; margin-left: auto; }
 /* One row: in a narrower calendar "new" is only its plus (the name stays as label and tooltip). */
 @container caltoolbar (max-width: 1040px) { .cal-toolbar .cal-primary > span { display: none; } }
+@container caltoolbar (max-width: 420px) { .cal-toolbar .cal-views button { padding: 0 6px; } }
 .cal-scope { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 6px 0 2px; border: 0; font-size: 12px; }
 .cal-rule-choice { display: flex; flex-wrap: wrap; gap: 6px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-card); font-size: 12px; }
 .cal-rule-choice p { flex-basis: 100%; margin: 0; }
@@ -4031,7 +4032,8 @@ label.cal-icon { position: relative; }
 .local-first-card { background: var(--panel); }
 .cal-views button.is-active { background: var(--panel-active); color: var(--text); }
 .cal-primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-.cal-primary:hover { background: color-mix(in srgb, var(--accent) 88%, black); border-color: color-mix(in srgb, var(--accent) 88%, black); }
+.cal-editor-actions .cal-primary { border-color: var(--accent); color: var(--on-accent); background: var(--accent); }
+.cal-primary:hover, .cal-editor-actions .cal-primary:hover { background: color-mix(in srgb, var(--accent) 88%, black); border-color: color-mix(in srgb, var(--accent) 88%, black); }
 .toast { border-radius: var(--radius-md); background: var(--panel-strong); box-shadow: var(--shadow); font-size: 13px; backdrop-filter: none; }
 
 /* One dialog, button and type system across the desktop shell. */
