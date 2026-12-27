@@ -1236,6 +1236,116 @@ class TabletPanelsTest {
         assertNull("the form is closed", model.editedTask(model.homework.value.tasks.single().id))
     }
 
+    private fun listed(vararg titles: String) = ch.fasrv.fanotes.desk.HomeworkDocument(
+        titles.map { ch.fasrv.fanotes.desk.HomeworkTask("id-$it", it, dueDate = "2099-12-26", createdAt = "2026-12-01T10:00:00.000Z", updatedAt = "2026-12-01T10:00:00.000Z") },
+    )
+
+    private fun shownTasks() = model.homework.value.tasks.map { it.title }.toSet()
+
+    /** The tasks as the file has them: the page reads it anew. */
+    private fun tasksOfTheFile(): Set<String> {
+        rest()
+        model.homework.value = ch.fasrv.fanotes.desk.HomeworkDocument(emptyList())
+        model.loadHomework()
+        rest()
+        return shownTasks()
+    }
+
+    private fun calendarOf(vararg titles: String, tasksPageFirst: Boolean) {
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed(*titles)))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        if (tasksPageFirst) {
+            model.showDestination("tasks")
+            settle("the tasks") { shownTasks() == titles.toSet() }
+        }
+        model.showDestination("calendar")
+        settle("the tasks in the calendar") { model.calendar.value.events.count { it.id.startsWith("hw:") } == titles.size }
+        rest()
+    }
+
+    private fun undoOfADeleteInTheCalendar(tasksPageFirst: Boolean) {
+        calendarOf("Aufsatz", "Vokabeln", "Blatt", tasksPageFirst = tasksPageFirst)
+        model.deleteCalendarEvent("hw:id-Aufsatz")
+        find("Rückgängig")
+        rest()
+        assertEquals("deleted", setOf("Vokabeln", "Blatt"), shownTasks())
+        assertEquals(setOf("Vokabeln", "Blatt"), tasksOfTheFile())
+        tap("Rückgängig")
+        settle("the tasks on the screen") { shownTasks() == setOf("Aufsatz", "Vokabeln", "Blatt") }
+        assertEquals("the file", setOf("Aufsatz", "Vokabeln", "Blatt"), tasksOfTheFile())
+        settle("the calendar") { model.calendar.value.events.count { it.id.startsWith("hw:") } == 3 }
+        model.showDestination("tasks")
+        rest()
+        for (title in listOf("Aufsatz", "Vokabeln", "Blatt")) reach(title)
+    }
+
+    @Test
+    fun aTaskDeletedInTheCalendarComesBackWhenTheTasksPageWasOpenBefore() = undoOfADeleteInTheCalendar(tasksPageFirst = true)
+
+    @Test
+    fun aTaskDeletedInTheCalendarComesBackWithAllOthersWhenTheTasksPageWasNeverOpen() = undoOfADeleteInTheCalendar(tasksPageFirst = false)
+
+    @Test
+    fun aChangeOnTheTasksPageRightAfterOneInTheCalendarKeepsBoth() {
+        calendarOf("Aufsatz", "Vokabeln", tasksPageFirst = true)
+        // Both at once: the page still has the list from before the calendar's change.
+        model.shiftCalendarEvent("hw:id-Aufsatz", 1)
+        model.toggleHomework("id-Vokabeln")
+        rest()
+        model.toggleHomework("id-Aufsatz")
+        assertEquals(setOf("Aufsatz", "Vokabeln"), tasksOfTheFile())
+        assertEquals("2099-12-27", model.homework.value.tasks.first { it.title == "Aufsatz" }.dueDate)
+        assertTrue("both ticks", model.homework.value.tasks.all { it.done })
+    }
+
+    @Test
+    fun whatWasTypedOnATaskDeletedElsewhereBecomesANewTask() {
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz", "Vokabeln")))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        settle("the tasks") { shownTasks().size == 2 }
+        press("Aufsatz")
+        settle("the task open") { seen().any { typed(it) == "Aufsatz" } }
+        reach("Speichern")
+        val field = seen().first { typed(it) == "Aufsatz" }
+        tap(field.box.center.x, field.box.center.y, field.window)
+        key(KeyEvent.KEYCODE_MOVE_END)
+        type(" zwei")
+        // Another device deletes the task.
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(ch.fasrv.fanotes.desk.deleteHomeworkTask(listed("Aufsatz", "Vokabeln"), "id-Aufsatz")!!))
+        model.loadHomework()
+        settle("the task gone") { shownTasks() == setOf("Vokabeln") }
+        idle(300)
+        assertTrue("what was typed is still there", seen().any { typed(it) == "Aufsatz zwei" })
+        press("Speichern")
+        settle("a new task") { shownTasks() == setOf("Vokabeln", "Aufsatz zwei") }
+        assertFalse("not under the deleted one", model.homework.value.tasks.any { it.id == "id-Aufsatz" })
+        assertEquals(setOf("Vokabeln", "Aufsatz zwei"), tasksOfTheFile())
+        assertFalse("the form is closed", seen().any { typed(it) == "Aufsatz zwei" })
+    }
+
+    @Test
+    fun theDateOfTheLastTaskIsNotThereAtTheNextVisit() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        tap(ch.fasrv.fanotes.desk.HOMEWORK_TASK_PLACEHOLDER)
+        type("Blatt")
+        tap("JJJJ-MM-TT")
+        type("2099-12-26")
+        settle("the date") { seen().any { typed(it) == "2099-12-26" } }
+        press("Eintrag hinzufügen")
+        settle("the task") { model.homework.value.tasks.singleOrNull()?.dueDate == "2099-12-26" }
+        assertTrue("the next task of the same day needs no date", seen().any { typed(it) == "2099-12-26" })
+        model.showDestination("calendar")
+        rest()
+        model.showDestination("tasks")
+        rest()
+        assertFalse("an old date with nothing typed", seen().any { typed(it) == "2099-12-26" })
+    }
+
     @Test
     fun aHalfTypedTaskIsStillThereAfterALookAtTheCalendar() {
         note("Notiz", "alt")

@@ -1074,6 +1074,7 @@ fun HomeworkScreen(model: FaNotesViewModel) {
         document.tasks,
     )
     // Stays while the app runs: a look at another page took what was typed.
+    remember { model.openTaskForm() }
     val typed = model.typedTask()
     var title by typed.title
     var subject by typed.subject
@@ -1288,6 +1289,11 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                 }
             }
             val ordered = ch.fasrv.fanotes.desk.sortHomeworkTasks(shownTasks)
+            val doneShown = ch.fasrv.fanotes.desk.homeworkDoneBucketVisible(filter, showDone)
+            // The task went away under its form (another device, the filter): what was typed stays in reach.
+            model.editedTasksBeside(ordered.filter { doneShown || ch.fasrv.fanotes.desk.classifyHomeworkTask(it) != "done" }.map { it.id }.toSet()).forEach { (id, edited) ->
+                androidx.compose.runtime.key(id) { Box(Modifier.padding(top = 16.dp)) { HomeworkEditor(model, id, edited, columns) } }
+            }
             if (ordered.isEmpty()) {
                 HomeworkEmpty()
             }
@@ -2048,15 +2054,7 @@ private fun HomeworkBucket(
             items.forEach { task ->
                 val typed = model.editedTask(task.id)
                 if (typed == null) HomeworkTaskCard(task, bucket, { model.toggleHomework(task.id) }, { model.editTask(task) }, { model.removeHomework(task.id) })
-                else HomeworkEditor(typed, columns, onCancel = { model.closeEditedTask(task.id) }) {
-                    val date = ch.fasrv.fanotes.desk.homeworkDueValue(typed.due.value)
-                    val clock = ch.fasrv.fanotes.desk.homeworkTimeValue(typed.dueTime.value)
-                    if (date == null || clock == null) model.message.value = "Datum als JJJJ-MM-TT und Uhrzeit als HH:MM eingeben."
-                    else {
-                        model.updateHomework(task.id, typed.title.value, typed.subject.value, date, typed.kind.value, clock, typed.notes.value, typed.priority.value)
-                        model.closeEditedTask(task.id)
-                    }
-                }
+                else HomeworkEditor(model, task.id, typed, columns)
             }
         }
     }
@@ -2064,7 +2062,7 @@ private fun HomeworkBucket(
 
 /** The form of a new task, filled with one that is there. */
 @Composable
-private fun HomeworkEditor(typed: TypedTask, columns: Int, onCancel: () -> Unit, onSave: () -> Unit) = HomeworkComposer(
+private fun HomeworkEditor(model: FaNotesViewModel, id: String, typed: TypedTask, columns: Int) = HomeworkComposer(
     columns = columns,
     title = typed.title.value,
     onTitle = { typed.title.value = it.take(ch.fasrv.fanotes.desk.HOMEWORK_TITLE_LIMIT) },
@@ -2081,8 +2079,16 @@ private fun HomeworkEditor(typed: TypedTask, columns: Int, onCancel: () -> Unit,
     onPriority = { typed.priority.value = it },
     notes = typed.notes.value,
     onNotes = { typed.notes.value = it.take(ch.fasrv.fanotes.desk.HOMEWORK_NOTES_LIMIT) },
-    onCancel = onCancel,
-    onSubmit = onSave,
+    onCancel = { model.closeEditedTask(id) },
+    onSubmit = {
+        val date = ch.fasrv.fanotes.desk.homeworkDueValue(typed.due.value)
+        val clock = ch.fasrv.fanotes.desk.homeworkTimeValue(typed.dueTime.value)
+        if (date == null || clock == null) model.message.value = "Datum als JJJJ-MM-TT und Uhrzeit als HH:MM eingeben."
+        else {
+            model.updateHomework(id, typed.title.value, typed.subject.value, date, typed.kind.value, clock, typed.notes.value, typed.priority.value)
+            model.closeEditedTask(id)
+        }
+    },
 )
 
 @Composable

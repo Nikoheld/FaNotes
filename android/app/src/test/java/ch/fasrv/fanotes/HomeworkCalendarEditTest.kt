@@ -79,12 +79,32 @@ class HomeworkCalendarEditTest {
         assertTrue(back.deletedTasks.isEmpty())
         assertTrue(back.tasks.single().updatedAt > gone.deletedTasks.single().deletedAt)
         assertEquals(task, back.tasks.single().copy(updatedAt = task.updatedAt))
-        assertEquals("only once", back, withTaskBack(back, task, now))
+        assertEquals("only once", 1, withTaskBack(back, task, now).tasks.size)
     }
 
     @Test
     fun aTypedChangeLeavesWhatAnotherDeviceChanged() {
         val elsewhere = task.copy(notes = "Seite 9", done = true)
         assertEquals(elsewhere.copy(title = "Neu"), withTypedChange(task, task.copy(title = "Neu"), elsewhere))
+    }
+
+    @Test
+    fun aListThatStillShowsTheTaskBringsItBackToo() {
+        val file = serializeHomeworkMarkdown(tasks)
+        val deleted = serializeHomeworkMarkdown(deleteHomeworkTask(tasks, "t1", now)!!)
+        val screen = serializeHomeworkMarkdown(withTaskBack(tasks, task, now.plusSeconds(1)))
+        assertEquals(listOf("t1"), parseHomeworkMarkdown(mergeHomeworkMarkdownText(file, screen, deleted)!!).tasks.map { it.id })
+    }
+
+    @Test
+    fun aFormWithoutTitleAndNotesIsEmptyAndAnUntouchedOneUnchanged() {
+        val form = TypedTask().apply { due.value = "2026-12-28"; subject.value = "Deutsch" }
+        assertTrue(form.empty)
+        form.notes.value = "Seite 3"
+        assertFalse(form.empty)
+        val edited = TypedTask(task)
+        assertFalse(edited.changed)
+        edited.dueTime.value = "09:00"
+        assertTrue(edited.changed)
     }
 }

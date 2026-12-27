@@ -5147,10 +5147,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** What was typed for a new task and not added yet; each vault has its own. */
     internal fun typedTask() = typedTasks.getOrPut(graph.vaultId) { TypedTask() }
+
+    /** The Tasks page opens: a form without title and notes starts anew, with no date of an older task. */
+    internal fun openTaskForm() { if (typedTasks[graph.vaultId]?.empty == true) typedTasks.remove(graph.vaultId) }
+
     private val editedTasks = androidx.compose.runtime.mutableStateMapOf<String, TypedTask>()
 
     /** The open change of the task [id], or null. */
     internal fun editedTask(id: String) = editedTasks["${graph.vaultId}\n$id"]
+
+    /** Changed forms, by task, of the tasks that are not among [shown]: deleted meanwhile, or not in the chosen list. */
+    internal fun editedTasksBeside(shown: Set<String>) = editedTasks.filter { (key, typed) -> key.substringBefore('\n') == graph.vaultId && key.substringAfter('\n') !in shown && typed.changed }
+        .mapKeys { it.key.substringAfter('\n') }
 
     internal fun editTask(task: HomeworkTask) { editedTasks.getOrPut("${graph.vaultId}\n${task.id}") { TypedTask(task) } }
 
@@ -6765,7 +6773,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val draft = ch.fasrv.fanotes.desk.prepareHomeworkDraft(title, notes, subject, due, dueTime, kind, priority) ?: return
         val current = homework.value
         val task = current.tasks.find { it.id == id } ?: run {
-            message.value = "Diese Aufgabe gibt es nicht mehr."
+            addHomework(title, subject, due, kind, dueTime, notes, priority)
+            message.value = TASK_ANEW_NOTICE
             return
         }
         val was = editedTask(id)?.was ?: task

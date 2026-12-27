@@ -14,6 +14,8 @@ import java.util.UUID
 /** Stands before the title of a done task in the calendar only. */
 internal const val TASK_DONE_MARK = "✓ "
 
+internal const val TASK_ANEW_NOTICE = "Die Aufgabe wurde inzwischen gelöscht. Dein Text steht jetzt in einer neuen Aufgabe."
+
 internal const val TASK_GONE_NOTICE = "Die Aufgabe wurde inzwischen gelöscht. Deine Änderung steht jetzt als Termin im Kalender."
 
 /** The task list after a change in the calendar. [orphans]: changed entries whose task is gone, as ordinary events. */
@@ -66,11 +68,14 @@ internal fun homeworkCalendarEdit(before: CalendarDocument, after: CalendarDocum
 /** A change that can be taken back while [notice] is on the screen. */
 internal class ListUndo(val notice: String, val vault: String, val undo: () -> Unit)
 
-/** [current] with [task] as it was before it was deleted. Newer than its delete, so the task stays on the other devices too. */
+/**
+ * [current] with [task] as it was before it was deleted. Newer than its delete, so the task stays on the other devices too.
+ * A list that still shows the task (its delete is not saved yet) keeps its own, newer version of it.
+ */
 internal fun withTaskBack(current: HomeworkDocument, task: ch.fasrv.fanotes.desk.HomeworkTask, now: Instant = Instant.now()): HomeworkDocument {
-    if (current.tasks.any { it.id == task.id }) return current
+    val back = (current.tasks.find { it.id == task.id } ?: task).copy(updatedAt = homeworkStamp(current, task.id, now))
     return current.copy(
-        tasks = listOf(task.copy(updatedAt = homeworkStamp(current, task.id, now))) + current.tasks,
+        tasks = listOf(back) + current.tasks.filter { it.id != task.id },
         deletedTasks = current.deletedTasks.filter { it.id != task.id },
     )
 }
@@ -108,4 +113,13 @@ internal class TypedTask() {
     val notes = mutableStateOf("")
     val kind = mutableStateOf(ch.fasrv.fanotes.desk.HOMEWORK_DEFAULT_KIND)
     val priority = mutableStateOf(ch.fasrv.fanotes.desk.HOMEWORK_DEFAULT_PRIORITY)
+
+    /** A date or subject alone is what the last task left behind, not something typed. */
+    val empty get() = title.value.isBlank() && notes.value.isBlank()
+
+    /** Something differs from the task the change was begun with. */
+    val changed get() = was?.let {
+        title.value != it.title || subject.value != it.subject || due.value != it.dueDate.orEmpty() || dueTime.value != it.dueTime.orEmpty() ||
+            notes.value != it.notes || kind.value != it.kind || priority.value != it.priority
+    } == true
 }
