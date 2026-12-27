@@ -20,7 +20,7 @@ const { APP_STARTED_FILE, createUpdateLocks, stayForUpdateHelper, takeOverAfterU
 
 if (process.platform === 'win32') {
   console.log('Update helper: skipped (the Linux helper needs /bin/sh)')
-  process.exit(0)
+  process.exit(77)
 }
 
 const FROM = '2026.12.2'

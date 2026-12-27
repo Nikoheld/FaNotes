@@ -10,7 +10,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
-const skip = (why) => { console.log(`late-note-writes: skipped (${why})`); process.exit(0) }
+const skip = (why) => { console.log(`late-note-writes: skipped (${why})`); process.exit(77) }
 if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
 if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
 if (!fs.existsSync(electronBinary)) skip('no electron')

@@ -80,12 +80,13 @@ const units = fs.readdirSync(path.join(root, 'electron'), { recursive: true }).m
 assert.deepEqual(units.filter((file) => !tests.has(path.basename(file))).sort(), [], 'no workflow runs these unit tests: add each to check:main-units or check:audit in package.json')
 
 // A skipped check guarded nothing: it exits with 77, which both runners count as not passed.
-const quiet = [...files].filter((file) => file !== 'check-checks-run.mjs' && /^.*\bskipped\b.*process\.exit\(0\)/m.test(read(`scripts/${file}`))).sort()
+const helpers = fs.readdirSync(path.join(root, 'scripts/lib')).filter((file) => /\.[cm]js$/.test(file)).map((file) => `lib/${file}`)
+const quiet = [...files, ...helpers].filter((file) => file !== 'check-checks-run.mjs' && /^.*\bskipped\b.*(?:\n\s*)?process\.exit\(0\)/m.test(read(`scripts/${file}`))).sort()
 assert.deepEqual(quiet, [], 'these checks say "skipped" and pass: use process.exit(77)')
 
 // A test class whose @Test belongs to the other JUnit compiles and is never run: the core module runs JUnit 5, both apps JUnit 4.
 const android = path.join(root, '../android')
-const strangers = [['core', /^import org\.junit\.(?!jupiter)/m], ['app', /^import org\.junit\.jupiter/m], ['companion', /^import org\.junit\.jupiter/m]].flatMap(([module, wrong]) =>
+const strangers = [['core', /^import org\.junit\.(?!jupiter|Assert\b|Assume\b)/m], ['app', /^import org\.junit\.jupiter/m], ['companion', /^import org\.junit\.jupiter/m]].flatMap(([module, wrong]) =>
   fs.readdirSync(path.join(android, module, 'src/test'), { recursive: true }).map(String)
     .filter((file) => file.endsWith('.kt') && wrong.test(fs.readFileSync(path.join(android, module, 'src/test', file), 'utf8')))
     .map((file) => `${module}: ${path.basename(file)}`))
