@@ -489,7 +489,6 @@ import {
 import {
   continueLiveWriteStroke,
   growLiveInkAndMapNext,
-  type PendingStaleLayoutMap,
   HAS_INK_EXTENT_CLASS,
   INK_WIDTH_ANCHOR_CLASS,
   clearInkExtentStyles,
@@ -507,6 +506,7 @@ import {
   textAbsorbTargetHeight,
   textTypingRoomHeight,
   growPageAroundLiveMark,
+  minEdgeGrowOf,
 } from '../lib/paperGrow'
 import { readSavedInkStrokes } from '../lib/inkDocument'
 import { carriedStroke, insertStep, keepGesture, lastPenStroke, withCarriedInk, type CarriedInk, type InkFrame, type KeptGesture } from '../lib/carriedInk'
@@ -2213,7 +2213,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const sourceOriginYRef = useRef(0)
   const visualGrowFrameRef = useRef<number | null>(null)
   const paintedLayoutRef = useRef({ w: 0, h: 0 })
-  const pendingStaleLayoutRef = useRef<PendingStaleLayoutMap | null>(null)
   const inkExtentPaperRef = useRef<HTMLElement | null>(null)
   /** This page holds or held ink: the sheet below a document keeps the page's height (lib/inkSheetHeight.ts). */
   const inkHeldRef = useRef(false)
@@ -4653,7 +4652,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       inkHeldRef.current = Boolean((Array.isArray(raw.strokes) && raw.strokes.length) || (Array.isArray(raw.sections) && raw.sections.length))
       pendingGrowRemapRef.current = null
-      pendingStaleLayoutRef.current = null
       // On a PDF the saved page also names the page column its ink was placed against; the first
       // measure of the pages moves the ink from there onto the column shown now (reanchorPdfInk).
       pdfSheetFrameRef.current = null
@@ -6167,7 +6165,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       { width: prevW, height: prevH },
       { x: normalizedX, y: normalizedY },
       { width: writePageStayExtent(prevW, painted.width), height: writePageStayExtent(prevH, painted.height) },
-      !paper?.classList.contains('is-pdf-note'),
+      minEdgeGrowOf(paper, prevH),
     )
     if (grown.height > prevH || grown.width > prevW || grown.padX > 0 || grown.padY > 0) {
       if (!setPageExtent(grown.height, grown.width, grown.padX, grown.padY)) return false
@@ -6854,9 +6852,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const existingCount = live?.points.length ?? 0
     // Snapshot last before grow. setPageExtent keepMarkOnPage-mutates the
     // live point; feeding that into continueStrokeAfterExtentGrow remaps it
-    // twice and the crossing sample is skipped again. Mapping stays on the
-    // pre-grow box until pointerup, so continueLiveWriteStroke also lifts
-    // later samples through that stale layout before the jump filter.
+    // twice and the crossing sample is skipped again. The next sample is read
+    // on the grown sheet (readOriginSurface measures every time), so nothing
+    // of this grow is kept for it: a sheet painted lower than its page (a
+    // note with a placed picture) never reached the page's height, stayed
+    // "not laid out yet" and moved every later stroke.
     const lastSnapshot = lastPoint ? { x: lastPoint.x, y: lastPoint.y } : null
     const scrollerForStay = originEl?.closest('.unified-note-view') as HTMLElement | null
     const continued = continueLiveWriteStroke({
@@ -6873,8 +6873,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       // sample grow again until the page hit WRITE_CAP.
       painted: { width: surface.offsetWidth, height: surface.offsetHeight },
       existingCount,
-      pendingStale: pendingStaleLayoutRef.current,
-      minEdgeGrow: !originEl?.classList.contains('is-pdf-note'),
+      minEdgeGrow: minEdgeGrowOf(originEl, sourceHeightRef.current),
       stayPut: {
         paperX: 0,
         paperY: 0,
@@ -6888,7 +6887,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         editorY: 0,
       },
     })
-    pendingStaleLayoutRef.current = continued.pendingStale
     if (continued.grew) {
       setPageExtent(continued.grown.height, continued.grown.width, continued.grown.padX, continued.grown.padY)
       // The page caught up with a sheet that had grown already: the points so far move back before this one joins them. Moved

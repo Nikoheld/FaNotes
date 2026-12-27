@@ -417,6 +417,22 @@ export const textAbsorbTargetHeight = (
   return textGrowPageHeight(painted, source)
 }
 
+export type MinEdgeGrow = boolean | 'left'
+
+/**
+ * Where the page may grow against its origin. Not at all on a PDF. Only to the left while the sheet is painted lower
+ * than its page (a note with a placed picture is as high as its text column makes it): there the paper added on top
+ * moved the ink by its painted share and the typed text by all of it, and they stood apart from then on.
+ */
+export const minEdgeGrowOf = (
+  sheet: { offsetHeight: number; classList: { contains: (name: string) => boolean } } | null | undefined,
+  pageHeight: number,
+): MinEdgeGrow => {
+  if (!sheet) return true
+  if (sheet.classList.contains('is-pdf-note')) return false
+  return sheet.offsetHeight > 1 && sheet.offsetHeight + 1 < pageHeight ? 'left' : true
+}
+
 /**
  * Grow the write page around a pen mark given in the current page box (0–1 of
  * the sheet as laid out now, every pad already part of it).
@@ -431,15 +447,15 @@ export const growPageAroundLiveMark = (
   page: { width: number; height: number },
   mark: { x?: number; y?: number },
   painted: { width?: number; height?: number },
-  minEdge = true,
+  minEdge: MinEdgeGrow = true,
 ) => {
-  if (minEdge) return growPageFromMark({ width: page.width, height: page.height, originX: 0, originY: 0 }, mark, painted)
+  if (minEdge === true) return growPageFromMark({ width: page.width, height: page.height, originX: 0, originY: 0 }, mark, painted)
   // No pad above or left of the page (a PDF: its pages do not move with the
   // ink's origin, so a pad slid the whole document under the pen). A mark in
   // the near half never grows the far edge, so lifting it there keeps only
   // the bottom/right growth.
   const far = (value: number | undefined) => (value === undefined || !Number.isFinite(value) ? value : Math.max(value, 0.5))
-  return growPageFromMark({ width: page.width, height: page.height, originX: 0, originY: 0 }, { x: far(mark.x), y: far(mark.y) }, painted)
+  return growPageFromMark({ width: page.width, height: page.height, originX: 0, originY: 0 }, { x: minEdge === 'left' ? mark.x : far(mark.x), y: far(mark.y) }, painted)
 }
 
 export type WritePageExtent = {
@@ -518,8 +534,8 @@ export type LiveWriteStrokeInput<T extends { x: number; y: number }> = {
   existingCount: number
   pendingStale?: PendingStaleLayoutMap | null
   stayPut?: StayPutState
-  /** False on a PDF: the page may grow down and right, never up or left. */
-  minEdgeGrow?: boolean
+  /** See minEdgeGrowOf. */
+  minEdgeGrow?: MinEdgeGrow
 }
 
 /**
@@ -536,7 +552,7 @@ export const continueLiveWriteStroke = <T extends { x: number; y: number }>(
   }
   const lifted = overlaySampleOntoWritePage(input.current, input.page, input.painted)
   const current = remapSampleThroughStaleLayout(lifted, pendingIn, input.painted)
-  const grown = growPageAroundLiveMark(input.page, current, writePainted, input.minEdgeGrow !== false)
+  const grown = growPageAroundLiveMark(input.page, current, writePainted, input.minEdgeGrow ?? true)
   const grew = grown.height > input.page.height
     || grown.width > input.page.width
     || grown.padX > 0
