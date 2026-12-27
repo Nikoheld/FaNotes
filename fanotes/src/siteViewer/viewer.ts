@@ -388,7 +388,7 @@ export class NoteViewer {
     rows.push([t('Titel'), note.title])
     rows.push([t('Datei'), note.fileName])
     rows.push([t('Format'), note.source === 'fanote' ? `.fanote (v${note.manifest?.formatVersion ?? 1})` : note.source === 'famd' ? '.famd' : '.md'])
-    rows.push([t('Typ'), t(KIND_LABEL[note.kind] ?? KIND_LABEL.unknown)])
+    rows.push([t('Art'), t(KIND_LABEL[note.kind] ?? KIND_LABEL.unknown)])
     if (note.manifest) {
       rows.push([t('Erstellt'), date(note.manifest.created)])
       rows.push([t('Geändert'), date(note.manifest.modified)])
