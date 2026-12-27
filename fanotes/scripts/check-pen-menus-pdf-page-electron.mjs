@@ -89,8 +89,12 @@ try {
   await button('Figuren').click()
   await sleep(500)
   const room = await page.evaluate(() => document.querySelector('.lw-figure-library').getBoundingClientRect().top - document.querySelector('.editor-toolbar').getBoundingClientRect().bottom)
-  ok('the figures leave the toolbar free', room >= 0, Math.round(room))
+  ok('the figures leave the toolbar free', room >= 0 && room < 40, Math.round(room))
   // The audit bar moves the toolbar down, and the panel once with it (it moved twice).
+  // Its styles come with the bar only, so the built ones are added here.
+  const assets = path.join(root, 'dist', 'assets')
+  await page.addStyleTag({ content: fs.readFileSync(path.join(assets, fs.readdirSync(assets).find((name) => /^AuditBar-.*\.css$/u.test(name))), 'utf8') })
+  const toolbarTop = await page.evaluate(() => document.querySelector('.editor-toolbar').getBoundingClientRect().top)
   const roomUnderBar = await page.evaluate(() => {
     const bar = document.querySelector('#audit-bar-root') ?? document.body.insertBefore(Object.assign(document.createElement('div'), { id: 'audit-bar-root' }), document.body.firstChild)
     document.documentElement.classList.add('has-audit-bar')
@@ -100,7 +104,7 @@ try {
     if (!bar.childElementCount) bar.remove()
     return { gap, moved: toolbar.top }
   })
-  ok('with the audit bar the figures keep that distance', Math.abs(roomUnderBar.gap - room) < 1.5, JSON.stringify({ room, ...roomUnderBar }))
+  ok('with the audit bar the figures keep that distance', roomUnderBar.moved > toolbarTop + 20 && Math.abs(roomUnderBar.gap - room) < 1.5, JSON.stringify({ room, ...roomUnderBar }))
   await shot('figures')
   await page.keyboard.press('Escape')
   await page.keyboard.press('Control+d')
