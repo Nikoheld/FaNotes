@@ -16,7 +16,8 @@ export type VaultOverviewProps = {
   entries: VaultEntry[]
   openTabs: NoteTab[]
   onOpen: (path: string) => void | Promise<unknown>
-  onCreateNote: () => MaybePromise
+  /** In this folder; without one, where new notes go. */
+  onCreateNote: (folder?: string) => MaybePromise
   onClose: () => void
 }
 
@@ -358,7 +359,7 @@ export function VaultOverview({
     () => new Map(allNotes.map((entry) => [entry.relativePath, entry])),
     [allNotes],
   )
-  const topFolders = useMemo(() => folders.filter((row) => row.depth === 0).length, [folders])
+  const topFolders = useMemo(() => folders.filter((row) => row.depth === 0 && row.id !== '__root-notes__').length, [folders])
   const recentTabs = useMemo(() => {
     const seen = new Set<string>()
     return openTabs
@@ -377,8 +378,8 @@ export function VaultOverview({
     onClose()
   }
 
-  const createAndClose = () => {
-    void onCreateNote()
+  const createAndClose = (folder?: string) => {
+    void onCreateNote(folder)
     onClose()
   }
 
@@ -388,7 +389,7 @@ export function VaultOverview({
       <header className="page-head">
         <h1 id="vault-overview-title">Übersicht</h1>
         <span className="page-head__spacer" />
-        <button className="secondary-button" type="button" onClick={createAndClose}>
+        <button className="secondary-button" type="button" onClick={() => createAndClose()}>
           <FilePlus2 aria-hidden="true" size={14} />
           <span>Neue Notiz</span>
         </button>
@@ -449,7 +450,7 @@ export function VaultOverview({
                         onClick={() =>
                           folder.latest
                             ? openAndClose(folder.latest.relativePath)
-                            : createAndClose()
+                            : createAndClose(folder.id)
                         }
                       >
                         <span className="vault-overview__folder-main">
@@ -484,7 +485,7 @@ export function VaultOverview({
                   <p>
                     Lege einen Fachordner an oder schreibe eine Notiz. Die Übersicht füllt sich automatisch.
                   </p>
-                  <button type="button" onClick={createAndClose}>
+                  <button type="button" onClick={() => createAndClose()}>
                     <FilePlus2 aria-hidden="true" size={12} /> Erste Notiz erstellen
                   </button>
                 </div>

@@ -31,6 +31,7 @@ const COPY = {
     importLabel: 'Importieren',
     imported: (count: number) => `${count} Karten importiert.`,
     importNone: 'Keine Karten in der Datei gefunden.',
+    importKnown: 'Alle Karten der Datei sind schon in dieser Notiz.',
     today: 'heute',
     days: (count: number) => `${count} T`,
   },
@@ -58,6 +59,7 @@ const COPY = {
     importLabel: 'Import',
     imported: (count: number) => `${count} cards imported.`,
     importNone: 'No cards found in the file.',
+    importKnown: 'All cards of the file are already in this note.',
     today: 'today',
     days: (count: number) => `${count} d`,
   },
@@ -163,8 +165,9 @@ export function FlashcardReview({
     void file.text().then((text) => {
       const current = sourceRef.current
       const known = new Set(cardsFromMarkdown(current).map((item) => item.front))
-      const rows = parseCardsTsv(text).filter((row) => !known.has(row.front))
-      if (!rows.length) { setNotice(copy.importNone); return }
+      const found = parseCardsTsv(text)
+      const rows = found.filter((row) => !known.has(row.front))
+      if (!rows.length) { setNotice(found.length ? copy.importKnown : copy.importNone); return }
       const next = rows.reduce((markdown, row) => appendQuestionCard(markdown, row.front, row.back), current)
       undoStack.current = []
       setSource(next)

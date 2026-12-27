@@ -67,7 +67,7 @@ fun resolveConflictKeepingPending(
         val stem = first.removeSuffix(extension).removeSuffix(")")
         var target = first
         var number = 2
-        while ((io.exists(target) || target == copyPath) && number < 100) {
+        while ((io.nameTaken(target) || target == copyPath) && number < 100) {
             target = "$stem $number)$extension"
             number += 1
         }

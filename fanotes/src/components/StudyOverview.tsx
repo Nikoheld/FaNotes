@@ -67,19 +67,19 @@ export function StudyOverview({
         .study-overview__body{flex:1;min-height:0;overflow:auto;padding:8px 0 22px}
         .study-overview__note{margin:0;padding:6px 22px;color:var(--text-muted);font-size:12px}
         .study-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:8px 22px}
-        .study-grid article,.study-card{border:1px solid var(--border);border-radius:var(--radius-panel);background:var(--panel);padding:12px 14px}
+        .study-grid article,.study-overview-box{border:1px solid var(--border);border-radius:var(--radius-panel);background:var(--panel);padding:12px 14px}
         .study-grid strong{display:block;font-size:18px}
-        .study-grid span,.study-card h3{color:var(--text-muted);font-size:12px}
-        .study-card h3{margin:0 0 10px;font-weight:600}
-        .study-card p{margin:0;color:var(--text-muted);font-size:12px}
+        .study-grid span,.study-overview-box h3{color:var(--text-muted);font-size:12px}
+        .study-overview-box h3{margin:0 0 10px;font-weight:600}
+        .study-overview-box p{margin:0;color:var(--text-muted);font-size:12px}
         .study-progress{display:flex;align-items:center;gap:7px;margin:0;padding:4px 22px;color:var(--text-muted);font-size:12px}
-        .study-columns{display:grid;grid-template-columns:220px minmax(0,1fr);align-items:start;gap:12px;padding:8px 22px 0}
+        .study-overview-body{display:grid;grid-template-columns:220px minmax(0,1fr);align-items:start;gap:12px;padding:8px 22px 0}
         .study-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;align-items:end;height:120px}
         .study-week i{display:block;border-radius:var(--radius-md) var(--radius-md) var(--radius-xs) var(--radius-xs);background:var(--accent)}
         .study-week b{display:block;margin-top:4px;color:var(--text-muted);font-size:11px;text-align:center}
         .study-subjects{display:grid;gap:8px}
         .study-subjects div{display:grid;grid-template-columns:minmax(0,1.2fr) repeat(3,minmax(0,1fr));gap:8px;font-size:13px}
-        @media(max-width:800px){.study-columns{grid-template-columns:1fr}.study-subjects div{grid-template-columns:1fr 1fr}}
+        @media(max-width:800px){.study-overview-body{grid-template-columns:1fr}.study-subjects div{grid-template-columns:1fr 1fr}}
       `}</style>
       <header className="page-head">
         <h1>Lernzeit</h1>
@@ -99,8 +99,8 @@ export function StudyOverview({
           <article><span>Tinte</span><strong>{Math.round(overview.inkMm)} mm</strong></article>
           {overview.cardsTotal > 0 && <article><span>Karten fällig</span><strong>{overview.cardsDue} / {overview.cardsTotal}</strong></article>}
         </div>
-        <div className="study-columns">
-          <section className="study-card">
+        <div className="study-overview-body">
+          <section className="study-overview-box">
             <h3>Wochentage</h3>
             <div className="study-week">
               {[1, 2, 3, 4, 5, 6, 0].map((index) => (
@@ -111,7 +111,7 @@ export function StudyOverview({
               ))}
             </div>
           </section>
-          <section className="study-card">
+          <section className="study-overview-box">
             <h3>Fächer</h3>
             <div className="study-subjects">
               {overview.subjects.length === 0 && <p>Noch keine Seitenstatistik. Öffne eine Notiz in einem Fach, dann erscheint hier die Lernzeit.</p>}

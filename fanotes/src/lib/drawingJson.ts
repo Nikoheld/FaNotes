@@ -1,4 +1,5 @@
 import { inkGeometryEpoch } from './strokeBounds'
+import { inkStrokeMark } from '../../electron/inkHistoryMark.mjs'
 
 /**
  * `JSON.stringify` of a drawing document, with each stroke's JSON kept from
@@ -11,7 +12,7 @@ import { inkGeometryEpoch } from './strokeBounds'
  * the same two running sums over every sample. Any difference writes that
  * stroke again, so a missed in-place change costs time, not ink.
  */
-type CachedStroke = { epoch: number; length: number; sumA: number; sumB: number; json: string; meta: string }
+type CachedStroke = { epoch: number; length: number; sumA: number; sumB: number; json: string; meta: string; mark: string }
 
 const cache = new WeakMap<object, CachedStroke>()
 const STROKES_KEY = '"strokes":[]'
@@ -40,19 +41,28 @@ const pointSums = (points: readonly JsonPoint[]) => {
 /** The stroke's `JSON.stringify` text. */
 export const strokeJson = (stroke: unknown): string => {
   if (!stroke || typeof stroke !== 'object') return JSON.stringify(stroke) ?? 'null'
+  return savedStroke(stroke)?.json ?? JSON.stringify(stroke)
+}
+
+/** The stroke's mark for the undo steps, of exactly the text that is saved. */
+export const savedStrokeMark = (stroke: unknown): string => (
+  (stroke && typeof stroke === 'object' ? savedStroke(stroke)?.mark : undefined) ?? inkStrokeMark(stroke)
+)
+
+const savedStroke = (stroke: object): CachedStroke | null => {
   const points = (stroke as { points?: unknown }).points
-  if (!Array.isArray(points)) return JSON.stringify(stroke)
+  if (!Array.isArray(points)) return null
   const epoch = inkGeometryEpoch()
   const { sumA, sumB } = pointSums(points as JsonPoint[])
   const meta = strokeMeta(stroke)
   const cached = cache.get(points)
   // `===`: a NaN sum (a missing time or pressure) never counts as the same.
   if (cached && cached.epoch === epoch && cached.length === points.length && cached.sumA === sumA && cached.sumB === sumB && cached.meta === meta) {
-    return cached.json
+    return cached
   }
-  const json = JSON.stringify(stroke)
-  cache.set(points, { epoch, length: points.length, sumA, sumB, json, meta })
-  return json
+  const saved = { epoch, length: points.length, sumA, sumB, json: JSON.stringify(stroke), meta, mark: inkStrokeMark(stroke) }
+  cache.set(points, saved)
+  return saved
 }
 
 /** Byte-for-byte `JSON.stringify(drawing)` for a document whose `strokes` is an array of objects. */

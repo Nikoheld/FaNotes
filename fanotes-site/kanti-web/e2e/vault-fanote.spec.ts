@@ -6,6 +6,9 @@ import { serializeCalendar, serializeHomework, emptyCalendar, loadCalendar } fro
 import { forwardedSyncPaths } from './nginx.mjs'
 import { EVENT_TITLE, NOTE_PATH, PASSWORD, PNG, TASK_TITLE, archive, capable, conversionStep, convertedAccount, pdf, vaultAccount } from './seed'
 
+// A test may end while a route handler of its own still answers a request; that is no failure of the test.
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
+
 const base = () => `http://127.0.0.1:${Number(process.env.E2E_PORT || 4783)}`
 const signIn = async (page: Page, email: string) => {
   await page.goto('/')

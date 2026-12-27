@@ -151,7 +151,7 @@ assert.ok(!board.includes('frameTrustedRef') && !board.includes('scaleEpochRef')
   const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)))
   const remake = part('const remakeBoard = useCallback(', '}, [boardInUse])')
   assert.match(remake, /boardInUse\(\)\) \{[\s\S]*bringInkRef[\s\S]*return[\s\S]*flushSync\(/u, 'the look at the board and the new board are one step')
-  const arrivals = part('const reloadOpenBoardInk = useCallback(', '// Test-only, like `__injectRemoteChange`') + part('const reloadNoteInk = useCallback(', '}, [latestNoteContent, remakeBoard])')
+  const arrivals = part('const reloadOpenBoardInk = useCallback(', '// Test-only, like `__injectRemoteChange`') + part('const reloadNoteInk = useCallback(', '}, [latestNoteContent, pageStillRead, remakeBoard])')
   assert.ok(!arrivals.includes('drawingSessionFromLoad('), 'a page that arrives, or that the board refused, only makes the board again through remakeBoard')
   assert.ok(part('const bringInk = useCallback(', 'bringInkRef.current = ').match(/boardInUse\(\)/gu).length === 2, 'looked at before the file is read and after')
 }

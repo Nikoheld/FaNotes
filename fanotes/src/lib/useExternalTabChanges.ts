@@ -5,13 +5,14 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { NoteTab, VaultEntry } from '../types'
-import { isPdfNotePath } from './famd'
+import { companionNotePath, isPdfNotePath } from './famd'
 import { isExternalNotePath } from './externalNote'
 import { noteAfterMove } from './noteMoves'
 import { conflictCopyPath } from './sync/engine'
 import { numberedVariant } from './sync/conflicts'
 import { mergeArrivedText } from './arrivedText'
 import { keepTypedVersion } from './tabSaveFlow'
+import { stepOver, stepRuns } from './noteInsert/stepGate'
 import {
   companionToFollow,
   conflictCopyBase,
@@ -124,6 +125,8 @@ type Job = {
   before: Map<string, FileSignature>
   /** Only what the files hold is asked; one that is not there may be on its way to a new name, which the watcher reports. */
   presentOnly?: boolean
+  /** Only this note: its look waited for a step of an inserted note (stepGate.ts) and is made now, whatever runs. */
+  only?: string
 }
 type TreeSnapshot = { present: Set<string>; signatures: Map<string, FileSignature> }
 
@@ -132,9 +135,13 @@ const fileNameOf = (path: string) => path.split('/').pop() ?? path
 const folderOf = (path: string) => path.split('/').slice(0, -1).join('/')
 
 const readDisk = async (path: string): Promise<TabDiskState> => {
+  const pdf = isPdfNotePath(path)
   try {
-    return { exists: true, content: await window.fanotes.readFile(path) }
+    // A PDF note keeps its text (the marks) in its `.famd`.
+    return { exists: true, content: await window.fanotes.readFile(pdf ? companionNotePath(path, '.famd') : path) }
   } catch (error) {
+    // A PDF nothing was written on yet has no `.famd`.
+    if (pdf && isMissingFileError(error)) return await window.fanotes.entryMissing(path).then((missing) => (missing ? { exists: false as const } : { exists: true as const, content: '' }), () => null)
     // Anything but "not there" (locked, too large, unreadable): no opinion, leave the tab alone.
     return isMissingFileError(error) ? { exists: false } : null
   }
@@ -309,6 +316,14 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     }, LOOK_AGAIN_MS)
   }
 
+  /** An inserted note is just being put in, taken out or brought back there: the look at this note follows; others go on. */
+  const waitsForStep = (path: string, job: Job) => {
+    if (job.only === path || !stepRuns(path)) return false
+    const session = depsRef.current.vaultSessionGenerationRef.current
+    void stepOver(path).then(() => { if (session === depsRef.current.vaultSessionGenerationRef.current) void enqueueRef.current({ ...job, only: path }) })
+    return true
+  }
+
   /** In the trash in a moment, or on its way to another name: the file is missing here because the app itself moves it. */
   const isBusy = (path: string) => Boolean(noteAfterMove(path)) || [...depsRef.current.mutatingEntryPathsRef.current].some((entry) => path === entry || path.startsWith(`${entry}/`))
 
@@ -333,7 +348,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     })
     const change = job.change
     const companion = tabVaultPaths(path)[1]
-    const famdTouched = noteFamily(path) === 'famd' || Boolean(companion && change && [...change.added, ...change.changed, ...change.removed].includes(companion))
+    const famdTouched = noteFamily(path) === 'famd' || isPdfNotePath(path) || Boolean(companion && change && [...change.added, ...change.changed, ...change.removed].includes(companion))
     switch (decision.action) {
       case 'none':
         return
@@ -393,7 +408,7 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const session = d.vaultSessionGenerationRef.current
     d.flushEditors()
     const open = d.tabsRef.current.map((tab) => tab.path).filter((path) => noteFamily(path) !== '')
-    const targets = implicatedTabPaths(open, job.change).filter((path) => !isBusy(path))
+    const targets = implicatedTabPaths(open, job.change).filter((path) => (!job.only || job.only === path) && !isBusy(path) && !waitsForStep(path, job))
     if (!targets.length) return
     let tree: TreeSnapshot | null | undefined
     const snapshotOnce = async () => {
@@ -405,8 +420,10 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const stamps = new Map(targets.map((path) => [path, tabStamp(path)]))
     for (const path of targets) {
       if (isPdfNotePath(path)) {
-        // A PDF note has no text to read. Only the tree can tell that it is gone, and only a change list can say it may be.
+        // Only the tree can tell that a PDF is gone, and only a change list can say it may be. Its text is read when somebody asks
+        // for this very note (a refused save, a version from the sync beside unsaved marks), not at every save of its ink.
         const change = job.change
+        if (change?.changed.includes(path)) { reads.set(path, await readDisk(path)); continue }
         if (!change || !(change.unreliable || change.removed.includes(path))) continue
         const snapshot = await snapshotOnce()
         if (snapshot && !snapshot.present.has(path)) reads.set(path, { exists: false })
@@ -421,6 +438,8 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
     const snapshot = vanished ? await snapshotOnce() : null
     if (session !== d.vaultSessionGenerationRef.current) return
     for (const [path, disk] of reads) {
+      // A step that began while the files were read: what was read can be half of it.
+      if (waitsForStep(path, job)) continue
       const seen = await readBetweenSaves(path, { disk, stamp: stamps.get(path) })
       if (session !== d.vaultSessionGenerationRef.current) return
       if (seen) await reconcileTab(path, seen.disk, job, snapshot)
@@ -721,7 +740,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
    * save may run inside a queued job), so that the next save carries both texts.
    */
   const settlePath = useCallback((path: string): Promise<void> => (
-    runJobRef.current({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map() }).catch(() => undefined)
+    // Refused because of a half-written step: what was typed is put together with all of it. (The step of a PDF closes the note
+    // itself, and that waits for this save.)
+    (isPdfNotePath(path) ? Promise.resolve() : stepOver(path)).then(() => runJobRef.current({ change: { added: [], removed: [], changed: [path], unreliable: false }, before: new Map(), only: path })).catch(() => undefined)
   ), [])
 
   return { busyPath, writeConflictCopy, checkPath, settlePath, treeShown, parkHeldTab, keepMine, loadExternal, restoreTab, saveTabAs }

@@ -1,7 +1,7 @@
 // Story projects in the vault: `Name.story/story.json` and
 // `Name.story/scenes/<id>.json`. The host (Electron main, the browser vault)
 // only allows reads and writes inside a `.story` folder.
-import type { StorageAdapter } from './editor/controller'
+import { keepsChanging, type StorageAdapter } from './editor/controller'
 import { newStory, type NewStoryOptions } from './model/defaults'
 import { mergeScenes, retireScene, stampEdits } from './model/merge'
 import { mergeableManifest, mergeableScene } from './syncMerge'
@@ -9,13 +9,16 @@ import { binderSceneIds, sanitizeManifest, sanitizeScene } from './model/sanitiz
 import { newId } from './model/ids'
 import { STORY_EXTENSION, type BinderNode, type Comment, type Scene, type StoryManifest, type StoryProject } from './model/types'
 import { L } from './ui/i18n'
-import { bibleFileOf, biblePath, sanitizeBibleEntry, serializeBibleEntry, type BibleEntry } from './model/bible'
+import { bibleFileOf, biblePath, mergeBibleEntry, sanitizeBibleEntry, serializeBibleEntry, type BibleEntry } from './model/bible'
 import { isProgressFile, progressPath, sanitizeProgress, type ProgressFile } from './model/progress'
+import { noteTextFingerprint } from '../../electron/noteTextMark.mjs'
+import { isStaleNoteError } from '../lib/tabSaveFlow'
 import { sanitizeSnapshot, snapshotFileOf, snapshotPath, type Snapshot } from './model/snapshots'
 
 export type StoryHost = {
   read: (path: string) => Promise<string | null>
-  write: (path: string, content: string) => Promise<void>
+  /** `expect`: the versions the file may hold (types.ts); a newer one refuses the write. Hosts without it write as they are told. */
+  write: (path: string, content: string, guard?: { expect: string[] }) => Promise<void>
   list: (storyPath: string) => Promise<string[]>
   create: (parentFolder: string, name: string, files?: Record<string, string>) => Promise<string>
 }
@@ -25,7 +28,7 @@ export const storyHost = (): StoryHost | null => {
   if (!api?.storyRead || !api.storyWrite || !api.storyList || !api.storyCreate) return null
   return {
     read: (path) => api.storyRead!(path),
-    write: (path, content) => api.storyWrite!(path, content),
+    write: (path, content, guard) => api.storyWrite!(path, content, guard),
     list: (storyPath) => api.storyList!(storyPath),
     create: (parent, name, files) => api.storyCreate!(parent, name, files),
   }
@@ -132,7 +135,28 @@ export const loadBible = async (host: StoryHost, path: string, files: string[]) 
   return new Map(entries.map((entry) => [entry.id, entry]))
 }
 
-export const writeBibleEntry = (host: StoryHost, path: string, entry: BibleEntry) => host.write(biblePath(path, entry.kind, entry.id), serializeBibleEntry(entry))
+const asRead = (text: string | null) => ({ expect: text === null ? [] : [noteTextFingerprint(text)] })
+
+/**
+ * Writes a bible entry. `known` is what this window read or wrote last: when another program changed the file since, both are
+ * put together (mergeBibleEntry). Resolves to the entry as it is written.
+ */
+export const writeBibleEntry = async (host: StoryHost, path: string, entry: BibleEntry, known: BibleEntry | null): Promise<BibleEntry> => {
+  const file = biblePath(path, entry.kind, entry.id)
+  for (let attempt = 0; ; attempt += 1) {
+    const text = await host.read(file)
+    let disk: BibleEntry | null = null
+    try { disk = text === null ? null : sanitizeBibleEntry(JSON.parse(text)) } catch { /* damaged: written anew, as before */ }
+    const next = disk && known && JSON.stringify(disk) !== JSON.stringify(known) ? mergeBibleEntry(known, entry, disk) : entry
+    try {
+      await host.write(file, serializeBibleEntry(next), asRead(text))
+      return next
+    } catch (error) {
+      if (!isStaleNoteError(error)) throw error
+      if (attempt >= 3) throw keepsChanging()
+    }
+  }
+}
 
 /** Snapshot stamps of a scene, newest first (the files are read when opened). */
 export const snapshotStamps = (files: string[], sceneId: string) => files.flatMap((file) => {
@@ -164,12 +188,26 @@ const readOrNull = async <T>(host: StoryHost, file: string, accept: (value: unkn
 const manifestText = (manifest: StoryManifest) => `${JSON.stringify(manifest, null, 1)}\n`
 const sceneText = (scene: Scene) => `${JSON.stringify(scene)}\n`
 
-export const storageAdapter = (host: StoryHost, path: string): StorageAdapter => ({
-  writeManifest: (manifest: StoryManifest) => host.write(manifestPath(path), manifestText(manifest)),
-  writeScene: (scene: Scene) => host.write(scenePath(path, scene.id), sceneText(scene)),
-  readScene: (id: string) => readOrNull(host, scenePath(path, id), (value) => mergeableScene(value, id)),
-  readManifest: () => readOrNull(host, manifestPath(path), mergeableManifest),
-})
+export const storageAdapter = (host: StoryHost, path: string): StorageAdapter => {
+  // What each file held when it was last looked at. A file that could not be read counts as "not there": when it is there after
+  // all, the write is refused instead of replacing what nobody saw.
+  const seen = new Map<string, string | null>()
+  const read = async <T>(file: string, accept: (value: unknown) => T | null) => {
+    seen.set(file, null)
+    return readOrNull({ ...host, read: async (name) => { const text = await host.read(name); seen.set(file, text); return text } }, file, accept)
+  }
+  const write = async (file: string, text: string) => {
+    const before = seen.get(file)
+    await host.write(file, text, before === undefined ? undefined : asRead(before))
+    seen.set(file, text)
+  }
+  return {
+    writeManifest: (manifest: StoryManifest) => write(manifestPath(path), manifestText(manifest)),
+    writeScene: (scene: Scene) => write(scenePath(path, scene.id), sceneText(scene)),
+    readScene: (id: string) => read(scenePath(path, id), (value) => mergeableScene(value, id)),
+    readManifest: () => read(manifestPath(path), mergeableManifest),
+  }
+}
 
 /**
  * A new story with all its files. The computer's app writes them with the story itself, as one note file; the browser vault and

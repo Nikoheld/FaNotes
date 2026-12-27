@@ -39,7 +39,7 @@ try {
   await sleep(500)
   const study = await page.evaluate(() => {
     const view = document.querySelector('.study-overview').getBoundingClientRect()
-    const boxes = [...document.querySelectorAll('.study-overview :is(.study-card, .study-panel)')].map((node) => node.getBoundingClientRect())
+    const boxes = [...document.querySelectorAll('.study-overview :is(.study-overview-box, .study-panel)')].map((node) => node.getBoundingClientRect())
     const over = []
     boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b, k) => {
       if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2) over.push([i, i + 1 + k])
