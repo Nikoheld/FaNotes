@@ -28,7 +28,6 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { famdV1, markdownNote, pdf, png, prng } from './bench-desktop/lib/fixture-formats.mjs'
-import { CALIBRATION, speedFactor } from './lib/runner-speed.mjs'
 import { connect, createProfile, dismissNotices, electronBinary, launch, openFile, root, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
 import { descendants, memory as processMemory } from './bench-desktop/lib/procs.mjs'
 
@@ -44,7 +43,6 @@ const OPEN = process.env.SYNC_REAL_OPEN || ''
 const PROFILE = process.env.SYNC_REAL_PROFILE || ''
 const baseline = process.env.SYNC_REAL_BASELINE === '1'
 const MAX_TASK_MS = Number(process.env.SYNC_REAL_MAX_TASK_MS || 250)
-const calibrations = []
 const PASSWORD = 'korrektes pferd batterie'
 const AT = '2026-11-01T08:00:00.000Z'
 const require = createRequire(import.meta.url)
@@ -364,8 +362,6 @@ try {
     await sample(`after cycle ${cycle}`)
   }
   const saved = await until(async () => { const note = Buffer.from(await (await store.readFanoteFile(onDisk('Tippen.fanote'))).archive.read('note.md')).toString('utf8'); return note.trimEnd().endsWith(typed.trimEnd()) }, 'typed text on disk', 60_000, 500).catch(() => false)
-  // The machine right now, in the same page: a slower runner gets a longer limit (at most 3x), a fast one never a shorter one.
-  for (let turn = 0; turn < 5; turn += 1) { calibrations.push(await page.evaluate(CALIBRATION)); await sleep(300) }
   check('every typed character was saved', openFileName ? true : saved, `${typed.length} typed`)
 } finally {
   try { ws?.close() } catch { /* closed */ }
@@ -379,10 +375,7 @@ console.table(rows)
 if (process.env.SYNC_REAL_OUT) fs.writeFileSync(process.env.SYNC_REAL_OUT, JSON.stringify(result, null, 1))
 assert.deepEqual(problems, [], 'notes and typing stay whole')
 if (!baseline) {
-  const factor = speedFactor(calibrations)
-  const limit = Math.round(MAX_TASK_MS * factor)
-  console.log(`limit ${limit} ms: ${MAX_TASK_MS} ms x ${factor.toFixed(2)} for this machine`)
-  for (const row of rows) assert.ok(row.longest <= limit, `${row.phase}: the window was blocked for ${row.longest} ms (limit ${limit} ms, ${MAX_TASK_MS} ms x ${factor.toFixed(2)} for this machine)`)
+  for (const row of rows) assert.ok(row.longest <= MAX_TASK_MS, `${row.phase}: the window was blocked for ${row.longest} ms (limit ${MAX_TASK_MS} ms)`)
   console.log('sync realistic stalls: ok')
 }
 process.exit(0)
