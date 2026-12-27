@@ -64,6 +64,9 @@ const openedPage = (index: number) => {
 }
 const fields = [[field], [{ ...field, x: field.x * 900 / 1208, y: field.y * 1273 / 1569, width: field.width * 900 / 1208, aspect: 1.298841 }]]
 const gesturePage = () => {
+  // A page saved before a reload: the note opened again.
+  const saved = sessionStorage.getItem('saved-page')
+  if (saved) return saved
   const line = (id: string, color: string, from: number[], to: number[], count = 40) => ({ id, color, baseWidth: 6, pressureEnabled: false, brush: 'fineliner', points: Array.from({ length: count }, (_, k) => ({ x: (from[0] + (to[0] - from[0]) * k / (count - 1)) / 1208, y: (from[1] + (to[1] - from[1]) * k / (count - 1)) / 1569, t: k * 8, pressure: 0.5 })) })
   const strokes = [
     ...(location.search.includes('erased') ? [line('first', '#00aa00', [80, 1200], [200, 1200])] : []),
