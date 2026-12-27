@@ -5,6 +5,7 @@ import { uiFlow } from './lib/ui-flow.mjs'
 
 await uiFlow('organise electron', {
   'Garten/Obst.md': '# Obst\n\nEin Kirschbaum blüht im April.\n',
+  ...Object.fromEntries(Array.from({ length: 24 }, (_, index) => [`Fach ${String(index + 1).padStart(2, '0')}/Blatt ${index + 1}.md`, `# Blatt ${index + 1}\n`])),
   'Garten/Gemüse.md': '# Gemüse\n\nTomaten brauchen Sonne.\n',
 }, async ({ page, vault, file, ok, step, row, editorText }) => {
   const active = () => page.evaluate(() => document.querySelector('.note-tab.active')?.title ?? '')
@@ -97,5 +98,29 @@ await uiFlow('organise electron', {
     await until(() => there('Beta.md', 'Gamma.md'), 'both back').catch(() => undefined)
     ok('Ctrl+Z in the list puts both back', there('Beta.md', 'Gamma.md') && !there('Garten/Beta.md') && !there('Garten/Gamma.md'), fs.readdirSync(vault, { recursive: true }).join(' '))
     ok('no error on the way', await page.locator('.toast.error').count() === 0, (await page.locator('.toast.error').allInnerTexts()).join(' | '))
+  })
+
+  await step('the move dialog knows the last folder', async () => {
+    const dialog = page.locator('.move-to-dialog')
+    const chosen = dialog.locator('li[aria-selected="true"]')
+    const open = async (name) => {
+      await row(name).click({ button: 'right' })
+      await page.locator('[role="menuitem"]', { hasText: 'Verschieben nach' }).click()
+      await dialog.waitFor()
+    }
+    await open('Beta')
+    await page.keyboard.type('fach 20'); await page.keyboard.press('Enter')
+    await until(() => fs.existsSync(file('Fach 20/Beta.md')), 'Beta in its folder')
+    await open('Gamma')
+    ok('the folder of the last move is chosen', /Fach 20/u.test(await chosen.innerText()), await chosen.innerText())
+    const seen = await chosen.evaluate((item) => { const a = item.getBoundingClientRect(); const b = item.parentElement.getBoundingClientRect(); return a.top >= b.top - 1 && a.bottom <= b.bottom + 1 })
+    ok('and in sight', seen)
+    await page.keyboard.press('Enter')
+    await until(() => fs.existsSync(file('Fach 20/Gamma.md')), 'Gamma in the same folder', 5000).catch(() => undefined)
+    ok('so Enter files the next note there', fs.existsSync(file('Fach 20/Gamma.md')))
+    await open('Alpha')
+    await page.keyboard.type('garten')
+    ok('a search goes first', /Garten/u.test(await chosen.innerText()), await chosen.innerText())
+    await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' })
   })
 })

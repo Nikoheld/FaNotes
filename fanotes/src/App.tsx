@@ -7529,8 +7529,11 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
   }, [moveEntry])
+  /** The folder chosen last in "Verschieben nach …": several notes in a row mostly go to the same one. */
+  const lastMoveFolderRef = useRef<string | null>(null)
   const moveEntriesTo = useCallback(async (paths: string[], folder: string) => {
     setMoveToPaths(null)
+    lastMoveFolderRef.current = folder
     const move = moveEntries(paths)
     for (const path of paths) await move(path, folder)
   }, [moveEntries])
@@ -8814,6 +8817,7 @@ export default function App({ startupBootstrap }: AppProps) {
       closedTabsRef.current = []
       workspaceRestoredRef.current = false
       lastSearchRef.current = ''
+      lastMoveFolderRef.current = null
       setSearchQuery('')
       setSearchHits([])
       setSearchFailed(false)
@@ -12766,6 +12770,7 @@ export default function App({ startupBootstrap }: AppProps) {
         <MoveToDialog
           label={moveToPaths.length === 1 ? stripExtension(fileName(moveToPaths[0])) : uiFormat('{p1} Einträge', '{p1} entries', { p1: moveToPaths.length })}
           targets={moveTargets(tree, moveToPaths)}
+          last={lastMoveFolderRef.current}
           onPick={(folder) => void moveEntriesTo(moveToPaths, folder)}
           onClose={() => setMoveToPaths(null)}
         />
