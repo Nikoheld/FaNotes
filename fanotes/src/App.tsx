@@ -530,6 +530,7 @@ const InsertPdfDialog = lazy(() => import('./components/InsertPdfDialog').then((
 const WorksheetLayer = lazy(() => import('./components/WorksheetLayer').then((module) => ({ default: module.WorksheetLayer })))
 import { usePdfSidePages } from './components/usePdfSidePages'
 import { useNoteInsert } from './components/useNoteInsert'
+import { holdLooks, waitNoLonger } from './lib/noteInsert/stepGate'
 import { briefHintMs, isBriefHint } from './lib/briefHint'
 import { markNoteOpenOrigin } from './lib/sidebarCalm'
 import { windowTop } from './lib/windowTop'
@@ -8875,6 +8876,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const settings = flushSettings()
     const savers = runCloseSavers()
     const stepDone = await insertStepDone(sessionEnding ? 1_500 : 6_000)
+    if (!stepDone) waitNoLonger()
     const parts = { ink: true, worksheets: true, fields: true, done: false }
     const layers = Promise.all([
       // Strokes drawn during such a step that have no board yet (its note could not be opened again) are not saved.
@@ -10512,7 +10514,8 @@ export default function App({ startupBootstrap }: AppProps) {
       if (!await saveCurrentWork(false, flushLayersNow)) return null
       // The board there now: that save can have taken long enough for another one to come.
       let board: DrawingBoardHandle | null = null
-      const release = () => { textFieldsWrittenPathRef.current = null; board?.release() }
+      let letLook = () => {}
+      const release = () => { textFieldsWrittenPathRef.current = null; board?.release(); letLook() }
       for (let round = 0; round < 4 && drawingBoardRef.current && !drawingBoardRef.current.held(); round += 1) {
         board = drawingBoardRef.current
         try { await board.hold() } catch { return null }
@@ -10520,6 +10523,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // The last ink save can have taken a line out of the text (an undone conversion), or grown the sheet under the boxes.
       if (await flushPendingWrites({ keepHeld: true }) && (!textFieldDirtyRef.current || await flushNoteTextFields())) {
         textFieldsWrittenPathRef.current = activePathRef.current
+        // From here to the release the step writes the note's files and shows them: whoever looks at them waits.
+        if (activePathRef.current) letLook = holdLooks(activePathRef.current)
         return release
       }
       release()

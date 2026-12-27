@@ -1272,14 +1272,26 @@ class VanishedFilesTest {
     }
 
     /**
+     * Two notes of a template with other dates. Their files get other times: the archives have the same size, and written within one
+     * millisecond a swap by another program would not show in size and time, which is all the scan compares.
+     */
+    private fun twoOfATemplate(w: World) {
+        w.a.sync.put("Heft.fanote", archive(lines, late))
+        w.a.sync.put("Alt.fanote", archive(lines, early))
+        val now = System.currentTimeMillis()
+        for ((name, time) in listOf("Heft.fanote" to now - 60_000, "Alt.fanote" to now - 30_000)) {
+            check(java.io.File(w.a.sync.vaultDir.toFile(), name).setLastModified(time)) { name }
+        }
+    }
+
+    /**
      * An older note of the same template gets the name: with the app's own rename (a mark), or by another program (none). The other
      * device's edit of the note that was there is not merged into it, and its deletion does not take it.
      */
     private fun olderNoteUnderTheName(marked: Boolean, there: (World) -> Unit): World {
         val w = World()
         w.a.sync.convertAccount()
-        w.a.sync.put("Heft.fanote", archive(lines, late))
-        w.a.sync.put("Alt.fanote", archive(lines, early))
+        twoOfATemplate(w)
         w.share()
         there(w)
         w.b.sync.sync()
@@ -1313,8 +1325,7 @@ class VanishedFilesTest {
         for (marked in listOf(true, false)) {
             val w = World()
             w.a.sync.convertAccount()
-            w.a.sync.put("Heft.fanote", archive(lines, late))
-            w.a.sync.put("Alt.fanote", archive(lines, early))
+            twoOfATemplate(w)
             w.share()
             if (marked) {
                 w.a.rename("Heft.fanote", "Weg")
@@ -1344,6 +1355,134 @@ class VanishedFilesTest {
             for (device in listOf(w.a, w.b, w.fresh())) {
                 assertEquals(early to lines, created(device, "Heft.fanote") to text(device, "Heft.fanote"), "marked=$marked on ${device.name}")
                 assertTrue(device.files().any { it.endsWith(".fanote") && text(device, it)!!.contains("eins B") }, "marked=$marked: the edit is kept on ${device.name}: ${device.files()}")
+            }
+        }
+    }
+
+    /**
+     * Two notes of the same size whose files have the same time (written at once, or on a drive that keeps times in steps of two
+     * seconds) change places by the app's own rename: the account gets what stands under each name now, also after a later edit.
+     */
+    @Test
+    fun notesOfTheSameSizeAndTimeThatChangeNamesReachTheAccount() {
+        val one = "eins\n\nMilch und Brot\n"
+        for (date in listOf(early, late)) {
+            val two = asBigAs(one, date)
+            for (full in listOf(false, true)) for (editor in listOf("nobody", "a", "b")) {
+                val told = "date=$date full=$full editor=$editor"
+                val w = World()
+                w.a.sync.convertAccount()
+                w.a.sync.put("Heft.fanote", archive(one, late))
+                w.a.sync.put("Alt.fanote", archive(two, date))
+                sameTime(w.a, "Heft.fanote", "Alt.fanote")
+                w.share()
+                w.a.rename("Heft.fanote", "Weg")
+                w.a.rename("Alt.fanote", "Heft")
+                if (full) w.a.rename("Weg.fanote", "Alt")
+                w.a.sync.sync()
+                val other = if (full) "Alt.fanote" else "Weg.fanote"
+                val account = w.fresh()
+                assertEquals(two to one, text(account, "Heft.fanote") to text(account, other), "$told: the account")
+                w.b.sync.sync()
+                if (editor == "a") edit(w.a, "Heft.fanote", "eins", "eins neu")
+                if (editor == "b") edit(w.b, "Heft.fanote", "eins", "eins neu")
+                w.exchange()
+                w.exchange()
+                val expected = if (editor == "nobody") two else two.replace("eins", "eins neu")
+                for (device in listOf(w.a, w.b, w.fresh())) {
+                    assertEquals(setOf("Heft.fanote", other), device.files().filter { it.endsWith(".fanote") }.toSet(), "$told on ${device.name}")
+                    assertEquals(expected to one, text(device, "Heft.fanote") to text(device, other), "$told on ${device.name}")
+                }
+            }
+        }
+    }
+
+    private fun sameTime(device: Device, vararg names: String) {
+        val time = System.currentTimeMillis() / 2000 * 2000 - 60_000
+        for (name in names) check(java.io.File(device.sync.vaultDir.toFile(), name).setLastModified(time)) { name }
+    }
+
+    /** A text whose archive is as big as the one of [one]. */
+    private fun asBigAs(one: String, date: String): String {
+        val size = archive(one, late).size
+        return (1..5000).map { "eins\n\nBrot und Milch $it\n" }.first { archive(it, date).size == size }
+    }
+
+    /** Whole files are read only where the user took a note away and something stands there again, and only until that is settled. */
+    @Test
+    fun aSyncReadsNoFileThatDidNotChange() {
+        val w = World()
+        w.a.sync.convertAccount()
+        for (number in 1..30) w.a.sync.put("Fach/Notiz $number.fanote", archive("Notiz $number\n", late))
+        val pdf = "%PDF-1.4\n".toByteArray() + ByteArray(3_000_000) { (it % 251).toByte() }
+        for (name in listOf("Skript", "Blatt")) w.a.sync.put("$name.pdf", pdf + name.first().code.toByte())
+        sameTime(w.a, "Skript.pdf", "Blatt.pdf")
+        w.share()
+        w.a.sync.sync()
+        fun read(): List<String> { w.a.sync.reads.clear(); w.a.sync.sync(); return w.a.sync.reads.filter { !it.startsWith(".fanotes/") } }
+        assertEquals(emptyList<String>(), read(), "nothing changed")
+        w.a.rename("Fach/Notiz 1.fanote", "Umbenannt")
+        val renamed = read()
+        assertEquals(setOf("Fach/Umbenannt.fanote"), renamed.toSet(), "one note renamed: only that one")
+        w.a.rename("Skript.pdf", "Weg")
+        w.a.rename("Blatt.pdf", "Skript")
+        val swapped = read()
+        assertEquals(setOf("Weg.pdf", "Skript.pdf"), swapped.toSet(), "two PDFs changed names: only these")
+        assertEquals(emptyList<String>(), read(), "settled: nothing is read any more")
+    }
+
+    /** The records of the version before hold no date: the first sync after an update sends nothing and makes no copy, also under an open mark. */
+    @Test
+    fun theFirstSyncAfterAnUpdateSendsNothing() {
+        for (marked in listOf(false, true)) {
+            val w = convertedTwice(late, early)
+            w.a.sync.put("Zwei.fanote", archive("eins\n\nzwei\n", late))
+            w.exchange()
+            for (device in listOf(w.a, w.b)) {
+                asInstalled(device)
+                // Taken away and put back as it was, then the old version closed before a sync.
+                if (marked) device.sync.engine.goneHere(listOf("Heft.fanote", "Zwei.fanote"))
+                val sent = device.sync.uploads.get()
+                device.sync.sync()
+                device.sync.sync()
+                assertEquals(sent, device.sync.uploads.get(), "marked=$marked: ${device.name} sends nothing")
+            }
+            w.exchange()
+            assertEquals(emptyList<String>(), copies(w.a) + copies(w.b), "marked=$marked")
+            for (device in listOf(w.a, w.b, w.fresh())) assertEquals(listOf("Heft.fanote", "Zwei.fanote"), device.files().filter { it.endsWith(".fanote") }.sorted(), "marked=$marked on ${device.name}")
+        }
+    }
+
+    /** The two notes change names and both are edited as well, here ([elsewhere]: at the same time on the other device too): every text is kept. */
+    @Test
+    fun notesThatChangeNamesAndAreEditedKeepEveryText() {
+        val one = "eins\n\nMilch und Brot\n"
+        for (date in listOf(early, late)) for (elsewhere in listOf(false, true)) for (syncedBetween in listOf(false, true)) {
+            val told = "date=$date elsewhere=$elsewhere syncedBetween=$syncedBetween"
+            val two = asBigAs(one, date)
+            val w = World()
+            w.a.sync.convertAccount()
+            w.a.sync.put("Heft.fanote", archive(one, late))
+            w.a.sync.put("Alt.fanote", archive(two, date))
+            sameTime(w.a, "Heft.fanote", "Alt.fanote")
+            w.share()
+            w.a.rename("Heft.fanote", "Weg")
+            w.a.rename("Alt.fanote", "Heft")
+            w.a.rename("Weg.fanote", "Alt")
+            if (syncedBetween) w.a.sync.sync()
+            edit(w.a, "Heft.fanote", "eins", "eins A-zwei")
+            edit(w.a, "Alt.fanote", "eins", "eins A-eins")
+            if (elsewhere) {
+                edit(w.b, "Heft.fanote", "eins", "eins B-eins")
+                edit(w.b, "Alt.fanote", "eins", "eins B-zwei")
+            }
+            w.exchange()
+            w.exchange()
+            for (device in listOf(w.a, w.b, w.fresh())) {
+                val texts = device.files().filter { it.endsWith(".fanote") }.associateWith { text(device, it)!! }
+                for (word in listOf("A-eins", "A-zwei") + if (elsewhere) listOf("B-eins", "B-zwei") else emptyList()) assertTrue(texts.values.any { word in it }, "$told: $word is kept on ${device.name}: $texts")
+                assertEquals(texts.keys.toList(), w.a.files().filter { it.endsWith(".fanote") }, "$told: the same notes on ${device.name}")
+                if (!elsewhere) assertEquals(mapOf("Heft.fanote" to two.replace("eins", "eins A-zwei"), "Alt.fanote" to one.replace("eins", "eins A-eins")), texts.toSortedMap(compareByDescending { it }).toMap(), "$told on ${device.name}")
             }
         }
     }
