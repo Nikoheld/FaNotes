@@ -4,6 +4,7 @@
 //   search    Enter in the calendar's search goes to a match outside the days shown
 //   planner   in the week of the tasks a task opens with a click, and a click on a day leads to the title field
 //   edit      type and priority of a task can be changed later, Ctrl+Enter in its notes saves
+//   story     Ctrl+F takes the marked word, works again while the search is open, and the first Enter goes to the first match
 // One part alone: node scripts/check-school-qol-electron.mjs newevent      SCHOOL_QOL_SHOTS=<directory> keeps pictures
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import { spawnSync } from 'node:child_process'
@@ -148,6 +149,47 @@ try {
     await shot('task-edited')
   })
 
+  await part('story', async () => {
+    const folder = page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Deutsch' }).first()
+    await folder.hover()
+    await folder.locator('button[aria-haspopup="menu"]').click({ force: true })
+    await page.locator('.file-tree__context-menu button', { hasText: 'Neue Geschichte' }).click()
+    await page.locator('.wm-page').first().waitFor({ timeout: 60_000 })
+    await sleep(800)
+    await page.locator('.wm-page').first().click({ position: { x: 200, y: 320 } })
+    await page.keyboard.type('Der Hund schläft. Der Hund bellt. Ein Hund und der')
+    const query = page.locator('.wm-find input').first()
+    const counter = page.locator('.wm-find-count')
+    await page.keyboard.press('Control+Home')
+    await page.keyboard.press('Control+f')
+    await query.waitFor()
+    await page.keyboard.type('Hund')
+    await page.keyboard.press('Enter')
+    await sleep(200)
+    ok('story: the first Enter goes to the first match', await counter.innerText() === '1 von 3', await counter.innerText())
+    await page.keyboard.press('Enter')
+    await sleep(200)
+    ok('story: the next Enter to the second', await counter.innerText() === '2 von 3', await counter.innerText())
+    await page.locator('.wm-page').first().click({ position: { x: 200, y: 320 } })
+    await page.keyboard.press('Control+f')
+    await settled('story: Ctrl+F leads back into the open search', () => focused('.wm-find input'))
+    await page.keyboard.press('Escape')
+    await sleep(200)
+    await page.keyboard.press('Control+End')
+    await page.keyboard.press('Control+Shift+ArrowLeft')
+    await page.keyboard.press('Control+f')
+    await sleep(200)
+    ok('story: Ctrl+F takes the marked word', await query.inputValue() === 'der', await query.inputValue())
+    await shot('story-find')
+    await page.keyboard.press('Enter')
+    await sleep(200)
+    ok('story: and Enter starts at that place', await counter.innerText() === '3 von 3', await counter.innerText())
+    await page.keyboard.press('Control+h')
+    await page.locator('.wm-find input:not([type=checkbox])').nth(1).click()
+    await page.keyboard.press('Escape')
+    await sleep(200)
+    ok('story: Escape closes it from the field "Ersetzen durch", too', await page.locator('.wm-find').count() === 0 && await page.locator('.wm-root').count() === 1)
+  })
 } catch (error) {
   broken = true
   console.error(`school steps: ${error?.stack ?? error}`)
