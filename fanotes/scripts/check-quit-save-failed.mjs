@@ -468,6 +468,39 @@ hangingSection('hanging-pdf', 'Blatt.pdf', '[data-pdf-page="1"]', 'Blatt.famd')
 hangingSection('hanging-fanote', 'Notiz.md', '.unified-paper', 'Notiz.famd')
 hangingSection('hanging-undo', 'Notiz.md', '.unified-paper', 'Notiz.famd', { undo: true })
 
+// Only words are typed, and the write of the handwriting file that goes with every save of the text hangs. The text does not wait for it.
+section('hanging-text', () => withProfile('hanging-text', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+  const options = process.env.NODE_OPTIONS
+  Object.assign(process.env, { FANOTES_TEST_INK_WRITES: '1', NODE_OPTIONS: `${options ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim() })
+  const order = path.join(profile.configHome, 'ink-writes.json')
+  const strokes = () => { const source = read(profile, 'Notiz.famd'); return source ? parseFamd(source).payload?.ink?.strokes?.length ?? 0 : 0 }
+  try {
+    const first = await open()
+    await openNotiz(first.page)
+    await draw(first.page, '.unified-paper')
+    ok('hanging-text: the stroke is saved', await soon(() => strokes() === 1, 'the stroke'), strokes())
+    await sleep(2500)
+    fs.writeFileSync(order, JSON.stringify({ delay: true, most: 90_000 }))
+    await first.page.locator('button[aria-label="Tastatur"]').first().click()
+    await type(first.page, ADDED)
+    ok('hanging-text: the words are in the note while the write of its handwriting hangs', await soon(() => read(profile, 'Notiz.md')?.includes(ADDED), 'the words', 8000))
+    profile.answerDialogs({ message: [1] })
+    command(profile, 'close')
+    ok('hanging-text: after a while FaNotes asks, and it can be left', await gone(first.app, 40_000))
+    ok('hanging-text: the words and the stroke are in the note', read(profile, 'Notiz.md').includes(ADDED) && strokes() === 1, strokes())
+    fs.rmSync(order)
+    profile.answerDialogs({})
+    const next = await open()
+    if (batches(profile).length) ok('hanging-text: restoring finishes', await restoreAll(next.page))
+    ok('hanging-text: the words are in the note once, the stroke is there, no second note', read(profile, 'Notiz.md').split(ADDED).length === 2 && strokes() === 1 && !fs.readdirSync(profile.vault).some((entry) => /wiederhergestellt|Konflikt/u.test(entry)), fs.readdirSync(profile.vault).join(' '))
+    command(profile, 'close')
+    ok('hanging-text: closing afterwards asks nothing', await gone(next.app, 25_000))
+  } finally {
+    delete process.env.FANOTES_TEST_INK_WRITES
+    if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options
+  }
+}))
+
 // ---- The note's file goes away while the pen is on the sheet ----
 section('midstroke', () => withProfile('midstroke', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const { app, page } = await open()
