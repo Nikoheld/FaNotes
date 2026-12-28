@@ -11,12 +11,12 @@
 // rule. Synthetic data only. FANOTES_SITE_DIR=<checkout>/fanotes-site runs it against another server module.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { createServer as createHttpServer } from 'node:http'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 globalThis.window = Object.assign(Object.create(null), {
@@ -37,18 +37,16 @@ process.env.FANOTES_SYNC_DIR = path.join(temporary, 'server')
 process.env.FANOTES_SYNC_MAX_REQUEST_BYTES = String(LIMITS.maxSingleRequestBytes)
 process.env.FANOTES_SYNC_CHUNK_BYTES = String(LIMITS.chunkBytes)
 process.env.FANOTES_SYNC_CHUNKED_MIN_BYTES = String(LIMITS.minBytes)
-const PORT = 19_900 + Math.floor(Math.random() * 300)
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const siteDir = process.env.FANOTES_SITE_DIR ? path.resolve(process.env.FANOTES_SITE_DIR) : path.resolve(appRoot, '../fanotes-site')
 const { handleSyncRequest } = await import(pathToFileURL(path.join(siteDir, 'sync-api.mjs')).href)
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
   response.writeHead(404)
   response.end()
 })
 httpServer.requestTimeout = 0
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi, parseUploadLimits, DEFAULT_UPLOAD_LIMITS } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')

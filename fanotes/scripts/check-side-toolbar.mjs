@@ -205,7 +205,7 @@ const server = await createServer({
   root,
   appType: 'spa',
   logLevel: 'error',
-  server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? await freePort()), strictPort: true, fs: { strict: false } },
+  server: { host: '127.0.0.1', port: Number(process.env.FANOTES_CHECK_PORT ?? await freePort()), strictPort: false, fs: { strict: false } },
 })
 await server.listen()
 const base = process.env.FANOTES_CHECK_URL ?? `http://127.0.0.1:${server.httpServer.address().port}/?web`

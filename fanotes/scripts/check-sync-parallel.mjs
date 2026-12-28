@@ -1,12 +1,12 @@
 // QA-031/032: uploads run in parallel (bounded), progress is live, the account is not refetched while nothing
 // changed, and a parallel sync still converges on a second device. Uses the real server module.
 import assert from 'node:assert/strict'
-import { createServer as createHttpServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 globalThis.window = Object.assign(Object.create(null), {
@@ -42,17 +42,15 @@ globalThis.fetch = async (input, init = {}) => {
 
 const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-sync-parallel-'))
 process.env.FANOTES_SYNC_DIR = dataDirectory
-const PORT = 19_000 + Math.floor(Math.random() * 300)
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   const url = new URL(request.url, 'http://localhost')
   if (await handleSyncRequest(request, response, url)) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
