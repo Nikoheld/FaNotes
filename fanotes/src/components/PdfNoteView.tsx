@@ -97,7 +97,7 @@ import {
   watchSheetZoom,
   zoomFactorFromPinchWheel,
 } from '../lib/paperView'
-import { announcePaperCameraMoved, loadPaperViewMemory, PAPER_VIEW_FIT_ATTR, recallPaperView } from '../lib/paperViewMemory'
+import { announcePaperCameraMoved, announcePaperCameraTravels, loadPaperViewMemory, PAPER_VIEW_FIT_ATTR, recallPaperView } from '../lib/paperViewMemory'
 import { loadPdfTurn, savePdfTurn } from '../lib/pdfTurnMemory'
 import { loadPdfReadingSpot, pdfScrollDeltaForSpot, pdfSpotFromBoxes, savePdfReadingSpot } from '../lib/pdfReadingSpot'
 import { bindHandGestures, pinchFactorFromWheel, shouldTakeSheetZoom } from '../../../src/lib/handGestures'
@@ -1406,7 +1406,9 @@ export function PdfNoteView({
     const target = Math.max(1, Math.min(pageCount || 1, Math.round(page)))
     if (options.history !== false) jumpHistoryRef.current = recordPdfJump(jumpHistoryRef.current, currentPageRef.current, target)
     const node = pagesRef.current?.querySelector(`[data-pdf-page="${target}"]`)
-    node?.scrollIntoView({ block: pdfPageScrollIntoViewBlock('center'), behavior: options.jump ? 'instant' : 'smooth' })
+    const show = (behavior: ScrollBehavior) => node?.scrollIntoView({ block: pdfPageScrollIntoViewBlock('center'), behavior })
+    announcePaperCameraTravels(resolvePaperZoomScroller(pagesRef.current), () => show('instant'))
+    show(options.jump ? 'instant' : 'smooth')
     choosePage(target)
   }, [choosePage, pageCount])
   scrollToPageRef.current = scrollToPage
@@ -1696,6 +1698,7 @@ export function PdfNoteView({
       if (!scroller) return
       event.preventDefault()
       const step = Math.max(40, Math.round(scroller.clientHeight * 0.08))
+      announcePaperCameraTravels(scroller)
       scroller.scrollBy({ top: event.key === 'ArrowDown' ? step : -step, behavior: event.repeat ? 'auto' : 'smooth' })
     } else if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
       // Left / Right turn the page, unless the zoomed page is wider than the view: then they pan sideways.
