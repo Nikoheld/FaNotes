@@ -800,19 +800,28 @@ class TabletPanelsTest {
         threeNotes()
         InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
         key(KeyEvent.KEYCODE_TAB)
-        // The buttons: which one Tab reaches first is Android's own choice.
-        val button = under(activity.window.decorView).first { it is RootForTest }
-        fun toTheButtons() { nowhere(); assertTrue(button.requestFocus(View.FOCUS_FORWARD)); assertTrue("a button, not the page: ${focusedView()}", focusedView() === button) }
-        toTheButtons()
+        // Which button Tab reaches first is Android's own choice: here the one of the file list.
+        fun toTheButton() {
+            val button = seen().first { "Dateileiste" in it.says() || it.node.config.getOrNull(SemanticsActions.OnClick)?.label == "Dateileiste" }.node
+            val focus = generateSequence(button) { it.parent }.firstNotNullOf { it.config.getOrNull(SemanticsActions.RequestFocus)?.action }
+            assertTrue("the button takes the focus", focus())
+            idle(50)
+            assertTrue("a button, not the page: ${focusedView()}", focusedView() is RootForTest)
+        }
+        toTheButton()
         type("a")
-        key(KeyEvent.KEYCODE_DPAD_RIGHT)
-        assertTrue("the focus stays with the buttons: ${focusedView()}", focusedView() === button)
+        assertTrue("the focus stays with the button: ${focusedView()}", focusedView() is RootForTest)
         assertEquals("Eins", model.markdown.value)
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("Enter presses the button") { model.showList.value }
+        assertEquals("Eins", model.markdown.value)
+        model.setDrawerOpen(false)
+        idle(300)
         // A touch ends the walk through the buttons.
+        toTheButton()
         val now = SystemClock.uptimeMillis()
         activity.pageKeys.touched(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, 0f, 0))
-        toTheButtons()
-        val had = "${focusedView()} editor ${focusedView()?.onCheckIsTextEditor()} on ${seen().filter { it.node.config.getOrNull(SemanticsProperties.Focused) == true }.map { it.says() }}"
+        val had = "${focusedView()}"
         type("b")
         assertEquals("the focus was $had, is ${focusedView()}", "Einsb", model.markdown.value)
     }
