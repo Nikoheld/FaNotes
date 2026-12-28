@@ -674,6 +674,7 @@
     "check:loose-list": "node scripts/check-loose-list-electron.mjs",
     "check:sync-nothing-dropped": "node scripts/check-sync-nothing-dropped.mjs",
     "check:school-pages": "node scripts/check-school-pages-electron.mjs",
+    "check:calendar-any-week": "node scripts/check-calendar-any-week-electron.mjs",
     "check:typed-text-kept": "node scripts/check-typed-text-kept-electron.mjs",
     "check:two-apps-tasks": "node scripts/check-two-apps-tasks-electron.mjs",
     "check:list-arrival-electron": "node scripts/check-list-arrival-electron.mjs",
