@@ -146,12 +146,12 @@ class KilledUploadTest {
             fun known() = ch.fasrv.fanotes.json.parseJson(stateFile.readText()).let { it as ch.fasrv.fanotes.json.JsonValue.Obj }.obj("files")!!.fields
                 .mapValues { (_, file) -> (file as ch.fasrv.fanotes.json.JsonValue.Obj).let { it.string("sha256") to it.double("revision") } }
             val before = known()
-            var state: String? = null
-            val kill = { state = stateFile.readText() }
+            var written: AndroidDevice.Written? = null
+            val kill = { written = a.written() }
             if (arrived) proxy.killAfter = kill else proxy.killBefore = kill
             runCatching { a.sync() }
-            assertTrue(state != null, "the app was killed during its request")
-            if (!lives) a.restart { state!! }
+            assertTrue(written != null, "the app was killed during its request")
+            if (!lives) written!!.let { left -> a.restart(left.records) { left.state } }
             // What the state says of a file is proof that the server has it (Kanti+ empties lists on it): never of a mere attempt.
             if (!confirmsEarlier) assertEquals(before, known(), "the state knows only what the server confirmed")
             proxy.dead = false
@@ -337,7 +337,12 @@ class KilledUploadTest {
                     val long = (1..80).joinToString(" ") { sha256Hex("made up $it".toByteArray()) }
                     w.a.put(path, content(format, long, "eins"))
                     w.exchange()
-                    if (refused) w.proxy.refuseWhole = true else w.proxy.smallParts = true
+                    if (refused) w.proxy.refuseWhole = true
+                    else {
+                        // The app asks for the server's sizes once per start.
+                        w.proxy.smallParts = true
+                        w.a.restart()
+                    }
                     w.a.put(path, content(format, long, "eins", "zwei"))
                     w.proxy.killOn = { method, file -> method == "POST" && file.endsWith("/complete") }
                     w.killedSync(arrived = true, lives = false)
@@ -437,12 +442,18 @@ class KilledUploadTest {
     fun theRecordsOfAFirstSyncStaySmall() {
         val count = System.getenv("FANOTES_FIRST_SYNC_FILES")?.toInt() ?: 300
         val w = World()
-        for (n in 1..count) w.a.vault.write("Ordner ${n % 20}/Notiz $n.md", "# Notiz $n\n\nText\n".toByteArray())
         val before = w.a.recordBytes.get()
-        val began = System.nanoTime()
-        w.a.sync()
+        var took = 0L
+        (1..count).chunked(900).forEachIndexed { part, numbers ->
+            // The server takes 1200 requests of an account a minute.
+            if (part > 0) Thread.sleep(61_000)
+            for (n in numbers) w.a.vault.write("Ordner ${n % 20}/Notiz $n.md", "# Notiz $n\n\nText\n".toByteArray())
+            val began = System.nanoTime()
+            w.a.sync()
+            took += System.nanoTime() - began
+        }
         val bytes = w.a.recordBytes.get() - before
-        println("FIRST SYNC $count files ${(System.nanoTime() - began) / 1_000_000} ms, small records $bytes bytes")
+        println("FIRST SYNC $count files ${took / 1_000_000} ms, small records $bytes bytes")
         assertTrue(bytes / count < 4_000, "$bytes bytes for $count files")
     }
 
