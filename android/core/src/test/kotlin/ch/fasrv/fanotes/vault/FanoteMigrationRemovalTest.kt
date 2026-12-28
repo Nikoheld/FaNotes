@@ -222,14 +222,9 @@ class FanoteMigrationRemovalTest {
 
     @Test
     fun theInkOfATextWhoseArchiveWasEditedAfterAKillIsNotGivenToThePdf() {
-        val ink = famd("# X\n", "text")
-        val root = vault("X.md" to "# X\n".encodeToByteArray(), "X.famd" to ink, "X.pdf" to FanoteTestVault.pdfBytes)
+        val root = vault("X.md" to "# X\n".encodeToByteArray(), "X.famd" to famd("# X\n", "text"), "X.pdf" to FanoteTestVault.pdfBytes)
         val io = DirectoryVault(root)
         runCatching { migration(io, object : MigrationSyncHooks { override fun legacyGone(legacy: String, archive: String) { if (legacy == "X.md") throw MigrationKilled() } }).run() }
-        // Beside a PDF of its name the .famd goes before the text.
-        assertEquals(listOf("X.fanote", "X.pdf"), names(root))
-        // An older release removed the text first: it can have left the .famd here.
-        io.write("X.famd", ink)
         assertEquals(listOf("X.famd", "X.fanote", "X.pdf"), names(root))
         edit(io, "X.fanote", "# X edited\n")
         repeat(2) { assertTrue(migration(io).run().finished) }
@@ -260,9 +255,10 @@ class FanoteMigrationRemovalTest {
         val inner = DirectoryVault(root)
         var saved = false
         val io = object : VaultIo by inner {
-            override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
-                inner.writeVerified(path, open, size, sha256)
+            override fun createVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String): Boolean {
+                val written = inner.createVerified(path, open, size, sha256)
                 if (path.startsWith(FANOTE_LEGACY_BACKUP_DIR) && path.endsWith("Skript.famd") && !saved) { saved = true; put(root, "Skript.famd", ink("2")) }
+                return written
             }
         }
         runCatching { migration(io, at = { if (it.state == MigrationItemState.WRITTEN) throw MigrationKilled() }).run() }
