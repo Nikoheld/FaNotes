@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { tempFolder } = require('./lib/temp-folder.cjs')
 const {
   ALLOWED_MEMORY_BUDGETS_MB,
   cleanupStaleSingletonLocks,
@@ -42,7 +43,7 @@ function linkExists(target) {
 }
 
 function makeProfile(owner) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-lock-test-'))
+  const directory = tempFolder('fanotes-lock-test-')
   temporaryProfiles.push(directory)
   fs.symlinkSync(owner, path.join(directory, 'SingletonLock'))
   fs.symlinkSync('cookie', path.join(directory, 'SingletonCookie'))
@@ -83,7 +84,7 @@ try {
   assert.equal(cleanupStaleSingletonLocks(foreignOld).reason, 'owner-active-or-uncertain')
   assert.equal(linkExists(path.join(foreignOld, 'SingletonLock')), true)
 
-  const regular = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-lock-test-'))
+  const regular = tempFolder('fanotes-lock-test-')
   temporaryProfiles.push(regular)
   fs.writeFileSync(path.join(regular, 'SingletonLock'), 'do-not-delete')
   assert.equal(cleanupStaleSingletonLocks(regular).reason, 'no-symlink-lock')
@@ -131,7 +132,7 @@ try {
   assert.equal(ozone.getSwitchValue('ozone-platform-hint'), 'x11', 'a leftover Wayland hint must not keep Ozone on Wayland')
   assert.equal(ozone.hasSwitch('force-device-scale-factor'), false, 'must not blindly force scale 2')
 
-  const hyprConfig = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-hypr-')), 'hyprland.conf')
+  const hyprConfig = path.join(tempFolder('fanotes-hypr-'), 'hyprland.conf')
   temporaryProfiles.push(path.dirname(hyprConfig))
   fs.writeFileSync(hyprConfig, 'xwayland {\n  force_zero_scaling = true\n}\n')
   const scaled = mockCommandLine()
@@ -195,7 +196,7 @@ try {
 
 
   // The cached scale: no hyprctl before `ready`; the async refresh updates it afterwards.
-  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-hypr-cache-'))
+  const cacheDir = tempFolder('fanotes-hypr-cache-')
   temporaryProfiles.push(cacheDir)
   const cacheFile = path.join(cacheDir, 'hyprland-scale.json')
   const firstRun = mockCommandLine()
@@ -246,7 +247,7 @@ try {
   assert.equal(compositorScaled.hasSwitch('force-device-scale-factor'), false)
   assert.equal(compositorResult.monitorScale, 1.5, 'the monitor scale is still reported for the blur hint')
 
-  const sourcedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-hypr-'))
+  const sourcedDir = tempFolder('fanotes-hypr-')
   temporaryProfiles.push(sourcedDir)
   const sourcedMain = path.join(sourcedDir, 'hyprland.conf')
   const sourcedExtra = path.join(sourcedDir, 'looks.conf')
@@ -260,7 +261,7 @@ try {
   assert.equal(sourcedResult.hyprlandZeroScaling, true, 'force_zero_scaling in a sourced Hyprland file must apply')
   assert.equal(sourced.getSwitchValue('force-device-scale-factor'), '2')
 
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-hypr-home-'))
+  const homeDir = tempFolder('fanotes-hypr-home-')
   temporaryProfiles.push(homeDir)
   const defaultHypr = path.join(homeDir, '.config', 'hypr')
   fs.mkdirSync(defaultHypr, { recursive: true })
@@ -274,7 +275,7 @@ try {
   assert.equal(homeResult.hyprlandZeroScaling, true, 'the usual ~/.config/hypr source = include must apply')
   assert.equal(homeScaled.getSwitchValue('force-device-scale-factor'), '2')
 
-  const commentedFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-hypr-')), 'hyprland.conf')
+  const commentedFile = path.join(tempFolder('fanotes-hypr-'), 'hyprland.conf')
   temporaryProfiles.push(path.dirname(commentedFile))
   fs.writeFileSync(commentedFile, '# force_zero_scaling = true\nsource = ./missing.conf\n')
   const commented = mockCommandLine()
@@ -286,7 +287,7 @@ try {
   assert.equal(commented.hasSwitch('force-device-scale-factor'), false)
 
   const plainHypr = mockCommandLine()
-  const plainFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-hypr-')), 'hyprland.conf')
+  const plainFile = path.join(tempFolder('fanotes-hypr-'), 'hyprland.conf')
   temporaryProfiles.push(path.dirname(plainFile))
   fs.writeFileSync(plainFile, 'xwayland {\n  force_zero_scaling = false\n}\n')
   const plainResult = configureLinuxInputPlatform(
@@ -340,7 +341,7 @@ try {
   assert.equal(winRespect.hasSwitch('ignore-gpu-blocklist'), false)
   assert.equal(configureDesktopGpu({ commandLine: mockCommandLine() }, {}, 'linux').ignoreGpuBlocklist, false)
 
-  const resourceProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-resource-test-'))
+  const resourceProfile = tempFolder('fanotes-resource-test-')
   temporaryProfiles.push(resourceProfile)
   fs.writeFileSync(path.join(resourceProfile, 'config.json'), JSON.stringify({ settings: { memoryBudgetMb: 3072 } }))
   assert.deepEqual(readStartupResourceLimits(resourceProfile), { memoryBudgetMb: 3072 })
@@ -353,7 +354,7 @@ try {
   fs.writeFileSync(path.join(resourceProfile, 'config.json'), JSON.stringify({ settings: { memoryBudgetMb: 1024 } }))
   assert.deepEqual(readStartupResourceLimits(resourceProfile), { memoryBudgetMb: 0 }, 'Nicht angebotene oder manipulierte RAM-Werte müssen ignoriert werden.')
 
-  const symlinkProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-resource-test-'))
+  const symlinkProfile = tempFolder('fanotes-resource-test-')
   temporaryProfiles.push(symlinkProfile)
   fs.symlinkSync(path.join(resourceProfile, 'config.json'), path.join(symlinkProfile, 'config.json'))
   assert.deepEqual(readStartupResourceLimits(symlinkProfile), { memoryBudgetMb: 0 }, 'Die Startkonfiguration darf keinem Symlink folgen.')

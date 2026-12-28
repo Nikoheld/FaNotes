@@ -9,10 +9,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const STAMP_INK = '2026-12-01T08:00:00.000Z'
@@ -269,7 +269,7 @@ await test('main checks a guarded save on the very text it rewrites (in the famd
   const pool = require('../electron/famdOpenPool.cjs')
   const famdCjs = require('../electron/famd.cjs')
   const { heldVersion } = require('../electron/note-save-guard.cjs')
-  const folder = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-held-version-'))
+  const folder = tempFolder('fanotes-held-version-')
   try {
     const file = path.join(folder, 'Gross.famd')
     const strokes = Array.from({ length: 20 }, (_, index) => ({ id: `s${index}`, color: '#123', baseWidth: 3, points: Array.from({ length: 50 }, (_, k) => ({ x: k / 100, y: index / 40, t: k, pressure: 0.5 })) }))
@@ -282,7 +282,7 @@ await test('main checks a guarded save on the very text it rewrites (in the famd
     assert.match(await pool.composeMarkdown('# Alt\n', '# Neu\n', [noteTextFingerprint('# Anders')], file).then(() => 'written', (error) => String(error.message)), /NOTE_STALE/u)
     await pool.close()
   } finally {
-    fs.rmSync(folder, { recursive: true, force: true })
+    removeFolder(folder)
   }
   // A file identity remembered after the write (outside the session lock) let a reload pass as "ours" (review 2026-12-15).
   const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
@@ -299,7 +299,7 @@ const { FanoteVault } = require('../electron/fanote-mount.cjs')
 const { rewriteAsRead, sameFileIdentity, staleNoteError } = require('../electron/note-save-guard.cjs')
 const store = require('../electron/fanote-store.cjs')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-typing-arrival-'))
+const temporary = tempFolder('fanotes-typing-arrival-')
 const STAMP = '2026-12-01T08:00:00.000Z'
 const famdOf = (text) => famd.serializeFamd(text, { schema: 'fanotes-famd-v1', updatedAt: STAMP, ink: { strokes: [], updatedAt: STAMP }, worksheets: [] }, 'v2')
 const archiveOf = async (text) => new Uint8Array((await store.core.writeFanote({ kind: 'famd', title: 'Tippen', created: STAMP, modified: STAMP, generator: { app: 'FaNotes', version: '0.0.0-check', platform: 'linux' }, entries: { 'note.famd': new TextEncoder().encode(famdOf(text)) } })).bytes)
@@ -401,7 +401,7 @@ try {
     assert.equal(calls, 1)
   })
 } finally {
-  fs.rmSync(temporary, { recursive: true, force: true })
+  removeFolder(temporary)
 }
 await vite.close()
 if (failed) { console.log(`${failed} check(s) failed`); process.exit(1) }
