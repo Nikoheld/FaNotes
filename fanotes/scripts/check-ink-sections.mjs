@@ -945,6 +945,8 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
   const clone = (stroke, points) => ({ ...stroke, points })
   const sheet = { width: 900, height: 1600 }
   assert.ok(cases.length >= 39)
+  const { sharePageFromCompanion } = await server.ssrLoadModule('/src/lib/sync/share.ts')
+  const { buildViewInk } = await server.ssrLoadModule('/src/siteViewer/ink.ts')
   for (const { name, sections: raw, read, rejected, handwriting } of cases) {
     const every = colours(raw).sort()
     assert.equal(new Set(every).size, every.length, `${name}: the case has no stroke twice`)
@@ -962,6 +964,13 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
     const again = readSections(written, parse)
     assert.deepEqual(view(again.sections, read), read, `${name}: read again`)
     assert.deepEqual(stored(serializeSections(again.sections, again.leftovers)), written, `${name}: a second save changes nothing`)
+
+    // A share and the page viewer show what the app shows, and a share says when that is not everything.
+    const drawing = stored({ schemaVersion: 1, sourceWidth: 900, sourceHeight: 1600, strokes: [], sections: raw })
+    const shared = sharePageFromCompanion(drawing, undefined, '')
+    assert.equal(shared.ink?.strokes.length, handwriting.shown, `${name}: strokes on a share`)
+    assert.equal(shared.cut, handwriting.kept ? 'unreadable' : undefined, `${name}: whether the share is whole`)
+    assert.equal(buildViewInk(drawing).strokes.length, handwriting.shown, `${name}: strokes in the viewer`)
 
     // Whatever is done to the sections between: folded, unfolded, gone, and gone and back.
     const { sections, leftovers } = readSections(stored(raw), parse)
