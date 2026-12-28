@@ -3,12 +3,12 @@
 // save that lands after the pull's scan is kept as a conflict copy instead of being overwritten.
 // Real server module on a local port, in-memory vaults, synthetic notes. Usage: node scripts/check-share-sync-safety.mjs
 import assert from 'node:assert/strict'
-import { createServer as createHttpServer } from 'node:http'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const read = (relative) => readFileSync(join(appRoot, relative), 'utf8')
@@ -36,17 +36,15 @@ const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-account-share-'))
 process.env.FANOTES_SYNC_DIR = dataDirectory
 process.env.FANOTES_MCP_DIR = join(dataDirectory, 'mcp')
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
-const PORT = 19_100 + Math.floor(Math.random() * 300)
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   const url = new URL(request.url, 'http://localhost')
   if (await handleSyncRequest(request, response, url)) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const crypto = await vite.ssrLoadModule('/src/lib/sync/crypto.ts')
