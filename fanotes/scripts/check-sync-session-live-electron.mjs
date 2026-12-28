@@ -13,6 +13,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
 import { readNoteBytes } from './lib/fanote-fixture.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -30,7 +32,7 @@ const PASSWORD = 'correct horse battery staple'
 const ACCOUNT = 'sync.live'
 const at = '2026-11-01T00:00:00.000Z'
 
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'sync-live-e2e-'))
+const base = tempFolder('sync-live-e2e-')
 // The account moves to the .fanote format through the app's own migration (claim, progress, done).
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 const site = await startSite(base)
@@ -52,10 +54,8 @@ fs.writeFileSync(path.join(profileA.vault, 'Skizze.famd'), serializeFamd('# Skiz
 }))
 
 const syncedBytes = () => {
-  let total = 0
-  const walk = (directory) => { for (const entry of fs.readdirSync(directory, { withFileTypes: true })) { const full = path.join(directory, entry.name); if (entry.isDirectory()) walk(full); else total += fs.statSync(full).size } }
-  walk(path.join(site.data, 'sync'))
-  return total
+  const folder = path.join(site.data, 'sync')
+  return vaultFiles(folder, { hidden: true }).reduce((total, name) => total + (fs.statSync(path.join(folder, name), { throwIfNoEntry: false })?.size ?? 0), 0)
 }
 const signIn = async (page, mode) => {
   await page.locator('.sync-mode-switch button', { hasText: mode === 'register' ? 'Konto erstellen' : 'Anmelden' }).click()
@@ -200,7 +200,7 @@ try {
   for (const [index, app] of apps.entries()) await stop(app, browsers[index]).catch(() => undefined)
   await site.stop().catch(() => undefined)
   for (const profile of [profileA, profileB]) profile.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 if (failed()) { console.log(`sync session live (electron): ${failed()} check(s) failed`); process.exit(1) }
 console.log('sync session live (electron): ok')

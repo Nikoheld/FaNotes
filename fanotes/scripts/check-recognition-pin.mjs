@@ -7,15 +7,15 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const PINNED = process.env.RECOGNITION_PIN ?? 'd95d91fd7f1560789750f632093e389a99cf40ead45138b1a609e82c3c8403f7'
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const workspaceRoot = path.resolve(appRoot, '..')
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-recognition-pin-'))
+const temporary = tempFolder('fanotes-recognition-pin-')
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 
@@ -59,10 +59,5 @@ try {
     console.log(`recognition.ts output unchanged over ${result.rows} pinned recognitions.`)
   }
 } finally {
-  fs.rmSync(temporary, {
-    recursive: true,
-    force: true,
-    maxRetries: 12,
-    retryDelay: 100,
-  })
+  removeFolder(temporary)
 }

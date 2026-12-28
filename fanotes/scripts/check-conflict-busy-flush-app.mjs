@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { SYNC_HOST, connect, createProfile, createReporter, describeApp, dismissNotices, electronBinary, launch, quit, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -35,7 +36,7 @@ process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 process.env.FANOTES_TEST_INK_WRITES = '1'
 
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'conflict-busy-e2e-'))
+const base = tempFolder('conflict-busy-e2e-')
 const site = await startSite(base)
 const profile = createProfile('conflict-busy-', { experimentalFanoteFormat: true, syncVaultEnabled: true, syncDeviceName: 'Laptop' })
 const line = (id, y) => ({
@@ -431,7 +432,7 @@ try {
   await vite.close().catch(() => {})
   await site.stop().catch(() => {})
   profile.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 if (failed()) { console.error(`${failed()} check(s) failed`); process.exit(1) }
 console.log('check-conflict-busy-flush-app: ok')

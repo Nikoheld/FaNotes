@@ -14,11 +14,11 @@ import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSearchVault, memoryQueries, SEARCH_QUERIES } from './lib-search-vault.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -49,7 +49,7 @@ const machineFactor = (() => {
   return Math.max(1, best / 150)
 })()
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-search-perf-'))
+const temporary = tempFolder('fanotes-search-perf-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -67,7 +67,7 @@ fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
 let current = null
 const cleanup = () => {
   if (current) { try { process.kill(-current.child.pid, 'SIGKILL') } catch { /* gone */ } }
-  fs.rmSync(temporary, { recursive: true, force: true })
+  removeFolder(temporary)
 }
 const fail = (message) => { console.error(`${message}\nelectron output (tail):\n${(current?.output() ?? '').slice(-1500)}`); cleanup(); process.exit(1) }
 const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), Number(process.env.FANOTES_SEARCH_WATCHDOG_MS) || 12 * 60_000)
