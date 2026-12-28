@@ -8,10 +8,11 @@ const behind = new Set<() => void>()
 /** What is typed in the fields goes into the story now. */
 export const flushStoryFields = () => { for (const flush of [...behind]) flush() }
 
-const useStoryField = <E extends HTMLInputElement | HTMLTextAreaElement>(value: string, onText: (text: string) => void) => {
+const useStoryField = <E extends HTMLInputElement | HTMLTextAreaElement>(value: string, onText: (text: string) => void, atBlur = false) => {
   const element = useRef<E>(null)
   const first = useRef(value)
   const report = useRef(onText)
+  const latest = useRef(value)
   const queue = useRef<FrameQueue | null>(null)
   const typed = useRef<string | null>(null)
   const flush = useRef(() => {
@@ -22,8 +23,13 @@ const useStoryField = <E extends HTMLInputElement | HTMLTextAreaElement>(value: 
     if (text !== null) report.current(text)
   })
   // The story's text changed (another scene, an undo, another device); the field's own text comes back the same.
-  useLayoutEffect(() => { if (typed.current === null && element.current && element.current.value !== value) element.current.value = value }, [value])
-  // After the line above, so that a text still waiting is reported to where it was typed.
+  const show = useRef(() => { if (typed.current === null && element.current && element.current.value !== latest.current) element.current.value = latest.current })
+  useLayoutEffect(() => {
+    latest.current = value
+    // `atBlur`: the story writes such a text in its own way ("a," becomes "a"); not under the typing hand.
+    if (!atBlur || document.activeElement !== element.current) show.current()
+  }, [value, atBlur])
+  // After the lines above, so that a text still waiting is reported to where it was typed.
   useLayoutEffect(() => { report.current = onText })
   useLayoutEffect(() => { const now = flush.current; return () => now() }, [])
   return {
@@ -32,19 +38,26 @@ const useStoryField = <E extends HTMLInputElement | HTMLTextAreaElement>(value: 
     onChange: (event: { currentTarget: E }) => {
       typed.current = event.currentTarget.value
       behind.add(flush.current)
+      if (atBlur) return
       queue.current ??= new FrameQueue()
       queue.current.ask(flush.current)
     },
-    onBlur: () => flush.current(),
+    // Then the field shows the text as the story has it.
+    onBlur: () => { flush.current(); window.setTimeout(show.current, 0) },
   }
 }
 
-type FieldProps<T extends 'input' | 'textarea'> = Omit<ComponentPropsWithoutRef<T>, 'value' | 'defaultValue' | 'onChange' | 'onBlur'> & { value: string; onText: (text: string) => void }
-
-export function StoryInput({ value, onText, ...rest }: FieldProps<'input'>) {
-  return <input {...rest} {...useStoryField<HTMLInputElement>(value, onText)} />
+type FieldProps<T extends 'input' | 'textarea'> = Omit<ComponentPropsWithoutRef<T>, 'value' | 'defaultValue' | 'onChange' | 'onBlur'> & {
+  value: string
+  onText: (text: string) => void
+  /** The story gets the text only when the field is left, or on saving and closing. */
+  atBlur?: boolean
 }
 
-export function StoryTextarea({ value, onText, ...rest }: FieldProps<'textarea'>) {
-  return <textarea {...rest} {...useStoryField<HTMLTextAreaElement>(value, onText)} />
+export function StoryInput({ value, onText, atBlur, ...rest }: FieldProps<'input'>) {
+  return <input {...rest} {...useStoryField<HTMLInputElement>(value, onText, atBlur)} />
+}
+
+export function StoryTextarea({ value, onText, atBlur, ...rest }: FieldProps<'textarea'>) {
+  return <textarea {...rest} {...useStoryField<HTMLTextAreaElement>(value, onText, atBlur)} />
 }

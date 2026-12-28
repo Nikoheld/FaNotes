@@ -77,14 +77,14 @@ export function BibleSheets({ kind, entries, binder, scenes, writer, onSave, onO
         </ul>
       </aside>
       {entry ? (
-        <article className="wm-sheet">
+        <article key={entry.id} className="wm-sheet">
           <StoryInput className="wm-sheet-name" value={entry.name} aria-label={L('Name', 'Name')} data-i18n-ignore onText={(name) => patch({ name })} />
           <div className="wm-sheet-row">
             <label>{kind === 'character' ? L('Rolle', 'Role') : L('Art des Ortes', 'Kind of place')}
               <StoryInput value={entry.role ?? ''} placeholder={kind === 'character' ? L('z. B. Hauptfigur, Gegenspielerin', 'e.g. protagonist, antagonist') : L('z. B. Dorf, Wohnung, Schiff', 'e.g. village, flat, ship')} data-i18n-ignore onText={(text) => patch({ role: text || undefined })} />
             </label>
             <label>{L('Auch genannt', 'Also called')}
-              <input value={(entry.aliases ?? []).join(', ')} placeholder={L('Spitznamen, Kurzformen (mit Komma)', 'Nicknames, short forms (comma separated)')} data-i18n-ignore onChange={(event) => patch({ aliases: event.target.value.split(',').map((alias) => alias.trim()).filter(Boolean) })} />
+              <StoryInput atBlur value={(entry.aliases ?? []).join(', ')} placeholder={L('Spitznamen, Kurzformen (mit Komma)', 'Nicknames, short forms (comma separated)')} data-i18n-ignore onText={(text) => patch({ aliases: text.split(',').map((alias) => alias.trim()).filter(Boolean) })} />
             </label>
           </div>
           <div className="wm-swatches" role="group" aria-label={L('Farbe', 'Colour')}>

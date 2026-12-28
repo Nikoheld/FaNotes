@@ -72,7 +72,7 @@ try {
     const base = { key, modifiers, code: letter ? (/[a-z]/iu.test(key) ? `Key${key.toUpperCase()}` : key === ' ' ? 'Space' : /\d/u.test(key) ? `Digit${key}` : '') : key, windowsVirtualKeyCode: CODES[key] ?? ({ '.': 190, ',': 188, '-': 189, '"': 222 }[key] ?? key.toUpperCase().charCodeAt(0)) }
     const typed = control ? undefined : letter ? key : key === 'Enter' ? '\r' : undefined
     return [
-      cdp.send('Input.dispatchKeyEvent', { type: typed ? 'keyDown' : 'rawKeyDown', ...base, ...(typed ? { text: typed } : {}), ...(control && key === 'v' ? { commands: ['paste'] } : control && key === 'c' ? { commands: ['copy'] } : {}), autoRepeat: held }),
+      cdp.send('Input.dispatchKeyEvent', { type: typed ? 'keyDown' : 'rawKeyDown', ...base, ...(typed ? { text: typed } : {}), ...(control && key === 'v' ? { commands: ['paste'] } : control && key === 'c' ? { commands: ['copy'] } : control && key === 'a' ? { commands: ['selectAll'] } : {}), autoRepeat: held }),
       ...(held ? [] : [cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })]),
     ]
   }
@@ -212,6 +212,49 @@ try {
   await page.locator('.wm-root').waitFor({ state: 'detached' })
   const sceneNode = () => { const found = []; const walk = (nodes) => { for (const node of nodes) { if (node.kind === 'scene') found.push(node); walk(node.children ?? []) } }; walk(JSON.parse(fs.readFileSync(path.join(folderPath, inFields, 'story.json'), 'utf8')).binder); return found[0] }
   compare('and all of it is in the file when the story is left right after the last key', JSON.stringify([sceneNode().title, sceneNode().synopsis]), JSON.stringify(['Abreise', numbers(300) + numbers(300, 500)]))
+
+  const sheets = await newStory()
+  await page.locator('.wm-toolbar button[title="Seite, Formate und Notizen"]').click()
+  const manifestOf = () => JSON.parse(fs.readFileSync(path.join(folderPath, sheets, 'story.json'), 'utf8'))
+  for (const [name, field, inFile] of [
+    ['header', page.locator('.wm-hf-fields input').first(), () => manifestOf().page.header.left],
+    ['scene break', page.locator('.wm-inspector label', { hasText: 'Szenenwechsel' }).locator('input'), () => manifestOf().page.sceneBreak],
+  ]) {
+    await field.click()
+    await burst(['Control+a', ...numbers(300)])
+    await until(() => inFile() === numbers(300), 'saved', 4_000).catch(() => {})
+    compare(`the field for the ${name} keeps every key`, inFile(), numbers(300))
+  }
+  await page.locator('.wm-toolbar button[aria-label="Figuren"]').click()
+  const people = path.join(folderPath, sheets, 'bible', 'characters')
+  const person = (name) => fs.existsSync(people) ? fs.readdirSync(people).map((file) => JSON.parse(fs.readFileSync(path.join(people, file), 'utf8'))).find((entry) => entry.name === name) : undefined
+  for (const name of ['Berta', 'Anna']) {
+    await page.locator('.wm-bible aside > button').click()
+    await page.locator('.wm-sheet-name').fill(name)
+    await until(() => person(name), `${name} is saved`)
+  }
+  const other = page.locator('.wm-bible aside li button', { hasText: 'Berta' })
+  await other.waitFor()
+  const aliases = Array.from({ length: 60 }, (_, index) => String(1000 + index))
+  await page.locator('.wm-sheet-row input').nth(1).click()
+  await burst(aliases.join(','))
+  await page.locator('.wm-sheet-notes textarea').click()
+  await until(() => person('Anna').aliases?.length === aliases.length, 'saved', 4_000).catch(() => {})
+  compare('"Auch genannt" keeps every key, the commas too', JSON.stringify(person('Anna').aliases), JSON.stringify(aliases))
+  await burst(numbers(300))
+  // In one go, before the next frame and with the keyboard still in the notes: a last word, then the other figure.
+  await page.evaluate(() => {
+    document.execCommand('insertText', false, 'Ende')
+    const row = [...document.querySelectorAll('.wm-bible aside li button')].find((node) => node.textContent.includes('Berta'))
+    row.click()
+  })
+  await until(async () => await page.locator('.wm-sheet-name').inputValue() === 'Berta', 'the other figure is shown')
+  await until(() => person('Anna').notes === `${numbers(300)}Ende`, 'saved', 4_000).catch(() => {})
+  await sleep(800)
+  compare('another figure chosen in the same moment: the notes are with the first one', person('Anna').notes, `${numbers(300)}Ende`)
+  compare('and not with the other', String([person('Berta').notes ?? '', await page.locator('.wm-sheet-notes textarea').inputValue()]), ',')
+  await page.locator('.wm-toolbar button[aria-label="Manuskript"]').click()
+  await leave()
 
   const last = await newStory()
   const line = numbers(300)
