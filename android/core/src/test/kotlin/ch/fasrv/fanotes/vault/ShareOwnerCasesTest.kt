@@ -1,6 +1,8 @@
 package ch.fasrv.fanotes.vault
 
 import ch.fasrv.fanotes.famd.documentHasMarks
+import ch.fasrv.fanotes.famd.parseFamd
+import ch.fasrv.fanotes.famd.serializeFamd
 import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
@@ -116,24 +118,69 @@ class ShareOwnerCasesTest {
         }
     }
 
+    /** The ways a file was seen damaged, [ink] being the whole one. */
+    private fun damages(ink: ByteArray): Map<String, ByteArray> {
+        val text = ink.toString(Charsets.ISO_8859_1)
+        val head = text.lastIndexOf("<!-- fanotes-famd:")
+        val payload = text.indexOf('\n', head) + 1
+        fun zeros(from: Int) = ink.copyOf().also { it.fill(0, from) }
+        return linkedMapOf(
+            "cut in the payload" to ink.copyOf((payload + ink.size) / 2), "zeros at the end" to zeros(ink.size - 40), "empty" to ByteArray(0), "only zeros" to zeros(0),
+            "zeros from the header on" to zeros(head), "cut before the header" to ink.copyOf(head), "cut in the header" to ink.copyOf(head + 24),
+        )
+    }
+
     /**
      * Damaged handwriting stops the upload, of the note and of the PDF, alone or beside each other. The reader says so itself: it must
      * hold also when the rule takes a damaged `.famd` for unclear.
      */
     @Test
     fun damagedHandwritingIsNeverLeftOutSilently() {
-        val whole = drawn("Getippt\\n")
-        val note = "X.md" to "Getippt\n".toByteArray()
         val pdf = "X.pdf" to FanoteTestVault.pdfBytes
-        for (damaged in listOf(whole.copyOf(whole.size - 40), "damaged".toByteArray(), ByteArray(0))) {
-            for (files in listOf(listOf(note), listOf(pdf), listOf(note, pdf))) for ((main, _) in files) {
-                val io = folder(*files.toTypedArray(), "X.famd" to damaged)
-                assertFailsWith<java.io.IOException>("$main of ${files.map { it.first }}, ${damaged.size} bytes") {
-                    val taken = shareFilesOf(io, main)
-                    NoteStore(io).peekExactNote(main, taken.sidecar(main))
+        var checked = 0
+        for (line in listOf("", "<!-- fanotes-ink:abc-1 -->\n")) for (text in listOf("", "Getippt\n")) for (inkLine in listOf("", line).distinct()) {
+            val note = "X.md" to "${line}Getippt\n".toByteArray()
+            val old = drawn((inkLine + text).replace("\n", "\\n"))
+            val payload = parseFamd(old.decodeToString()).payload!!
+            for ((format, whole) in listOf("v1" to old, "v2" to serializeFamd(inkLine + text, payload, "v2").toByteArray())) for ((damage, bytes) in damages(whole)) {
+                for (files in listOf(listOf(note), listOf(pdf), listOf(note, pdf))) for ((main, _) in files) {
+                    val io = folder(*files.toTypedArray(), "X.famd" to bytes)
+                    val what = "$format $damage, $main of ${files.map { it.first }}, note line '$line', famd '$inkLine$text'"
+                    assertFailsWith<Exception>("the reader: $what") { NoteStore(io).peekExactNote(main) }
+                    val taken = runCatching { shareFilesOf(io, main) }.getOrNull()
+                    checked++
+                    // The rest of the file still names the note as its owner: the PDF's link never had this handwriting.
+                    if (main == "X.pdf" && note in files && taken?.famdStays == true) { assertEquals(FamdSide.NOTE, famdOwner(io, main).owner, what); continue }
+                    if (taken != null) assertFailsWith<Exception>(what) { NoteStore(io).peekExactNote(main, taken.sidecar(main)) }
                 }
-                assertFailsWith<java.io.IOException>("the reader, $main") { NoteStore(io).peekExactNote(main) }
             }
+        }
+        assertEquals(6 * 2 * 7 * 4, checked)
+    }
+
+    /** No handwriting is no damage: a whole file without strokes goes out, and so does a note or PDF without any. */
+    @Test
+    fun noHandwritingIsNoDamage() {
+        val none = caseFamdText(data, parseJson("""{"text": "", "holds": []}""") as JsonValue.Obj)
+        val v2 = serializeFamd("", parseFamd(none).payload!!, "v2")
+        for (ink in listOf(null, none, v2)) for (pdf in listOf(false, true)) for (main in listOfNotNull("X.md", if (pdf) "X.pdf" else null)) {
+            val files = listOfNotNull("X.md" to "Getippt\n".toByteArray(), if (pdf) "X.pdf" to FanoteTestVault.pdfBytes else null, ink?.let { "X.famd" to it.toByteArray() })
+            val io = folder(*files.toTypedArray())
+            assertTrue(NoteStore(io).peekExactNote(main, shareFilesOf(io, main).sidecar(main)).document.strokes.isEmpty(), main)
+        }
+        val alone = folder("X.pdf" to FanoteTestVault.pdfBytes, "X.famd" to none.toByteArray())
+        assertTrue(NoteStore(alone).peekExactNote("X.pdf", shareFilesOf(alone, "X.pdf").sidecar("X.pdf")).document.strokes.isEmpty())
+    }
+
+    /** A file of a newer version makes no page here: nothing is sent, and nothing calls it damaged. */
+    @Test
+    fun aFileOfANewerVersionIsNotSent() {
+        val ink = drawn("").decodeToString()
+        for (newer in listOf(ink.replace("fanotes-famd:v1", "fanotes-famd:v9"), ink.replace("fanotes-famd-v1", "fanotes-famd-v9"))) for (main in listOf("X.md", "X.pdf")) {
+            assertTrue(newer != ink)
+            val io = folder(main to if (main == "X.md") "Getippt\n".toByteArray() else FanoteTestVault.pdfBytes, "X.famd" to newer.toByteArray())
+            val error = assertFailsWith<Exception>(main) { NoteStore(io).peekExactNote(main, shareFilesOf(io, main).sidecar(main)) }
+            assertTrue("damaged" !in error.message.orEmpty(), "${error.message}")
         }
     }
 }
