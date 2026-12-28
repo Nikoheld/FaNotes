@@ -737,11 +737,30 @@ try {
   for (const channel of ['addonsFetch', 'addonsList', 'addonsSave', 'addonsRemove', 'addonsReadFile', 'addonsWriteFiles', 'addonsReadData', 'addonsWriteData', 'addonsNetFetch']) {
     assert.ok(preload.includes(channel), `preload exposes ${channel}`)
   }
-  const nginx = src('../fanotes-site/deploy/fanotes-fasrv.conf')
-  assert.match(nginx, /location \^~ \/notes\/addons-registry\//u)
-  assert.match(nginx, /location \^~ \/notes\/addons-api\//u)
-  assert.match(nginx, /Content-Type "text\/plain; charset=utf-8"/u)
-  assert.match(nginx, /X-Content-Type-Options "nosniff"/u)
+  // The site answers the web app's requests itself: every address the store asks for must be one it knows (addon-store.mjs).
+  const { createAddonStore } = await import('../../fanotes-site/addon-store.mjs')
+  const upstream = { 'index.json': JSON.stringify({ schema: 1, addons: [{ id: 'word-goal', path: 'addons/word-goal', files: {} }] }) }
+  const siteStore = createAddonStore({ fetchImpl: async (url) => new Response(upstream[url.split('/main/')[1]] ?? 'text') })
+  const officialSource = registry.parseAddonSource(registry.DEFAULT_ADDON_SOURCE)
+  const throughSite = async (url) => {
+    let status = 0
+    await siteStore({ method: 'GET' }, { writeHead: (code) => { status = code }, end() {} }, new URL(browserApi.rewriteAddonUrlForProxy(url, 'https://fasrv.example/notes/')))
+    return status
+  }
+  const wanted = [officialSource.indexUrl, ...['main.js', 'README.md', 'manifest.json', 'icon.svg'].map((file) => registry.addonFileUrl(officialSource, 'addons/word-goal', file))]
+  await registry.listAddonsFromGitHub(officialSource, async (url) => { wanted.push(url); return '[]' })
+  assert.equal(wanted.length, 6)
+  for (const url of wanted) assert.equal(await throughSite(url), 200, url)
+  assert.equal(await throughSite('https://raw.githubusercontent.com/a/b/main/index.json'), 403)
+  // What the user reads when the site refuses.
+  const realFetch = globalThis.fetch
+  globalThis.document = { baseURI: 'https://fasrv.example/notes/' }
+  try {
+    const failure = async (url, status) => { globalThis.fetch = async () => new Response('', { status }); return browserApi.createBrowserAddonsApi().fetchText(url).then(() => '', (error) => error.message) }
+    assert.match(await failure('https://raw.githubusercontent.com/a/b/main/index.json', 403), /nur aus Nikoheld\/FaNotes-Addons/u)
+    assert.match(await failure(officialSource.indexUrl, 503), /GitHub antwortet gerade nicht/u)
+    assert.match(await failure(officialSource.indexUrl, 403), /GitHub antwortet gerade nicht/u)
+  } finally { globalThis.fetch = realFetch; delete globalThis.document }
   const vite = src('vite.config.ts')
   assert.match(vite, /'\/addons-registry'/u)
   assert.match(vite, /'\/addons-api'/u)

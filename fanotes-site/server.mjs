@@ -18,6 +18,7 @@ import { handleWorkRequestsRequest } from './work-requests-api.mjs'
 import { handleSyncRequest, setAccountDeletedHook } from './sync-api.mjs'
 import { credentialOr } from './credentials.mjs'
 import { handleAiProxyRequest } from './ai-proxy.mjs'
+import { createAddonStore } from './addon-store.mjs'
 import { accountDeletionHook, createSchulnetzRuntime } from './schulnetz-api.mjs'
 import { createMensa } from './mensa.mjs'
 import { createClassTimetables } from './class-timetables.mjs'
@@ -731,6 +732,7 @@ const API_HANDLERS = [
   handleDiagnosticsRequest,
   handleWorkRequestsRequest,
   handleAiProxyRequest,
+  createAddonStore({ ask: process.env.NODE_ENV === 'production' && process.env.FANOTES_TEST_RUN !== '1' }),
 ]
 
 const server = createServer(async (request, response) => {

@@ -3978,6 +3978,15 @@ label.cal-icon { position: relative; }
 /* When the bar needs a second row, new, export and import go there together. */
 .cal-actions { display: flex; align-items: center; gap: 6px; }
 @container caltoolbar (max-width: 1040px) { .cal-toolbar .cal-primary > span { display: none; } .cal-toolbar .cal-views button { padding: 0 6px; } }
+/* The longest title ("Mo., 28. Dez. – So., 3. Jan.") does not fit in one row with the rest: the break is always in front of the views, so no button is left alone below. */
+@container caltoolbar (max-width: 900px) {
+  .cal-toolbar::after { content: ""; order: 1; flex: 0 0 100%; margin-top: -6px; }
+  .cal-toolbar > .cal-views, .cal-toolbar > .cal-actions { order: 2; }
+}
+@container caltoolbar (max-width: 400px) {
+  .cal-toolbar > .cal-views { flex: 1; }
+  .cal-toolbar .cal-views button { flex: 1 0 auto; padding: 0 3px; }
+}
 .cal-scope { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 6px 0 2px; border: 0; font-size: 12px; }
 .cal-rule-choice { display: flex; flex-wrap: wrap; gap: 6px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-card); font-size: 12px; }
 .cal-rule-choice p { flex-basis: 100%; margin: 0; }
