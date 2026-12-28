@@ -17,6 +17,7 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const skip = (why) => { console.log(`pdf-render-perf: skipped (${why})`); process.exit(77) }
@@ -170,9 +171,7 @@ const installRecorder = () => {
   const state = { on: false, frames: [], tasks: [], clicks: [], blank: {}, soft: {}, seen: {} }
   window.__pdfPerf = state
   window.addEventListener('pointerdown', () => { state.clicks.push(performance.now()) }, true)
-  try {
-    new PerformanceObserver((list) => { for (const entry of list.getEntries()) if (state.on) state.tasks.push({ start: entry.startTime, ms: entry.duration }) }).observe({ type: 'longtask', buffered: false })
-  } catch { /* long tasks are not reported */ }
+  window.__onPause((entry) => { if (state.on) state.tasks.push({ start: entry.startTime, ms: entry.duration }) })
   const scrollerBox = () => (document.querySelector('.paper-view') || document.scrollingElement).getBoundingClientRect()
   /** Per mounted page that is at least 40 px on screen: the best bitmap (0 = none) and the largest bitmap ratio. */
   const pagesOnScreen = () => {
@@ -305,6 +304,7 @@ const runSuite = async (dpr, requested) => {
     page.on('pageerror', (error) => errors.push(String(error)))
     await sleep(1000)
     await dismissNotices(page)
+    await page.evaluate(pauseMeter)
     await page.evaluate(`(${installRecorder.toString()})()`)
     const cdp = await page.context().newCDPSession(page)
     const censusNow = () => page.evaluate(() => window.__pdfCensus())

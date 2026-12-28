@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { buildVault, UNICODE_NOTE, todayStem } from './lib-latency-vault.mjs'
 import { referenceLoopMs } from './lib/convert-page-probe.mjs'
 import { connectApp } from './lib/connect-app.mjs'
+import { pauseMeter } from './lib/window-pauses.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -110,9 +111,10 @@ for (let attempt = 0; attempt < 90 && !page; attempt += 1) {
 }
 if (!page) fail('no app window')
 await page.waitForSelector('[role=treeitem]', { timeout: 90_000 }).catch(() => fail('file tree did not appear'))
+await page.evaluate(pauseMeter)
 await page.evaluate(() => {
   window.__long = []
-  new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__long.push({ at: entry.startTime, ms: entry.duration }) }).observe({ type: 'longtask', buffered: false })
+  window.__onPause((entry) => { window.__long.push({ at: entry.startTime, ms: entry.duration }) })
 })
 const SLOW_MS = Number(process.env.FANOTES_LATENCY_SLOW_MS || 0)
 // Runs at the end of the very task that puts the editor there, so that task gets longer.
