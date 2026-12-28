@@ -642,6 +642,7 @@ type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareB
 /** `notice`: a wide box for a sentence or two with a button; `stay`: until it is closed. */
 /** `why`: why something did not happen, with the way out under it; the next one takes its place. */
 type ToastNotice = 'notice' | 'stay' | 'why'
+const WHY: ToastNotice = 'why'
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; brief?: boolean; notice?: ToastNotice; action?: { label: string; run: () => void } }
 /** `pending`: the session was opened for a note switch and its saved page has not been read yet (the board takes no stroke into an empty page meanwhile). */
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument> & { pending?: boolean }
@@ -7494,7 +7495,7 @@ export default function App({ startupBootstrap }: AppProps) {
           if (name) await renameEntry(pdfPath, name)
         })().catch((error: unknown) => toast(error instanceof Error ? error.message : uiText('Das PDF konnte nicht umbenannt werden.', 'The PDF could not be renamed.'), 'error'))
       },
-    } : undefined, 'why')
+    } : undefined, WHY)
   }), [renameEntry, toast])
   useEffect(() => {
     void refreshFamdOwner(activeTab?.path)
