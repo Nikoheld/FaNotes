@@ -8,8 +8,10 @@
 #
 # "Nothing any more" is not "slow": the fetch goes on as long as its processes hand on a single byte or compute.
 set -u
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-real=$(PATH=$(printf %s "$PATH" | tr ':' '\n' | grep -vxF "$here" | paste -sd:) command -v git) || { echo 'git is missing' >&2; exit 127; }
+# The first git on the PATH that is not this file. Compared as files, not as text: GitHub writes the folder as "…/FaNotes/./.github/…".
+real=''
+while IFS= read -r one; do [ "$one" -ef "${BASH_SOURCE[0]}" ] || { real=$one; break; }; done < <(type -ap git)
+[ -n "$real" ] || { echo 'git is missing' >&2; exit 127; }
 fetch=''
 for word in "$@"; do [ "$word" = fetch ] && fetch=1; done
 [ -n "$fetch" ] || exec "$real" "$@"

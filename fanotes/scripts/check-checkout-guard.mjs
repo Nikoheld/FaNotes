@@ -115,7 +115,16 @@ const passes = async () => {
   assert.equal(wrong.code, 128, 'a real failure keeps its code')
   const said = await run(target, guarded, ['config', '--get', 'remote.origin.url'])
   assert.equal(said.output.trim(), `http://127.0.0.1:${quickPort}/none/.git`, 'other commands go to git unchanged')
-  return 'failures and other commands pass unchanged'
+  // GitHub writes the folder of the action with a "/./" in it. The guard has to know itself there too, or it calls itself for ever.
+  const root = path.resolve(guard, '..', '..', '..')
+  const link = path.join(folder, 'link')
+  fs.symlinkSync(guard, link)
+  for (const written of [`${root}/./.github/actions/checkout`, `${guard}/`, link]) {
+    const version = await run(target, { ...guarded, PATH: `${written}:${process.env.PATH}` }, ['version'], 10)
+    assert.equal(version.code, 0, `git version with ${written} first on the PATH: ${version.code === null ? 'no end after 10 s' : version.output}`)
+    assert.match(version.output, /^git version /u)
+  }
+  return 'failures and other commands pass unchanged, however the folder is written'
 }
 try {
   const done = await Promise.allSettled([waits(), ends(), goesOn(), passes()])
