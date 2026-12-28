@@ -274,7 +274,7 @@ try {
     expect(report.second.meanLowCpuPercent === 0 && report.second.peakLowRssMb === 0, `a second open does no OCR work (no low-priority OCR process: ${report.second.meanLowCpuPercent} % CPU, ${report.second.peakLowRssMb} MB)`)
   }
 } finally {
-  if (process.env.FANOTES_OCR_KEEP) console.log(`profile kept at ${profile.temporary}`)
+  if (process.env.FANOTES_OCR_KEEP) process.env.KEEP_TEMP = '1' // prints the path at the end
   else profile.dispose()
 }
 if (failed) { console.error(`ocr-throttle: ${failed} failure(s)`); process.exit(1) }
