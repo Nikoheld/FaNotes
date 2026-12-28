@@ -50,6 +50,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.appendInlineContent
@@ -1064,6 +1065,9 @@ fun SearchScreen(
     }
 }
 
+/** The choice kept under [key] on this tablet, else the first of [allowed]. */
+internal fun lastChoice(settings: Map<String, String>, key: String, allowed: List<String>): String = settings[key]?.takeIf { it in allowed } ?: allowed.first()
+
 @Composable
 fun HomeworkScreen(model: FaNotesViewModel) {
     val document by model.homework.collectAsStateWithLifecycle()
@@ -1079,10 +1083,13 @@ fun HomeworkScreen(model: FaNotesViewModel) {
     var title by typed.title
     var subject by typed.subject
     var due by typed.due
-    var planner by remember { mutableStateOf("list") }
-    var filter by remember { mutableStateOf("open") }
+    // The last choice, as on the computer; it stays on this tablet.
+    var planner by remember { mutableStateOf(lastChoice(settings, "homework-view", listOf("list", "week", "month"))) }
+    var filter by remember { mutableStateOf(lastChoice(settings, "homework-filter", listOf("open", "homework", "appointment", "done", "all"))) }
     var showDone by remember { mutableStateOf(false) }
     var cursor by remember { mutableStateOf(LocalDate.now()) }
+    // The task tapped in the week or month: its form in the list below is brought into sight.
+    var tapped by remember { mutableStateOf<String?>(null) }
     var dueTime by typed.dueTime
     var notes by typed.notes
     var kind by typed.kind
@@ -1162,7 +1169,10 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                     "month" to ch.fasrv.fanotes.desk.HOMEWORK_VIEW_MONTH,
                 ),
                 planner,
-            ) { planner = it }
+            ) {
+                planner = it
+                model.updateDesk("homework-view", it)
+            }
             HomeworkChoiceRow(
                 listOf(
                     "open" to ch.fasrv.fanotes.desk.HOMEWORK_FILTER_OPEN,
@@ -1172,7 +1182,10 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                     "all" to ch.fasrv.fanotes.desk.HOMEWORK_FILTER_ALL,
                 ),
                 filter,
-            ) { filter = it }
+            ) {
+                filter = it
+                model.updateDesk("homework-filter", it)
+            }
             if (planner != "list") {
                 val days = ch.fasrv.fanotes.desk.homeworkPlannerDays(cursor, planner)
                 val byDate = shownTasks.filter { it.dueDate != null }.groupBy { it.dueDate }
@@ -1272,6 +1285,10 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                                                 .padding(top = 3.dp)
                                                 .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_CHIP_RADIUS_DP).dp))
                                                 .background(chipFill)
+                                                .clickable(onClickLabel = ui("Bearbeiten")) {
+                                                    model.editTask(task)
+                                                    tapped = task.id
+                                                }
                                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                                                 .alpha(if (task.done) 0.55f else 1f),
                                             fontSize = 12.sp,
@@ -1299,7 +1316,7 @@ fun HomeworkScreen(model: FaNotesViewModel) {
             }
             listOf("overdue", "today", "upcoming", "undated").forEach { bucket ->
                 val items = ordered.filter { ch.fasrv.fanotes.desk.classifyHomeworkTask(it) == bucket }
-                if (items.isNotEmpty()) HomeworkBucket(bucket, items, model, columns)
+                if (items.isNotEmpty()) HomeworkBucket(bucket, items, model, columns, tapped, { tapped = null })
             }
             if (ch.fasrv.fanotes.desk.homeworkDoneBucketVisible(filter, showDone)) {
                 val finished = ordered.filter { ch.fasrv.fanotes.desk.classifyHomeworkTask(it) == "done" }
@@ -1309,6 +1326,8 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                         finished,
                         model,
                         columns,
+                        tapped,
+                        { tapped = null },
                         toggle = ch.fasrv.fanotes.desk.homeworkDoneToggleLabel(filter, showDone),
                         onToggle = { showDone = !showDone },
                     )
@@ -2010,6 +2029,8 @@ private fun HomeworkBucket(
     items: List<ch.fasrv.fanotes.desk.HomeworkTask>,
     model: FaNotesViewModel,
     columns: Int,
+    bring: String?,
+    onBrought: () -> Unit,
     toggle: String? = null,
     onToggle: () -> Unit = {},
 ) {
@@ -2054,7 +2075,23 @@ private fun HomeworkBucket(
             items.forEach { task ->
                 val typed = model.editedTask(task.id)
                 if (typed == null) HomeworkTaskCard(task, bucket, { model.toggleHomework(task.id) }, { model.editTask(task) }, { model.removeHomework(task.id) })
-                else HomeworkEditor(model, task.id, typed, columns)
+                else {
+                    val place = remember(task.id) { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+                    var form by remember(task.id) { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+                    Box(Modifier.bringIntoViewRequester(place).onGloballyPositioned { form = it }) { HomeworkEditor(model, task.id, typed, columns) }
+                    LaunchedEffect(bring) {
+                        if (bring != task.id) return@LaunchedEffect
+                        // The form has its height with the next frame. While the list still rolls from the last swipe, the call comes
+                        // back without having scrolled: asked again until the form is in sight. A finger that scrolls ends it.
+                        for (tries in 1..40) {
+                            androidx.compose.runtime.withFrameNanos { }
+                            val inSight = form?.takeIf { it.isAttached }?.let { it.boundsInRoot().height >= it.size.height - 1 } == true
+                            if (inSight) break
+                            place.bringIntoView()
+                        }
+                        onBrought()
+                    }
+                }
             }
         }
     }
@@ -2260,7 +2297,10 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
     var title by remember { mutableStateOf("") }
     var time by remember { mutableStateOf("") }
     var anchor by remember { mutableStateOf(LocalDate.now()) }
-    var view by remember { mutableStateOf("month") }
+    // What was today when the calendar was opened or "Heute" was tapped: left open over night it still means today.
+    var todayShown by remember { mutableStateOf(anchor) }
+    // The last view picked, as on the computer. A look at one day from the month is no choice and is not kept.
+    var view by remember { mutableStateOf(lastChoice(model.deskSettings.value, "calendar-view", listOf("month", "day", "three", "week", "agenda"))) }
     var recurrence by remember { mutableStateOf("none") }
     var calendarQuery by remember { mutableStateOf("") }
     val calendarId = document.calendars.firstOrNull { it.visible }?.id ?: document.calendars.firstOrNull()?.id ?: "personal"
@@ -2279,10 +2319,17 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
         if (view == "month") month = YearMonth.from(next)
     }
     fun openNewEvent() {
-        val now = java.time.LocalTime.now()
-        val snapped = ch.fasrv.fanotes.desk.snapCalendarClock(now.hour, now.minute)
-        val start = LocalDate.now().plusDays(snapped.dayOffset.toLong()).atTime(snapped.hour, snapped.minute)
+        val start = newEventStart(if (anchor == todayShown) LocalDate.now() else anchor, LocalDateTime.now())
         editor = draftForCreate(document, start.toLocalDate(), start, start.plusHours(1), false)
+    }
+    var matchMinute by remember { mutableStateOf<Int?>(null) }
+    /** Goes to the nearest match of the search outside the days that are shown, in the same view. */
+    fun goToMatch() {
+        if (calendarQuery.isBlank()) return
+        val (date, event) = nextCalendarMatch(shown.events, ch.fasrv.fanotes.desk.calendarRange(view, anchor)) ?: return
+        anchor = date
+        month = YearMonth.from(date)
+        matchMinute = event.start.substringAfter('T', "").take(5).takeIf { it.length == 5 && !event.allDay }?.let { it.take(2).toInt() * 60 + it.takeLast(2).toInt() }
     }
     val calendarFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { calendarFocus.requestFocus() } }
@@ -2314,6 +2361,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 when (action) {
                     "today" -> {
                         anchor = LocalDate.now()
+                        todayShown = anchor
                         month = YearMonth.now()
                     }
                     "new" -> openNewEvent()
@@ -2321,6 +2369,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                     "next" -> shiftCalendar(1)
                     "day", "three", "week", "month", "agenda" -> {
                         view = action
+                        model.updateDesk("calendar-view", action)
                         if (action == "month") month = YearMonth.from(anchor)
                     }
                 }
@@ -2418,6 +2467,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
             Box(
                 Modifier.height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP)).clip(calShape).border(1.dp, calRule, calShape).background(MaterialTheme.colorScheme.surface).clickable {
                     anchor = LocalDate.now()
+                    todayShown = anchor
                     month = YearMonth.now()
                 }.padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
@@ -2462,6 +2512,8 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                     calendarQuery,
                     { calendarQuery = it },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { goToMatch() }),
                     textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     modifier = Modifier.weight(1f),
@@ -2481,6 +2533,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                     Box(
                         Modifier.height(textDp(ch.fasrv.fanotes.desk.CAL_TOOL_DP)).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent).clickable {
                             view = id
+                            model.updateDesk("calendar-view", id)
                             if (id == "month") month = YearMonth.from(anchor)
                         }.padding(horizontal = 10.dp),
                         contentAlignment = Alignment.Center,
@@ -2595,13 +2648,16 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                                 modifier = Modifier.fillMaxSize(),
                             )
                         },
-                        tail = { calendarTail() },
+                        tail = {
+                            CalendarRangeEmpty(view, anchor, shown, calendarQuery, ::goToMatch)
+                            calendarTail()
+                        },
                     )
                 } else if (view == "agenda") {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         calendarHeader()
                         AgendaList(anchor, shown) { event, date -> editor = draftFor(event, date) }
-                        CalendarRangeEmpty(view, anchor, shown)
+                        CalendarRangeEmpty(view, anchor, shown, calendarQuery, ::goToMatch)
                         calendarTail()
                     }
                 } else {
@@ -2618,10 +2674,12 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                                 { key, start -> model.moveCalendarOccurrence(key, start) },
                                 { key, end -> model.resizeCalendarOccurrence(key, end) },
                                 { date, start, end, allDay -> editor = draftForCreate(document, date, start, end, allDay) },
+                                showMinute = matchMinute,
+                                onShown = { matchMinute = null },
                             )
                         },
                         tail = {
-                            CalendarRangeEmpty(view, anchor, shown)
+                            CalendarRangeEmpty(view, anchor, shown, calendarQuery, ::goToMatch)
                             calendarTail()
                         },
                     )
@@ -2671,13 +2729,99 @@ private fun FillingMonth(
     }
 }
 
+/** The first day from [from] to [to] with [event], or the last one ([forward] false). [occurrencesOn] has the word; only days that can be meant are asked. */
+internal fun nearestDayOf(event: CalendarEvent, from: LocalDate, to: LocalDate, forward: Boolean): LocalDate? {
+    fun parsed(text: String) = runCatching { LocalDate.parse(text) }.getOrNull()
+    val start = parsed(event.start.take(10)) ?: return null
+    val lo = maxOf(from, start)
+    val hi = event.recurrenceUntil?.let(::parsed)?.let { minOf(to, it) } ?: to
+    if (lo > hi) return null
+    val every = event.recurrenceInterval.coerceAtLeast(1).toLong()
+    val days = java.time.temporal.ChronoUnit.DAYS
+    /** The days [step] apart, from [origin] on, nearest first. */
+    fun regular(origin: LocalDate, step: Long): Sequence<LocalDate> {
+        val first = if (forward) Math.floorDiv(days.between(origin, lo) + step - 1, step) else Math.floorDiv(days.between(origin, hi), step)
+        return generateSequence(origin.plusDays(first * step)) { it.plusDays(if (forward) step else -step) }
+    }
+    /** Every day of the months the series meets, nearest first. */
+    fun monthly(step: Long, dayNumbers: (YearMonth) -> List<Int>): Sequence<LocalDate> {
+        val origin = YearMonth.from(start)
+        val months = java.time.temporal.ChronoUnit.MONTHS
+        val first = if (forward) Math.floorDiv(months.between(origin, YearMonth.from(lo)) + step - 1, step) else Math.floorDiv(months.between(origin, YearMonth.from(hi)), step)
+        return generateSequence(origin.plusMonths(first * step)) { it.plusMonths(if (forward) step else -step) }.flatMap { month ->
+            val dates = dayNumbers(month).map { month.atDay(minOf(it, month.lengthOfMonth())) }.sorted()
+            (if (forward) dates else dates.reversed()).asSequence()
+        }
+    }
+    val candidates = when (event.recurrence) {
+        "daily" -> listOf(regular(start, every))
+        "weekly" -> if (event.recurrenceDays.isEmpty()) listOf(regular(start, 7 * every)) else {
+            val monday = start.minusDays(start.dayOfWeek.value - 1L)
+            event.recurrenceDays.map { regular(monday.plusDays((it + 6) % 7L), 7 * every) }
+        }
+        "monthly" -> listOf(monthly(every) { month ->
+            event.recurrenceNthWeekdays.map { ch.fasrv.fanotes.desk.nthWeekdayDay(month.year, month.monthValue, it) }.ifEmpty { event.recurrenceMonthDays.ifEmpty { listOf(start.dayOfMonth) } }
+        })
+        "yearly" -> listOf(monthly(12 * every) { listOf(start.dayOfMonth) })
+        else -> listOf(sequenceOf(start))
+    }
+    val found = candidates.mapNotNull { row ->
+        // Before the near edge (the first month) is no end yet, past the far one is.
+        row.takeWhile { if (forward) it <= hi else it >= lo }.firstOrNull { it in lo..hi && ch.fasrv.fanotes.desk.occurrencesOn(event, it) }
+    }
+    return if (forward) found.minOrNull() else found.maxOrNull()
+}
+
+/**
+ * The nearest day outside [shown] with one of [events]: the first one after it, else the last one before it. Asked with every
+ * letter of a search, so it goes from event to event and never through the days in between.
+ */
+internal fun nextCalendarMatch(events: List<CalendarEvent>, shown: List<LocalDate>): Pair<LocalDate, CalendarEvent>? {
+    fun nearest(from: LocalDate, to: LocalDate, forward: Boolean): Pair<LocalDate, CalendarEvent>? {
+        var best: Pair<LocalDate, CalendarEvent>? = null
+        val low = from.toString()
+        val high = to.toString()
+        var bestDay = ""
+        var bestTime = ""
+        for (event in events) {
+            // Days as text sort like days: what is over, on the other side or farther away than the best one so far needs no calculation.
+            val first = event.start.take(10)
+            val last = if (event.recurrence in listOf("daily", "weekly", "monthly", "yearly")) event.recurrenceUntil?.takeIf { it.length == 10 } ?: high else first
+            if (last < low || first > high || (bestDay.isNotEmpty() && if (forward) first > bestDay else last < bestDay)) continue
+            val time = event.start.substringAfter('T', "")
+            // At the best it is on the same day, and not earlier.
+            if ((if (forward) first else last) == bestDay && time >= bestTime) continue
+            val day = nearestDayOf(event, from, to, forward) ?: continue
+            val old = best
+            if (old == null || (if (forward) day < old.first else day > old.first) || (day == old.first && time < bestTime)) {
+                best = day to event
+                bestDay = day.toString()
+                bestTime = time
+            }
+        }
+        return best
+    }
+    return nearest(shown.last().plusDays(1), LocalDate.of(9999, 12, 31), true) ?: nearest(LocalDate.of(1, 1, 1), shown.first().minusDays(1), false)
+}
+
 @Composable
 private fun CalendarRangeEmpty(
     view: String,
     anchor: LocalDate,
     document: ch.fasrv.fanotes.desk.CalendarDocument,
+    query: String,
+    onNextMatch: () -> Unit,
 ) {
     val range = ch.fasrv.fanotes.desk.calendarRange(view, anchor)
+    if (query.isNotBlank()) {
+        if (remember(document.events, range) { document.events.any { nearestDayOf(it, range.first(), range.last(), true) != null } }) return
+        val elsewhere = remember(document.events, range) { nextCalendarMatch(document.events, range) != null }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(ui(if (elsewhere) "Keine Treffer in diesem Zeitraum." else "Keine Treffer."), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+            if (elsewhere) TextButton(onClick = onNextMatch) { Text(ui("Zum nächsten Treffer")) }
+        }
+        return
+    }
     val occupied = range.count { date -> document.events.any { ch.fasrv.fanotes.desk.occurrencesOn(it, date) } }
     if (ch.fasrv.fanotes.desk.calendarRangeIsEmpty(view, occupied)) {
         Text(
@@ -2913,11 +3057,16 @@ private fun DayColumns(
     onMove: (String, LocalDateTime) -> Unit,
     onResize: (String, LocalDateTime) -> Unit,
     onCreate: (LocalDate, LocalDateTime, LocalDateTime, Boolean) -> Unit,
+    /** Minute of the day to bring into sight with the next days (a match of the search); else the morning. */
+    showMinute: Int?,
+    onShown: () -> Unit,
 ) {
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     LaunchedEffect(days) {
-        scroll.scrollTo(with(density) { (7 * HOUR_DP).dp.roundToPx() })
+        val minute = showMinute?.let { (it - 60).coerceAtLeast(0) } ?: (7 * 60)
+        scroll.scrollTo(with(density) { (minute * HOUR_DP / 60).dp.roundToPx() })
+        onShown()
     }
     val accent = Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f))
     val gutter = ch.fasrv.fanotes.desk.CAL_GUTTER_DP.dp
@@ -3422,6 +3571,14 @@ internal fun draftFor(event: CalendarEvent, day: LocalDate): CalendarDraft {
         detaches = repeating && day.toString() != event.start.take(10),
         source = event,
     ).let { it.copy(opened = it.toEvent()) }
+}
+
+/** Where "Neuer Termin" starts: on the day that is shown, at the time it is now. */
+internal fun newEventStart(shown: LocalDate, now: LocalDateTime): LocalDateTime {
+    val snapped = ch.fasrv.fanotes.desk.snapCalendarClock(now.hour, now.minute)
+    // Rounded up to midnight: the next day only when the shown day is today.
+    if (snapped.dayOffset > 0 && shown != now.toLocalDate()) return shown.atTime(23, 45)
+    return shown.plusDays(snapped.dayOffset.toLong()).atTime(snapped.hour, snapped.minute)
 }
 
 private fun draftForCreate(

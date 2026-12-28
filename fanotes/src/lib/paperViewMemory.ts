@@ -39,6 +39,8 @@ export type PaperViewMemoryEntry = {
   pageHeight?: number
   /** Width of the pane (scroller) the camera was saved in; a split pane only reuses a camera from the same width. */
   viewWidth?: number
+  /** Unzoomed write-page y under the top edge of the pane: what a PDF keeps in a pane of another width, where the middle is another line. */
+  topY?: number
   /** Text under the viewport top edge (typed notes only). */
   anchor?: PaperTextAnchor
   /**
@@ -79,6 +81,8 @@ export const normalizePaperViewMemoryEntry = (raw: unknown): PaperViewMemoryEntr
   if (pageHeight > 0) entry.pageHeight = Math.round(pageHeight * 100) / 100
   const viewWidth = finite(record.viewWidth, 0)
   if (viewWidth > 0) entry.viewWidth = Math.round(viewWidth)
+  const topY = finite(record.topY, Number.NaN)
+  if (Number.isFinite(topY)) entry.topY = Math.round(topY * 100) / 100
   const anchor = normalizeTextAnchor(record.anchor)
   if (anchor) entry.anchor = anchor
   const fit = paperViewFitOf(record.fit)
@@ -179,7 +183,10 @@ export const paperViewMemoryKey = (viewKey: string | null | undefined) => (
   typeof viewKey === 'string' && viewKey ? viewKey : ''
 )
 
-/** A split pane camera is only valid for the pane width it was saved at. */
+/**
+ * A split pane camera is only valid for the pane width it was saved at. A PDF's is valid in every width: its page column
+ * is centred again and a fit is fitted again, so only the place in the document counts.
+ */
 export const PAPER_VIEW_WIDTH_TOLERANCE = 24
 export const recallPaperViewForWidth = (
   store: PaperViewMemoryStore,
@@ -187,7 +194,7 @@ export const recallPaperViewForWidth = (
   paneWidth: number,
 ): PaperViewMemoryEntry | null => {
   const entry = recallPaperView(store, key)
-  if (!entry || typeof key !== 'string' || !key.startsWith('split:')) return entry
+  if (!entry || typeof key !== 'string' || !key.startsWith('split:') || /\.pdf$/iu.test(key)) return entry
   if (!entry.viewWidth || !(paneWidth > 0)) return null
   return Math.abs(entry.viewWidth - paneWidth) <= PAPER_VIEW_WIDTH_TOLERANCE ? entry : null
 }
