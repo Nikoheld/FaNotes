@@ -3,6 +3,24 @@ import { uiFormat, uiText } from '../../i18n'
 import type { FanoteImportLeft } from '../../types'
 import type { OldNotesImport } from './importClient'
 
+const SIDE_FOLDER = '.fanotes/pdf-side/'
+/** The PDF whose side pages the file `path` holds, or null. Nobody sees that file: whatever is said names the PDF as well. */
+export const pdfOfSidePages = (path: string): string | null => (
+  path.startsWith(SIDE_FOLDER) && /\.famd$/iu.test(path) ? path.slice(SIDE_FOLDER.length).replace(/\.famd$/iu, '') : null
+)
+
+/** The line for a note that stays: what it is called, and why. */
+export const leftLine = ({ path, reason }: FanoteImportLeft): { path: string; reason: string } => {
+  const pdf = pdfOfSidePages(path)
+  if (pdf === null) return { path, reason: leftReason(reason) }
+  return {
+    path: pdf,
+    reason: reason === 'unclear'
+      ? uiFormat('Zu diesem PDF gibt es zusätzliche Seiten in einer anderen Fassung als in der Notiz. Sie liegen unverändert in der Datei „{p1}“.', 'There are extra pages for this PDF in another version than the ones in the note. They are unchanged in the file “{p1}”.', { p1: path })
+      : `${leftReason(reason)} (${path})`,
+  }
+}
+
 /** Why a note stays in the old format, in plain words. */
 export const leftReason = (reason: FanoteImportLeft['reason']): string => {
   switch (reason) {

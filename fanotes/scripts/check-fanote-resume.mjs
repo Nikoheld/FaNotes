@@ -235,3 +235,324 @@ test('conversion: resumed from an older version, whose backup was a hard link th
   assert.deepEqual(wrong, [])
   assert.ok(written > 3, `${written} states`)
 })
+
+// ── A PDF and a typed note of one name, each with files that change while the conversion is cut off (11.3) ──────────────
+
+const SIDE = '.fanotes/pdf-side/Mix.pdf.famd'
+const INK_LINE = '<!-- fanotes-ink:draw-1 -->'
+const pen = (...ns) => ({ ...ink(ns[0]), strokes: ns.flatMap((n) => ink(n).strokes) })
+const penned = (text, ns, more = {}) => famdFor(text, { ink: pen(...ns), ...more })
+/** Side pages as the app writes them: one entry per page of the PDF. */
+const sided = (...ns) => famdFor('', { ink: { schemaVersion: 1, kind: 'fanotes-pdf-side-pages', pdf: 'Mix.pdf', updatedAt: '2026-03-01T10:00:00.000Z', ink: ns.map((n) => ({ page: n, width: 595, height: 842, ink: { sourceWidth: 1, sourceHeight: 1, ...ink(n) } })) } })
+const idsIn = (value) => {
+  if (!value || typeof value !== 'object') return []
+  if (Array.isArray(value)) return value.flatMap(idsIn)
+  return Array.isArray(value.points) ? [value.id] : [...idsIn(value.ink), ...idsIn(value.strokes)]
+}
+const idsOf = (famd) => idsIn(parseFamd(famd).payload?.ink)
+
+/** Every stroke by the place it is in. `pdf`, `note`, `page`: archives; `loose`, `side`: files of the vault. */
+const places = async (root) => {
+  const at = { pdf: [], note: [], page: [], pdfSide: [], loose: [], side: [], backup: [], kept: [] }
+  for (const file of await walkFiles(root)) {
+    const kept = file.startsWith('.fanotes/legacy-backup/')
+    if (file.endsWith('.fanote')) {
+      const { archive } = await store.readFanoteFile(path.join(root, file))
+      const [own, side] = await Promise.all(['note.famd', 'side-pages.famd'].map(async (entry) => (archive.has(entry) ? idsOf(await archive.readText(entry)) : [])))
+      if (kept) at.kept.push(...own, ...side)
+      else { at[{ pdf: 'pdf', markdown: 'note', famd: 'page' }[archive.kind]].push(...own); at.pdfSide.push(...side) }
+    } else if (file.endsWith('.famd')) at[kept ? 'backup' : file.startsWith('.fanotes/') ? 'side' : 'loose'].push(...idsOf((await read(root, file)).toString('utf8')))
+  }
+  return Object.fromEntries(Object.entries(at).map(([name, ids]) => [name, [...new Set(ids)].sort()]))
+}
+
+/** The vaults: whose `Mix.famd` is, and how it says so. */
+const VAULTS = {
+  'the PDF has the handwriting': { 'Mix.md': utf8(TEXT), 'Mix.pdf': fakePdf(900, 5), 'Mix.famd': penned('', [41]), [SIDE]: sided(51) },
+  'the PDF has the handwriting, which says so': { 'Mix.md': utf8(TEXT), 'Mix.pdf': fakePdf(900, 5), 'Mix.famd': penned('', [41], { pdfFrame: 2 }), [SIDE]: sided(51) },
+  'the typed note has the handwriting': { 'Mix.md': utf8(TEXT), 'Mix.pdf': fakePdf(900, 5), 'Mix.famd': penned(TEXT, [42]), [SIDE]: sided(51) },
+  'the typed note names its drawing': { 'Mix.md': utf8(`${TEXT}${INK_LINE}\n`), 'Mix.pdf': fakePdf(900, 5), 'Mix.famd': famdFor('', { ink: { ...pen(42), id: 'draw-1' } }), [SIDE]: sided(51) },
+}
+const ofPdf = (name) => name.startsWith('the PDF')
+/** The same handwriting with more or other strokes, as the vault `name` has it. */
+const ownInk = (name, ...ns) => (name.endsWith('says so') ? penned('', ns, { pdfFrame: 2 }) : name.endsWith('its drawing') ? famdFor('', { ink: { ...pen(...ns), id: 'draw-1' } }) : penned(ofPdf(name) ? '' : TEXT, ns))
+const inAny = (at, id, ...names) => names.some((name) => at[name].includes(id))
+
+/**
+ * What is written while nothing runs, and what has to be true after the next starts: `null` when it cannot happen then.
+ * `check(at, was)` names what is wrong; `was`: where the strokes were before it was written.
+ */
+const LATER_FILES = {
+  'more strokes in the same handwriting, by the sync': async (root, name) => {
+    await write(root, 'Mix.famd', ownInk(name, ofPdf(name) ? 41 : 42, 43))
+    return (at) => (ofPdf(name)
+      ? [!at.pdf.includes('s41') && 'the PDF lost its stroke', !at.pdf.includes('s43') && 'the new stroke is not with the PDF', inAny(at, 's41', 'note', 'page') && 'the ink of the PDF is in another note', inAny(at, 's43', 'note', 'page') && 'the new stroke of the PDF is in another note']
+      : [!at.note.includes('s42') && 'the note lost its stroke', !at.note.includes('s43') && 'the new stroke is not with the note', inAny(at, 's42', 'pdf', 'page') && 'the ink of the note is elsewhere', inAny(at, 's43', 'pdf', 'page') && 'the new stroke of the note is elsewhere'])
+  },
+  'more strokes AND changed side pages': async (root, name) => {
+    await write(root, 'Mix.famd', ownInk(name, ofPdf(name) ? 41 : 42, 43))
+    await write(root, SIDE, sided(51, 52))
+    return (at) => [
+      !(ofPdf(name) ? at.pdf : at.note).includes('s43') && 'the new stroke is not where it belongs', inAny(at, 's43', ofPdf(name) ? 'note' : 'pdf', 'page') && 'the new stroke is in another note',
+      !['s51', 's52'].every((id) => at.pdfSide.includes(id)) && 'the side pages are not with the PDF',
+    ]
+  },
+  'an erased stroke': async (root, name) => {
+    if (!ofPdf(name)) return null
+    const late = !await has(root, 'Mix.pdf')
+    await write(root, 'Mix.famd', ownInk(name, 43))
+    return (at) => [
+      inAny(at, 's43', 'note', 'page') && 'the ink of the PDF is in another note', !inAny(at, 's43', 'pdf', 'loose') && 'the new handwriting is nowhere',
+      late && !at.pdf.includes('s41') && 'handwriting without the old stroke took its place',
+    ]
+  },
+  // The combination nobody had tried: both files at once, and the `.famd` is that of the other note.
+  'the other note over the handwriting AND changed side pages': async (root, name, was, engine) => {
+    if (!await has(root, 'Mix.md') || !await has(root, 'Mix.famd')) return null
+    await write(root, 'Mix.famd', ofPdf(name) ? penned(TEXT, [44]) : penned('', [44]))
+    await write(root, SIDE, sided(51, 52))
+    // Before the archive or a backup has it, nobody can bring back what was written over. The importer keeps no plan: until
+    // it has written the archive, there is only the file as it is now, and the old handwriting stays in the backup.
+    const safe = (id) => inAny(was, id, 'pdf', 'note', 'kept') || (engine === 'conversion' && was.backup.includes(id))
+    return (at) => (ofPdf(name)
+      ? [!at.note.includes('s44') && 'the ink of the note is not with the note', at.pdf.includes('s44') && 'the ink of the note is with the PDF', safe('s41') && !at.pdf.includes('s41') && 'the PDF lost its handwriting']
+      : [at.note.includes('s44') && 'the ink of the PDF is with the note', !inAny(at, 's44', 'pdf', 'loose') && 'the ink of the PDF is nowhere', safe('s42') && !at.note.includes('s42') && 'the note lost its handwriting']
+    ).concat(!['s51', 's52'].every((id) => at.pdfSide.includes(id)) && 'the side pages are not with the PDF')
+  },
+  'the other note over the handwriting AND new text': async (root, name, was, engine) => {
+    if (ofPdf(name) || !await has(root, 'Mix.md') || !await has(root, 'Mix.famd')) return null
+    await write(root, 'Mix.famd', penned('', [44]))
+    await write(root, 'Mix.md', utf8(name.endsWith('its drawing') ? `${LATER}${INK_LINE}\n` : LATER))
+    const safe = inAny(was, 's42', 'note', 'kept') || (engine === 'conversion' && was.backup.includes('s42'))
+    return (at) => [at.note.includes('s44') && 'the ink of the PDF is with the note', !inAny(at, 's44', 'pdf', 'loose') && 'the ink of the PDF is nowhere', safe && !at.note.includes('s42') && 'the note lost its handwriting']
+  },
+  'side pages alone': async (root) => {
+    await write(root, SIDE, sided(51, 52))
+    return (at) => [!['s51', 's52'].every((id) => at.pdfSide.includes(id)) && 'the side pages are not with the PDF']
+  },
+  'side pages without the old one': async (root) => {
+    const late = !await has(root, 'Mix.pdf')
+    await write(root, SIDE, sided(52))
+    return (at, left) => [
+      !inAny(at, 's52', 'pdfSide', 'side') && 'the new side page is nowhere', late && !at.pdfSide.includes('s51') && 'the old side page is gone from the PDF',
+      at.side.includes('s52') && !left.some((note) => note.path === SIDE && note.reason === 'unclear') && 'the side pages stay loose and nobody says so',
+    ]
+  },
+}
+
+/** Path -> content of every file: what may not change by starting the app again. */
+const contentOf = async (root) => Object.fromEntries(await Promise.all((await walkFiles(root)).sort().map(async (file) => [file, sha(await read(root, file))])))
+
+for (const [name, files] of Object.entries(VAULTS)) {
+  for (const [engine, busy] of [['conversion', ''], ['conversion', 'Mix.md'], ['importer', ''], ['importer', 'Mix.md']]) {
+    test(`${name}: ${engine}${busy ? ', the note is left for later' : ''} killed at every file operation, then files change`, async () => {
+      const wrong = []
+      const acted = {}
+      const go = async (killed, label) => {
+        const was = await places(killed)
+        for (const [what, act] of Object.entries(LATER_FILES)) {
+          const root = await copyOf(killed)
+          const check = await act(root, name, was, engine)
+          if (check) {
+            acted[what] = (acted[what] ?? 0) + 1
+            if (busy) await start(engine, root, { isBusy: async (file) => file === busy })
+            let last
+            for (let starts = 0; starts < 2; starts += 1) last = await start(engine, root)
+            const at = await places(root)
+            const lost = was.backup.filter((id) => !Object.values(at).some((ids) => ids.includes(id)))
+            if (lost.length) wrong.push(`${label}, ${what}: ${lost} was in the backup and is nowhere`)
+            for (const problem of check(at, last.left).filter(Boolean)) wrong.push(`${label}, ${what}: ${problem}`)
+            const before = await contentOf(root)
+            await start(engine, root)
+            const again = await contentOf(root)
+            const moved = [...new Set([...Object.keys(before), ...Object.keys(again)])].filter((file) => before[file] !== again[file])
+            if (moved.length) wrong.push(`${label}, ${what}: one more start changed ${moved.map((file) => file.replace(/[0-9a-f]{32}/gu, '<run>')).join(', ')}`)
+          }
+          await fsp.rm(root, { recursive: true, force: true })
+        }
+      }
+      const prepare = async (root) => { for (const [file, data] of Object.entries(files)) await write(root, file, data, 3) }
+      const kills = await everyKill(engine, busy, go, prepare)
+      // Files that come long after everything is done.
+      const done = folder()
+      await prepare(done)
+      for (let starts = 0; starts < 2; starts += 1) await start(engine, done)
+      await go(done, 'finished')
+      assert.deepEqual(wrong, [])
+      assert.ok(kills > 40, `${kills} kills`)
+      for (const what of ['more strokes in the same handwriting, by the sync', 'more strokes AND changed side pages', 'side pages alone']) assert.ok(acted[what] > 40, `${what}: ${acted[what]}`)
+    })
+  }
+}
+
+const RECORD = 'the PDF has the handwriting'
+/** A finished conversion of the first vault, and where its PDF is. */
+const converted = async (files = VAULTS[RECORD], engine = 'conversion') => {
+  const root = folder()
+  for (const [file, data] of Object.entries(files)) await write(root, file, data, 3)
+  for (let starts = 0; starts < 2; starts += 1) await start(engine, root)
+  for (const file of (await walkFiles(root)).filter((name) => name.endsWith('.fanote') && !name.startsWith('.'))) {
+    if ((await store.readFanoteFile(path.join(root, file))).archive.kind === 'pdf') return { root, archive: file }
+  }
+  throw new Error('no archive of the PDF')
+}
+/** The archive with another `note.famd`, as the app saves it. */
+const redraw = async (root, name, famd) => {
+  const { archive } = await store.readFanoteFile(path.join(root, name))
+  const { manifest } = archive
+  const { bytes } = await store.core.writeFanote({
+    kind: manifest.kind, title: manifest.title, created: manifest.created, modified: manifest.modified, generator: store.generatorFor('test'),
+    entries: (await archive.readAll()).set('note.famd', new Uint8Array(utf8(famd))), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE }, unknownKeys: archive.unknownKeys,
+  })
+  await fsp.writeFile(path.join(root, name), bytes)
+}
+
+/** What has to stay loose, each time with the reason that is shown. */
+const STAYS = {
+  'the archive was changed since': async () => {
+    const { root, archive } = await converted()
+    await redraw(root, archive, penned('', [41, 45]))
+    await write(root, 'Mix.famd', penned('', [41, 43, 45]))
+    return { root, reason: 'unclear', pdf: ['s41', 's45'] }
+  },
+  'a stroke was erased in the archive': async () => {
+    const { root, archive } = await converted({ ...VAULTS[RECORD], 'Mix.famd': penned('', [41, 45]) })
+    await redraw(root, archive, penned('', [41]))
+    await write(root, 'Mix.famd', penned('', [41, 43, 45]))
+    return { root, reason: 'unclear', pdf: ['s41'] }
+  },
+  'a stroke was erased in the file': async () => {
+    const { root } = await converted()
+    await write(root, 'Mix.famd', penned('', [43]))
+    return { root, reason: 'unclear', pdf: ['s41'] }
+  },
+  'a stroke was moved in the file': async () => {
+    const { root } = await converted()
+    await write(root, 'Mix.famd', famdFor('', { ink: { version: 1, strokes: [{ id: 's41', points: [[5, 5], [46, 46]] }, ...ink(43).strokes] } }))
+    return { root, reason: 'unclear', pdf: ['s41'] }
+  },
+  'the archive had no handwriting, and the file does not say where it was written': async () => {
+    const { 'Mix.famd': _ink, ...files } = VAULTS[RECORD]
+    const { root } = await converted(files)
+    await write(root, 'Mix.famd', penned('', [43]))
+    return { root, reason: 'unclear', pdf: [] }
+  },
+  'no record of this device': async () => {
+    const { root } = await converted()
+    for (const file of (await walkFiles(root)).filter((name) => name.startsWith('.fanotes/'))) await fsp.rm(path.join(root, file))
+    await write(root, 'Mix.famd', penned('', [41, 43]))
+    return { root, reason: 'unclear', pdf: ['s41'] }
+  },
+  'the archive is damaged': async () => {
+    const { root, archive } = await converted()
+    const bytes = await read(root, archive)
+    await fsp.writeFile(path.join(root, archive), bytes.subarray(0, bytes.length >> 1))
+    await write(root, 'Mix.famd', penned('', [41, 43]))
+    return { root, reason: 'unreadable', pdf: null }
+  },
+  'the file is damaged': async () => {
+    const { root } = await converted()
+    const whole = penned('', [41, 43])
+    await write(root, 'Mix.famd', whole.slice(0, whole.length - 20))
+    return { root, reason: 'damaged', pdf: ['s41'] }
+  },
+  'a typed note of the name is still loose beside it': async () => {
+    const { root, archive } = await converted()
+    await redraw(root, archive, penned('', [41, 45]))
+    await write(root, 'Mix.md', utf8('# Another\\n'))
+    await write(root, 'Mix.famd', penned('', [41, 43]))
+    return { root, reason: 'unclear', pdf: ['s41', 's45'] }
+  },
+}
+for (const [what, make] of Object.entries(STAYS)) {
+  test(`stays loose and is reported: ${what}. Ten more starts change nothing`, async () => {
+    const { root, reason, pdf } = await make()
+    const loose = sha(await read(root, 'Mix.famd'))
+    const first = await start('conversion', root)
+    assert.deepEqual(first.left.filter((note) => note.path === 'Mix.famd').map((note) => note.reason), [reason])
+    // The start after one that converted something writes the end of that down.
+    await start('conversion', root)
+    const before = await contentOf(root)
+    for (let starts = 0; starts < 10; starts += 1) {
+      const { left } = await start('conversion', root)
+      assert.deepEqual(left.filter((note) => note.path === 'Mix.famd').map((note) => note.reason), [reason], `start ${starts + 2}`)
+    }
+    assert.deepEqual(await contentOf(root), before)
+    assert.equal(sha(await read(root, 'Mix.famd')), loose)
+    if (pdf) { const at = await places(root); assert.deepEqual(at.pdf, pdf); assert.deepEqual([at.note, at.page], [[], []]) }
+  })
+}
+
+test('an open PDF: the handwriting waits, and goes into the archive when it is closed', async () => {
+  const { root, archive } = await converted()
+  await write(root, 'Mix.famd', penned('', [41, 43]))
+  const before = await contentOf(root)
+  const open = { isBusy: async (_file, name) => name === archive }
+  for (let starts = 0; starts < 3; starts += 1) assert.deepEqual((await start('conversion', root, open)).left.map((note) => [note.path, note.reason]), [['Mix.famd', 'busy']])
+  assert.deepEqual(await contentOf(root), before)
+  await start('conversion', root)
+  const at = await places(root)
+  assert.deepEqual([at.pdf, at.loose, at.note], [['s41', 's43'], [], []])
+  assert.ok(at.kept.includes('s41'), 'the archive as it was is in the backup')
+  assert.ok(at.backup.includes('s43'), 'and the file')
+})
+
+test('later files, one after the other: each that has everything goes in, and "convert back" gives the last', async () => {
+  const { root } = await converted()
+  for (const ns of [[41, 43], [41, 43, 44], [41, 43, 44, 45]]) { await write(root, 'Mix.famd', penned('', ns)); await write(root, SIDE, sided(51, ...ns.slice(1))); await start('conversion', root) }
+  const at = await places(root)
+  assert.deepEqual([at.pdf, at.pdfSide, at.loose, at.side], [['s41', 's43', 's44', 's45'], ['s43', 's44', 's45', 's51'], [], []])
+  assert.deepEqual((await converter().revertVault(root)).failed, [])
+  const back = await places(root)
+  assert.deepEqual([back.loose, back.side], [['s41', 's43', 's44', 's45'], ['s43', 's44', 's45', 's51']])
+})
+
+test('killed while the handwriting replaces that of the archive: every stroke stays, and the next start ends it', async () => {
+  const wrong = []
+  const { root: made } = await converted()
+  await write(made, 'Mix.famd', penned('', [41, 43]))
+  await write(made, SIDE, sided(51, 52))
+  const kills = await everyKill('conversion', '', async (root, label) => {
+    const cut = await places(root)
+    if (!cut.pdf.includes('s41') || !inAny(cut, 's43', 'pdf', 'loose', 'backup')) wrong.push(`${label}: a stroke is gone after the kill`)
+    for (let starts = 0; starts < 2; starts += 1) await start('conversion', root)
+    const at = await places(root)
+    if (JSON.stringify([at.pdf, at.pdfSide, at.loose, at.side, at.note, at.page]) !== JSON.stringify([['s41', 's43'], ['s51', 's52'], [], [], [], []])) wrong.push(`${label}: ${JSON.stringify(at)}`)
+    if (!at.kept.includes('s41')) wrong.push(`${label}: no archive as it was in the backup`)
+  }, (root) => fsp.cp(made, root, { recursive: true, preserveTimestamps: true }))
+  assert.deepEqual(wrong, [])
+  assert.ok(kills > 20, `${kills} kills`)
+})
+
+test('"contains everything" looks at all of the handwriting, not at the strokes alone', () => {
+  const { containsHandwriting } = require('../electron/fanote-companion.cjs')
+  // As it stands in a file, also what this version does not know and would not write.
+  const stored = (payload) => {
+    const json = JSON.stringify({ schema: 'fanotes-famd-v1', updatedAt: '2026-03-01T10:00:00.000Z', ...payload })
+    const header = /<!-- fanotes-famd:v1[^>]*-->/u.exec(famdFor('', {}))[0]
+    return `${header.replace(/\d+(?=\D*-->)/u, String(json.length))}\n${json}\n`
+  }
+  const box = { id: 'b1', text: 'Text', updatedAt: 1 }
+  const fold = { id: 'f1', parentId: null, title: 'Teil', collapsed: true, hidden: { heightPx: 100, strokes: ink(9).strokes } }
+  const full = { ink: { ...pen(41, 42), sourceWidth: 800, sourceHeight: 1000, sections: [fold], constructionLayers: [{ id: 'l1' }], unknown: { a: 1 } }, textFields: [box], annotations: [{ id: 'a1', kind: 'stamp' }], noteLinks: [{ id: 'n1', to: 'X' }], worksheets: ['w1'], pdfFrame: 2, later: ['z'] }
+  const same = (change) => { const next = structuredClone(full); change?.(next); return containsHandwriting(stored(next), stored(full)) }
+  assert.equal(same(), true)
+  const more = {
+    stroke: (it) => it.ink.strokes.push(...ink(43).strokes), order: (it) => it.ink.strokes.reverse(), box: (it) => it.textFields.push({ id: 'b2', text: '' }), time: (it) => { it.updatedAt = '2026-04-01T00:00:00.000Z'; it.textFields[0].updatedAt = 9 },
+    transcript: (it) => { it.ink.searchTranscript = 'abc' }, field: (it) => { it.ink.pdfLayout = { v: 1 } }, picture: (it) => it.worksheets.push('w2'),
+  }
+  for (const [what, change] of Object.entries(more)) assert.equal(same(change), true, `more: ${what}`)
+  const less = {
+    stroke: (it) => it.ink.strokes.pop(), colour: (it) => { it.ink.strokes[0].color = '#f00' }, page: (it) => { it.ink.sourceHeight = 2000 }, 'no page': (it) => { delete it.ink.sourceWidth }, origin: (it) => { it.ink.sourceOriginX = 5 },
+    fold: (it) => { it.ink.sections = [] }, 'stroke in a fold': (it) => { it.ink.sections[0].hidden.strokes = [] }, layer: (it) => { delete it.ink.constructionLayers }, 'unknown field': (it) => { it.ink.unknown.a = 2 },
+    box: (it) => { it.textFields = [] }, 'text of a box': (it) => { it.textFields[0].text = 'Tex' }, mark: (it) => { it.annotations = [] }, link: (it) => { delete it.noteLinks }, picture: (it) => { it.worksheets = [] }, frame: (it) => { delete it.pdfFrame }, 'unknown list': (it) => { it.later = [] },
+    ink: (it) => { it.ink = null },
+  }
+  for (const [what, change] of Object.entries(less)) assert.equal(same(change), false, `less: ${what}`)
+  const twice = famdFor('', { ink: { version: 1, strokes: [...ink(41).strokes, ...ink(41).strokes] } })
+  assert.equal(containsHandwriting(penned('', [41]), twice), false, 'an equal stroke counts as often as it is there')
+  assert.equal(containsHandwriting(penned('Text', [41, 43]), penned('', [41])), false, 'other typed text')
+  assert.equal(containsHandwriting(sided(51, 52), sided(51)), true)
+  assert.equal(containsHandwriting(sided(52), sided(51)), false)
+  assert.equal(containsHandwriting(penned('', [41, 43]).slice(0, -20), penned('', [41])), false, 'cut off')
+})

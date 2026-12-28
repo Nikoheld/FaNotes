@@ -1356,6 +1356,7 @@ export default function App({ startupBootstrap }: AppProps) {
     oldNotesImporter.attach(window.fanotes?.fanoteImport, syncEngine, {
       sharedRoots: () => userShares.sharedRoots(),
       onImported: (result) => { void showOldNotesImportRef.current?.(result) },
+      onLooseInk: () => { void refreshTree().catch(() => undefined) },
     })
     fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, {
       importer: oldNotesImporter,

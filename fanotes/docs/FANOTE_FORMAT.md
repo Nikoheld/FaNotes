@@ -1111,9 +1111,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    moves, deletes, trashes, duplicates or shares it (`companionOwnerOf` and `foreignCompanion` in
    `electron/fanote-import.cjs`, `famdOwner` on Android, and the same in the web app). The answer is a text note, the PDF,
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
-   `scripts/fixtures/famd-owner-cases.json`. **Not built yet:** today's code follows the older rule "the text it mirrors,
-   else the PDF, else the first text", and only where notes are converted or imported. Shares ask it already
-   (2.5).
+   `scripts/fixtures/famd-owner-cases.json`. **Not built yet:** today's code follows the older rule "the note it
+   mirrors, else the one that names it with an ink line, else the PDF, else the first text", and only where notes are
+   converted or imported. Shares ask it already (2.5).
 
    - The name: same folder, same stem after NFC and lowercase. Its text notes: `X.md`, `X.markdown` and the typed archive
      `X.fanote` (its `note.md`).
@@ -1143,6 +1143,46 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 
    The answer is formed again inside the write lock, from the files as they are before the write, right before every
    write, rename, move and delete. The answer from opening a note is good for showing only.
+
+   **Handwriting beside a converted PDF.** "Converted" means: the journal or an import log of this device says that `X.pdf`
+   of exactly this folder and stem went into an archive (and it was not converted back), or an archive of kind `pdf` has a
+   name a conversion gives it (`X.fanote`, `X (PDF).fanote`, `X (PDF <n>).fanote`, `X (<n>).fanote`). `X.pdf` itself is no
+   longer there. The same rules hold in a conversion that is resumed, in a later run and in the importer.
+
+   1. An `X.famd` without typed text that no note of the name claims (step 3 above: neither the text it mirrors nor an ink
+      line with its id) never goes into the typed note, also when `X.md` is the only file beside it.
+   2. It replaces `note.famd` in the archive of the PDF when all of this holds: a record of this device names that archive;
+      the archive still holds the same PDF (by hash); its `note.famd` is, by hash, the one this device put there; and the
+      new file **contains everything** that entry has. Contains everything: the same typed text; every stroke, every text
+      box, every mark, link, picture reference and every folded section with the same content; and every other field with
+      the same value, also fields the reader does not know. Lists are compared as sets of whole items (two equal items
+      count twice), never by id alone: a stroke that was moved or recoloured is another one. The size and origin of the
+      page (`sourceWidth`, `sourceHeight`, `sourceOriginX`, `sourceOriginY`) and `pdfFrame` must be the same, and missing
+      in both or in none, since they say where the strokes lie. Not compared, because they are no content: `updatedAt`,
+      `pageStats`, `inkHistory` and what the merge calls derived (`INK_DERIVED` in `src/lib/sync/autoMerge.ts`:
+      `searchTranscript`, `transcriptUpdatedAt`, `transcriptMode`, `recognitionPreference`, `detectedRecognitionMode`,
+      `mathSolverEnabled`, `mathSolverHistory`, `overlayQuality`, `overlayQualityZoom`). New items and new fields are welcome. The archive as it was goes
+      into the backup before it is written, the new file does too, and only then the loose one goes. In every other case,
+      also when something was erased, the file stays loose where it is and is reported as unclear. An archive without a
+      `note.famd` contains nothing that could be compared: then the signs of 11.6 are needed (`pdfFrame`, or begun while
+      the import ran), else the file stays loose as well.
+      Side pages (`.fanotes/pdf-side/.../X.pdf.famd`) follow the same rule with `side-pages.famd`, page by page; no sign is
+      needed when the archive has none yet, their path names the PDF. Side pages that stay loose are reported too: nobody
+      sees them in that folder.
+   3. When the archive is open or being saved, was changed since (its entry is not the one this device put there), is of a
+      newer version, or cannot be read, nothing is written and the file stays loose. "Open" is looked at again in the next
+      run.
+   4. A note that is planned again (another of its files changed) while its `.famd` path holds a file that is not its own
+      keeps its own handwriting: the new plan takes the `.famd` with the bytes it was planned with from the backup, and the
+      new file stays loose. Not its own is a changed `X.famd` when the main file of the note is gone already, or when the
+      other note of the name claims it (for a typed note: when `X.pdf` is beside it and it does not mirror the text). The new
+      file is then decided on its own, by the claim of a note or by rules 1 to 3. If the backup does not have the planned
+      bytes, they come from the archive written before. Side pages that were changed after `X.pdf` was gone and lack
+      something of the planned ones are kept apart in the same way. The importer keeps no plan: until it has written the
+      archive, a note is what its files are now, and what was written over stays in the backup of the run that was cut short.
+   5. The rules are the same with the roles swapped: the typed note keeps its own `.famd` when the PDF's ink is written over
+      it, and ink a note claims goes into that note, whether its text is still loose or in its archive already, and whatever
+      that archive is called.
 
    Each note is recorded in `.fanotes/fanote-aliases.json` (synced, merged per old path):
    `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`. The entry is written and flushed right before the
@@ -1181,6 +1221,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      note itself is gone, or that repeats the text of the other note of this name, was **made since** (by that note, or by
      the sync). It does not get into this archive, and the archive is not made again because of it: that would take the
      note's own handwriting out of the vault. It stays loose and is converted, or taken in by the importer, as what it is.
+     When another file of the note changed as well, the note is planned again with its own handwriting from the backup
+     (rule 4 of "Handwriting beside a converted PDF").
    - A note that fails is tried again in the same run, at most 3 times in all; then it stays legacy (its archive,
      a duplicate of the files that stay, goes into the backup) until the user presses "Erneut prüfen". Later
      automatic runs do not plan it again, so no run, backup folder or Konflikt archive is added per start.
@@ -1360,14 +1402,21 @@ more, goes into the archive of the PDF (`joinFor`) when that is certain, which n
 
 - this device's import logs or journal say that `X.pdf` of exactly this folder and name went into that archive;
 - the archive still holds the same PDF (by hash);
-- it has no such entry yet;
-- the handwriting (not the side pages) says that it is on a PDF (`pdfFrame`), or was begun (`ink.createdAt`) while that import ran.
+- it has no such entry yet, or the new file contains everything the entry has and the entry is the one this device put
+  there (rule 2 of "Handwriting beside a converted PDF" in 11.3: then the archive as it was goes into
+  `edited-archives/` of the backup first, and the entry is replaced);
+- where it has no such entry yet, the handwriting (not the side pages) says that it is on a PDF (`pdfFrame`), or was begun (`ink.createdAt`) while that import ran.
 
-The entry is added and everything else in the archive stays; the preview counts as old. An open note is saved before and
+The entry is added or replaced and everything else in the archive stays; the preview counts as old. An open note is saved before and
 read again after. The loose file goes into the backup like any old file. When it is not
-certain, the file stays as it is: `X.famd` beside a note without handwriting is listed in Settings as unclear (without
-a notice; under another name it is imported), side pages stay silently. Beside a note that has other handwriting, `X.famd` is a
-page of its own, `X (Handschrift).fanote`.
+certain, the file stays as it is, however often the app starts: no archive, no further backup. `X.famd` is listed in
+Settings as unclear (without a notice; under another name it is imported), also when the archive of the PDF has other
+handwriting. Only an `X.famd` with typed text of its own is a page of its own then, `X (Handschrift).fanote`. Side pages
+are listed there with the name of their PDF, and with a notice, until it is solved: nobody sees them in their folder.
+Side pages without a record and without an archive of the PDF's name have nothing to go to and stay silently.
+
+The file list of the desktop shows such an `X.famd` as a note of its own, also beside `X.md`, `X.fanote` or both. Opened,
+`X.md` neither shows it nor writes into it.
 
 **When the drive does not answer.** Only "no such file" (`ENOENT`, `ENOTDIR`, a name too long to exist) means that a file is
 not there, and only of a file nothing else speaks for: one that a listing names, or that was there a moment ago, "cannot be

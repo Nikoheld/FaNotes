@@ -8651,6 +8651,7 @@
   "Zoomstufe wählen (Strg+0: an Breite anpassen)": "Scegli livello di zoom (Ctrl+0: adatta alla larghezza)",
   "Zu den Konto-Einstellungen": "Vai alle impostazioni dell’account",
   "Zu den Notizen": "Torna alle note",
+  "Zu diesem PDF gibt es zusätzliche Seiten in einer anderen Fassung als in der Notiz. Sie liegen unverändert in der Datei „{p1}“.": "Per questo PDF ci sono pagine aggiuntive in una versione diversa da quelle nella nota. Si trovano, invariate, nel file “{p1}”.",
   "Zu dieser Handschrift gibt es keine Notiz mehr.": "Questa scrittura a mano non appartiene più a nessuna nota.",
   "Zu dieser Notiz gibt es keine .fanote-Datei.": "Per questa nota non esiste un file .fanote.",
   "Zu groß für die Verbindung zum Sync-Server.": "Troppo grande per la connessione al server di sincronizzazione.",
