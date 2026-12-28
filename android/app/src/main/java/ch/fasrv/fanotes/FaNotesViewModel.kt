@@ -1206,9 +1206,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** The text read of the open PDF: its path, how many pages were read and what came of it. */
     private var pdfTextCache: Triple<String, Int, ch.fasrv.fanotes.study.PdfTextSnapshot>? = null
     private var pdfSearchNoticePath: String? = null
+    private var pdfSearchFrom = 1
 
     /** Desktop PDF find: German case fold, excerpts, at most 400 hits, then jump to the page. */
     fun updatePdfSearch(query: String) {
+        // Looking a word up starts at the page being read; while it is typed, at the page where that began.
+        val shown = pdfSearchHits.value.getOrNull(pdfSearchIndex.value)?.page
+        if (pdfSearchQuery.value.isBlank() || (shown != null && shown != pdfThumbPage.value)) pdfSearchFrom = pdfThumbPage.value
         pdfSearchQuery.value = query
         pdfSearchJob?.cancel()
         if (query.trim().isEmpty()) {
@@ -1228,9 +1232,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val pages = snapshot?.let { ch.fasrv.fanotes.study.searchPageTexts(it, ch.fasrv.fanotes.desk.PDF_SEARCH_PAGE_CAP) }.orEmpty()
             val hits = ch.fasrv.fanotes.desk.searchPdfPages(pages, query)
             pdfSearchHits.value = hits
-            pdfSearchIndex.value = 0
+            pdfSearchIndex.value = ch.fasrv.fanotes.desk.firstPdfHitFrom(hits, pdfSearchFrom)
             pdfSearchBusy.value = false
-            hits.firstOrNull()?.let { revealPdfPage(it.page) }
+            hits.getOrNull(pdfSearchIndex.value)?.let { revealPdfPage(it.page) }
         }
     }
 
@@ -1244,6 +1248,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun showPdfSearchHit(index: Int) {
         val hit = pdfSearchHits.value.getOrNull(index) ?: return
         pdfSearchIndex.value = index
+        pdfSearchFrom = hit.page
         revealPdfPage(hit.page)
     }
 
