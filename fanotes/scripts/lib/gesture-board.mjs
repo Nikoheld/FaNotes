@@ -1,10 +1,10 @@
 // One real DrawingBoard on a shared note in Chromium (live-ink-harness, `?gesture`) with a friend who draws, erases or changes
 // the page in the middle of a gesture. Used by check-live-gesture-grow.mjs and check-live-held-ink.mjs.
-import { existsSync, mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
+import { tempFolder } from './temp-folder.cjs'
 
 const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
 const playwrightEntry = process.env.PLAYWRIGHT_CORE ?? '/srv/agents/fanotes/.site-redesign-tools/node_modules/playwright-core/index.mjs'
@@ -13,7 +13,7 @@ if (process.env.FANOTES_SKIP_BROWSER === '1' || !existsSync(chromium) || !exists
   process.exit(77)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
-export const vite = await createServer({ root, appType: 'spa', logLevel: 'error', cacheDir: mkdtempSync(join(tmpdir(), 'fanotes-gesture-vite-')), server: { host: '127.0.0.1', port: 0, fs: { strict: false } } })
+export const vite = await createServer({ root, appType: 'spa', logLevel: 'error', cacheDir: tempFolder('fanotes-gesture-vite-'), server: { host: '127.0.0.1', port: 0, fs: { strict: false } } })
 await vite.listen()
 const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
 const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
@@ -126,7 +126,39 @@ export const run = async (gesture, during = 'nothing', heavy = false, after = nu
         await page.locator('.lw-drawing-board').first().evaluate((board) => board.focus({ preventScroll: true }))
         for (let k = 0; k < 5; k += 1) await page.keyboard.press('ArrowRight')
       }
-      if (gesture === 'undo') { await press('90° drehen'); await event(); await page.keyboard.press('Control+z'); await page.waitForTimeout(300); result.box = await page.locator('.lw-selection-rect.is-editable').count(); await page.keyboard.press('Delete') }
+      // Moved or turned, undone, (redone,) deleted. `during` happens before the undo, between undo and redo, or before the Delete.
+      if (['undo', 'undo a turn', 'undo, then', 'undo, then redo'].includes(gesture)) {
+        const ids = () => page.evaluate(() => window.__ids(1))
+        const frame = () => page.evaluate(([left, top]) => { const box = document.querySelector('.lw-selection-rect.is-editable')?.getBoundingClientRect(); return box ? [box.left - left, box.top - top, box.right - left, box.bottom - top] : null }, [PAGE.x, PAGE.y])
+        const between = async () => {
+          if (during !== 'version') return event()
+          // Another device's page is made from the one saved here last, and is taken in once nothing here is unsaved.
+          await page.waitForFunction(() => window.__saves[1].length > 0, null, { timeout: 15_000 })
+          await page.evaluate(() => window.__arrives(window.__saves[1].at(-1)))
+          await page.waitForFunction(() => window.__strokes(1) === 5, null, { timeout: 15_000 })
+          await page.waitForTimeout(300)
+        }
+        result.lasso = await frame()
+        if (gesture === 'undo a turn') await press('90° drehen')
+        else {
+          await page.locator('.lw-drawing-board').first().evaluate((board) => board.focus({ preventScroll: true }))
+          for (let k = 0; k < 5; k += 1) await page.keyboard.press('ArrowRight')
+          await page.waitForTimeout(200)
+        }
+        result.moved = await frame()
+        if (gesture.startsWith('undo a') || gesture === 'undo') await between()
+        await page.keyboard.press('Control+z')
+        await page.waitForTimeout(300)
+        if (gesture.startsWith('undo, then')) await between()
+        if (gesture === 'undo, then redo') { await page.keyboard.press('Control+y'); await page.waitForTimeout(300) }
+        result.box = await page.locator('.lw-selection-rect.is-editable').count()
+        result.frame = await frame()
+        result.before = await ids()
+        await page.keyboard.press('Delete')
+        await page.waitForTimeout(400)
+        const left = await ids()
+        result.taken = result.before.filter((id) => !left.includes(id))
+      }
     }
     if (after) await after({ page, result, at, line, press, seen })
     // The autosave comes a few seconds after the last change; where nothing changes it never comes.

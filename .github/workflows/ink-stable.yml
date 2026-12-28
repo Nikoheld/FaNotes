@@ -30,6 +30,7 @@ on:
       - 'fanotes/scripts/check-recognition-pin.mjs'
       - 'fanotes/scripts/check-handwriting-db.mjs'
       - 'fanotes/scripts/fixtures/*merge-golden.json'
+      - 'fanotes/scripts/fixtures/tablet-pdf-layout.json'
       - 'fanotes-site/public/viewer/**'
       - 'fanotes/vite.config.ts'
       - 'fanotes/package-lock.json'
