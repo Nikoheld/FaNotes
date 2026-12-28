@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { createServer } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const appRoot = join(here, '..')
@@ -133,7 +133,7 @@ assert.match(app, /onEdgeSwipe/)
 
 await server.close()
 
-const probeDir = mkdtempSync(join(tmpdir(), 'fanotes-hand-gestures-'))
+const probeDir = tempFolder('fanotes-hand-gestures-')
 await build({
   absWorkingDir: workspace,
   entryPoints: [join(workspace, 'src/lib/handGestures.ts')],
@@ -206,7 +206,7 @@ const chromium = spawn(process.env.FANOTES_CHROMIUM || 'chromium', [
 let dom = ''
 chromium.stdout.on('data', (chunk) => { dom += chunk })
 const exitCode = await new Promise((resolve) => chromium.on('close', resolve))
-rmSync(probeDir, { recursive: true, force: true })
+removeFolder(probeDir)
 assert.equal(exitCode, 0, 'Chromium probe failed')
 const match = dom.match(/<pre id="out">([^<]*)<\/pre>/u)
 assert.ok(match, `probe output missing: ${dom.slice(0, 500)}`)

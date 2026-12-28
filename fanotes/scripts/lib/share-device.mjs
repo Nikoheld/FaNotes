@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, dismissNotices, launch, quit, sleep, still, stop, until } from './desktop-flow.mjs'
+import { vaultFiles } from './vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const { parseFamd } = require('../../electron/famd.cjs')
@@ -57,7 +58,7 @@ export class Device {
   sheet() { return this.page.evaluate(() => document.querySelector('.unified-paper')?.offsetHeight ?? 0) }
   /** The strokes in the file of the note, by where they lie on the paper in px. */
   async file() {
-    const name = fs.readdirSync(this.profile.vault, { recursive: true }).find((entry) => /(?:^|\/)Heft\.(?:famd|fanote)$/u.test(entry) && !entry.includes('/.') && !entry.startsWith('.'))
+    const name = vaultFiles(this.profile.vault).find((entry) => /(?:^|\/)Heft\.(?:famd|fanote)$/u.test(entry))
     if (!name) return { spots: [], height: 0 }
     const full = path.join(this.profile.vault, name)
     try {

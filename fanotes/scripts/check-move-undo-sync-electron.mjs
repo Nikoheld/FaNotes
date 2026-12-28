@@ -11,6 +11,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run'
@@ -22,7 +24,7 @@ const { ok, failed, count } = createReporter()
 const PASSWORD = 'correct horse battery staple'
 const ACCOUNT = 'move.undo'
 const AT = '2026-12-01T08:00:00.000Z'
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'move-undo-sync-'))
+const base = tempFolder('move-undo-sync-')
 const site = await startSite(base)
 const devices = [createProfile('move-undo-a-', { syncVaultEnabled: true }), createProfile('move-undo-b-', { syncVaultEnabled: true })]
 const running = []
@@ -30,7 +32,7 @@ const end = async () => {
   for (const { app, browser } of running) await stop(app, browser).catch(() => undefined)
   await site.stop().catch(() => undefined)
   for (const profile of devices) profile.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 let last = 'start'
 const step = (text) => { last = text; console.log(`STEP ${text}`) }
@@ -43,7 +45,7 @@ for (const name of ['Schnell', 'Text', 'Belegt', 'Fort', 'Garten/Rose']) { fs.mk
 const ink = { schemaVersion: 1, title: 'Tinte', paperStyle: 'plain', sourceWidth: 900, sourceHeight: 1273, createdAt: AT, updatedAt: AT, strokes: [{ id: 'eigen', color: '#1d3557', baseWidth: 3, pressureEnabled: true, brush: 'fineliner', purpose: 'handwriting', points: [0, 1, 2, 3].map((n) => ({ x: 0.2 + n * 0.02, y: 0.3, t: n * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })) }] }
 fs.writeFileSync(path.join(vaultA, 'Tinte.famd'), serializeFamd('# Tinte\n', { ...emptyFamdPayload(AT), ink, paperStyle: 'plain' }, 'v2'))
 
-const files = (vault, word) => fs.readdirSync(vault, { recursive: true }).filter((name) => name.includes(word) && !name.startsWith('.') && fs.statSync(path.join(vault, name)).isFile()).sort().join(', ')
+const files = (vault, word) => vaultFiles(vault).filter((name) => name.includes(word)).join(', ')
 const both = (word) => `A: ${files(vaultA, word)} | B: ${files(vaultB, word)}`
 const read = (vault, name) => { try { return fs.readFileSync(path.join(vault, name), 'utf8') } catch { return 'no file' } }
 const strokes = (vault) => { try { return (parseFamd(read(vault, 'Tinte.famd')).payload.ink.strokes).map((stroke) => stroke.id).join() } catch { return 'no file' } }

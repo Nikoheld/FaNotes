@@ -3,16 +3,16 @@
 // Synthetic data in a temp dir only. (FX1 lives in check-office-to-pdf.mjs, FU2 in check-share-protocol.mjs.)
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
 const main = read('electron/main.cjs')
-const tmp = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'final-main-'))
+const tmp = tempFolder('final-main-')
 let passed = 0
 const test = async (name, body) => { await body(); passed += 1; console.log(`PASS ${name}`) }
 
@@ -130,6 +130,6 @@ try {
     assert.equal(isPdfiumNotOpen(new Error('Das PDF ist nicht geöffnet.')), true, 'sidecar without codes')
   })
 } finally {
-  fs.rmSync(tmp, { recursive: true, force: true })
+  removeFolder(tmp)
 }
 console.log(`final main: ${passed} checks passed`)

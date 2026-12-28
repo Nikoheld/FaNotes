@@ -105,6 +105,8 @@ jobs:
         run: node scripts/check-fanote-kill.mjs --copy
       - name: Conversion, backup, journal, convert back
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
+      - name: A killed conversion is finished after somebody wrote on (a PDF and a note of one name, every kill point)
+        run: node scripts/check-fanote-resume.mjs
       - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)
         run: node scripts/check-fanote-import.mjs
       - name: List of the old note names (before the old file goes, kill points, damaged list, two devices)

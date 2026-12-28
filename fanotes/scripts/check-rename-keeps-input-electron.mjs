@@ -13,6 +13,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, root, routeSyncTo, sleep, startSite, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run'
@@ -73,7 +74,7 @@ const boxText = (name) => (there(name) ? parseFamd(fs.readFileSync(inVault(name)
 /** Strokes on the blank pages beside a PDF. */
 const besideIn = (name) => { const file = path.join(profile.vault, '.fanotes', 'pdf-side', `${name}.famd`); return fs.existsSync(file) ? (parseFamd(fs.readFileSync(file, 'utf8')).payload?.ink?.ink ?? parseFamd(fs.readFileSync(file, 'utf8')).payload?.ink?.pages ?? []).reduce((sum, item) => sum + (item.ink?.strokes?.length ?? 0), 0) : 0 }
 /** Every file whose name has this word, wherever it is. */
-const files = (word) => fs.readdirSync(profile.vault, { recursive: true }).filter((name) => !name.startsWith('.') && path.basename(name).includes(word) && fs.statSync(inVault(name)).isFile()).sort()
+const files = (word) => vaultFiles(profile.vault).filter((name) => path.basename(name).includes(word))
 
 const sign = (word) => `${profile.dialogs}.${word}`
 let app = null

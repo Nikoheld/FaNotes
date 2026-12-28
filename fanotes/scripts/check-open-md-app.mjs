@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const { connect, createProfile, createReporter, electronBinary, launch, quit, root, sleep, stop, until } = await import('./lib/desktop-flow.mjs')
 
@@ -36,10 +37,10 @@ put(vaultNote, '# Im Tresor\n\nNormale Notiz\n')
 put(path.join(linked, 'Verknüpft.md'), '# Verknüpft\n\nText im verknüpften Ordner\n')
 fs.writeFileSync(path.join(profile.userData, 'folder-locations.json'), JSON.stringify({ version: 1, vaults: { [path.resolve(profile.vault)]: { Verknuepft: [linked] } } }))
 
-const snapshot = (dir) => fs.readdirSync(dir, { recursive: true }).map(String).sort()
-const vaultFiles = () => snapshot(profile.vault).filter((name) => !name.startsWith('.fanotes'))
+const snapshot = (dir) => vaultFiles(dir, { hidden: true, folders: true })
+const inTheVault = () => vaultFiles(profile.vault, { folders: true })
 const outsideBefore = snapshot(outside)
-const vaultBefore = vaultFiles()
+const vaultBefore = inTheVault()
 const bytesOf = (file) => fs.readFileSync(file)
 
 const secondInstance = (args, cwd) => spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, '--no-sandbox', ...args], {
@@ -65,7 +66,7 @@ try {
   await until(async () => (await editorText(page)).includes('Letzte Zeile'), 'its text shows', 20_000)
   let list = await tabs(page)
   ok('first start: the file opens in its own tab, in front, marked as outside', list.length === 1 && list[0].active && list[0].outside && list[0].tooltip === readme, JSON.stringify(list))
-  ok('the vault tree does not list it, and nothing was copied into the vault', vaultFiles().join('|') === vaultBefore.join('|') && !(await page.locator('.file-tree__row', { hasText: 'README' }).count()), vaultFiles().join(','))
+  ok('the vault tree does not list it, and nothing was copied into the vault', inTheVault().join('|') === vaultBefore.join('|') && !(await page.locator('.file-tree__row', { hasText: 'README' }).count()), inTheVault().join(','))
   await sleep(4_000)
   ok('opening changed nothing: same bytes, same mtime, nothing beside the file', bytesOf(readme).toString('latin1').startsWith('---\r\ntitle: Projekt') && fs.statSync(readme).mtimeMs === fixed.getTime() && snapshot(outside).join('|') === outsideBefore.join('|'), `${fs.statSync(readme).mtime.toISOString()} ${snapshot(outside)}`)
   await shot(page, `open-md-tab-${theme}`)
@@ -77,7 +78,7 @@ try {
   await until(() => bytesOf(readme).toString('utf8').endsWith('ohne Zeilenende und mehr'), 'the edit reaches the file', 15_000)
   const edited = bytesOf(readme).toString('utf8')
   ok('saving wrote exactly the edit: CRLF, front matter and the missing final newline stay', edited === '---\r\ntitle: Projekt\r\n---\r\n# Projekt\r\n\r\nErste Zeile\r\nLetzte Zeile ohne Zeilenende und mehr', JSON.stringify(edited))
-  ok('permissions and the link survive, nothing new beside the file or in the vault', (fs.statSync(readme).mode & 0o777) === 0o640 && fs.lstatSync(link).isSymbolicLink() && snapshot(outside).join('|') === outsideBefore.join('|') && vaultFiles().join('|') === vaultBefore.join('|'), snapshot(outside).join(','))
+  ok('permissions and the link survive, nothing new beside the file or in the vault', (fs.statSync(readme).mode & 0o777) === 0o640 && fs.lstatSync(link).isSymbolicLink() && snapshot(outside).join('|') === outsideBefore.join('|') && inTheVault().join('|') === vaultBefore.join('|'), snapshot(outside).join(','))
 
   // 3. Second instance: one file (relative to its folder), then three.
   let run = secondInstance(['andere.markdown'], outside)
@@ -118,7 +119,7 @@ try {
   await page.locator('.external-banner button', { hasText: 'Meine Fassung behalten' }).click()
   await until(() => bytesOf(other).toString('utf8').includes('Mein Text'), 'my version is written after the explicit choice', 15_000)
   const recovery = fs.existsSync(path.join(profile.userData, 'external-recovery')) ? fs.readdirSync(path.join(profile.userData, 'external-recovery')) : []
-  ok('the other version is kept in the FaNotes data folder, not beside the file or in the vault', recovery.length === 1 && fs.readFileSync(path.join(profile.userData, 'external-recovery', recovery[0]), 'utf8').includes('anderen Programm') && !snapshot(outside).some((name) => /Konflikt/u.test(name)) && !vaultFiles().some((name) => /Konflikt/u.test(name)), recovery.join(','))
+  ok('the other version is kept in the FaNotes data folder, not beside the file or in the vault', recovery.length === 1 && fs.readFileSync(path.join(profile.userData, 'external-recovery', recovery[0]), 'utf8').includes('anderen Programm') && !snapshot(outside).some((name) => /Konflikt/u.test(name)) && !inTheVault().some((name) => /Konflikt/u.test(name)), recovery.join(','))
 
   // 7. Deleted file: the text stays, nothing is recreated until the person says so.
   fs.rmSync(upper)
@@ -159,7 +160,7 @@ try {
   const toastTexts = await page.locator('.toast').allInnerTexts()
   ok('vault-only actions answer with a hint, no raw error, no virtual path', asked.length >= 4 && toastTexts.every((text) => !/external:|Error|ENOENT|invoking/u.test(text)), `${asked.join(', ')} | ${toastTexts.join(' | ')}`)
   await sleep(1_000)
-  ok('and they changed neither the file, nor the vault, nor the folder beside it', bytesOf(other).equals(beforeActions) && vaultFiles().join('|') === vaultBefore.join('|') && snapshot(outside).join('|') === outsideBefore.join('|'), vaultFiles().join(','))
+  ok('and they changed neither the file, nor the vault, nor the folder beside it', bytesOf(other).equals(beforeActions) && inTheVault().join('|') === vaultBefore.join('|') && snapshot(outside).join('|') === outsideBefore.join('|'), inTheVault().join(','))
 
   // 9. The pen asks before FaNotes' format is used; "no" changes nothing, "yes" makes a vault note and leaves the file alone.
   await page.locator('.note-tab-main', { hasText: 'README' }).click()
@@ -169,11 +170,11 @@ try {
   await shot(page, `open-md-pen-ask-${theme}`)
   await page.keyboard.press('Escape')
   await sleep(500)
-  ok('declining the pen leaves file, vault and tab as they are', bytesOf(readme).equals(beforePen) && vaultFiles().join('|') === vaultBefore.join('|'), vaultFiles().join(','))
+  ok('declining the pen leaves file, vault and tab as they are', bytesOf(readme).equals(beforePen) && inTheVault().join('|') === vaultBefore.join('|'), inTheVault().join(','))
   await page.locator('button[aria-label="Stift"]').click()
   await page.locator('[role="dialog"], [role="alertdialog"], .confirm-dialog').filter({ hasText: 'Handschrift braucht' }).first().locator('button', { hasText: 'In FaNotes übernehmen' }).click()
-  await until(() => vaultFiles().some((name) => /^README/u.test(name)), 'the vault note is made', 15_000)
-  ok('accepting makes a vault note and leaves the original byte for byte', bytesOf(readme).equals(beforePen) && vaultFiles().some((name) => name.startsWith('README')) && snapshot(outside).join('|') === outsideBefore.join('|'), vaultFiles().join(','))
+  await until(() => inTheVault().some((name) => /^README/u.test(name)), 'the vault note is made', 15_000)
+  ok('accepting makes a vault note and leaves the original byte for byte', bytesOf(readme).equals(beforePen) && inTheVault().some((name) => name.startsWith('README')) && snapshot(outside).join('|') === outsideBefore.join('|'), inTheVault().join(','))
   await quit(app, page)
   await stop(app, browser)
   app = null

@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const glyphenWerkRoot = path.resolve(appRoot, '..')
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-glyphenwerk-visible-'))
+const temporary = tempFolder('fanotes-glyphenwerk-visible-')
 const output = path.join(temporary, 'glyphenwerk')
 const profile = path.join(temporary, 'profile')
 let server
@@ -176,5 +176,5 @@ try {
     await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2_000))])
   }
   if (server) await new Promise((resolve) => server.close(resolve))
-  fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 })
+  removeFolder(temporary)
 }
