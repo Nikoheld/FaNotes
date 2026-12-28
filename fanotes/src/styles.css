@@ -767,6 +767,11 @@ html.is-touch-input .ribbon button[data-tooltip]::after { content: none; }
 .subject-book-pdf-toolbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow: hidden; }
 .subject-book-pdf-toolbar .pdf-note-toolbar { position: static; top: auto; width: auto; max-width: none; margin: 0; flex: 1 1 auto; min-width: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; color: var(--text); }
 .subject-book-pdf-toolbar .pdf-note-toolbar { flex-wrap: nowrap; padding: 0; overflow: auto hidden; }
+/* In a narrow pane the row scrolls; its groups keep their width instead of lying on top of each other. */
+.subject-book-pdf-toolbar .pdf-note-toolbar > * { flex: none; }
+.subject-book-pdf-toolbar .pdf-note-toolbar > .pdf-note-identity { flex: 0 1 auto; min-width: 24px; overflow: hidden; }
+/* The number of pages is in the pager too, as in the main pane; cut off, only its first digits were left. */
+.subject-book-pdf-toolbar .pdf-note-identity strong + small { display: none; }
 .subject-book-pdf-toolbar .pdf-note-identity strong { color: var(--text); }
 .subject-book-pdf-toolbar .pdf-note-identity small,
 .subject-book-pdf-toolbar .pdf-note-pager span { color: var(--text-muted); }

@@ -117,8 +117,6 @@ type PdfNoteViewProps = {
   path: string
   title: string
   inputDisabled?: boolean
-  /** First open fits the page column to the viewport (camera hosts only). */
-  autoFit?: boolean
   onLayoutChange?: () => void
   toolbarSlotId?: string
   initialPage?: number
@@ -803,7 +801,6 @@ export function PdfNoteView({
   onLayoutChange,
   toolbarSlotId = PDF_TOOLBAR_SLOT_ID,
   recordFrame = true,
-  autoFit = true,
   initialPage,
   onPageChange,
   quotes = [],
@@ -1193,7 +1190,8 @@ export function PdfNoteView({
     // A remembered fit ("Breite"/"Seite") is fitted again to the pages as they are now: its zoom was the fit
     // of the layout the pages had when it was saved, which on a slow open with side pages was the layout
     // before the side pages came (136 % instead of 68 %).
-    const remembered = recallPaperView(loadPaperViewMemory(), path)
+    // The pane's own camera: the second pane and a window of its own do not take over the main pane's fit.
+    const remembered = recallPaperView(loadPaperViewMemory(), cam ? cam.memoryKey : path)
     if ((cam ? cam.recalled : remembered) && !(cam && remembered?.fit)) {
       if (cam) setCameraMode('custom')
       return
@@ -1209,7 +1207,7 @@ export function PdfNoteView({
       }
       return
     }
-    if (cam && autoFit) {
+    if (cam) {
       // First open: the page column fills the viewport width, the start page
       // sits at the top — no empty stage beside a 900px column on a wide window.
       const measured = measureFit()
@@ -1257,7 +1255,7 @@ export function PdfNoteView({
       scroller.removeEventListener('pointerdown', stop)
       scroller.removeEventListener('keydown', stop)
     }
-  }, [applyCameraZoom, autoFit, measureFit, pdf, path, setCameraMode])
+  }, [applyCameraZoom, measureFit, pdf, path, setCameraMode])
 
   // Book pane (no sheet camera): remember page + offset inside the page.
   useEffect(() => {
@@ -1320,10 +1318,17 @@ export function PdfNoteView({
 
   // The user zoomed the sheet themselves (wheel, pinch, HUD): the toolbar
   // shows that zoom and stops re-fitting on resize.
+  const seenZoomRef = useRef(cameraZoom)
   useEffect(() => {
+    const zoomed = seenZoomRef.current !== cameraZoom
+    seenZoomRef.current = cameraZoom
     if (!cameraHosted || !fit.measured) return
     const expected = expectedZoomRef.current
     if (expected !== null && Math.abs(cameraZoom - expected) <= 0.006) return
+    // Not the user's zoom: only the pane has another width now (the fit follows below), or this is still the picture from
+    // before the fit, which the camera already has. Taken for the user's, the page kept the width of the pane before.
+    if (cameraModeRef.current !== 'custom' && !zoomed) return
+    if (expected !== null && Math.abs((cameraRef.current?.liveZoom() ?? cameraZoom) - expected) <= 0.006) return
     expectedZoomRef.current = null
     const derived = pdfZoomModeForZoom(cameraZoom, fit)
     // A remembered zoom that happens to match "Breite" or "Seite" must stay
