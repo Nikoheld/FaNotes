@@ -206,7 +206,7 @@ import {
 } from './lib/pageStats'
 import { pageStatsActivity } from './lib/accountStats'
 import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
-import { runCloseSavers, unsavedStoryFiles } from './lib/closeSavers'
+import { runCloseSavers, unsavedInkPages, unsavedStoryFiles } from './lib/closeSavers'
 import { useCloseGuard, type CloseFailure } from './lib/useCloseGuard'
 import { taughtLineStored } from './lib/teachingInProgress'
 import { useUnsavedRecovery } from './lib/useUnsavedRecovery'
@@ -272,7 +272,7 @@ import {
   type SplitLayout,
 } from './lib/workspaceNav'
 import { InkPreviewLayer } from './components/InkPreviewLayer'
-import { SplitInkEditor } from './components/SplitInkEditor'
+import { SplitInkEditor, type SplitInkFlush } from './components/SplitInkEditor'
 import {
   activateNoteLink,
   linkedNoteParent,
@@ -4350,6 +4350,17 @@ export default function App({ startupBootstrap }: AppProps) {
   }))
   const toastRef = useRef(toast)
   toastRef.current = toast
+  const splitInkFlushRef = useRef<SplitInkFlush | null>(null)
+  /** Saves the ink of the second pane, which is not the open note's (`flushDrawing`). False: it is not saved, and stays on its board. */
+  const flushSplitInk = useCallback(async () => {
+    try {
+      await splitInkFlushRef.current?.flush()
+      return true
+    } catch (error) {
+      toastRef.current(error instanceof Error ? error.message : 'Handschrift konnte nicht gespeichert werden.', 'error')
+      return false
+    }
+  }, [])
   const keepTypedAside = useCallback((text: string, path: string) => asideCopies.add(path, text), [asideCopies])
 
   const flushPendingWrites = useCallback(async (options?: { keepHeld?: boolean }): Promise<boolean> => {
@@ -4422,6 +4433,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.clearTimeout(timer)
       saveTimers.current.delete(path)
     })
+    if (splitPathRef.current && belongsToEntry(splitPathRef.current) && !tabHoldsRef.current[splitPathRef.current] && !await flushSplitInk()) return false
     // Paused tabs inside the entry keep their unsaved text as conflict copies; nothing is written to their files.
     // A tab held by a running conflict resolution is released with its text saved: wait for that (bounded) first.
     const resolvingUntil = Date.now() + CONFLICT_QUIT_WAIT_MS
@@ -4436,7 +4448,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (results.some((saved) => !saved)) return false
     }
     return ![...pendingWrites.current.keys()].some((path) => belongsToEntry(path) && !tabHoldsRef.current[path])
-  }, [saveContent, tabHoldsRef])
+  }, [flushSplitInk, saveContent, tabHoldsRef])
 
   const flushSettings = useCallback(async (): Promise<boolean> => {
     for (let pass = 0; pass < 8; pass += 1) {
@@ -4464,11 +4476,11 @@ export default function App({ startupBootstrap }: AppProps) {
   const resetAppData = useCallback(async () => {
     if (settingsTimer.current) window.clearTimeout(settingsTimer.current)
     settingsTimer.current = null
-    const layersSaved = await flushDocumentLayers()
+    const layersSaved = await flushDocumentLayers() && await flushSplitInk()
     const notesSaved = layersSaved && await flushPendingWrites()
     if (!notesSaved) throw new Error('Offene Änderungen konnten nicht gespeichert werden. Der Reset wurde abgebrochen.')
     await window.fanotes.resetAppData()
-  }, [flushDocumentLayers, flushPendingWrites])
+  }, [flushDocumentLayers, flushPendingWrites, flushSplitInk])
 
   /**
    * Typed text arrives bound to the note it was typed into. Each editor passes
@@ -4536,6 +4548,10 @@ export default function App({ startupBootstrap }: AppProps) {
     return pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? ''
   }, [])
 
+  const latestNoteContent = useCallback((path: string) => (
+    pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? null
+  ), [])
+
   /**
    * Changes the text of one note, whichever note is open by now. `updateContent` writes the open note: after a wait that
    * is another one, and it got the whole text of the first.
@@ -4544,20 +4560,18 @@ export default function App({ startupBootstrap }: AppProps) {
     read: (target) => window.fanotes.readFile(target),
     write: (target, text, guard) => window.fanotes.writeFile(target, text, guard),
     inOpenNote: (target, edit) => {
-      if (activePathRef.current !== target && !tabsRef.current.some((tab) => tab.path === target)) return false
+      // Without a text of its own there is nothing to change here: the file is read.
+      if (latestNoteContent(target) === null) return false
       const text = noteContentFlushed(target)
       const next = edit(text)
       if (next !== text) updateContentFor(target, next)
       return true
     },
-  }, path, change), [noteContentFlushed, updateContentFor])
+  }, path, change), [latestNoteContent, noteContentFlushed, updateContentFor])
 
   // The eraser in pen mode also takes PDF text highlights off, undoable with the ink.
   const updateContentForRef = useRef(updateContentFor)
   updateContentForRef.current = updateContentFor
-  const latestNoteContent = useCallback((path: string) => (
-    pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? null
-  ), [])
   const pdfMarkEraseHost = useMemo(() => createPdfMarkEraseHost({
     notePath: () => activePathRef.current || null,
     pages: () => document.querySelector('.unified-note-view.is-main-pane .unified-paper.is-pdf-note')
@@ -4586,6 +4600,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (activePathRef.current === path) editorRef.current?.settleHeldTyping()
     if (splitPathRef.current === path) splitEditorRef.current?.settleHeldTyping()
     if (activePathRef.current === path && !await flushLayersNow()) return
+    // The file is gone or changed outside: nothing is written there, and the page is kept when its board closes.
+    if (splitPathRef.current === path && !tabHoldsRef.current[path] && !await flushSplitInk()) return
     // A paused tab is not written. Its unsaved text is kept as a conflict copy before the tab goes.
     const held = Boolean(tabHoldsRef.current[path])
     if (held && !await parkHeldTabRef.current(path)) return
@@ -4641,7 +4657,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (splitPathRef.current === path) splitPathRef.current = null
       setSplitPath((current) => current === path ? null : current)
     }
-  }, [flushLayersNow, prepareDocumentOpen, saveContent, tabHoldsRef])
+  }, [flushLayersNow, flushSplitInk, prepareDocumentOpen, saveContent, tabHoldsRef])
   closePreviewRef.current = async (path) => {
     // Edited, pinned, double-clicked or put into the split view meanwhile: it is no preview any more and stays.
     const still = () => tabsRef.current.some((tab) => tab.path === path && tab.preview && !tab.pinned && !tab.popout && tab.content === tab.savedContent)
@@ -8798,7 +8814,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (vaultSwitchInProgressRef.current) return
     vaultSwitchInProgressRef.current = true
     try {
-      const documentLayersSaved = await flushDocumentLayers()
+      const documentLayersSaved = await flushDocumentLayers() && await flushSplitInk()
       const [notesSaved, settingsSaved] = documentLayersSaved
         ? await Promise.all([flushPendingWrites(), flushSettings()])
         : [false, false]
@@ -8905,7 +8921,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const installUpdate = useCallback(async () => {
     try {
-      const documentLayersSaved = await flushDocumentLayers()
+      const documentLayersSaved = await flushDocumentLayers() && await flushSplitInk()
       const [notesSaved, settingsSaved] = documentLayersSaved
         ? await Promise.all([flushPendingWrites(), flushSettings()])
         : [false, false]
@@ -9039,6 +9055,9 @@ export default function App({ startupBootstrap }: AppProps) {
     return () => window.clearTimeout(timer)
   }, [])
 
+  /** Ink that is not on disk and not on the board of the open note: that of the second pane. */
+  const otherUnsavedInk = useCallback(() => new Map(unsavedInkPages().map(({ path, page }) => [path, unsentInk(page, path)] as const)), [])
+
   /** Text that is not on disk: waiting writes and paused tabs. The note in front goes along as the text to its unsaved ink. */
   const unsavedNotes = useCallback((parked: ReadonlySet<string> = new Set()): CloseFailure => {
     const tabs = new Map(tabsRef.current.map((tab) => [tab.path, tab]))
@@ -9064,8 +9083,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const page = closeInProgressRef.current && drawingDirtyRef.current ? drawingBoardRef.current?.unsavedInk(true) : null
     const pageOf = boardNoteNow(page)
     if (page && pageOf) ink.set(pageOf, unsentInk(page, pageOf))
+    for (const [path, unsent] of otherUnsavedInk()) ink.set(path, unsent)
     return { activePath: activePathRef.current, notes, ink: [...ink.values()], stories: unsavedStoryFiles() }
-  }, [asideCopies, holdBlockedInk, tabHoldsRef])
+  }, [asideCopies, holdBlockedInk, otherUnsavedInk, tabHoldsRef])
 
   // A paused tab (its file is gone or changed outside) is not written, so the main process never sees its text. It gets a
   // copy in memory, in case this window hangs before the app is closed.
@@ -9130,11 +9150,11 @@ export default function App({ startupBootstrap }: AppProps) {
     return {
       ...unsaved,
       notes: notesSaved ? unsaved.notes.map((note) => ({ ...note, unsaved: false })) : unsaved.notes,
-      ink: parts.ink ? [] : unsaved.ink,
+      ink: parts.ink ? [...otherUnsavedInk().values()] : unsaved.ink,
       failed: [...failed, ...(layersFailed && active ? [{ path: active, message: gone }] : [])],
       settings: settingsLost,
     }
-  }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, insertStepDone, tabHoldsRef, unsavedNotes])
+  }, [flushDrawing, flushPendingWrites, flushSettings, flushWorksheets, insertStepDone, otherUnsavedInk, tabHoldsRef, unsavedNotes])
 
   /** A line GlyphenWerk still reads is waited for after saving. The window stays usable meanwhile, so it then saves again. */
   const flushAndKeepTaughtLine = useCallback(async ({ sessionEnding }: CloseRequest) => {
@@ -9196,8 +9216,9 @@ export default function App({ startupBootstrap }: AppProps) {
       splitEditorRef.current?.settleHeldTyping()
       // A text box is unsaved while it waits for its debounce and while a write is still running.
       const boxesUnsaved = rescueBoxes()
-      const unsaved = pendingWrites.current.size > 0 || asideCopies.unwritten().length > 0 || drawingDirtyRef.current || worksheetDirtyIdsRef.current.size > 0 || boxesUnsaved
+      const unsaved = pendingWrites.current.size > 0 || asideCopies.unwritten().length > 0 || drawingDirtyRef.current || worksheetDirtyIdsRef.current.size > 0 || boxesUnsaved || Boolean(splitInkFlushRef.current?.unsaved())
       if (!unsaved) return
+      void flushSplitInk()
       void flushDocumentLayers().then(() => flushPendingWrites()).catch(() => undefined)
       event.preventDefault()
       event.returnValue = ''
@@ -9727,7 +9748,13 @@ export default function App({ startupBootstrap }: AppProps) {
     if (session !== vaultSessionGenerationRef.current) return result
     if (notePath) {
       const tab = tabsRef.current.find((candidate) => candidate.path === notePath)
-      const currentContent = pendingWrites.current.get(notePath) ?? tab?.content ?? ''
+      const currentContent = pendingWrites.current.get(notePath) ?? tab?.content
+      // The tab has closed while the ink was being saved: nobody here knows the text any more. The mark goes into what the
+      // file holds, or nowhere: the ink is found without it, and the next save of the page adds it.
+      if (currentContent === undefined) {
+        if (!isPdfNotePath(notePath)) await changeNoteText(notePath, (text) => attachNoteInk(text, asset.id)).catch((error: unknown) => console.warn('FaNotes: the mark of the ink was not added:', error))
+        return result
+      }
       const nextContent = attachNoteInk(currentContent, asset.id)
       if (nextContent !== currentContent) {
         pendingWrites.current.set(notePath, nextContent)
@@ -9747,7 +9774,7 @@ export default function App({ startupBootstrap }: AppProps) {
     // The file had strokes of another device, and has them beside ours now: the open board takes them in too.
     if (asset.arrivedInk && notePath) bringInkRef.current(notePath, { savedJson: payload.drawingJson })
     return result
-  }, [editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
+  }, [changeNoteText, editableShareOwns, pushEditableShare, recordInkSnapshotFor, saveContent, tabHoldsRef])
   /** Every ink save of the app. A board names its note; the note that is open counts only for one that does not. */
   const saveDrawingAssetUntracked = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null) => {
     const note = notePathOverride ?? inkSaveNote(payload.notePath, activePath)
@@ -9875,8 +9902,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       if (!targetPath) return
-      if (activePathRef.current === targetPath) {
-        const tab = tabsRef.current.find((item) => item.path === targetPath)
+      if (activePathRef.current === targetPath && latestNoteContent(targetPath) !== null) {
         const currentContent = noteContentFlushed(targetPath)
         const nextContent = attachWorksheet(currentContent, document.id)
         updateContentFor(targetPath, nextContent)
@@ -9895,15 +9921,14 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       setWorksheetImportBusy(false)
     }
-  }, [activeTab, changeNoteText, noteContentFlushed, openNote, refreshTree, settings.defaultFolder, toast, updateContentFor, worksheetImportBusy])
+  }, [activeTab, changeNoteText, latestNoteContent, noteContentFlushed, openNote, refreshTree, settings.defaultFolder, toast, updateContentFor, worksheetImportBusy])
 
   const attachImportedWorksheet = useCallback(async (document: WorksheetDocument) => {
     const targetPath = activePathRef.current
-    if (!targetPath) {
+    if (!targetPath || latestNoteContent(targetPath) === null) {
       toast('Öffne zuerst eine Notiz, dann Bild einfügen.', 'info')
       return
     }
-    const tab = tabsRef.current.find((item) => item.path === targetPath)
     const currentContent = noteContentFlushed(targetPath)
     const nextContent = attachWorksheet(currentContent, document.id)
     updateContentFor(targetPath, nextContent)
@@ -9911,7 +9936,7 @@ export default function App({ startupBootstrap }: AppProps) {
       ? current
       : { key: current.key + 1, documents: [...current.documents, document] })
     toast(/^(bild|image|eingefügt|pasted)(\s|\d|\.|$)/iu.test(document.title.trim()) ? 'Bild eingefügt.' : `„${document.title}“ eingefügt.`, 'success')
-  }, [noteContentFlushed, toast, updateContentFor])
+  }, [latestNoteContent, noteContentFlushed, toast, updateContentFor])
 
   /**
    * Where a new picture lands on the sheet: centred on the drop point, or on the middle of what the reader sees.
@@ -12757,7 +12782,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     )}
                     {drawingOpen && focusedPane === 'split' && loadSplitInk ? (
                       <SafeBoundary name="Handschrift (zweite Spalte)" fallbackTitle="Die zweite Stiftebene ist abgestürzt">
-                        <SplitInkEditor path={splitTab.path} noteName={noteName(splitTab.path)} title={splitTab.title} load={loadSplitInk} settings={settings} paper={normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} onSaveDrawing={saveDrawingAsset} />
+                        <SplitInkEditor path={splitTab.path} noteName={noteName(splitTab.path)} title={splitTab.title} load={loadSplitInk} settings={settings} paper={normalizePaperStyle(notePaperByPath[splitTab.path] ?? settings.paperStyle)} onSaveDrawing={saveDrawingAsset} flushRef={splitInkFlushRef} />
                       </SafeBoundary>
                     ) : loadSplitInk && (
                       <SafeBoundary name="Handschrift (zweite Spalte)" fallbackTitle="Die Handschrift-Vorschau ist abgestürzt">

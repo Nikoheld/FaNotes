@@ -7762,7 +7762,11 @@ function registerIpcHandlers() {
           // text in the very file that is rewritten: that one simply stays.
           const markdownPath = noteMarkdownSourcePath(notePath)
           const ownText = markdownPath === famdRelativePath
-          inkSaved = await queueFileWrite(famdTarget, () => writeFamdCompanion(notePath, ownText ? null : async () => stripFamdPayload((await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''), drawingDocument, {
+          inkSaved = await queueFileWrite(famdTarget, () => writeFamdCompanion(notePath, ownText ? null : async () => {
+            const prose = await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))
+            // The text file is gone: the text in the companion is the last copy of it, and stays.
+            return prose === null ? null : stripFamdPayload(prose)
+          }, drawingDocument, {
             held: true,
             heldQueueTarget: famdTarget,
             ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
