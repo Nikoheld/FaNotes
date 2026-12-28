@@ -987,7 +987,7 @@ try {
     const app = new App(vault)
     await vault.create('Bio/X.fanote', SHARED, NATIVE)
     const id = await app.shareLive('Bio/X.md')
-    await vault.put('Bio/X.famd', 'GEHEIM')
+    await vault.put('Bio/X.famd', famd.serializeFamd('GEHEIM', { updatedAt: NATIVE, ink: { schemaVersion: 1, title: 'Handschrift', sourceWidth: 900, sourceHeight: 1273, strokes: strokesOf(9) } }))
     await vault.edit('Bio/X.md', `${SHARED}Zellwand\n`)
     await app.save()
     if (shareSource) ok('foreign handwriting under the same name: the link waits', app.record(id).paused === 'other' && !(await shown(id)).includes('Zellwand'), app.record(id).paused)
