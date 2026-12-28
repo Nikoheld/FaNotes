@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { DrawingBoard } from './DrawingBoard'
-import type { DrawingBoardHandle, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
+import type { DrawingBoardHandle, DrawingBoardProps, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
 import { registerCloseSaver } from '../lib/closeSavers'
 import { readUntilItWorks, splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
 import { externalInkRetryDelay } from '../lib/inkExternalReload'
@@ -18,6 +18,7 @@ export function SplitInkEditor({
   settings,
   paper,
   onSaveDrawing,
+  onUnsavedInk,
   flushRef,
 }: {
   path: string
@@ -28,6 +29,7 @@ export function SplitInkEditor({
   settings: AppSettings
   paper?: PaperStyle
   onSaveDrawing: (payload: DrawingSavePayload, notePath: string) => Promise<DrawingSaveResult>
+  onUnsavedInk: DrawingBoardProps['onUnsavedInk']
   /** What the rest of the app asks before the note or the app closes; null while no board is shown here. */
   flushRef: { current: SplitInkFlush | null }
 }) {
@@ -128,6 +130,7 @@ export function SplitInkEditor({
       onInsertMarkdown={() => false}
       onSettingsChange={() => undefined}
       onDirtyChange={noteDirty}
+      onUnsavedInk={onUnsavedInk}
       onOpenGlyphenWerk={() => undefined}
     />
   )
