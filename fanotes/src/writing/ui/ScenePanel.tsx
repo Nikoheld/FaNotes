@@ -8,6 +8,7 @@ import type { BibleEntry } from '../model/bible'
 import type { Snapshot } from '../model/snapshots'
 import type { BinderNode } from '../model/types'
 import { LABEL_COLORS, PovSelect, StatusSelect } from './BoardViews'
+import { StoryInput, StoryTextarea } from './StoryField'
 import { L, formatNumber } from './i18n'
 import { getUiDateLocale } from '../../i18n'
 
@@ -60,8 +61,8 @@ export function ScenePanel({ node, words, characters, places, stamps, onPatch, o
     <div className="wm-inspector-body">
       <section>
         <h4>{L('Szene', 'Scene')}</h4>
-        <input className="wm-input-text" value={node.title} aria-label={L('Titel', 'Title')} data-i18n-ignore onChange={(event) => onPatch({ title: event.target.value })} />
-        <textarea className="wm-input-text" rows={4} value={node.synopsis ?? ''} aria-label={L('Zusammenfassung', 'Synopsis')} placeholder={L('Zusammenfassung', 'Synopsis')} data-i18n-ignore onChange={(event) => onPatch({ synopsis: event.target.value || undefined })} />
+        <StoryInput className="wm-input-text" value={node.title} aria-label={L('Titel', 'Title')} data-i18n-ignore onText={(title) => onPatch({ title })} />
+        <StoryTextarea className="wm-input-text" rows={4} value={node.synopsis ?? ''} aria-label={L('Zusammenfassung', 'Synopsis')} placeholder={L('Zusammenfassung', 'Synopsis')} data-i18n-ignore onText={(text) => onPatch({ synopsis: text || undefined })} />
         <div className="wm-inline">
           <StatusSelect value={node.status} onChange={(status) => onPatch({ status })} />
           <PovSelect value={node.pov} characters={characters} onChange={(pov) => onPatch({ pov })} />
