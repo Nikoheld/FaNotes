@@ -75,8 +75,8 @@ export function SplitInkEditor({
   const document = ready.document
   return (
     <DrawingBoard
-      ref={boardRef}
       key={noteName}
+      ref={boardRef}
       settings={settings}
       drawingId={document?.id}
       initialDrawingJson={document?.drawingJson}
