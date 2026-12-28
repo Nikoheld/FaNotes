@@ -11,18 +11,16 @@
 // short insert of the other side is never taken for the same edit, nothing of either side is lost.
 // Run: node scripts/check-restore-once.mjs
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
 import { createServer } from 'vite'
 import * as Y from 'yjs'
 import { noFileWatcher } from './lib/vite-no-watch.mjs'
+import { tempFolder } from './lib/temp-folder.cjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const server = await createServer({
   root, appType: 'custom', logLevel: 'error',
-  cacheDir: mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'fanotes-restore-once-vite-')),
+  cacheDir: tempFolder('fanotes-restore-once-vite-'),
   server: { middlewareMode: true, hmr: false, ws: false },
   optimizeDeps: { noDiscovery: true, entries: [] },
   plugins: [noFileWatcher()],

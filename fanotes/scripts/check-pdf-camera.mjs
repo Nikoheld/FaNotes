@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, writeFileSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { PassThrough } from 'node:stream'
+import { tempFolder } from './lib/temp-folder.cjs'
 
 // PDF toolbar zoom is the sheet camera: "Breite" fills the viewport width on
 // first open (no empty stage beside a 900px column), "Seite" shows one whole
@@ -208,7 +208,7 @@ assert.match(css, /\.unified-note-view\.is-pdf-note \.paper-sheet-plane \{\s*bac
     for (let index = 0; index < bytes; index += 1) out[index] = (index * 31 + (index >>> 12)) & 255
     return out
   }
-  const stub = join(mkdtempSync(join(tmpdir(), 'fanotes-pdfium-')), 'fanotes-pdfium')
+  const stub = join(tempFolder('fanotes-pdfium-'), 'fanotes-pdfium')
   writeFileSync(stub, '#!/bin/sh\nexit 0\n')
   chmodSync(stub, 0o755)
   process.env.FANOTES_PDFIUM_BIN = stub

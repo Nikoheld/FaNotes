@@ -2,13 +2,13 @@
 
 const fs = require('node:fs')
 const http = require('node:http')
-const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
+const { tempFolder } = require('./lib/temp-folder.cjs')
 
 const root = path.resolve(__dirname, '..')
 const dist = path.join(root, 'dist')
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-i18n-check-'))
+const temporary = tempFolder('fanotes-i18n-check-')
 const profile = path.join(temporary, 'chromium')
 const screenshots = path.join(temporary, 'screenshots')
 const timeoutMs = 30_000
