@@ -38,7 +38,7 @@ class KantiPdfSwapTest {
         // Nothing but reading the whole PDF before every save shows this.
         "small first-stroke hashed swap-same-size-same-time" to "INK-ON-OTHER-PDF Scan.pdf strokes=[3, 4, 5]",
         // Touched before its content was read: in doubt the work goes to a recovery copy, nothing is lost.
-        "large first-stroke right-after-open touch" to "COPY-WITHOUT-REASON copies=0 recovery=1; MESSAGE The PDF of this note is missing.",
+        "large first-stroke right-after-open touch" to "COPY-WITHOUT-REASON copies=0 recovery=1; MESSAGE FaNotes konnte nicht prüfen, ob das noch dasselbe PDF ist.",
     )
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()

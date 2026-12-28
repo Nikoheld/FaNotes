@@ -112,7 +112,10 @@ private val FRAGMENTS = Regex(
 private val EXACT = mapOf(
     ch.fasrv.fanotes.vault.INK_PENDING_MESSAGE to R.string.note_ink_pending_saved,
     ch.fasrv.fanotes.vault.FANOTE_DAMAGED_COPY_MESSAGE to R.string.fanote_damaged_not_copied,
+    "Das PDF zu dieser Notiz fehlt." to R.string.phrase_pdf_missing,
     "Entschuldigung läuft ab" to R.string.phrase_excuse_expires,
+    "FaNotes konnte nicht prüfen, ob das noch dasselbe PDF ist." to R.string.phrase_pdf_unchecked,
+    "Unter diesem Namen liegt jetzt ein anderes PDF." to R.string.phrase_pdf_other,
     "Verspätung" to R.string.commute_alert_delay,
     "Fällt aus" to R.string.commute_alert_cancelled,
     "Anschluss verpasst" to R.string.commute_alert_missed,

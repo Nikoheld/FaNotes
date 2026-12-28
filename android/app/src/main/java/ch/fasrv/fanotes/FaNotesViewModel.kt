@@ -208,7 +208,7 @@ private const val SWITCH_WAIT_MS = 15_000L
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
 internal const val PHOTO_IMPOSSIBLE_NOTICE = "Das Foto kann nicht aufgenommen werden. Schaffe zuerst Speicherplatz."
 private const val PHOTO_WAITS_NOTICE = "Das Foto gehört zu einem anderen Ordner. Es wird eingefügt, sobald dieser wieder geöffnet ist."
-internal const val WORK_KEPT_NOTICE = "Die Notiz konnte nicht gespeichert werden. Deine Arbeit liegt in einer Sicherungskopie auf diesem Tablet: Befehl „Sicherungskopien“."
+internal const val WORK_KEPT_NOTICE = "„{1}“ konnte nicht gespeichert werden. Deine Arbeit liegt in einer Sicherungskopie auf diesem Tablet: Befehl „Sicherungskopien“."
 internal const val RECOVERY_RESTORED_NOTICE = "Als neue Notiz geöffnet. Die Sicherungskopie bleibt, bis du sie löschst."
 internal const val RECOVERY_PARTIAL_NOTICE = "Nicht alles ließ sich wiederherstellen. Die neue Notiz enthält, was lesbar war. Die Sicherungskopie bleibt."
 internal const val RECOVERY_NOTHING_NOTICE = "In dieser Sicherungskopie ist nichts lesbar. Sie bleibt, bis du sie löschst."
@@ -2157,7 +2157,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 message.value = "Diese Notiz wurde inzwischen anderswo geändert. Deine Version liegt in „${error.conflictPath.substringAfterLast('/')}“."
             } catch (error: Exception) {
                 graph.deviceJournal.saveFailed(path, error)
-                message.value = if (WorkCopy().write(left.note, left.text, left.document)) WORK_KEPT_NOTICE else SAVE_FAILED_NOTICE
+                message.value = if (WorkCopy().write(left.note, left.text, left.document)) workKept(left.note.title) else SAVE_FAILED_NOTICE
             } finally {
                 hold.release()
             }
@@ -2323,6 +2323,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     return
                 } catch (error: Exception) {
                     if (error !is kotlinx.coroutines.CancellationException) graph.deviceJournal.saveFailed(note.path, error)
+                    // The note was left meanwhile, with this very work in its recovery copy: the notice says so already, and the
+                    // state shown is the next note's by now. Newer work, or any other end of the autosave, is told as always.
+                    if (!untilUnchanged && revision <= takenOver) throw kotlinx.coroutines.CancellationException("The work is in the recovery copy.")
                     // A cancelled save is not a failure: the newer save that cancelled it writes the note.
                     savePhase.value = if (error is kotlinx.coroutines.CancellationException) "saving" else "error"
                     // The moved boxes were not written; keep them pending for the retry.
@@ -2387,6 +2390,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var workCopy = WorkCopy()
     private var splitWorkCopy = WorkCopy()
 
+    /** Up to which edit ([editRevision]) the work of a left note is in its recovery copy: an autosave of it that fails later says nothing. */
+    private var takenOver = -1
+
+    /** The same for the split, by [splitSaveGeneration]; saved work counts too. */
+    private var splitTakenOver = -1
+
+    private fun workKept(title: String) = ch.fasrv.fanotes.desk.chromeFormat(WORK_KEPT_NOTICE, title) { ch.fasrv.fanotes.desk.ChromeText.ui(it) }
+
     /** The note that was given up to its recovery copy, until another one is shown. */
     private var keptAway: String? = null
 
@@ -2414,7 +2425,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 unsaved.value = false
                 graph.busy.clear(EDITOR_BUSY_OWNER)
                 saveErrorNotice = null
-                message.value = WORK_KEPT_NOTICE
+                takenOver = revision
+                message.value = workKept(note.title)
                 return
             }
         }
@@ -2445,7 +2457,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (generation != splitSaveGeneration) continue
                 splitUnsaved.value = false
-                message.value = WORK_KEPT_NOTICE
+                splitTakenOver = generation
+                message.value = workKept(note.title)
                 return true
             }
         }
@@ -3017,6 +3030,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (++rounds > SAVE_ROUNDS) throw IllegalStateException(SAVE_FAILED_NOTICE)
             val generation = splitSaveGeneration
             writeSplit(note, splitMarkdown.value, splitSession.document)
+            splitTakenOver = generation
             // Work done during the write is in the next round.
             if (generation == splitSaveGeneration) {
                 splitUnsaved.value = false
@@ -3555,7 +3569,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     saveToLeave()
                     val unsavedSplit = splitNote.takeIf { splitUnsaved.value }
                     if (!leaveSplit()) return@launch stay()
-                    if (unsavedSplit != null && message.value == WORK_KEPT_NOTICE) splitKept = splitNote
+                    if (unsavedSplit != null && message.value == workKept(unsavedSplit.title)) splitKept = splitNote
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -7603,9 +7617,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         scheduleSplitSave()
                         return@launch
                     }
-                    message.value = WORK_KEPT_NOTICE
+                    message.value = workKept(leaving.title)
                     written = false
                 }
+                splitTakenOver = generationBefore
                 if (generation != splitGeneration) return@launch
                 // Work done during the write is in the next round.
                 if (splitSaveGeneration == generationBefore) {
@@ -7740,6 +7755,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
                 } catch (error: Exception) {
+                    // As in the main view ([takenOver]).
+                    if (generation <= splitTakenOver) return@launch
                     // A full disk or a folder that went away: say so once and retry, instead of ending the app (A-12).
                     if (!noticed) {
                         noticed = true
@@ -9267,6 +9284,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         /** Where a note is read for the page: not where the tree is read, a note opens while the tree is still under way. */
         @androidx.annotation.VisibleForTesting
         internal var noteIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+
+        /** For tests: the time the calendar's reminder line goes by. */
+        @Volatile internal var reminderClock: () -> java.time.ZonedDateTime = java.time.ZonedDateTime::now
     }
 }
 

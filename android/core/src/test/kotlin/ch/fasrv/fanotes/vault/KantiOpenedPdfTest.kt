@@ -21,7 +21,7 @@ class KantiOpenedPdfTest {
         "hashed first-stroke swap-same-size-same-time" to "INK-ON-OTHER-PDF Scan.pdf",
         "unhashed first-stroke swap-same-size-same-time" to "INK-ON-OTHER-PDF Scan.pdf",
         // Touched before its content was read: in doubt nothing is written here, the editor keeps a recovery copy.
-        "unhashed first-stroke touch" to "COPY-WITHOUT-REASON refused:IllegalStateException:The PDF of this note is missing. copies=0",
+        "unhashed first-stroke touch" to "COPY-WITHOUT-REASON refused:IllegalStateException:FaNotes konnte nicht prüfen, ob das noch dasselbe PDF ist. copies=0",
     )
 
     private fun pdf(file: File, mark: String, size: Long) {

@@ -86,7 +86,7 @@ class LeaveUnsavedNoteTest {
         val row = "$name, $pdf: left ${away()}, strokes in recovery copies ${recovered()}, in the note ${saved()}, notice ${model.message.value?.take(60)}"
         println("LEAVE $row")
         assertEquals("nothing of it beside no PDF", false, pdf == Pdf.DELETED && File(folder, "Scan.famd").exists())
-        val kept = if (pdf == Pdf.TOUCHED) saved() == 1 else recovered() == 1 && model.message.value.orEmpty().startsWith("Die Notiz konnte nicht gespeichert werden.")
+        val kept = if (pdf == Pdf.TOUCHED) saved() == 1 else recovered() == 1 && model.message.value == KEPT
         return if (away() && kept) null else row
     }
 
@@ -148,4 +148,78 @@ class LeaveUnsavedNoteTest {
             assertEquals(1, model.session.document.strokes.size)
         } finally { store.delete() }
     }
+
+    /** Holds the saves of [path]: each asks this once, right before it writes. Its first [gates] wait for theirs, [broken] ones fail. */
+    private inner class Held(private val path: String, private val inner: VaultIo, count: Int, private val broken: String = "") : VaultIo by inner {
+        val saves = java.util.concurrent.atomic.AtomicInteger()
+        val gates = List(count) { java.util.concurrent.CountDownLatch(1) }
+        override fun isReadOnly(path: String): Boolean {
+            if (path == this.path) gates.getOrNull(saves.getAndIncrement())?.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            return path == broken || inner.isReadOnly(path)
+        }
+        init { graph.vault = this; graph.store = NoteStore(this, graph::noteSaved) }
+    }
+    private fun rest() = repeat(20) { idle(50); Thread.sleep(10) }
+
+    /**
+     * The autosave comes due while the save on leaving runs. It waits for that one and fails too, after the note was given up to its
+     * copy: the notice that names note and copy stays, and the next note starts clean. A failure of its own still shows there.
+     */
+    @Test fun anAutosaveThatFailsAfterTheNoteWasLeftSaysNothing() {
+        unsaved(Pdf.TOUCHED_UNREAD, split = false)
+        val held = Held("Scan.famd", graph.vault, 2, broken = "Eins.md")
+        model.openPath("Eins.md")
+        settle("the save on leaving runs") { held.saves.get() == 1 }
+        idle(10_000)
+        assertEquals("the autosave waits", 1, held.saves.get())
+        held.gates[0].countDown()
+        settle("the note is given up to its copy, the autosave runs") { held.saves.get() == 2 && model.message.value == KEPT }
+        held.gates[1].countDown()
+        settle("the other note") { model.open.value?.path == "Eins.md" && model.openJob?.isCompleted == true }
+        rest()
+        assertEquals(KEPT, model.message.value)
+        assertEquals("the next note starts clean", "saved", model.savePhase.value)
+        assertEquals(1, recovered())
+        model.message.value = null
+        model.updateMarkdown("# Eins\nneu\n")
+        settle("its own failure shows") { model.savePhase.value == "error" && model.message.value != null }
+    }
+
+    /** The autosave runs already when the user draws on: it is cancelled for that, the note is not left, and its failure is told. */
+    @Test fun anAutosaveCancelledByNewerWorkTellsItsFailure() {
+        unsaved(Pdf.TOUCHED_UNREAD, split = false)
+        val held = Held("Scan.famd", graph.vault, 2)
+        settle("the autosave runs") { idle(500); held.saves.get() == 1 }
+        stroke(model.session, 0.3); model.inkEdited()
+        model.message.value = null
+        held.gates[0].countDown()
+        val end = System.currentTimeMillis() + 10_000
+        // Without any time for the next autosave.
+        while (System.currentTimeMillis() < end && model.message.value == null) { idle(); Thread.sleep(10) }
+        assertEquals(1, held.saves.get())
+        assertEquals(ch.fasrv.fanotes.vault.PDF_UNCHECKED, model.message.value)
+        assertEquals("error", model.savePhase.value)
+        assertEquals("Scan.pdf", model.open.value?.path)
+        held.gates[1].countDown()
+        settle("all of it is in the copy") { model.openPath("Eins.md"); recovered() == 2 }
+    }
+
+    /** The same in the split: left for another note while its autosave waits. */
+    @Test fun aLateAutosaveOfTheSplitSaysNothing() {
+        unsaved(Pdf.TOUCHED_UNREAD, split = true)
+        File(folder, "Neu2.md").writeText("# Neu2\n")
+        val held = Held("Scan.famd", graph.vault, 2)
+        settle("the autosave runs") { idle(500); held.saves.get() == 1 }
+        model.loadSplit("Neu2.md")
+        rest()
+        held.gates[0].countDown()
+        settle("the save on leaving runs") { held.saves.get() == 2 }
+        held.gates[1].countDown()
+        settle("the other note") { model.splitPath.value == "Neu2.md" }
+        rest()
+        assertEquals(KEPT, model.message.value)
+        assertEquals(1, recovered())
+    }
+
+    private companion object { val KEPT = WORK_KEPT_NOTICE.replace("{1}", "Scan") }
 }
