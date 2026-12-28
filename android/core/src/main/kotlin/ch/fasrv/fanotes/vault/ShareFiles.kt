@@ -6,7 +6,7 @@ import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
 
 /**
  * What a link takes from a loose note: [files] (archive entry -> vault path) are the only ones it reads. [inkLeftOut]: handwriting of
- * the name stays out that is a PDF's or may be this PDF's own, and the owner is told. [shared]: a PDF and a text note have the name.
+ * the name stays out of this text note's link because it is the PDF's, and the owner is told. [shared]: a PDF and a text note have the name.
  */
 data class ShareFiles(
     val files: Map<String, String>,
@@ -21,30 +21,38 @@ data class ShareFiles(
 
 /**
  * The files a link of the note at [main] takes. The one place that says so: the proof and the upload both ask it. A PDF and texts of
- * one name share `X.famd`: whose it is, 11.3 says ([famdName]), and who takes it into a link, the table of 11.6. In doubt the text
- * note does, as it shows it. Throws for a text note while a file of the name cannot be read: nothing of it is sent then.
+ * one name share `X.famd`: whose it is, 11.3 says ([famdName]). It stays out only where it is certainly another one's, as in the
+ * computer and web app (`shareOwner.ts`): while it is unclear, a PDF shows it too, so its link does (11.6 has "alone" there, for when
+ * the PDF does not show it any more). Throws while a file of the name cannot be read: nothing is sent then.
  * [awaited] as for [famdOwner].
  */
 fun shareFilesOf(io: VaultIo, main: String, awaited: Collection<String> = emptyList()): ShareFiles {
     val files = looseContentFiles(io, main)
     if (main.endsWith(FAMD_EXTENSION, ignoreCase = true)) return ShareFiles(files)
+    // An archive has its own handwriting: a loose `.famd` of its name never goes along, not even in doubt.
+    if (isFanotePath(main)) return ShareFiles(files - ENTRY_NOTE_FAMD, famdStays = true)
     fun with(famd: String) = if (files[ENTRY_NOTE_FAMD] == famd) files else files + (ENTRY_NOTE_FAMD to famd)
     val without = files - ENTRY_NOTE_FAMD
     val name = famdName(io, main, awaited, onlyAsked = true)
         ?: return companionPath(main, FAMD_EXTENSION).let { ShareFiles(if (io.exists(it)) with(it) else without) }
     val answer = name.answer
+    if (answer.unreadable) throw java.io.IOException("Whose handwriting the name of $main has cannot be read")
+    val famd = name.famd ?: return ShareFiles(without, shared = true)
     val pdf = main.endsWith(".pdf", ignoreCase = true)
-    if (!pdf && answer.unreadable) throw java.io.IOException("Whose handwriting the name of $main has cannot be read")
-    val famd = name.famd
-    if (famd != null && (if (pdf) name.goesWithPdf() else name.goesWithNote(main))) return ShareFiles(with(famd), shared = true)
-    val leftOut = if (pdf) answer.unreadable || answer.owner == FamdSide.UNCLEAR && name.holdsMarks else answer.owner == FamdSide.PDF && name.holdsMarks
-    return ShareFiles(without, inkLeftOut = leftOut, shared = true, famdStays = famd != null || answer.unreadable)
+    // Certainly another one's. While it is unclear, it goes along with both: the PDF still shows it too.
+    val another = when (answer.owner) {
+        FamdSide.NOTE -> pdf || !name.goesWithNote(main)
+        FamdSide.PDF -> !pdf
+        FamdSide.UNCLEAR -> false
+    }
+    if (!another) return ShareFiles(with(famd), shared = true)
+    return ShareFiles(without, inkLeftOut = answer.owner == FamdSide.PDF && name.holdsMarks, shared = true, famdStays = true)
 }
 
 /** Whether [taken] still holds for [main] after its files were read: the handwriting can have changed hands meanwhile, or come only then. */
 fun stillTaken(io: VaultIo, main: String, taken: ShareFiles, awaited: Collection<String> = emptyList()): Boolean {
     if (taken.shared) return shareFilesOf(io, main, awaited) == taken
-    if (main.endsWith(FAMD_EXTENSION, ignoreCase = true)) return true
+    if (main.endsWith(FAMD_EXTENSION, ignoreCase = true) || isFanotePath(main)) return true
     val others = if (main.endsWith(".pdf", ignoreCase = true)) listOf(".md", ".markdown", ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) else listOf(".pdf")
     return others.none { io.exists(companionPath(main, it)) } && (ENTRY_NOTE_FAMD in taken.files || !io.exists(companionPath(main, FAMD_EXTENSION)))
 }

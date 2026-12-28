@@ -657,6 +657,10 @@ class NoteStore(
         if (exact && sidecar != null && !tooLarge && extension != ".pdf" && stored == null && marker != null && copy !is InkCopy.Page) {
             throw java.io.IOException("The handwriting of $normalized could not be read")
         }
+        // What lies beside it is damaged, whatever the text says: a PDF has none, and a text may have lost its ink line.
+        if (exact && sidecar != null && !tooLarge && extension != FAMD_EXTENSION && famdFound && famd?.payload == null) {
+            throw java.io.IOException("The handwriting beside $normalized is damaged")
+        }
         // A marker is only written together with its sidecar, so a marker without one means it has not arrived.
         val inkPending = copy === InkCopy.Unreadable ||
             sidecar != null && !tooLarge && extension != ".pdf" && extension != FAMD_EXTENSION && !famdFound && embedded == null && marker != null && copy !is InkCopy.Page

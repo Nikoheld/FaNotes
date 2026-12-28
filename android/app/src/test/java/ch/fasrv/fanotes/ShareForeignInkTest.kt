@@ -96,15 +96,13 @@ class ShareForeignInkTest {
     }
 
     @Test
-    fun inDoubtTheNoteIsSharedAsItShowsItself() {
-        // Nothing says whose it is: the note shows it, so its link does, without a hint. The PDF goes without, and its owner is told.
+    fun inDoubtBothAreSharedAsTheyShowThemselves() {
+        // Nothing says whose it is: both show it, so both links do, without a hint.
         file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "")
         assertEquals("A/Skript.md=Getippt [1, 1]", share("A/Skript.md"))
-        assertEquals("A/Skript.pdf= [0, 0]", share("A/Skript.pdf"))
+        assertEquals("A/Skript.pdf= [1, 1]", share("A/Skript.pdf"))
         assertEquals("A/Skript.md=Getippt [1, 1]", share("A", folder = true))
-        assertEquals(emptyList<String>(), messages("A/Skript.md"))
-        assertEquals(emptyList<String>(), messages("A"))
-        assertEquals(listOf(SHARE_INK_LEFT_OUT), messages("A/Skript.pdf"))
+        for (root in listOf("A/Skript.md", "A/Skript.pdf", "A")) assertEquals(root, emptyList<String>(), messages(root))
         // The ink line names the note, though its text has changed since.
         file("C/Skript.md").writeText("<!-- fanotes-ink:abc-1 -->\nNeuer Text\n"); pdf("C/Skript.pdf"); ink("C/Skript.famd", "Alter Text", id = "abc-1")
         assertEquals("C/Skript.md=Neuer Text [1, 1]", share("C/Skript.md"))
@@ -195,17 +193,51 @@ class ShareForeignInkTest {
         }, "C/Skript.md")
     }
 
-    /** What cannot be read decides nothing: the text is not sent. */
+    /** What cannot be read decides nothing: neither of the two is sent, the server keeps the last version. */
     @Test
-    fun aNoteIsNotSentWhileAFileOfItsNameCannotBeRead() {
+    fun nothingIsSentWhileAFileOfTheNameCannotBeRead() {
         val folder = graph.vault
         file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "Getippt")
         val noInk = object : VaultIo by folder { override fun read(path: String) = if (path == "A/Skript.famd") null else folder.read(path) }
         val noList = object : VaultIo by folder { override fun list(directory: String) = throw java.io.IOException("gone") }
         for (io in listOf(noInk, noList)) {
-            nothingSent("alone", io, folder, "A/Skript.md")
+            nothingSent("the note", io, folder, "A/Skript.md")
+            nothingSent("the PDF", io, folder, "A/Skript.pdf")
             assertEquals("in a folder", null, runCatching { shareNotesOf(io, NoteStore(folder), "A", true) }.getOrNull())
         }
         assertEquals("else it goes", 1, shareNotesOf(folder, NoteStore(folder), "A", true).size)
+    }
+
+    @Test
+    fun anArchiveIsSharedWithoutALooseFamdOfItsName() {
+        for (withPdf in listOf(false, true)) {
+            val at = if (withPdf) "A" else "B"
+            file("$at/Skript.fanote").writeBytes(ch.fasrv.fanotes.vault.newMarkdownFanote("Skript", "Getippt\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("Test", "1", "android"), "2026-01-01T00:00:00.000Z"))
+            if (withPdf) pdf("$at/Skript.pdf")
+            ink("$at/Skript.famd", "")
+            assertEquals("$at/Skript.md=Getippt [0, 0]", share("$at/Skript.fanote"))
+        }
+    }
+
+    /** Damaged handwriting: the link keeps the last good version, and the owner hears why nothing goes out. */
+    @Test
+    fun damagedHandwritingKeepsTheLastGoodVersion() {
+        file("A/Skript.md").writeText("Getippt\n"); pdf("A/Skript.pdf"); ink("A/Skript.famd", "", onPdf = true)
+        pdf("B/Allein.pdf"); ink("B/Allein.famd", "", onPdf = true)
+        val roots = listOf("A/Skript.md", "A/Skript.pdf", "B/Allein.pdf")
+        for (root in roots) share(root)
+        val good = server.uploads.size
+        for (path in listOf("A/Skript.famd", "B/Allein.famd")) file(path).let { it.writeText(it.readText().dropLast(40)) }
+        for (root in roots) service.noteSaved(root)
+        settle("each link says that it is not updated") { service.shares.value.all { it.notUpdated } }
+        assertEquals("nothing went out", good, server.uploads.size)
+        for (root in roots) {
+            service.openDialog(root, false)
+            service.publish(ShareMode.LIVE)
+            settle("the reason") { service.dialog.value?.error != null }
+            assertEquals("„${root.substringAfterLast('/')}“ konnte nicht gelesen werden. Es wurde nichts gesendet.", service.dialog.value?.error)
+            service.closeDialog()
+        }
+        assertEquals("nothing went out", good, server.uploads.size)
     }
 }
