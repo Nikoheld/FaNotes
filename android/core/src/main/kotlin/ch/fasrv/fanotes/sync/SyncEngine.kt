@@ -733,6 +733,7 @@ class SyncEngine(
         stopCycleAndWait()
         // Large downloads waiting belong to the other vault, and so do their parts.
         backgroundQueue.clear()
+        waitingPaths.clear()
         declinedBackground.clear()
         retries.clear()
         runCatching { sweepDownloads() }
@@ -1898,6 +1899,7 @@ class SyncEngine(
                 break
             }
             val result = applyRemote(entry, idIndex, syncKeys, currentHost, active, table)
+            if (result.result == "skipped" && !entry.deleted) result.path?.let { waitingPaths[entry.id] = it }
             if (result.result == "conflict") conflicts += 1
             if ((result.result == "written" || result.result == "conflict") && result.path != null) written += result.path
             if (result.result == "removed" && result.path != null) removed += result.path
@@ -3987,6 +3989,7 @@ class SyncEngine(
     }
 
     private fun forgetSkip(table: EngineState, id: String) {
+        waitingPaths.remove(id)
         table.skipped.removeAll { it.id == id }
         table.largeWaiting.remove(id)
         retries.remove(id)
@@ -4070,6 +4073,15 @@ class SyncEngine(
         val restore: Boolean,
     )
 
+    /** File id -> path of the files the server has and this device still waits for (skipped, or a large download). */
+    private val waitingPaths = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * The vault paths that are on their way here, from any thread. A note whose files may be among them is not renamed, shared
+     * or converted as if it knew them all (FANOTE_FORMAT.md 11.3 step 1). After a restart they are known from the first pull on.
+     */
+    fun awaitedPaths(): Collection<String> = waitingPaths.values.toList()
+
     /** By file id. Rebuilt by the pulls after a restart (the entries stay on [EngineState.largeWaiting] until they are in place). */
     private val backgroundQueue = LinkedHashMap<String, BackgroundDownload>()
 
@@ -4093,6 +4105,7 @@ class SyncEngine(
         val current = backgroundQueue[item.id]
         if (current != null && current.revision >= item.revision) return
         backgroundQueue[item.id] = item
+        waitingPaths[item.id] = item.path
         publish(state.value.copy(backgroundDownloads = backgroundQueue.size))
     }
 
@@ -4378,6 +4391,7 @@ class SyncEngine(
     private fun forgetLarge(table: EngineState, id: String, revision: Long) {
         table.skipped.removeAll { it.id == id && it.revision <= revision }
         if ((table.largeWaiting[id]?.revision ?: Long.MAX_VALUE) <= revision) table.largeWaiting.remove(id)
+        if (id !in table.largeWaiting && table.skipped.none { it.id == id }) waitingPaths.remove(id)
     }
 
     /** A part the last attempt downloaded completely and checked, with its headers; null when there is none. */
@@ -4581,6 +4595,7 @@ class SyncEngine(
     private suspend fun forgetSession(keepState: Boolean = false) {
         stopBackgroundDownloads(join = false)
         backgroundQueue.clear()
+        waitingPaths.clear()
         declinedBackground.clear()
         retries.clear()
         spaceWarned = false
