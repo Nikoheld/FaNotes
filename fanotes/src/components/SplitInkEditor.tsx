@@ -1,10 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DrawingBoard } from './DrawingBoard'
-import type { DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
+import type { DrawingBoardHandle, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
+import { registerCloseSaver } from '../lib/closeSavers'
 import { splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
 /** Pen editor for the focused split pane. It keeps its own undo stack and autosave. */
+/** `unsaved`: also a stroke that is still under the pen. */
+export type SplitInkFlush = { unsaved: () => boolean; flush: () => Promise<void> }
+
 export function SplitInkEditor({
   path,
   noteName,
@@ -13,6 +17,7 @@ export function SplitInkEditor({
   settings,
   paper,
   onSaveDrawing,
+  flushRef,
 }: {
   path: string
   /** Stays the same when the note is renamed or moved: its board stays too. */
@@ -22,6 +27,8 @@ export function SplitInkEditor({
   settings: AppSettings
   paper?: PaperStyle
   onSaveDrawing: (payload: DrawingSavePayload, notePath: string) => Promise<DrawingSaveResult>
+  /** What the rest of the app asks before the note or the app closes; null while no board is shown here. */
+  flushRef: { current: SplitInkFlush | null }
 }) {
   const [loaded, setLoaded] = useState<SplitInkLoaded<DrawingLibraryDocument> | null>(null)
   useEffect(() => {
@@ -30,6 +37,37 @@ export function SplitInkEditor({
     void load().then((next) => { if (!cancelled) setLoaded({ path: noteName, document: next }) })
     return () => { cancelled = true }
   }, [load, noteName])
+  // The rest of the app asks here before it closes, renames or deletes: this board is not the one of the open note.
+  const boardRef = useRef<DrawingBoardHandle>(null)
+  const dirtyRef = useRef(false)
+  const aliveRef = useRef(true)
+  const pathRef = useRef(path)
+  pathRef.current = path
+  useEffect(() => {
+    const unsaved = () => dirtyRef.current || Boolean(boardRef.current?.penDown())
+    const flush = async () => { if (unsaved()) await boardRef.current?.flush() }
+    const unregister = registerCloseSaver({
+      get path() { return pathRef.current },
+      save: async () => { await flush(); return true },
+      ink: () => {
+        const page = unsaved() ? boardRef.current?.unsavedInk(true) : null
+        return page ? { path: pathRef.current, page } : null
+      },
+    })
+    aliveRef.current = true
+    flushRef.current = { unsaved, flush }
+    return () => { unregister(); aliveRef.current = false; flushRef.current = null }
+  }, [flushRef])
+  // A board that has closed still reports, when its last save ends: that says nothing about the next one.
+  const shownRef = useRef<string | null>(null)
+  if (shownRef.current !== noteName) {
+    shownRef.current = noteName
+    dirtyRef.current = false
+  }
+  const noteDirty = (dirty: boolean) => {
+    if (!aliveRef.current || shownRef.current !== noteName) return
+    dirtyRef.current = dirty
+  }
   // Only the note whose ink was loaded gets a board. The board is keyed by that note, so switching notes unmounts
   // the old board (its unmount save still goes to its own note) instead of reusing it with the new note's path.
   const ready = splitInkBoardFor(loaded, noteName)
@@ -38,6 +76,7 @@ export function SplitInkEditor({
   return (
     <DrawingBoard
       key={noteName}
+      ref={boardRef}
       settings={settings}
       drawingId={document?.id}
       initialDrawingJson={document?.drawingJson}
@@ -48,12 +87,14 @@ export function SplitInkEditor({
       inputActive
       pagePaperStyle={paper}
       sectionsEnabled
+      // Never the board of the open note: a save that ends when the note has become that one sends its board to the file.
+      boardKey={-1}
       notePath={path}
       onSaveDrawing={(payload) => onSaveDrawing(payload, payload.notePath ?? path)}
       onClose={() => undefined}
       onInsertMarkdown={() => false}
       onSettingsChange={() => undefined}
-      onDirtyChange={() => undefined}
+      onDirtyChange={noteDirty}
       onOpenGlyphenWerk={() => undefined}
     />
   )
