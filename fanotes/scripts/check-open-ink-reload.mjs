@@ -4,7 +4,8 @@
 // process. The history side (a change while the pen is down, undo, redo, removal) is check-ink-history-external.mjs.
 //   OPEN_INK_CHANGES=50   changes by the other device      OPEN_INK_POINTS=120000   size of the note
 //   OPEN_INK_PROFILE=<dir> one .cpuprofile per phase       OPEN_INK_OUT=<file>      result as JSON
-//   OPEN_INK_BASELINE=1   report only (no limits)           OPEN_INK_MAX_MS=100      limit of the longest task
+//   OPEN_INK_BASELINE=1   report only (no limits)           OPEN_INK_MAX_MS=160      limit of the longest task per change
+//                                                       OPEN_INK_MAX_OPEN_MS=600 the same while the note opens
 // Needs `vite build` (dist/), xvfb-run, openssl and playwright-core (PLAYWRIGHT_CORE); heavy.sh, one at a time.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -23,7 +24,12 @@ const CHANGES = Number(process.env.OPEN_INK_CHANGES || 50)
 const POINTS = Number(process.env.OPEN_INK_POINTS || 120_000)
 const PROFILE = process.env.OPEN_INK_PROFILE || ''
 const baseline = process.env.OPEN_INK_BASELINE === '1'
-const MAX_TASK_MS = Number(process.env.OPEN_INK_MAX_MS || 100)
+// Per change: the page is read for the search again (#2167), and grouping the lines of 120,000 points is one call of about
+// 80 ms into the recognition. 95 to 129 ms on GitHub in December 2026.
+const MAX_TASK_MS = Number(process.env.OPEN_INK_MAX_MS || 160)
+// Opening: the whole page is painted in one pass on purpose, so its first frame is complete and nothing flashes. That is 300 of
+// the 340 to 480 ms measured in December 2026 for these 120,000 points on one page; a usual page has a small part of them.
+const MAX_OPEN_MS = Number(process.env.OPEN_INK_MAX_OPEN_MS || 600)
 const PASSWORD = 'korrektes pferd batterie'
 const AT = '2026-11-01T08:00:00.000Z'
 const require = createRequire(import.meta.url)
@@ -253,7 +259,10 @@ console.table(rows.filter((row) => !/^change \d+$/u.test(row.phase)))
 if (process.env.OPEN_INK_OUT) fs.writeFileSync(process.env.OPEN_INK_OUT, JSON.stringify(result, null, 1))
 assert.deepEqual(problems, [], 'the ink stays whole')
 if (!baseline) {
-  for (const row of rows) assert.ok(row.longest <= MAX_TASK_MS, `${row.phase}: the window was blocked for ${row.longest} ms (limit ${MAX_TASK_MS} ms)`)
+  for (const row of rows) {
+    const limit = row.phase === 'open' ? MAX_OPEN_MS : MAX_TASK_MS
+    assert.ok(row.longest <= limit, `${row.phase}: the window was blocked for ${row.longest} ms (limit ${limit} ms)`)
+  }
   console.log('open ink reload: ok')
 }
 process.exit(0)

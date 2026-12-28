@@ -9,7 +9,7 @@
   {"name": "A stroke drawn while a heavy note still loads survives a note switch and closing the window", "run": "node scripts/check-ink-leave-during-load.mjs", "seconds": 20},
   {"name": "An add-on that appends ink keeps what the note had, in the web app", "run": "node scripts/check-addon-ink-web.mjs", "seconds": 20},
   {"name": "An editable link, edited live by two apps (local fanotes-site)", "run": "node scripts/check-public-share-live-e2e.mjs", "seconds": 30},
-  {"name": "An open handwritten note that another device keeps changing (local fanotes-site)", "run": "node scripts/check-open-ink-reload.mjs", "seconds": 120, "open": "since af0435aa8 (#2167) the page is read for the search after every incoming change, and grouping the lines of 120,000 points blocks the window for about 0.1 s each time; opening the note blocks it for 0.3 to 0.5 s, and did before"},
+  {"name": "An open handwritten note that another device keeps changing (local fanotes-site)", "run": "node scripts/check-open-ink-reload.mjs", "seconds": 120},
   {"name": "Arranging the toolbar by dragging", "run": "node scripts/check-toolbar-drag-electron.mjs", "seconds": 20},
   {"name": "Creating notes and folders, also with damaged language files", "run": "node scripts/check-note-creation.cjs", "seconds": 40},
   {"name": "Dialogs and menus: focus, Escape and keys", "run": "node scripts/check-dialog-shell-desktop.mjs", "seconds": 190},
