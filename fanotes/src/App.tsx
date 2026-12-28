@@ -3615,9 +3615,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** "Als Notiz übernehmen": the page as a Markdown note next to it (a free name, never over another file), then opened. */
   const convertHtmlToNote = useCallback(async (path: string, html: string, remote: Map<string, HtmlRemoteResult> | null) => {
+    const since = ++choicesRef.current.count
     const api = window.fanotes.htmlFile
     if (!api) return
-    const since = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     try {
       const markdown = await htmlFileToMarkdown(html, path, api, remote)
@@ -3639,9 +3639,9 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** "Original geändert": converts again into a new PDF note. The earlier one keeps its ink and is never overwritten. */
   const reconvertOffice = useCallback(async (sourcePath: string) => {
+    const since = ++choicesRef.current.count
     const convert = window.fanotes.importOfficeDocument
     if (!convert || officeBusyRef.current) return
-    const since = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     officeBusyRef.current = sourcePath
     setOfficeBusy({ path: sourcePath, reconvert: true })
@@ -3688,10 +3688,10 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Files dragged from the file manager onto the tree (or a folder in it). */
   const importDroppedFilesRef = useRef<(files: File[], destFolder: string) => Promise<void>>(async () => undefined)
   const importDroppedFiles = useCallback(async (droppedFiles: File[], destFolder: string) => {
+    const since = ++choicesRef.current.count
     const importFile = window.fanotes.importDroppedFile
     let files = droppedFiles
     if (!importFile || !files.length) return
-    const since = ++choicesRef.current.count
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
     const parentPath = destFolder && folderPaths(tree).has(destFolder) ? destFolder : undefined
@@ -5659,12 +5659,12 @@ export default function App({ startupBootstrap }: AppProps) {
    * each worksheet is copied so answers on the original stay put.
    */
   const duplicateNote = useCallback(async (path: string) => {
+    const since = ++choicesRef.current.count
     if (refuseOutsideNote(path, 'Duplizieren gibt es für Notizen im Vault. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
     if (!path || isPdfNotePath(path)) {
       toast('Eine PDF-Notiz bleibt die Datei selbst.', 'info')
       return
     }
-    const since = ++choicesRef.current.count
     if (activePathRef.current === path || splitPathRef.current === path) {
       if (activePathRef.current === path) editorRef.current?.flushChanges()
       if (splitPathRef.current === path) splitEditorRef.current?.flushChanges()
@@ -9919,6 +9919,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [closeMainViews])
 
   const importWorksheet = useCallback(async (target: 'current' | 'new') => {
+    const since = ++choicesRef.current.count
     if (worksheetImportBusy) return
     if (target === 'current' && !activeTab) {
       toast('Öffne zuerst eine Notiz oder wähle „Neue Notiz“.', 'info')
@@ -9929,7 +9930,6 @@ export default function App({ startupBootstrap }: AppProps) {
       return
     }
     const targetPath = target === 'current' ? activeTab!.path : null
-    const since = ++choicesRef.current.count
     setWorksheetImportBusy(true)
     setWorksheetImportOpen(false)
     try {

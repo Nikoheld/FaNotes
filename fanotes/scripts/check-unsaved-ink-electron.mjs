@@ -16,12 +16,16 @@
 //   text-fanote   text-gone for a `.fanote`; text-famd: for a `.famd`, whose text is in the file of the ink
 //   version-md    typed twice, then a save that leaves only the mark of the ink: both typed parts are in the version history,
 //                 whatever its 12 hours say, and typing on makes no further versions; version-famd, version-fanote: the same
+//   pane-reset    a stroke in the second pane, the disk refuses, the app data is reset: the reset stops and the stroke is saved later
+//   text-pdf      text-main for a PDF, whose text is in its `.famd` (a guard: it held before as well)
+//   text-lost     the `.md` of a note is gone when its ink is saved: the text in the `.famd`, the last copy, stays
 // CASE=pane-quit,text-main runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, openFileTab, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, openFileTab, quit, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
 import { convertFixtureVault, readNoteBytes } from './lib/fanote-fixture.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -44,7 +48,7 @@ const RECOVERY = '.dialog-frame:has(#fanotes-unsaved-recovery-title), [aria-labe
 const DAMAGED = '{"schemaVersion":1,"strokes":[{"id":"kaputt"'
 
 const wanted = (process.env.CASE ?? '').split(',').filter(Boolean)
-const run = async (label, body, { archive = false, famd = false } = {}) => {
+const run = async (label, body, { archive = false, famd = false, pdf = false } = {}) => {
   if (wanted.length && !wanted.includes(label)) return
   const profile = createProfile(`unsaved-ink-${label}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: archive })
   const inVault = (name) => path.join(profile.vault, name)
@@ -54,7 +58,8 @@ const run = async (label, body, { archive = false, famd = false } = {}) => {
     fs.writeFileSync(inVault(`${stem}.md`), `${text(stem)}<!-- fanotes-ink:${stem.toLowerCase()}-1 -->\n`)
     fs.writeFileSync(inVault(`${stem}.famd`), serializeFamd(text(stem), ink(y)))
   }
-  if (famd) fs.writeFileSync(inVault('Leer.famd'), serializeFamd(text('Leer'), emptyFamdPayload(AT)))
+  if (pdf) fs.writeFileSync(inVault('Leer.pdf'), await plainPdf())
+  if (famd || pdf) fs.writeFileSync(inVault('Leer.famd'), serializeFamd(text('Leer'), emptyFamdPayload(AT)))
   else fs.writeFileSync(inVault('Leer.md'), text('Leer'))
   // Handwriting from before the `.famd`: only a record in the vault, and that one is damaged.
   const record = inVault('.fanotes/assets/kaputt-1.json')
@@ -68,7 +73,7 @@ const run = async (label, body, { archive = false, famd = false } = {}) => {
   const noteNow = async () => {
     const bytes = async (name) => (await readNoteBytes(profile.vault, name).catch(() => null))?.toString('utf8') ?? ''
     const companion = await bytes('Leer.famd')
-    return { text: stripFamdPayload(famd ? companion : await bytes('Leer.md')), strokes: companion ? parseFamd(companion).payload?.ink?.strokes?.length ?? 0 : 0 }
+    return { text: stripFamdPayload(famd || pdf ? companion : await bytes('Leer.md')), strokes: companion ? parseFamd(companion).payload?.ink?.strokes?.length ?? 0 : 0 }
   }
   const strokesIn = (stem) => { try { return parseFamd(fs.readFileSync(inVault(`${stem}.famd`), 'utf8')).payload.ink.strokes.length } catch { return -1 } }
   /** Strokes in every note whose name begins like that (a recovered one can be a copy beside it). */
@@ -96,7 +101,8 @@ const run = async (label, body, { archive = false, famd = false } = {}) => {
   const open = async (stem) => {
     await openFileTab(page, stem)
     await page.locator('.note-tab.active').filter({ hasText: stem }).first().waitFor()
-    await page.locator('.cm-content').first().waitFor()
+    if (pdf && stem === 'Leer') await waitPdfRendered(page)
+    else await page.locator('.cm-content').first().waitFor()
   }
   /** The first note on the left, the second one in the pane beside it, with the pen on that one. */
   const inPane = async (left, right) => {
@@ -144,7 +150,7 @@ const run = async (label, body, { archive = false, famd = false } = {}) => {
   const comes = (stem, strokes, timeout = 15_000) => until(() => strokesIn(stem) === strokes, `${strokes} strokes in ${stem}`, timeout).then(() => true, () => false)
   try {
     await start()
-    await body({ label, archive, page: () => page, open, inPane, paneBoard, draw, disk, says, said, close, gone, asksAndBringsBack, comes, strokesIn, strokesOf, record, noteNow, historyDir: inVault('.fanotes/history') })
+    await body({ label, archive, pdf, inVault, page: () => page, open, inPane, paneBoard, draw, disk, says, said, close, gone, asksAndBringsBack, comes, strokesIn, strokesOf, record, noteNow, historyDir: inVault('.fanotes/history') })
     if (!archive) ok(`${label}: no other note has changed`, strokesIn('Musik') === 1 && strokesIn('Mathe') === (label === 'picture' ? 2 : 1), `Musik ${strokesIn('Musik')}, Mathe ${strokesIn('Mathe')}`)
     if (app.child.exitCode === null) {
       await quit(app, page)
@@ -290,12 +296,12 @@ const textStays = (how, { inFront = false, delay = 0, late = false } = {}) => as
   }
   await until(async () => await at.page().locator('.note-tab').filter({ hasText: 'Leer' }).count() === 0, 'the tab is closed', 30_000)
   if (late) ok(`${at.label}: the tab has closed before the stroke was saved`, (await at.noteNow()).strokes === 0)
-  const marked = await until(async () => { const now = await at.noteNow(); return now.strokes === 1 && now.text.includes('fanotes-ink:') }, 'the stroke and its mark', 30_000).then(() => true, () => false)
+  const marked = await until(async () => { const now = await at.noteNow(); return now.strokes === 1 && (at.pdf || now.text.includes('fanotes-ink:')) }, 'the stroke and its mark', 30_000).then(() => true, () => false)
   at.disk(null)
   // The text would be replaced a moment after the ink.
   await sleep(1500)
   const now = await at.noteNow()
-  ok(`${at.label}: the stroke is in the note, and its mark in the text`, marked && now.strokes === 1, JSON.stringify(now))
+  ok(`${at.label}: the stroke is in the note${at.pdf ? '' : ', and its mark in the text'}`, marked && now.strokes === 1, JSON.stringify(now))
   ok(`${at.label}: the text of the note is untouched`, now.text.startsWith(text('Leer').trimEnd()), JSON.stringify(now.text))
 }
 const LATE = { delay: 3000, late: true }
@@ -306,6 +312,33 @@ await run('text-main-all', textStays('all', { inFront: true, delay: 700 }))
 await run('text-pane-all', textStays('all', { delay: 700 }))
 await run('text-fanote', textStays('shut', LATE), { archive: true })
 await run('text-famd', textStays('shut', LATE), { famd: true })
+await run('text-pdf', textStays('tab', { inFront: true, delay: 700 }), { pdf: true })
+await run('text-lost', async ({ page, open, inVault, strokesIn }) => {
+  await open('Mathe')
+  fs.rmSync(inVault('Physik.md'))
+  const drawn = parseFamd(fs.readFileSync(inVault('Physik.famd'), 'utf8')).payload.ink
+  await page().evaluate(([id, drawingJson]) => window.fanotes.saveDrawing({ id, title: 'Tinte', drawingJson, noteRelativePath: 'Physik.md' }), ['physik-1', JSON.stringify({ ...drawn, strokes: [...drawn.strokes, { ...drawn.strokes[0], id: 'neu' }] })])
+  const kept = stripFamdPayload(fs.readFileSync(inVault('Physik.famd'), 'utf8'))
+  ok('text-lost: the ink is saved', strokesIn('Physik') === 2, `${strokesIn('Physik')}`)
+  ok('text-lost: the last copy of the text stays', kept.includes('Physik beginnt so.'), JSON.stringify(kept))
+})
+await run('pane-reset', async (at) => {
+  const page = at.page()
+  await penInPane(at, 'Physik')
+  at.disk({ fail: true })
+  await at.draw(PANE)
+  await page.locator('button:has-text("Einstellungen")').first().click()
+  await page.locator('.settings-nav nav button', { hasText: 'Erweitert' }).first().click()
+  await page.locator('#settings-reset button').click()
+  await page.getByRole('button', { name: 'Endgültig zurücksetzen', exact: true }).click()
+  const stopped = await Promise.race([
+    page.locator('.reset-error').waitFor({ timeout: 30_000 }).then(() => true, () => false),
+    at.gone(30_000).then(() => false),
+  ])
+  ok('pane-reset: the reset stops while the stroke cannot be saved', stopped && await page.locator('.reset-error').innerText().then((words) => /Der Reset wurde abgebrochen/u.test(words), () => false))
+  at.disk(null)
+  ok('pane-reset: the stroke is saved once the disk takes it', await at.comes('Physik', 2, 20_000), `${at.strokesIn('Physik')} of 2`)
+})
 
 const versionKept = (note) => async (at) => {
   const page = at.page()

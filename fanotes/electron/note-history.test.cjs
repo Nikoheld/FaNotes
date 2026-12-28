@@ -125,6 +125,24 @@ test('a save that leaves nothing of a text takes much of it away, also of a sing
   assert.equal(history.losesMuch('', 'Neu.\n'), false)
 })
 
+test('the same emptied file that arrives again and again keeps the text once, and nothing of a note without text', async () => {
+  await withVault(async (root) => {
+    const text = 'Ein einziger langer Absatz.\n'
+    const mark = '<!-- fanotes-ink:abc-1 -->\n'
+    const minute = 60 * 1000
+    const arrives = (here, next, now) => history.recordNoteHistorySnapshot(root, 'a.md', here, { now, force: history.losesMuch(here, next) })
+    await arrives('Früher.\nEin Anfang.\n', `Früher.\nEin Anfang.\nMehr.\n`, BASE)
+    for (let round = 1; round <= 5; round += 1) {
+      await arrives(text, mark, BASE + round * minute)
+      await arrives(mark, mark, BASE + round * minute + 1000)
+    }
+    const kept = fs.readdirSync(onlyHistoryDir(root)).filter((name) => name.endsWith('.md')).map((name) => fs.readFileSync(path.join(onlyHistoryDir(root), name), 'utf8'))
+    assert.deepEqual(kept.filter((version) => version === text).length, 1)
+    assert.equal(kept.length, 2)
+    for (const blank of ['', ' \n\n', mark, `\n${mark}\n`]) assert.equal(history.losesMuch(blank, ''), false, JSON.stringify(blank))
+  })
+})
+
 test('a version that takes much of a note away is kept at once, not after 12 hours', async () => {
   await withVault(async (root) => {
     const old = Array.from({ length: 20 }, (_, line) => `Zeile ${line}`).join('\n')
