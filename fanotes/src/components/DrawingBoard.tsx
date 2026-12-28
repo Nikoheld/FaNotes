@@ -146,7 +146,7 @@ import { hasTrainedSamples } from '../lib/trainedSamplesProbe'
 import { decodeInkHistory, encodePersistedInkHistory, pushInkUndoStep, type EncodedInkHistory } from '../lib/inkHistory'
 import { fittingInkHistory, inkStrokeMark, withFittingInkHistory, withInkHistoryMark } from '../../electron/inkHistoryMark.mjs'
 import { carryStepEntries } from '../lib/inkStepCarry'
-import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
+import { expandPackedInk, expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, inkPageIsHeavy, packedInkPoints } from '../lib/packedInk'
 import { inkStrokeAllowsShapeSnap, shapeSnapAllowsLiveSample, shapeSnapProfile } from '../lib/shapeSnap'
 import { snapOrTidy } from '../lib/strokeTidy'
 import { followLineSample, keepFollowOnLine, lineFollowPoints, startLineFollow, type LineFollow } from '../lib/lineFollow'
@@ -421,6 +421,7 @@ import {
   keepSectionEdgesOnPage,
   fitSectionRight,
   applyBodyResize,
+  lowestSectionHeadEnd,
   minBodyHeightPx,
   planBodyResize,
   planSectionDrag,
@@ -4835,9 +4836,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
      */
     function* expandHidden(value: unknown, usable: Map<unknown, InkStroke[]>): Generator<void, void> {
       if (!Array.isArray(value)) return
-      for (const entry of value) {
-        const hidden = (entry as { hidden?: { strokes?: unknown; sections?: unknown } } | null)?.hidden
-        if (!hidden || typeof hidden !== 'object') continue
+      const plain = (entry: unknown): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry) && !('famdOpen' in (entry as object))
+      // Also a stroke where no reader looks for one.
+      const expandRest = (entry: Record<string, unknown>, walked: readonly string[]) => {
+        for (const key of Object.keys(entry)) if (!walked.includes(key)) entry[key] = expandPackedInk(entry[key], columns)
+      }
+      for (const [index, entry] of value.entries()) {
+        if (!plain(entry)) { value[index] = expandPackedInk(entry, columns); continue }
+        const { hidden } = entry
+        if (!plain(hidden)) { expandRest(entry, []); continue }
+        expandRest(entry, ['hidden'])
+        const lists = ['strokes', 'sections'].filter((key) => Array.isArray(hidden[key]))
+        expandRest(hidden, lists)
         if (Array.isArray(hidden.strokes)) {
           const list: unknown[] = []
           yield* readChunk(hidden.strokes, undefined, (stored, safe) => {
@@ -7444,10 +7454,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     canvasQualityKeyRef.current = ''
     bumpInkRevision({ redrawCommitted: true })
     setDirty(true)
+    // Every head stays on the page: only its height grows, nothing moves on the paper.
+    const headEnd = lowestSectionHeadEnd(sectionsRef.current)
+    if (headEnd > 1 + 1e-6) setPageExtent(Math.ceil(headEnd * sheetPx().height), sourceWidthRef.current)
     fitPageToInk()
     planInkWindowNow()
     redraw(true)
-  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, planInkWindowNow, redraw, setDirty, updateHistoryState])
+  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, planInkWindowNow, redraw, setDirty, setPageExtent, sheetPx, updateHistoryState])
+
+  /** The page height a section step may shrink to: what hung below the page is not taken off the heads above it. `sheet`: the one the sections are measured against now. */
+  const shrunkPageHeight = useCallback((height: number, sheet: { height: number }) => (
+    Math.max(WRITE_SLACK_HEIGHT, height, Math.ceil(lowestSectionHeadEnd(sectionsRef.current) * sheet.height - 1e-6))
+  ), [])
 
   /** Grows the write page by `px` at the bottom without moving any mark; returns the sheet after the grow. */
   const growSheetBy = useCallback((px: number) => {
@@ -7508,14 +7526,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       strokesRef.current = collapseSection(plan, withSectionPictures(strokesRef.current), sectionsRef.current, sheet, forEachTrackedStroke, cloneSectionStroke)
       // The text folds while the page still holds the sheet, so the page then shrinks to what is left on it.
       foldHeading(true)
-      if (plan.hiddenPx > 0) setPageExtent(Math.max(WRITE_SLACK_HEIGHT, sourceHeightRef.current - plan.hiddenPx), sourceWidthRef.current)
+      if (plan.hiddenPx > 0) setPageExtent(shrunkPageHeight(sourceHeightRef.current - plan.hiddenPx, sheet), sourceWidthRef.current)
     }
     strokesRef.current = finishSectionPictures(strokesRef.current)
     indexedStrokeCountRef.current = handwritingStrokes(strokesRef.current).length
     commitSections([...sectionsRef.current])
     if (!section.collapsed) foldHeading(false)
     afterSectionChange({ resetHistory: true })
-  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures, setPageExtent, sheetPx, withSectionPictures])
+  }, [afterSectionChange, beginSectionPictures, cloneSectionStroke, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, revealSectionPictures, setPageExtent, sheetPx, shrunkPageHeight, withSectionPictures])
 
   /** Takes the bands of a step off the sheet or puts them back. Titles typed meanwhile in other bands stay. */
   const switchBands = useCallback((step: SectionShiftStep) => {
@@ -7605,13 +7623,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       applyBodyResize(plan, sectionsRef.current, growSheetBy(plan.deltaPx), forEachTrackedStroke)
     } else {
       applyBodyResize(plan, sectionsRef.current, sheet, forEachTrackedStroke)
-      setPageExtent(Math.max(WRITE_SLACK_HEIGHT, sourceHeightRef.current + plan.deltaPx), sourceWidthRef.current)
+      setPageExtent(shrunkPageHeight(sourceHeightRef.current + plan.deltaPx, sheet), sourceWidthRef.current)
     }
     strokesRef.current = finishSectionPictures(strokesRef.current)
     commitSections([...sectionsRef.current])
     afterSectionChange()
     return plan.deltaPx
-  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx, switchBands, withSectionPictures])
+  }, [afterSectionChange, beginSectionPictures, commitSections, finishSectionPictures, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx, shrunkPageHeight, switchBands, withSectionPictures])
 
   /** A resize or move by the user: one undo step, shared with the pen history. */
   const shiftSectionAsStep = useCallback((step: SectionShiftStep) => {

@@ -6,10 +6,13 @@
 //   read      notes that hold such a section already (a little above the page, far above it, a subsection, one below the page,
 //             handwriting that waits in an open section, a subsection without its section): opening writes nothing, one more
 //             stroke is saved and nothing is lost
+//   below     the last section is folded while something in it reaches past the end of the page (a stroke, a tall picture): the
+//             page keeps every head, it opens again as it was, and nothing on the paper moves
 // CASE=raise runs one. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { createRequire } from 'node:module'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFileTab, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 
@@ -75,12 +78,24 @@ if (runs('raise')) {
     at = await start(profile)
     await openNote(at, 'Probe')
     const { window } = at
-    const grip = await window.locator('.paper-view .lw-ink-section-titles .lw-ink-section-move').first().boundingBox()
+    const handle = window.locator('.paper-view .lw-ink-section-titles .lw-ink-section-move').first()
+    await handle.evaluate((node) => node.scrollIntoView({ block: 'center' }))
+    await sleep(400)
+    const grip = await handle.boundingBox()
     const [x, y] = [grip.x + grip.width / 2, grip.y + grip.height / 2]
+    // The pointer stays on the sheet: it takes the head along to a few px above the edge of the page.
+    const place = await handle.evaluate((node, [px, py]) => {
+      const paper = node.closest('.unified-paper').getBoundingClientRect()
+      const hit = document.elementFromPoint(px, py)
+      return { edge: paper.top, free: node.contains(hit), hit: `${hit?.tagName}.${hit?.className?.baseVal ?? hit?.className}` }
+    }, [x, y])
+    ok('raise: the grip of the first section is there to be dragged', place.free, place.hit)
+    const up = y - place.edge - 4
     await window.mouse.move(x, y)
     await window.mouse.down()
-    for (let step = 1; step <= 14; step += 1) { await window.mouse.move(x, y - step * 10); await sleep(25) }
+    for (let step = 1; step <= 14; step += 1) { await window.mouse.move(x, y - step * up / 14); await sleep(25) }
     await window.mouse.up()
+    console.log(`  dragged ${Math.round(up)} px up, the edge of the page is at ${Math.round(place.edge)} px of the window`)
     const topPx = (ink, id = 'Eins') => { const one = ink.sections?.find((section) => section.id === id); return one ? one.top * ink.sourceHeight : null }
     const raised = await saved(file, (ink) => topPx(ink) < 50, 'the raised section is saved')
     ok('raise: the head is exactly at the top of the page', topPx(raised) === 0, `${topPx(raised)} px`)
@@ -126,8 +141,19 @@ if (runs('read')) {
     Unterhalb: [[{ ...folded('Eins', 100, ['a', 'b', 'c']), bodyTop: 1.7 }], 0],
     Offen: [[folded('Eins', 100, ['a', 'b', 'c'], { collapsed: false })], 1],
     Verwaist: [[folded('Teil', 100, ['a', 'b', 'c'], { parentId: 'weg' })], 0],
+    // One stroke folded away, the head 0.00025 of the page above it.
+    Haar: [[{ ...folded('Eins', 0, ['a']), top: -0.00025, bodyTop: 0.0275 }], 1],
+    // A page with so many points is handed to the window packed: one stroke of each kind, and one where nobody looks for it.
+    Schwer: [[folded('Eins', -0.32, ['a']), { ...folded('Tief', 400, ['b']), bodyTop: 1.7 }, folded('Offen', 500, ['c'], { collapsed: false }), { strokes: [stroke('e', 600)] }], 2],
   }
-  for (const [name, [sections]] of Object.entries(notes)) fs.writeFileSync(path.join(profile.vault, `${name}.famd`), page([stroke('d', 1200)], sections))
+  const heavy = Array.from({ length: 800 }, (_, at) => stroke(`h${at}`, 1200 + (at % 80) * 15))
+  const sheetOf = (name) => [stroke('d', 1200), ...(name === 'Schwer' ? heavy : [])]
+  // What a note holds at first: the strokes of the sheet and those of its sections.
+  const all = Object.fromEntries(Object.entries(notes).map(([name, [sections]]) => [name, countIn(sections) + sheetOf(name).length]))
+  const { packInk } = await import('../electron/famdPack.mjs')
+  for (const [name, [sections]] of Object.entries(notes)) fs.writeFileSync(path.join(profile.vault, `${name}.famd`), page(sheetOf(name), sections))
+  const packed = Object.keys(notes).filter((name) => packInk(inkOf(path.join(profile.vault, `${name}.famd`))))
+  ok('read: the heavy note is handed over packed', packed.join() === 'Schwer', packed.join())
   const ids = (value) => (Array.isArray(value) ? value.flatMap(ids) : value && typeof value === 'object' ? [...(Array.isArray(value.points) ? [value.id ?? '?'] : []), ...['strokes', 'sections', 'hidden'].flatMap((key) => ids(value[key]))] : [])
   let at = null
   try {
@@ -140,9 +166,9 @@ if (runs('read')) {
       ok(`read ${name}: ${heads} of its sections shown`, shown === heads, `${shown}`)
       ok(`read ${name}: opening writes nothing`, fs.readFileSync(file, 'utf8') === before)
       await write(at)
-      const first = await saved(file, (ink) => ink.strokes.length > 1, 'the new stroke is saved')
+      const first = await saved(file, (ink) => ink.strokes.length > sheetOf(name).length, 'the new stroke is saved')
       const have = ids(first)
-      ok(`read ${name}: one more stroke, and the handwriting in the section is in the file, once`, have.length === 5 && first.strokes.length === 2, `${have.length} of 5`)
+      ok(`read ${name}: one more stroke, and the handwriting in the section is in the file, once`, have.length === all[name] + 1 && new Set(have).size === have.length && first.strokes.length === sheetOf(name).length + 1, `${have.length} of ${all[name] + 1}`)
     }
     // Closed and opened again, the second save keeps it just the same.
     await quit(at.app, at.window)
@@ -152,11 +178,77 @@ if (runs('read')) {
       const file = path.join(profile.vault, `${name}.famd`)
       await openNote(at, name)
       await write(at, 520)
-      const second = await saved(file, (ink) => ink.strokes.length > 2, 'the second stroke is saved')
-      ok(`read ${name}: also after a restart and another stroke`, ids(second).length === 6, `${ids(second).length} of 6`)
+      const second = await saved(file, (ink) => ink.strokes.length > sheetOf(name).length + 1, 'the second stroke is saved')
+      ok(`read ${name}: also after a restart and another stroke`, ids(second).length === all[name] + 2 && new Set(ids(second)).size === all[name] + 2, `${ids(second).length} of ${all[name] + 2}`)
     }
   } catch (error) {
     ok('read: ran to its end', false, String(error?.message ?? error).split('\n')[0])
+  } finally {
+    if (at) await stop(at.app, at.browser)
+    profile.dispose()
+  }
+}
+
+if (runs('below')) {
+  const profile = createProfile('section-head-below-', { diagnosticsNoticeSeen: true })
+  const sheets = path.join(profile.vault, '.fanotes', 'worksheets')
+  fs.mkdirSync(sheets, { recursive: true })
+  const PAGE = 2100
+  const at2 = (y) => y / PAGE
+  const mark = (id, y) => stroke(id, y, PAGE)
+  const note = (body, strokes, more = {}) => serializeFamd(body, { ...emptyFamdPayload(AT), ink: { schemaVersion: 1, title: 'Probe', paperStyle: 'grid', sourceWidth: 900, sourceHeight: PAGE, createdAt: AT, updatedAt: AT, strokes,
+    sections: [{ ...band('Eins', 0), top: at2(100), bodyTop: at2(172) }, { ...band('Zwei', 0), top: at2(1928), bodyTop: at2(2000) }] }, paperStyle: 'grid', ...more })
+  // The ink ends 3 px above the end of the page: the body, with its margin, ends below it.
+  fs.writeFileSync(path.join(profile.vault, 'Strich.famd'), note('# Probe\n', [mark('a', 300), mark('b', 2075)]))
+  // A picture 810 x 1215 px that begins at 2040 px and hangs far below the page of 2100 px.
+  fs.writeFileSync(path.join(profile.vault, 'Bild.famd'), note('# Probe\n\n<!-- fanotes-worksheet:hoch -->\n', [mark('a', 300), mark('b', 2030)], { worksheets: ['hoch'] }))
+  const chunk = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]); const out = Buffer.alloc(8 + body.length); out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(zlib.crc32(body) >>> 0, 4 + body.length); return out }
+  const header = Buffer.alloc(13); header.writeUInt32BE(160, 0); header.writeUInt32BE(240, 4); header[8] = 8; header[9] = 0
+  fs.writeFileSync(path.join(sheets, 'hoch.png'), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', zlib.deflateSync(Buffer.alloc(161 * 240, 0))), chunk('IEND', Buffer.alloc(0))]))
+  fs.writeFileSync(path.join(sheets, 'hoch.json'), JSON.stringify({ schemaVersion: 1, id: 'hoch', title: 'hoch', kind: 'image', mimeType: 'image/png', sourceRelativePath: '.fanotes/worksheets/hoch.png', dataRelativePath: '.fanotes/worksheets/hoch.json', createdAt: AT, updatedAt: AT, textBoxes: [], placement: { x: 0.05, y: 2040 / 900, width: 0.9 }, aspect: 1.5 }))
+  const heads = (ink) => ink.sections.map((section) => `${section.id} ${Math.round(section.bodyTop * ink.sourceHeight)}`).join()
+  const describe = (ink) => `page ${ink.sourceHeight} px, heads end at ${heads(ink)}`
+  const onPage = (ink) => ink.sections.length === 2 && ink.sections.every((section) => section.bodyTop <= 1 + 1e-6)
+  const headers = (window) => window.locator('.paper-view .lw-ink-section-header').count()
+  let at = null
+  try {
+    at = await start(profile)
+    for (const name of ['Strich', 'Bild']) {
+      const file = path.join(profile.vault, `${name}.famd`)
+      const before = fs.readFileSync(file, 'utf8')
+      await openNote(at, name)
+      ok(`below ${name}: opening writes nothing`, fs.readFileSync(file, 'utf8') === before)
+      const toggle = at.window.locator('.paper-view .lw-ink-section-toggle')
+      await toggle.nth(1).evaluate((node) => node.scrollIntoView({ block: 'center' }))
+      await sleep(400)
+      await toggle.nth(1).click()
+      const folded = await saved(file, (ink) => ink.sections?.some((section) => section.collapsed), 'the folded section is saved')
+      ok(`below ${name}: folded, every head is on the page`, onPage(folded), describe(folded))
+      ok(`below ${name}: the heads keep their place on the paper`, heads(folded) === 'Eins 172,Zwei 2000', heads(folded))
+    }
+    await quit(at.app, at.window)
+    await stop(at.app, at.browser)
+    at = await start(profile)
+    for (const name of ['Strich', 'Bild']) {
+      const file = path.join(profile.vault, `${name}.famd`)
+      await openNote(at, name)
+      ok(`below ${name}: opened again, both heads are shown`, await headers(at.window) === 2, `${await headers(at.window)} of 2`)
+      const toggle = at.window.locator('.paper-view .lw-ink-section-toggle')
+      if (await toggle.count() < 2) { ok(`below ${name}: unfolded as it was`, false, 'no head to click'); continue }
+      await toggle.nth(1).evaluate((node) => node.scrollIntoView({ block: 'center' }))
+      await sleep(400)
+      await toggle.nth(1).click()
+      const open = await saved(file, (ink) => !ink.sections?.some((section) => section.collapsed), 'the unfolded section is saved')
+      const last = open.strokes.find((one) => one.id === 'b')
+      const y = last ? last.points[0].y * open.sourceHeight : NaN
+      ok(`below ${name}: unfolded, the stroke is where it was`, countIn(open) === 2 && Math.abs(y - (name === 'Bild' ? 2030 : 2075)) < 0.5 && heads(open) === 'Eins 172,Zwei 2000', `${countIn(open)} strokes, at ${y.toFixed(1)} px, ${heads(open)}`)
+      if (name === 'Bild') {
+        const place = JSON.parse(fs.readFileSync(path.join(sheets, 'hoch.json'), 'utf8')).placement
+        ok('below Bild: the picture is where it was', Math.abs(place.y * 900 - 2040) < 1, `${(place.y * 900).toFixed(1)} px`)
+      }
+    }
+  } catch (error) {
+    ok('below: ran to its end', false, String(error?.message ?? error).split('\n')[0])
   } finally {
     if (at) await stop(at.app, at.browser)
     profile.dispose()
