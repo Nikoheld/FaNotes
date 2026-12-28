@@ -1,3 +1,4 @@
+../../scripts/release/checks.test.mjs
 check-ai-provider-button.mjs
 check-all-direction-canvas.mjs
 check-android-recognition-host.mjs
