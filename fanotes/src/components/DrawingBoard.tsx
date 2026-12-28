@@ -4564,6 +4564,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         movePdfInkIntoFrameRef.current(initialDrawingJson, normalized)
         strokesRef.current = [...strokesRef.current, ...normalized]
         beforeGestureRef.current = [...beforeGestureRef.current, ...normalized]
+        // As in applyExternalInk: an undo or redo here must not take the other device's strokes away.
+        undoRef.current = undoRef.current.map((step) => carryStepEntries(step, [...step, ...normalized], stepMapsRef.current))
+        redoRef.current = redoRef.current.map((step) => carryStepEntries(step, [...step, ...normalized], stepMapsRef.current))
         bumpInkRevision({ updateTranscript: false })
       }
       loadedDrawingJsonRef.current = initialDrawingJson

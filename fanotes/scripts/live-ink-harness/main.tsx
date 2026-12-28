@@ -89,7 +89,7 @@ function Board({ index, note }: { index: number; note: LiveNote | null }) {
   const ref = useRef<DrawingBoardHandle>(null)
   const [stored, setStored] = useState(openedPages?.[index])
   // The page as another device saved it: a stroke more, in front of all others.
-  w.__arrives = () => { const page = JSON.parse(openedPages![index]) as { strokes: Array<{ id: string; points: Array<{ y: number }> }> }; const [first] = page.strokes; setStored(JSON.stringify({ ...page, updatedAt: '2026-11-02T00:00:00.000Z', strokes: [{ ...first, id: 'device', points: first.points.map((point) => ({ ...point, y: point.y - 0.1 })) }, ...page.strokes] })) }
+  w.__arrives = (base?: unknown) => { const page = (base ?? JSON.parse(openedPages![index])) as { strokes: Array<{ id: string; points: Array<{ y: number }> }> }; const [first] = page.strokes; setStored(JSON.stringify({ ...page, updatedAt: '2026-11-02T00:00:00.000Z', strokes: [{ ...first, id: 'device', points: first.points.map((point) => ({ ...point, y: point.y - 0.1 })) }, ...page.strokes] })) }
   const [boxes, setBoxes] = useState<readonly NoteTextField[]>(fields[index] as readonly NoteTextField[])
   useEffect(() => { handles[index] = ref.current })
   return (
