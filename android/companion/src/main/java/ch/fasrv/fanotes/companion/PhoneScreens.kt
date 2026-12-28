@@ -76,7 +76,6 @@ fun CompanionRoot(model: CompanionModel) {
     RecoveryProblemDialog(model)
     SchoolListsDialog(model)
     LeaveUnsavedDialog(model)
-    if (model.commuteLeave != null) ConfirmDialog(t(R.string.discard_route_title), t(R.string.discard_task_body), t(R.string.discard), model::keepRoute, model::discardRoute)
     if (model.onboardingActive && !model.onboardingReplay && sync.account == null && !model.accountChecked) {
         // First run only: a brief blank page until any saved account is known.
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
@@ -129,7 +128,8 @@ fun CompanionRoot(model: CompanionModel) {
     var eventForm by rememberSaveable { mutableStateOf(false) }
     var openTask by rememberSaveable(stateSaver = OpenTaskSaver) { mutableStateOf<HomeworkTask?>(null) }
     var openEvent by rememberSaveable(stateSaver = OpenEventSaver) { mutableStateOf<CalendarEvent?>(null) }
-    val forms = remember { EntryForms({ openTask = it }, { openEvent = it }) }
+    val openGrade = rememberGradeForms(model)
+    val forms = remember { EntryForms({ openTask = it }, { openEvent = it }, openGrade) }
     fun begin(kind: String) {
         create = null
         when (kind) { "note" -> noteName = true; "task" -> taskForm = true; "event" -> { if (route.destination == Destination.Today) model.day = LocalDate.now(); eventForm = true } }
@@ -139,6 +139,7 @@ fun CompanionRoot(model: CompanionModel) {
     if (eventForm) EventForm(model, onDismiss = { eventForm = false })
     openTask?.let { TaskForm(model, it) { openTask = null } }
     openEvent?.let { EventForm(model, it) { openEvent = null } }
+    RouteQuestion(model)
     if (route.page == Page.Editor && editing) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing, containerColor = MaterialTheme.colorScheme.background) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { PredictiveBackBox(gesture, route, MaterialTheme.colorScheme.background, LocalCompanionSemantics.current.sunken) { NoteEditorScreen(model) } }

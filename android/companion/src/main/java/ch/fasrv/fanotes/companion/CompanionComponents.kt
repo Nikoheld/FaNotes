@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package ch.fasrv.fanotes.companion
 
+import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -309,19 +310,19 @@ fun SearchField(query: String, onQuery: (String) -> Unit, hint: String, modifier
 
 /** Single choice as ink pills. Selected pills invert and carry a check, so state never relies on colour. */
 @Composable
-fun ChoiceRow(choices: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
+fun ChoiceRow(choices: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        choices.forEach { (id, label) -> Pill(label, selected == id) { onSelect(id) } }
+        choices.forEach { (id, label) -> Pill(label, selected == id, enabled) { onSelect(id) } }
     }
 }
 
 @Composable
-fun Pill(label: String, selected: Boolean, onClick: () -> Unit) {
+fun Pill(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val motion = LocalKantiMotion.current
     val container by animateColorAsState(if (selected) scheme.onSurface else LocalCompanionSemantics.current.sunken, motion.spec(motion.short), label = "pill")
     val content = if (selected) scheme.surface else scheme.onSurface
-    Box(Modifier.heightIn(min = 48.dp).selectable(selected, onClick = onClick, role = Role.RadioButton), contentAlignment = Alignment.Center) {
+    Box(Modifier.heightIn(min = 48.dp).alpha(if (enabled) 1f else 0.5f).selectable(selected, enabled = enabled, onClick = onClick, role = Role.RadioButton), contentAlignment = Alignment.Center) {
         Row(Modifier.heightIn(min = 36.dp).background(container, CircleShape).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selected) { Icon(Icons.Outlined.Check, null, Modifier.size(16.dp), tint = content); Spacer(Modifier.width(6.dp)) }
             Text(label, style = MaterialTheme.typography.labelLarge, color = content, maxLines = 1)
@@ -443,14 +444,19 @@ fun ColorChoices(colors: List<String>, selected: String, enabled: Boolean = true
 }
 
 @Composable
-fun ConfirmDialog(title: String, body: String, confirm: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+fun ConfirmDialog(title: String, body: String, confirm: String, onDismiss: () -> Unit, dismiss: String = t(R.string.cancel), onConfirm: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     AlertDialog(onDismissRequest = onDismiss, shape = MaterialTheme.shapes.extraLarge,
         title = { Text(title, style = MaterialTheme.typography.headlineSmall, maxLines = 3, overflow = TextOverflow.Ellipsis) },
         text = { Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
         confirmButton = { TextButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onConfirm() }) { Text(confirm, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelLarge) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(t(R.string.cancel), style = MaterialTheme.typography.labelLarge) } })
+        dismissButton = { TextButton(onClick = onDismiss) { Text(dismiss, style = MaterialTheme.typography.labelLarge) } })
 }
+
+/** "Discard?" over a form with typed text. */
+@Composable
+fun DiscardDialog(title: String, onKeep: () -> Unit, body: String = t(R.string.discard_task_body), onDiscard: () -> Unit) =
+    ConfirmDialog(title, body, t(R.string.discard), onKeep, t(R.string.keep_editing), onDiscard)
 
 @Composable
 fun SheetTitle(title: String, onClose: () -> Unit) {

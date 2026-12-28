@@ -1,6 +1,9 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 package ch.fasrv.fanotes.companion
 
+import ch.fasrv.fanotes.schulnetz.serializeGradeBook
+import ch.fasrv.fanotes.schulnetz.parseGradeBook
+import ch.fasrv.fanotes.schulnetz.GradeBook
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -172,6 +175,30 @@ fun ArchivedSubjectsScreen(model: CompanionModel) {
     }
 }
 
+/**
+ * An own or collective mark's dialog: the course and school it was opened for, and the mark as it was then ([entry]
+ * holds it; nothing for a new one). [school] is not saved with the screen, it is found again by its ids.
+ */
+internal class GradeForm(val courseId: String, val collective: Boolean, val entry: GradeBook, val together: Boolean,
+    val schools: List<Pair<String, String>>, val school: SchoolView? = null)
+
+private val GradeFormSaver = listSaver<GradeForm?, String>(
+    save = { form -> form?.let { listOf(it.courseId, it.collective.toString(), serializeGradeBook(it.entry), it.together.toString()) + it.schools.flatMap { (slot, id) -> listOf(slot, id) } }.orEmpty() },
+    restore = { saved -> GradeForm(saved[0], saved[1].toBoolean(), parseGradeBook(saved[2]), saved[3].toBoolean(), saved.drop(4).chunked(2).map { it[0] to it[1] }) },
+)
+
+/** Holds the dialog of one mark, saved with the screen. What it returns opens it. */
+@Composable
+internal fun rememberGradeForms(model: CompanionModel): (GradeForm) -> Unit {
+    var open by rememberSaveable(stateSaver = GradeFormSaver) { mutableStateOf<GradeForm?>(null) }
+    open?.let { form ->
+        val close = { open = null }
+        if (form.collective) CollectiveGradeDialog(form.courseId, form.entry.collective.firstOrNull(), close) { grade -> model.viewOf(form)?.let { model.saveCollectiveGrade(grade, it); close() } }
+        else OwnGradeDialog(form.courseId, form.entry.own.firstOrNull(), close) { grade -> model.viewOf(form)?.let { model.saveOwnGrade(grade, it); close() } }
+    }
+    return { open = it }
+}
+
 @Composable
 fun OwnGradeDialog(courseId: String, existing: OwnGrade?, onDismiss: () -> Unit, onSave: (OwnGrade) -> Unit) {
     var title by rememberSaveable { mutableStateOf(existing?.title.orEmpty()) }
@@ -198,7 +225,7 @@ fun OwnGradeDialog(courseId: String, existing: OwnGrade?, onDismiss: () -> Unit,
             onSave(OwnGrade(existing?.id ?: UUID.randomUUID().toString(), courseId, title.trim().ifBlank { t(R.string.own_mark) }, number!!, factor!!, iso!!))
         }, enabled = ready) { Text(t(R.string.save)) }
     }, dismissButton = { TextButton(onClick = ::requestClose) { Text(t(R.string.cancel)) } })
-    if (discard) ConfirmDialog(t(R.string.discard_mark_title), t(R.string.discard_task_body), t(R.string.discard), { discard = false }) { discard = false; onDismiss() }
+    if (discard) DiscardDialog(t(if (existing == null) R.string.discard_mark_title else R.string.discard_changes_title), { discard = false }) { discard = false; onDismiss() }
 }
 
 private data class PartDraft(val id: String, val title: String, val mark: String, val weight: String)
@@ -258,7 +285,7 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
             onSave(CollectiveGrade(existing?.id ?: UUID.randomUUID().toString(), courseId, title.trim(), iso!!, factor!!, parts))
         }, enabled = ready) { Text(t(R.string.save)) }
     }, dismissButton = { TextButton(onClick = ::requestClose) { Text(t(R.string.cancel)) } })
-    if (discard) ConfirmDialog(t(R.string.discard_mark_title), t(R.string.discard_task_body), t(R.string.discard), { discard = false }) { discard = false; onDismiss() }
+    if (discard) DiscardDialog(t(if (existing == null) R.string.discard_mark_title else R.string.discard_changes_title), { discard = false }) { discard = false; onDismiss() }
 }
 
 @Composable

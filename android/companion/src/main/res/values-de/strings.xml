@@ -184,6 +184,9 @@
     <string name="discard_event_title">Diesen Termin verwerfen?</string>
     <string name="discard_mark_title">Diese Note verwerfen?</string>
     <string name="discard_route_title">Änderungen an der Strecke verwerfen?</string>
+    <string name="discard_route_body">Deine Änderungen gehen verloren.</string>
+    <string name="discard_changes_title">Änderungen verwerfen?</string>
+    <string name="keep_editing">Weiter bearbeiten</string>
     <string name="diagnostic_remote_standard">Standard-Zustellung</string>
     <string name="diagnostic_reset_done">Der Diagnosemodus ist aus. Lokaler Teststand und die Testzeilen auf dem Server wurden entfernt.</string>
     <string name="diagnostic_reset_local">Der Diagnosemodus ist aus. Der lokale Teststand wurde entfernt.</string>

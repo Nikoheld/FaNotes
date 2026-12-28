@@ -190,6 +190,7 @@ fun OnboardingScreen(model: CompanionModel, modifier: Modifier = Modifier) {
                     CommuteScreen(model, Page.CommuteEdit)
                 }
             }
+            RouteQuestion(model)
         }
     }
 }
