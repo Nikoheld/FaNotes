@@ -372,6 +372,8 @@ inkSection('pdf', 'Blatt.pdf', '[data-pdf-page="1"]', 'Blatt.famd')
 // `hanging`: .md, then what the vault may hold at the next start: the page from before, the page of the save that hung (it went
 // through after all), a page of another device (also one that comes between the look at the file and the
 // restoring save), no such note, the note under another name. `hanging-pdf`, `hanging-fanote`: only the first of these.
+/** The text and the page of `Notiz` both name its handwriting: the second save that a first stroke brings is over. */
+const handwritingNamed = (profile) => ['Notiz.md', 'Notiz.famd'].every((file) => read(profile, file)?.includes('<!-- fanotes-ink:'))
 const hangingSection = (name, note, target, companion, { variants = [], undo = false } = {}) => section(name, () => withProfile(name, { [note]: note.endsWith('.pdf') ? makePdf() : ORIGINAL }, async (profile, open) => {
   const archive = name === 'hanging-fanote'
   if (archive) await convertFixtureVault(profile.vault)
@@ -393,7 +395,9 @@ const hangingSection = (name, note, target, companion, { variants = [], undo = f
     if (undo) await draw(first.page, target, 1)
     const saved = undo ? 2 : 1
     ok(`${name}: what was drawn first is saved`, await holds(companion, saved), await strokesOf(companion))
-    await sleep(2500)
+    // Until the save after the first stroke is over: a `.md` names its handwriting then. The other notes show nothing of the kind.
+    if (typed && !archive) ok(`${name}: both files name the handwriting`, await soon(() => handwritingNamed(profile), 'the name'))
+    else await sleep(2500)
     fs.writeFileSync(order, JSON.stringify({ delay: true, most: 90_000 }))
     await draw(first.page, target, saved)
     // The autosave of this stroke is on its way now, and does not come back.
@@ -471,33 +475,45 @@ hangingSection('hanging-fanote', 'Notiz.md', '.unified-paper', 'Notiz.famd')
 hangingSection('hanging-undo', 'Notiz.md', '.unified-paper', 'Notiz.famd', { undo: true })
 
 // Only words are typed, and the write of the handwriting file that goes with every save of the text hangs. The text does not wait for it.
-section('hanging-text', () => withProfile('hanging-text', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
+// `hanging-text-early`: the write that hangs is the one right after the first stroke, which names the handwriting in both files.
+// Words typed after that wait for it. The app keeps them, and the next start puts note, words and stroke into a copy beside it.
+for (const early of [false, true]) section(early ? 'hanging-text-early' : 'hanging-text', () => withProfile('hanging-text', { 'Notiz.md': ORIGINAL }, async (profile, open) => {
   const options = process.env.NODE_OPTIONS
   Object.assign(process.env, { FANOTES_TEST_INK_WRITES: '1', NODE_OPTIONS: `${options ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim() })
   const order = path.join(profile.configHome, 'ink-writes.json')
-  const strokes = () => { const source = read(profile, 'Notiz.famd'); return source ? parseFamd(source).payload?.ink?.strokes?.length ?? 0 : 0 }
+  const say = early ? 'hanging-text-early' : 'hanging-text'
+  const strokes = (page = 'Notiz.famd') => { const source = read(profile, page); return source ? parseFamd(source).payload?.ink?.strokes?.length ?? 0 : 0 }
   try {
     const first = await open()
     await openNotiz(first.page)
     await draw(first.page, '.unified-paper')
-    ok('hanging-text: the stroke is saved', await soon(() => strokes() === 1, 'the stroke'), strokes())
-    await sleep(2500)
+    ok(`${say}: the stroke is saved`, await soon(() => strokes() === 1, 'the stroke'), strokes())
+    if (!early) ok(`${say}: both files name the handwriting`, await soon(() => handwritingNamed(profile), 'the name'))
     fs.writeFileSync(order, JSON.stringify({ delay: true, most: 90_000 }))
+    if (early) ok(`${say}: the write that names the handwriting hangs`, await soon(() => fs.existsSync(path.join(profile.configHome, 'ink-held.log')), 'the write'))
     await first.page.locator('button[aria-label="Tastatur"]').first().click()
     await type(first.page, ADDED)
-    ok('hanging-text: the words are in the note while the write of its handwriting hangs', await soon(() => read(profile, 'Notiz.md')?.includes(ADDED), 'the words', 8000))
+    if (!early) ok('hanging-text: the words are in the note while the write of its handwriting hangs', await soon(() => read(profile, 'Notiz.md')?.includes(ADDED), 'the words', 8000))
     profile.answerDialogs({ message: [1] })
     command(profile, 'close')
-    ok('hanging-text: after a while FaNotes asks, and it can be left', await gone(first.app, 40_000))
-    ok('hanging-text: the write of its handwriting really hung', fs.existsSync(path.join(profile.configHome, 'ink-held.log')))
-    ok('hanging-text: the words and the stroke are in the note', read(profile, 'Notiz.md').includes(ADDED) && strokes() === 1, strokes())
+    ok(`${say}: after a while FaNotes asks, and it can be left`, await gone(first.app, 40_000))
+    ok(`${say}: the write of its handwriting really hung`, fs.existsSync(path.join(profile.configHome, 'ink-held.log')))
+    if (!early) ok('hanging-text: the words and the stroke are in the note', read(profile, 'Notiz.md').includes(ADDED) && strokes() === 1, strokes())
     fs.rmSync(order)
     profile.answerDialogs({})
     const next = await open()
-    if (batches(profile).length) ok('hanging-text: restoring finishes', await restoreAll(next.page))
-    ok('hanging-text: the words are in the note once, the stroke is there, no second note', read(profile, 'Notiz.md').split(ADDED).length === 2 && strokes() === 1 && !fs.readdirSync(profile.vault).some((entry) => /wiederhergestellt|Konflikt/u.test(entry)), fs.readdirSync(profile.vault).join(' '))
+    if (batches(profile).length) ok(`${say}: restoring finishes`, await restoreAll(next.page))
+    if (early) {
+      const copies = fs.readdirSync(profile.vault).filter((entry) => /wiederhergestellt|Konflikt/u.test(entry)).sort()
+      const [page, text] = copies
+      ok(`${say}: one copy beside the note, its text and its page`, copies.length === 2 && page.endsWith('.famd') && text === page.replace(/famd$/u, 'md'), copies.join())
+      ok(`${say}: every word is in the copy once, in both files`, copies.length === 2 && copies.every((file) => read(profile, file).split(ADDED).length === 2 && read(profile, file).startsWith(ORIGINAL.trimEnd())), copies.map((file) => JSON.stringify(read(profile, file).slice(0, 200))).join())
+      ok(`${say}: the stroke is in the copy`, Boolean(page) && strokes(page) === 1)
+      ok(`${say}: the note itself is as it was, with its stroke`, read(profile, 'Notiz.md').startsWith(ORIGINAL.trimEnd()) && !read(profile, 'Notiz.md').includes(ADDED) && strokes() === 1, strokes())
+      ok(`${say}: nothing is left to restore`, batches(profile).length === 0)
+    } else ok('hanging-text: the words are in the note once, the stroke is there, no second note', read(profile, 'Notiz.md').split(ADDED).length === 2 && strokes() === 1 && !fs.readdirSync(profile.vault).some((entry) => /wiederhergestellt|Konflikt/u.test(entry)), fs.readdirSync(profile.vault).join(' '))
     command(profile, 'close')
-    ok('hanging-text: closing afterwards asks nothing', await gone(next.app, 25_000))
+    ok(`${say}: closing afterwards asks nothing`, await gone(next.app, 25_000))
   } finally {
     delete process.env.FANOTES_TEST_INK_WRITES
     if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options

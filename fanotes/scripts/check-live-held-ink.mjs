@@ -10,6 +10,8 @@
 //                erases a stroke in front or one of the selected ones, or another device's version arrives: before the undo, after
 //                it, or between undo and redo. No other stroke is ever selected or deleted, also not by the undo itself
 //   pen          a friend's stroke that arrives during a stroke here stays after an undo here
+//   tap          one stroke picked by a tap: while the button is down, or before the Delete, the friend erases a stroke in front or the
+//                picked one, draws, or another device's version arrives: Delete takes the picked stroke or none
 //   (unit)       src/lib/heldInk.ts, selectionAfterStep in src/lib/inkClipboard.ts
 // Skipped with FANOTES_SKIP_BROWSER=1 or without a browser. Run: node scripts/check-live-held-ink.mjs [case,case]
 import { apart, barWhole, finish, ok, run, text, vite, without } from './lib/gesture-board.mjs'
@@ -84,6 +86,37 @@ cases.redo = async () => {
   const mine = two.filter((id) => !start.includes(id) && id !== 'friend')
   const own = (list) => list.filter((id) => mine.includes(id)).join()
   ok("two strokes here, a friend's in the first: undo takes back only the own ones, newest first, redo brings them back in order", mine.length === 2 && one.includes('friend') && own(back1) === mine[0] && own(back2) === '' && own(again1) === mine[0] && own(again2) === mine.join() && [back1, back2, again1, again2].every((list) => list.includes('friend') && start.every((id) => list.includes(id))) && saved?.strokes === start.length + 3, JSON.stringify(lists.map((list) => list.map((id) => (mine.includes(id) ? `own ${mine.indexOf(id) + 1}` : id)))))
+}
+
+// One of the two magenta lines picked by a tap, then deleted. What the others do happens during the tap or before the Delete.
+const others = {
+  'erases a stroke in front': { does: (page) => page.evaluate(() => window.__friendErases('first')), gone: '#00aa00' },
+  'erases the picked stroke': { does: (page) => page.evaluate(() => window.__friendErases('across')) },
+  draws: { does: (page) => page.evaluate(() => window.__friendDraws(1400, 1800)), more: '#ff8800' },
+  'sends another version': { does: (page) => page.evaluate(() => window.__arrives()), more: '#00aa00' },
+}
+for (const [what, { does, gone, more }] of Object.entries(others)) for (const when of ['during the tap', 'before the Delete']) {
+  cases[`tap-${what.split(' ').slice(0, 2).join('-')}${what.includes('front') ? '-front' : ''}-${when.split(' ')[0]}`] = async () => {
+    const both = await run('tap', 'nothing', false, async ({ page, result, at }) => {
+      const ids = () => page.evaluate(() => window.__ids(1))
+      const tap = async (x, y, held = null) => { await page.mouse.move(...at(x, y)); await page.mouse.down(); if (held) { await held(page); await page.waitForTimeout(700) } await page.mouse.up(); await page.waitForTimeout(400) }
+      await tap(620, 300)
+      result.cleared = await page.locator('.lw-selection-rect.is-editable').count() === 0
+      await tap(420, 700, when === 'during the tap' ? does : null)
+      if (when === 'before the Delete') { result.picked = await page.locator('.lw-selection-rect.is-editable').count(); await does(page); await page.waitForTimeout(700) }
+      const before = await ids()
+      await page.keyboard.press('Delete')
+      await page.waitForTimeout(400)
+      const left = await ids()
+      result.taken = before.filter((id) => !left.includes(id))
+    })
+    const mine = what.includes('picked')
+    const colours = ['#00aa00', '#00ffff', '#ff00ff', ...(more ? [more] : [])].filter((colour) => colour !== gone).sort().join(' ')
+    const free = what.includes('version')
+    ok(`a tap picks a line, a friend or device ${what} ${when}: Delete takes ${mine ? 'nothing else' : free ? 'that line or none' : 'exactly that line'}`, both.cleared && !both.errors.length && barWhole(both) && (when === 'during the tap' || both.picked === 1)
+      && (free ? ['across', ''].includes(both.taken.join()) : both.taken.join() === (mine ? '' : 'across'))
+      && (both.saved === null || both.saved.colours === (free && !both.taken.length ? `${colours} #ff00ff`.split(' ').sort().join(' ') : colours)), `taken ${both.taken.join() || 'none'}, left ${both.saved?.colours}`)
+  }
 }
 
 await finish('live held ink', cases)

@@ -429,6 +429,19 @@ export const announcePaperCameraMoved = (scroller: Element | null | undefined) =
   scroller?.dispatchEvent(new Event(PAPER_CAMERA_MOVED_EVENT))
 }
 
+/** Fired on a note's scroller when the user sent its camera somewhere and it takes some frames to get there (a PDF page turned by key, button or number). */
+export const PAPER_CAMERA_TRAVELS_EVENT = 'fanotes:paper-camera-travels'
+/** Scrolls this long after the last sign of the travel still belong to it. */
+export const PAPER_CAMERA_TRAVEL_MS = 1500
+
+/**
+ * The user sent the camera inside `scroller` somewhere: every scroll of the way counts as theirs, so the sheet remembers where
+ * it ends up. `arrive` jumps there at once, for a note that is left on the way.
+ */
+export const announcePaperCameraTravels = (scroller: Element | null | undefined, arrive?: () => void) => {
+  scroller?.dispatchEvent(new CustomEvent(PAPER_CAMERA_TRAVELS_EVENT, { detail: { arrive } }))
+}
+
 /** Save every open note's camera. Safe to call when nothing is registered. */
 export const flushPaperViewMemory = () => {
   paperViewMemoryFlushes.forEach((flush) => {
