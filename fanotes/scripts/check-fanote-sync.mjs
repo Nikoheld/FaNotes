@@ -7,7 +7,6 @@
 // capability header only with the flag, 426 backoff without touching local files, the server's file limit (150 MiB),
 // and the sync host's hooks. Synthetic data only.
 import assert from 'node:assert/strict'
-import { createServer as createHttpServer } from 'node:http'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -15,6 +14,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32 } from 'node:zlib'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -35,19 +35,17 @@ const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fano
 process.env.FANOTES_SYNC_DIR = path.join(temporary, 'server')
 // The server allows 1 GiB per file (256 MiB before 2026.12.1; FANOTE-SERVER-API 2); the module reads it once at load.
 process.env.FANOTES_SYNC_MAX_FILE_BYTES = String(1024 * MiB)
-const PORT = 19_600 + Math.floor(Math.random() * 300)
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 // The account moves to the new format through the real migration steps (claim, progress, done).
 process.env.FANOTES_FANOTE_MIGRATION = '1'
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
   response.writeHead(404)
   response.end()
 })
 httpServer.requestTimeout = 0
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine, isNoteSyncPath, isSyncablePath, FORMAT_REJECTED_MESSAGE } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')

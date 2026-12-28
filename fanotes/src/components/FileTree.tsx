@@ -818,11 +818,14 @@ export const FileTree = memo(function FileTree({
     setRenaming({ entry, value: entry.name })
   }
 
+  /** The person is at work somewhere else by now (writing in a note): the list does not take the keyboard from there. */
+  const focusIsElsewhere = () => document.activeElement !== null && document.activeElement !== document.body && !treeRef.current?.contains(document.activeElement)
   /** Puts keyboard focus on a tree row once it exists (the refreshed tree may arrive a moment later). */
   const focusRowByPath = (path: string) => {
     let tries = 0
     const attempt = () => {
       const button = visibleRowButtons().find((candidate) => candidate.dataset.path === path)
+      if (focusIsElsewhere()) return
       if (button) button.focus()
       else if ((tries += 1) < 20) window.setTimeout(attempt, 50)
     }

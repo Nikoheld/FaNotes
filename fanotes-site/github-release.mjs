@@ -139,6 +139,7 @@ const minutes = (ms) => `${Math.max(0, Math.round(ms / MINUTE))} min`
  */
 export const createGithubReleases = ({
   file = null, handover = null, ask = true, token = '', fetchImpl = (...args) => fetch(...args), now = Date.now, log = console, waitMs = WAIT_MS,
+  files = { writeFile, rename, rm },
 } = {}) => {
   // releases, at (when GitHub last said so), etag (of exactly this list), latest (the stable of /latest), handedAt (the last
   // handover that was looked at), blockedUntil
@@ -163,11 +164,11 @@ export const createGithubReleases = ({
     writing = writing.then(async () => {
       const temporary = `${file}.${process.pid}.tmp`
       try {
-        await writeFile(temporary, body, { mode: 0o640 })
-        await rename(temporary, file)
+        await files.writeFile(temporary, body, { mode: 0o640 })
+        await files.rename(temporary, file)
         writeFailed = false
       } catch (error) {
-        await rm(temporary, { force: true }).catch(() => {})
+        await files.rm(temporary, { force: true }).catch(() => {})
         if (!writeFailed) log.warn(`GitHub release list: cannot be kept on disk (${error.code ?? error.message}).`)
         writeFailed = true
       }
@@ -335,7 +336,11 @@ export const createGithubReleases = ({
     failingSince: failingSince ? new Date(failingSince).toISOString() : null,
     nextRequestAt: state.blockedUntil > now() ? new Date(state.blockedUntil).toISOString() : null,
   })
-  return { load, status }
+  /** Resolves when no look at GitHub and no write of the kept list is under way: load() does not wait for them. */
+  const settled = async () => {
+    for (let last = null; last !== writing;) { await inflight; last = writing; await last }
+  }
+  return { load, settled, status }
 }
 
 /** Next to server.mjs: only the deployer may write there, the service reads it. */

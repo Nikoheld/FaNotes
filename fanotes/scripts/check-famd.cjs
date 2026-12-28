@@ -146,7 +146,7 @@ assert.match(textFieldMerge, /applyNoteTextFieldOps\(payload\.textFields, payloa
 assert.doesNotMatch(textFieldMerge, /atomicWrite\(/u)
 assert.match(preload, /mergeNoteTextFields:\s*\(relativePath, ops\)/u)
 assert.doesNotMatch(app, /noteTextFieldsEditedRef/u, 'no session-wide gate may keep remote boxes out')
-assert.match(app, /mergeNoteTextFields\(path, ops\)/u)
+assert.match(app, /writeNoteInk\(from, turn, \(now\) => \{ path = now; return api\.mergeNoteTextFields!\(now, ops\) \}\)/u, 'the boxes go to where the note is by then')
 assert.match(main, /textFields: loaded\.textFields/u)
 const drawingSave = main.slice(main.indexOf('handle(IPC.saveDrawing'), main.indexOf('handle(IPC.listDrawings'))
 const inkEmbed = drawingSave.slice(drawingSave.indexOf('queueFileWrite(famdTarget'))
