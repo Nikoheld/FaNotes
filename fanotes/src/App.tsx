@@ -927,12 +927,13 @@ const acceptOfficeNotes = () => { try { localStorage.setItem(OFFICE_NOTES_ACCEPT
 /**
  * `fresh`: the file was just written, so a read that began before does not count. `sure`: for a board, a read that failed is
  * thrown and never taken for a page without ink (the web app has its notes in memory: asking again would answer the same).
+ * `unsaved`: also with `fresh`, a page that could not be saved yet comes before the file (for a board; showWrittenInk wants the file).
  */
-const readNoteInk = async (path: string, content: string, { fresh = false, sure = false } = {}): Promise<DrawingLibraryDocument | null> => {
+const readNoteInk = async (path: string, content: string, { fresh = false, sure = false, unsaved = !fresh }: { fresh?: boolean; sure?: boolean; unsaved?: boolean } = {}): Promise<DrawingLibraryDocument | null> => {
   // A file outside the vault has no ink, whatever its text says.
   if (isExternalNotePath(path)) return null
   const markerId = noteInkId(content)
-  const kept = fresh ? null : keptInkPage(path)
+  const kept = unsaved ? keptInkPage(path) : null
   if (kept) return { id: kept.id ?? markerId ?? '', title: kept.title, updatedAt: '', imageRelativePath: '', dataRelativePath: '', drawingJson: kept.drawingJson, ...(kept.inkBase === undefined ? {} : { inkVersion: kept.inkBase }) }
   const pending = fresh ? undefined : noteCompanionLoads.get(path)
   if (pending) {
@@ -2096,7 +2097,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (boardInUse() || shown.path !== path || pageStillRead(path) || (savedJson !== undefined && shown.document?.drawingJson !== savedJson)) continue
       const requestId = ++drawingLoadRequestRef.current
       const tab = tabsRef.current.find((candidate) => candidate.path === path)
-      const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '', { fresh: true, sure: true }).catch(() => undefined)
+      const document = await readNoteInk(path, pendingWrites.current.get(path) ?? tab?.content ?? '', { fresh: true, unsaved: true, sure: true }).catch(() => undefined)
       if (document === undefined) continue
       // No ink any more: only when the file says so twice (it can just be being replaced).
       if (!document) {
@@ -10438,7 +10439,7 @@ export default function App({ startupBootstrap }: AppProps) {
   // written elsewhere (its pen editor, the main pane) without its text changing.
   const splitInkReadsRef = useRef(new Map<string, { content: string; at: number; document: DrawingLibraryDocument | null }>())
   const readSplitInk = useCallback(async (path: string, content: string, fresh = false) => {
-    const document = await readNoteInk(path, content, { fresh, sure: true })
+    const document = await readNoteInk(path, content, { fresh, unsaved: true, sure: true })
     const reads = splitInkReadsRef.current
     reads.delete(path)
     reads.set(path, { content, at: Date.now(), document })
