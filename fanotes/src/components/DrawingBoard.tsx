@@ -253,6 +253,7 @@ import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from
 import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, padInkRect, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, tightBoundsOfInkIndexes, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
 import { holdInk, type HeldInk } from '../lib/heldInk'
+import { holdInkClip, INK_CLIP_TYPE, inkClipOnPage, selectionAfterStep } from '../lib/inkClipboard'
 import { followPointerAngle, normalizeTurnSnap, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
 import { SelectionBar } from './SelectionBar'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
@@ -1325,6 +1326,8 @@ export type DrawingBoardProps = {
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
   onTextFieldsExtent?: (fields: readonly NoteTextField[], held?: HeldPlaces, page?: { width: number; height: number }) => void
+  /** The page grew: how the places in the undo steps of the boxes move. `held`: on screen only so far. */
+  onBoxStepsExtent?: (place: (fields: readonly NoteTextField[]) => readonly NoteTextField[], held: boolean) => void
   /** The typed title of a section that is dissolved becomes a text box in its place. Hands back how to take it out again; null: it cannot. */
   onSectionTitleOut?: (title: string, place: { x: number; y: number; aspect: number }) => (() => void) | null
   /** A page was loaded, or this board goes: held places (HeldPlaces) end. Hands back the boxes and links as the note's file has them. */
@@ -1963,6 +1966,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onNoteLinksExtent,
   textFields,
   onTextFieldsExtent,
+  onBoxStepsExtent,
   onSectionTitleOut,
   onPlacesOfFile,
   onPageBoxApplied,
@@ -4218,6 +4222,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const onPageBoxAppliedRef = useRef(onPageBoxApplied)
   onPageBoxAppliedRef.current = onPageBoxApplied
   onTextFieldsExtentRef.current = onTextFieldsExtent
+  const onBoxStepsExtentRef = useRef(onBoxStepsExtent)
+  onBoxStepsExtentRef.current = onBoxStepsExtent
   const onSectionTitleOutRef = useRef(onSectionTitleOut)
   onSectionTitleOutRef.current = onSectionTitleOut
   /** Text boxes of titles that are back on their band. They go once a save has the band in it: a file holds the title at every moment. */
@@ -4569,6 +4575,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         movePdfInkIntoFrameRef.current(initialDrawingJson, normalized)
         strokesRef.current = [...strokesRef.current, ...normalized]
         beforeGestureRef.current = [...beforeGestureRef.current, ...normalized]
+        // As in applyExternalInk: an undo or redo here must not take the other device's strokes away.
+        undoRef.current = undoRef.current.map((step) => carryStepEntries(step, [...step, ...normalized], stepMapsRef.current))
+        redoRef.current = redoRef.current.map((step) => carryStepEntries(step, [...step, ...normalized], stepMapsRef.current))
         bumpInkRevision({ updateTranscript: false })
       }
       loadedDrawingJsonRef.current = initialDrawingJson
@@ -4598,6 +4607,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       markInkReadyRef.current()
       loadedDrawingIdRef.current = sourceId
       if (sourceId) drawingIdRef.current = sourceId
+      // The page this board made is on the sheet already. Without word of it the text boxes and links would wait for it unseen.
+      onPageBoxAppliedRef.current?.()
       return
     }
     const token = ++inkOpenTokenRef.current
@@ -6042,6 +6053,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       noteLinksRef.current = remappedLinks
       onNoteLinksExtentRef.current?.(remappedLinks, held, { width: sourceWidthRef.current, height: sourceHeightRef.current })
     }
+    if (placedFollowInk && !exportingCanvasRef.current) onBoxStepsExtentRef.current?.((fields) => noteTextFieldsAfterOriginGrow(fields, placedFrom, placedTo), Boolean(held))
     const remappedFields = placedFollowInk ? noteTextFieldsAfterOriginGrow(textFieldsRef.current, placedFrom, placedTo) : textFieldsRef.current
     if (remappedFields !== textFieldsRef.current || held) {
       textFieldsRef.current = remappedFields
@@ -10202,6 +10214,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [])
 
+  /** Undo and redo of an edit of the selected ink leave it selected; any other step drops the selection. */
+  const editSelectionRef = useRef(false)
+  editSelectionRef.current = tool === 'select' && selectionPurpose === 'edit' && Boolean(selectionRect) && !selectionMode
+  const selectionThroughStep = (next: readonly InkStroke[]) => (
+    editSelectionRef.current && !inkDragRef.current ? selectionAfterStep(strokesRef.current, next, selectedStrokeIndexesRef.current) : null
+  )
+
   const undo = useCallback(() => {
     keepBoardFocus()
     if (pendingSolverTapRef.current) {
@@ -10227,6 +10246,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       updateHistoryState()
       return
     }
+    const kept = selectionThroughStep(previous)
     clearRecognitionScope()
     closeMathSolverSelection()
     closeMathCorrectionSession()
@@ -10237,17 +10257,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignStepsRef.current.set(redoEntry, foreignStep)
       foreignEraseRef.current?.undo(foreignStep)
     }
-    // Ends the nudge burst (the next nudge gets its own undo step); the selection is dropped below.
+    // Ends the nudge burst (the next nudge gets its own undo step).
     nudgeBurstRef.current = false
     window.clearTimeout(nudgeBurstTimerRef.current)
     strokesRef.current = snapshotStrokes(previous)
     swapLayerStep(previous, redoEntry, strokesRef.current)
     stepConversionText(previous, redoEntry, 'undo')
-    // The step changed the strokes under the selection: its indexes no longer point at the same strokes.
-    selectedStrokeIndexesRef.current = []
+    selectedStrokeIndexesRef.current = kept ?? []
     selectionOriginRef.current = null
     selectionMovedRef.current = false
-    setSelectionRect(null)
+    setSelectionRect(kept && boundsOfInkIndexes(strokesRef.current, kept, inkExtentOf))
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
@@ -10276,6 +10295,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       updateHistoryState()
       return
     }
+    const kept = selectionThroughStep(next)
     clearRecognitionScope()
     closeMathSolverSelection()
     closeMathCorrectionSession()
@@ -10286,16 +10306,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignStepsRef.current.set(undoEntry, foreignStep)
       foreignEraseRef.current?.redo(foreignStep)
     }
-    // Ends the nudge burst (the next nudge gets its own undo step); the selection is dropped below.
+    // Ends the nudge burst (the next nudge gets its own undo step).
     nudgeBurstRef.current = false
     window.clearTimeout(nudgeBurstTimerRef.current)
     strokesRef.current = snapshotStrokes(next)
     swapLayerStep(next, undoEntry, strokesRef.current)
     stepConversionText(next, undoEntry, 'redo')
-    selectedStrokeIndexesRef.current = []
+    selectedStrokeIndexesRef.current = kept ?? []
     selectionOriginRef.current = null
     selectionMovedRef.current = false
-    setSelectionRect(null)
+    setSelectionRect(kept && boundsOfInkIndexes(strokesRef.current, kept, inkExtentOf))
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
@@ -12109,6 +12129,46 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // The focused button vanishes with the selection; keep keyboard shortcuts alive.
     queueMicrotask(() => boardRef.current?.focus({ preventScroll: true }))
   }, [bumpInkRevision, fitPageToInk, pushInkUndo, scheduleRedraw, setDirty, updateHistoryState])
+
+  // ── Ctrl+C, Ctrl+X and Ctrl+V on lassoed ink, also into another note ───────────────────────────
+  const clipBlocked = (target: EventTarget | null) => !inputActive || exportingCanvasRef.current || restoringCanvasRef.current
+    || (target instanceof Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"], .lw-tth-dialog, .lw-tth-backdrop, .lw-graph-panel')))
+  const clipPage = (): PageFrame => ({ w: sourceWidthRef.current, h: sourceHeightRef.current, ox: sourceOriginXRef.current, oy: sourceOriginYRef.current })
+
+  const copyInkToClipboard = (event: React.ClipboardEvent, cut: boolean) => {
+    if (clipBlocked(event.target) || !editSelectionRef.current) return
+    const strokes = actionableSelection().map((index) => strokesRef.current[index])
+    if (!strokes.length) return
+    event.preventDefault()
+    event.clipboardData.setData(INK_CLIP_TYPE, holdInkClip(strokes, clipPage()))
+    if (cut) deleteSelectedInk()
+  }
+
+  const pasteInkFromClipboard = (event: React.ClipboardEvent) => {
+    const id = event.clipboardData.getData(INK_CLIP_TYPE)
+    if (!id || clipBlocked(event.target) || heldRef.current || insertStep.running || !inkReadyRef.current || activeStrokeRef.current || inkDragRef.current) return
+    const strokes = inkClipOnPage<InkStroke>(id, clipPage(), visibleSheetCentre(), {
+      board: boardRef.current as object,
+      layerUsable: (layerId) => draftingSettingsRef.current.showConstruction && layersRef.current.some((layer) => layer.id === layerId && layer.visible && !layer.locked),
+    })
+    if (!strokes) return
+    event.preventDefault()
+    beginInkEdit()
+    pushInkUndo()
+    const start = strokesRef.current.length
+    strokesRef.current = [...strokesRef.current, ...strokes]
+    const placed = strokes.map((_, index) => start + index)
+    selectedStrokeIndexesRef.current = placed
+    selectionMovedRef.current = true
+    setSelectionMode(false)
+    setSelectionRect(boundsOfInkIndexes(strokesRef.current, placed, inkExtentOf))
+    committedCanvasDirtyRef.current = true
+    scheduleRedraw()
+    setDirty(true)
+    updateHistoryState()
+    bumpInkRevision()
+    fitPageToInk()
+  }
 
   // ── Construction layers ────────────────────────────────────────────────────────────────────────
   /**
@@ -14556,6 +14616,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       inert={overlayInert(inline, inputActive) || undefined}
       aria-hidden={overlayInert(inline, inputActive) || undefined}
       onKeyDown={handleKeyboard}
+      onCopy={(event) => copyInkToClipboard(event, false)}
+      onCut={(event) => copyInkToClipboard(event, true)}
+      onPaste={pasteInkFromClipboard}
       onWheel={handleWheel}
       onPointerDown={inline && overlayHitEnabled(inputActive) ? handlePointerDown : undefined}
       onPointerMove={inline && overlayHitEnabled(inputActive) ? handlePointerMove : undefined}

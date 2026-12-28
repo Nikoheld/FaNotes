@@ -103,6 +103,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
         // EditText.setText runs from the constructor and reports a selection
         // before the fields below exist. Stay quiet until init finishes.
         private var constructed = false
+
+        /**
+         * Android's own spell checker reads the whole text again for every word it finds: in a large note that holds up the main
+         * thread for minutes after a key. The app's own one ([spelling]) works beside it and goes on.
+         */
+        override fun isSuggestionsEnabled(): Boolean = !ch.fasrv.fanotes.desk.isLargeNote(length()) && super.isSuggestionsEnabled()
         private var detailsDownX = 0f
         private var detailsDownY = 0f
         private var touchX = 0f
@@ -853,6 +859,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
     private var toolMemory = ch.fasrv.fanotes.ink.InkToolMemory()
     private var toolMemoryLoaded: String? = null
     private var toolMemoryRestored = false
+    private var brushWidths: BrushWidths = emptyMap()
+    private var brushWidthsLoaded = ""
     private var latestStyle = StrokeStyle()
     private var toolsStale = false
     private val penButtons = HashMap<String, View>()
@@ -864,6 +872,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
         // The setting comes back through the activity; the echo must not reset newer local state.
         toolMemoryLoaded = encoded
         onToolMemory(encoded)
+        val widths = encodeBrushWidths(brushWidths)
+        if (widths != brushWidthsLoaded) {
+            brushWidthsLoaded = widths
+            onBrushWidths(widths)
+        }
     }
     /** Every style change made by the pen toolbar, its cards and the quick menu. */
     var onStyle: (StrokeStyle) -> Unit = {}
@@ -875,6 +888,15 @@ class NotePageView(context: Context) : FrameLayout(context) {
             if (value == toolMemoryLoaded) return
             toolMemoryLoaded = value
             toolMemory = ch.fasrv.fanotes.ink.decodeToolMemory(value)
+        }
+    /** Desk setting `brush-widths`, saved together with the tool memory. */
+    var onBrushWidths: (String) -> Unit = {}
+    var brushWidthsRaw: String?
+        get() = brushWidthsLoaded
+        set(value) {
+            if (value.orEmpty() == brushWidthsLoaded) return
+            brushWidthsLoaded = value.orEmpty()
+            brushWidths = decodeBrushWidths(value)
         }
     /** Desk setting `toolbar-position`: top bar or side rail (desktop "Werkzeugleiste"). */
     var toolbarPosition: ch.fasrv.fanotes.desk.ToolbarPosition
@@ -906,7 +928,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         override fun changeStyle(next: StrokeStyle) = changePenStyle(next)
         override fun chooseBrush(id: String) {
             ink.placingSymbol = null
-            changePenStyle(ch.fasrv.fanotes.ink.styleWithBrush(latestStyle, id))
+            changePenStyle(latestStyle.withBrush(id, brushWidths))
         }
         override fun pickCustomColor(hex: String) = pickPenColor(hex, custom = true)
         override fun armSymbol(id: String?) {
@@ -1264,7 +1286,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         foldMarks.setOnTouchListener { _, event ->
             if (event.actionMasked != MotionEvent.ACTION_UP) return@setOnTouchListener true
             val layout = foldMarks.layout ?: return@setOnTouchListener true
-            val line = layout.getLineForVertical((event.y + foldMarks.scrollY).toInt()).coerceAtLeast(0)
+            val at = (event.y + foldMarks.scrollY).toInt()
+            // The column ends with its last mark.
+            if (at >= layout.height) return@setOnTouchListener true
+            val line = layout.getLineForVertical(at).coerceAtLeast(0)
             onToggleHeading(line + 1)
             true
         }
@@ -2014,12 +2039,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 // A change made by the app (replace all, AI, a reload) is one undo step, not the end of the history (A-8).
                 editor.rememberChange(shown, visible, editor.selectionEnd.coerceAtLeast(0), selection.second)
             }
+            val another = path != boundPath
             boundPath = path
             boundFolds = folded
             writing = true
             batchingPreview = true
             try {
-                replaceEditorText(shown, visible)
+                replaceEditorText(shown, visible, another)
                 editor.setSelection(selection.first, selection.second)
             } finally {
                 batchingPreview = false
@@ -2049,11 +2075,14 @@ class NotePageView(context: Context) : FrameLayout(context) {
     /**
      * Applies an external note the way the desktop editor does: only the span
      * that differs is replaced, then the selection is mapped through it.
+     *
+     * A large text of [another] note is set as a whole. Android draws a text in blocks of a few lines; what replaces another text
+     * in one go becomes one single block, and every frame would draw all lines of the note.
      */
-    private fun replaceEditorText(current: String, next: String) {
+    private fun replaceEditorText(current: String, next: String, another: Boolean = false) {
         val editable = editor.text
         val change = ch.fasrv.fanotes.desk.minimalReplacement(current, next)
-        if (editable == null || change.from == 0 && change.to == current.length) {
+        if (editable == null || change.from == 0 && change.to == current.length || another && ch.fasrv.fanotes.desk.isLargeNote(change.insert.length)) {
             editor.setText(next)
             return
         }
@@ -2476,6 +2505,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
     }
 
     private fun changePenStyle(next: StrokeStyle, remember: Boolean = true) {
+        if (remember && toolMemory.drawingMode) brushWidths = brushWidths + (latestStyle.brush to latestStyle.baseWidth) + (next.brush to next.baseWidth)
         latestStyle = next
         if (remember) {
             toolMemory = toolMemory.remember(next)
@@ -2532,7 +2562,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         ink.placingSymbol = null
         if (penCard.cardId == "figures" || penCard.cardId == "studio") penCard.hide()
         switchInkMode(ch.fasrv.fanotes.ink.INK_MODE_DRAWING)
-        if (latestStyle.brush != "marker") changePenStyle(ch.fasrv.fanotes.ink.styleWithBrush(latestStyle, "marker"))
+        if (latestStyle.brush != "marker") changePenStyle(latestStyle.withBrush("marker", brushWidths))
         onTool(InkTool.PEN)
         refreshTools()
     }
@@ -2571,7 +2601,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         disarmStamps()
         closeCard()
         switchInkMode(ch.fasrv.fanotes.ink.INK_MODE_DRAWING)
-        changePenStyle(ch.fasrv.fanotes.ink.styleWithBrush(latestStyle, "highlighter"))
+        changePenStyle(latestStyle.withBrush("highlighter", brushWidths))
         onTool(InkTool.PEN)
         refreshTools()
     }
@@ -3512,6 +3542,9 @@ class NotePageView(context: Context) : FrameLayout(context) {
         return true
     }
 
+    /** The opening of a note whose content this page has (see FaNotesViewModel.shownPage). */
+    internal var shows: ShownPage? = null
+
     /** What takes the keys while nothing has the focus: the text in text mode, else the page. */
     fun keyField(): View = if (textMode) editor else this
 
@@ -4093,7 +4126,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
         foldGlyphSource = source
         foldGlyphFolds = folds
         foldGlyphList = glyphs
-        foldGlyphText = glyphs.joinToString("\n")
+        // Without the empty lines after the last mark: every line of this column is laid out while the note opens.
+        foldGlyphText = glyphs.joinToString("\n").trimEnd('\n')
         foldStructural = false
         return glyphs
     }

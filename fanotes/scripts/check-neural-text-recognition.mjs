@@ -3,14 +3,14 @@ import { measureHostContention } from './fixtures/host-contention.mjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { singleEntryPlugin } from './fixtures/single-entry-plugin.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-neural-text-'))
+const temporary = tempFolder('fanotes-neural-text-')
 const output = path.join(temporary, 'dist')
 const profile = path.join(temporary, 'chromium')
 const mime = new Map([
@@ -248,14 +248,5 @@ try {
   // Chromium may finish after its profile writer has queued one final file.
   // Cleanup is best-effort and must never hide the actual recognition result.
   await new Promise((resolve) => setTimeout(resolve, 250))
-  try {
-    fs.rmSync(temporary, {
-      recursive: true,
-      force: true,
-      maxRetries: 24,
-      retryDelay: 100,
-    })
-  } catch (error) {
-    console.warn(`Temporäres Chromium-Profil wird später bereinigt: ${error.code ?? error}`)
-  }
+  removeFolder(temporary)
 }

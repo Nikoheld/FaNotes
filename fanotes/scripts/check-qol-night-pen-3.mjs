@@ -38,13 +38,13 @@ try {
   for (const needle of ['eraserReturnRef', "toolKey === 'l'", 'cycleInkColor(colorChoices', 'stepPenWidth(penWidth', 'toggleLasso()', 'Lasso (L)']) {
     assert.ok(board.includes(needle), `DrawingBoard lost ${needle}`)
   }
-  // Follow-up fixes (pen 3b): undo/redo end the nudge burst and drop the lasso selection, the lasso selection
+  // Follow-up fixes (pen 3b): undo/redo end the nudge burst and keep the lasso selection only for the same strokes, the lasso selection
   // closes with every other tool, the eraser remembers its way back in activateEraser.
   const undoBody = board.slice(board.indexOf('const undo = useCallback'), board.indexOf('undoNowRef.current = undo'))
   const redoBody = board.slice(board.indexOf('const redo = useCallback'), board.indexOf('const redo = useCallback') + 2600)
   for (const [name, body] of [['undo', undoBody], ['redo', redoBody]]) {
     assert.ok(body.includes('nudgeBurstRef.current = false'), `${name} must end the nudge burst`)
-    assert.ok(body.includes('selectedStrokeIndexesRef.current = []') && body.includes('setSelectionRect(null)'), `${name} must clear the lasso selection`)
+    assert.ok(/const kept = selectionThroughStep\((?:previous|next)\)/u.test(body) && body.includes('selectedStrokeIndexesRef.current = kept ?? []') && body.includes('setSelectionRect(kept && '), `${name} must keep the lasso selection only for the same strokes, else clear it`)
   }
   for (const fn of ['activateDrawing', 'activateEraser', 'activateLaser']) {
     const start = board.indexOf(`const ${fn} = (`)

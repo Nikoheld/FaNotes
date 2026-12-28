@@ -167,6 +167,7 @@ import ch.fasrv.fanotes.ink.importGlyphArchive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
@@ -463,7 +464,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }.invokeOnCompletion { startupFinished = true }
         viewModelScope.launch {
             // Only a changed note or a changed set of picture sources reloads the pictures: typing text decodes nothing (A-29).
-            combine(open, markdown) { note, text -> note to paperImageSourceKey(text) }
+            // The search for them reads the whole text: for a large note not on the main thread, and not once for every key.
+            combine(open, markdown) { note, text -> note to text }
+                .conflate()
+                .map { (note, text) ->
+                    note to if (ch.fasrv.fanotes.desk.isLargeNote(text.length)) withContext(Dispatchers.Default) { paperImageSourceKey(text) } else paperImageSourceKey(text)
+                }
                 .distinctUntilChanged { old, new -> old.first === new.first && old.second == new.second }
                 .collect { reloadPaperImages() }
         }
@@ -507,9 +513,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (touches(written, current.path)) openPath(current.path, force = true, replacesChangedFile = true)
     }
 
-    private fun paperImageSourceKey(text: String): List<String> =
-        if (text.isEmpty()) emptyList()
-        else (ch.fasrv.fanotes.text.paperImageSources(text) + ch.fasrv.fanotes.study.studyImageRefs(text)).distinct()
+    private fun paperImageSourceKey(text: String): List<String> {
+        imageSearch?.invoke(text)
+        return if (text.isEmpty()) emptyList() else (ch.fasrv.fanotes.text.paperImageSources(text) + ch.fasrv.fanotes.study.studyImageRefs(text)).distinct()
+    }
+
+    /** For tests: hears of every search for pictures, on the thread that searches. */
+    @Volatile internal var imageSearch: ((String) -> Unit)? = null
 
     private fun reloadPaperImages() {
         val ticket = ++paperImageTicket
@@ -745,6 +755,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var openGeneration = 0
+
+    /** The note the user chose last while it is read, with its [openGeneration]. A reload of the shown note is none. */
+    private var chosenNote: Pair<Int, String>? = null
+    /** New notes that are being made and open next. */
+    private var notesInTheMaking = 0
+    /** How often the user asked for a note. */
+    internal var notesAsked = 0
+        private set
+
+    /** Whether the main view still shows the note before the one the user asked for: what is typed now is not for it. */
+    internal fun anotherNoteOpens(): Boolean =
+        notesInTheMaking > 0 || chosenNote?.let { (generation, path) -> generation == openGeneration && path != shownPath() } == true
+
     /** From the change of the folder until its remembered tabs are read (see [switchVaultTo]). */
     private var adoptingFolder = false
 
@@ -866,6 +889,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val generation = ++openGeneration
+        chosenNote = if (replacesChangedFile || restoring) null else generation to path
+        if (chosenNote != null) notesAsked += 1
         val home = graph.vaultId
         val askedAt = android.os.SystemClock.elapsedRealtime()
         // From before the read until the editor shows the note: the conversion does not take its files in between.
@@ -889,7 +914,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (saves) if (open.value?.path == path) saveNow() else saveToLeave()
                 val leaving = open.value?.path
                 val revision = editRevision
-                val read = withContext(Dispatchers.IO) { hold.take(); readForPane(path, shown = leaving == path) }
+                val read = withContext(noteIo) { hold.take(); readForPane(path, shown = leaving == path) }
                 val note = if (read.missing == null) sheetsStay(read.note) else read.note
                 if (generation != openGeneration) return@launch
                 if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
@@ -973,6 +998,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
             } finally {
                 hold.release()
+                if (chosenNote?.first == generation) chosenNote = null
                 stayWithKept()
             }
         }
@@ -1190,9 +1216,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** The text read of the open PDF: its path, how many pages were read and what came of it. */
     private var pdfTextCache: Triple<String, Int, ch.fasrv.fanotes.study.PdfTextSnapshot>? = null
     private var pdfSearchNoticePath: String? = null
+    private var pdfSearchFrom = 1
 
     /** Desktop PDF find: German case fold, excerpts, at most 400 hits, then jump to the page. */
     fun updatePdfSearch(query: String) {
+        // Looking a word up starts at the page being read; while it is typed, at the page where that began.
+        val shown = pdfSearchHits.value.getOrNull(pdfSearchIndex.value)?.page
+        if (pdfSearchQuery.value.isBlank() || (shown != null && shown != pdfThumbPage.value)) pdfSearchFrom = pdfThumbPage.value
         pdfSearchQuery.value = query
         pdfSearchJob?.cancel()
         if (query.trim().isEmpty()) {
@@ -1212,9 +1242,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val pages = snapshot?.let { ch.fasrv.fanotes.study.searchPageTexts(it, ch.fasrv.fanotes.desk.PDF_SEARCH_PAGE_CAP) }.orEmpty()
             val hits = ch.fasrv.fanotes.desk.searchPdfPages(pages, query)
             pdfSearchHits.value = hits
-            pdfSearchIndex.value = 0
+            pdfSearchIndex.value = ch.fasrv.fanotes.desk.firstPdfHitFrom(hits, pdfSearchFrom)
             pdfSearchBusy.value = false
-            hits.firstOrNull()?.let { revealPdfPage(it.page) }
+            hits.getOrNull(pdfSearchIndex.value)?.let { revealPdfPage(it.page) }
         }
     }
 
@@ -1228,6 +1258,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun showPdfSearchHit(index: Int) {
         val hit = pdfSearchHits.value.getOrNull(index) ?: return
         pdfSearchIndex.value = index
+        pdfSearchFrom = hit.page
         revealPdfPage(hit.page)
     }
 
@@ -2125,7 +2156,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val saved = saveMutex.withLock {
                     splitSaveMutex.withLock {
                         withContext(Dispatchers.IO) {
-                            home.store.save(left.note, left.document, left.text, textFieldBase = left.fields, guardDisk = true)
+                            home.store.save(left.note, pdfLayouts.saved(home.io, left.note, left.document), left.text, textFieldBase = left.fields, guardDisk = true)
                                 .also { if (home.id != graph.vaultId) home.pack() }
                         }
                     }
@@ -2266,7 +2297,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         else ch.fasrv.fanotes.sync.clearedSyncPaths(note.path).forEach(graph.engine::markEdited)
                         // guardDisk: a note whose files changed since this editor read them (sync, another app, the
                         // desktop over a shared folder, a delete) is never written over; the edit goes to a conflict copy.
-                        val written = graph.store.save(note, document, text, textFieldBase = base, guardDisk = true)
+                        val written = graph.store.save(note, pdfLayouts.saved(graph.vault, note, document), text, textFieldBase = base, guardDisk = true)
                         written to historyOf(written)
                     } finally { ticket.end() } } } finally { ticket.end() }
                     val saveMs = android.os.SystemClock.elapsedRealtime() - saveBegan
@@ -2521,15 +2552,21 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun currentFolder(): String = parentFolderOf(open.value?.path.orEmpty())
 
+    /** [make] makes a note and opens it. */
+    private fun makeNote(make: suspend () -> Unit) {
+        notesInTheMaking += 1
+        viewModelScope.launch { try { make() } finally { notesInTheMaking -= 1 } }
+    }
+
     fun createNote(title: String, parent: String = "", onCreated: () -> Unit = {}) {
-        viewModelScope.launch {
+        makeNote {
             val path = try {
                 val paper = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).paper
                 withContext(Dispatchers.IO) { graph.store.createMarkdown(parent.trim('/'), title, paper = paper) }
             } catch (error: Exception) {
                 message.value = if (error is IllegalStateException) "Eine Notiz mit diesem Namen gibt es schon."
                 else ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht erstellt werden.")
-                return@launch
+                return@makeNote
             }
             onCreated()
             refreshTree()
@@ -2538,14 +2575,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun createNoteIn(parent: String) {
-        viewModelScope.launch {
+        makeNote {
             val folder = parent.trim('/')
             val path = try {
                 val paper = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).paper
                 withContext(Dispatchers.IO) { graph.store.createUniqueMarkdown(folder, paper = paper) }
             } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht erstellt werden.")
-                return@launch
+                return@makeNote
             }
             openCreatedFolder(folder)
             refreshTree()
@@ -3040,7 +3077,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     val saveBegan = android.os.SystemClock.elapsedRealtime()
                     val saved = withContext(Dispatchers.IO) {
-                        graph.store.save(current.copy(markdown = text), document, text, textFieldBase = base, guardDisk = true)
+                        graph.store.save(current.copy(markdown = text), pdfLayouts.saved(graph.vault, current, document), text, textFieldBase = base, guardDisk = true)
                     }
                     splitAutosaveLimit.wrote(android.os.SystemClock.elapsedRealtime() - saveBegan)
                     // The split may have been closed or switched to another note while the file was written.
@@ -5116,7 +5153,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * carrying the record of the move), and an unmarked note of a PDF with turned pages records its frame on the next
      * save, decided as the desktop decides it. Runs on the main thread, against the editor's current ink.
      */
-    private fun settlePdfInk(
+    internal fun settlePdfInk(
         note: OpenNote,
         prepared: ch.fasrv.fanotes.ink.PdfNoteInkSetup,
         rendered: List<ch.fasrv.fanotes.ink.PdfRenderedPage>,
@@ -5132,6 +5169,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ch.fasrv.fanotes.ink.preparePdfNoteInk(session.document, note.payload, rendered, sideExists, isoNow())
         }
         if (setup.document !== session.document) session.replace(setup.document)
+        pdfLayouts.opened(note.path, setup)
         val marker = setup.markerToRecord
         val current = open.value
         if (marker != null && current != null && current.payload.double("pdfFrame") == null) {
@@ -5142,6 +5180,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (setup.moved) canvasToken.value += 1
         return setup
     }
+
+    private val pdfLayouts = PdfLayoutRecord()
 
     private fun pdfSideCompanionPath(path: String) = ".fanotes/pdf-side/${path.trim('/')}.famd"
 
@@ -7511,6 +7551,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(splitSession.document, note.payload, rendered, sideExists, isoNow())
                 }
                 if (setup != null && setup.document !== splitSession.document) replaceSplitInk(setup.document)
+                if (setup != null) pdfLayouts.opened(path, setup)
                 splitBackdrop.value = placePdfSlices(emptyList(), setup?.pages.orEmpty(), store)
                 shown = true
             } catch (error: Exception) {
@@ -9237,6 +9278,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         /** Where the tree is read. Tests swap in an immediate dispatcher, so a read finishes before the caller continues. */
         @androidx.annotation.VisibleForTesting
         internal var vaultIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+
+        /** Where a note is read for the page: not where the tree is read, a note opens while the tree is still under way. */
+        @androidx.annotation.VisibleForTesting
+        internal var noteIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
     }
 }
 

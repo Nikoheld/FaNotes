@@ -13,6 +13,7 @@ import { inkJsonForRewrite } from '../packedInk'
 import type { DrawingLibraryDocument, PackedInk } from '../../types'
 import type { StrokePoint } from '../../../../src/types'
 import { chosenShareSource, isDoubt, isSourceAt, judgeShareSource, lookAtShareSource, movedInFolder, movedSource, PAGE_KNOWN_MS, parseSharePause, parseShareSource, pauseOfError, pickedShareSource, readShareSource, remembersArchive, ShareIncompleteError, SharePageGone, shareSourceLookup, type ChosenShareSource, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { inkIsOfAnother } from './shareOwner'
 
 export const SHARE_HOST = 'fanotes.fasrv.ch'
 export const SHARE_ORIGIN = `https://${SHARE_HOST}`
@@ -858,11 +859,13 @@ export const isMissingFileError = (error: unknown) => {
  */
 export const readWholeCompanion = async (path: string, content: string): Promise<{ ink?: DrawingLibraryDocument | null; textFields?: unknown } | null> => {
   const api = window.fanotes
-  const companion = api.readNoteCompanion ? await api.readNoteCompanion(path, true) : null
+  // The other file of this name has the handwriting: a drawing the note names itself is in the drawing store.
+  const foreign = await inkIsOfAnother(path)
+  const companion = !foreign && api.readNoteCompanion ? await api.readNoteCompanion(path, true) : null
   const marker = companion?.ink ? null : noteInkMarkerId(content)
   if (!marker) return companion
   // Strokes nobody could read: the drawing store may have an empty page of that name, and the share would go out without them.
-  const own = await api.readFamdInk?.(path).catch((error: unknown) => { if (isUnreadableInkRecord(error)) throw new ShareIncompleteError('unreadable'); return null })
+  const own = foreign ? null : await api.readFamdInk?.(path).catch((error: unknown) => { if (isUnreadableInkRecord(error)) throw new ShareIncompleteError('unreadable'); return null })
   const ink = own ?? await api.readDrawing?.(marker).catch(() => null)
   if (!ink) throw new ShareIncompleteError('unreadable')
   return { ...companion, ink }

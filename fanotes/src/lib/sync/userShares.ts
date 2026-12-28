@@ -23,6 +23,7 @@ import { archivesReplacing, replacedByArchive } from './archivePaths'
 import { isTelling, otherNotes, recognisesNote, sameText, TELLING_BYTES, type OtherNotes, type ProofFile } from './shareProof'
 import { hasOwnText, notePrint } from './share'
 import { chosenShareSource, isDoubt, isSourceAt, lookAtShareSource, movedInFolder, PAGE_KNOWN_MS, proveShareSource, sharePauseLabel, shareSourceLookup, shrunkTo, type FolderMemory, type FoldersThere, type SharePause, type ShareSource } from './shareSource'
+import { inkIsOfAnother } from './shareOwner'
 import { ENTRY_NOTE_MD } from '../fanote/manifest'
 import { noteSyncKind, stripFamdPayload } from '../famd'
 import type { LiveChannel, LiveFile, LivePort, LiveStore } from '../collab/liveChannel'
@@ -1221,8 +1222,7 @@ export class UserShareManager {
   private async askWhoseInk(entry: Opened) {
     const { role, kind, sourcePath, vault } = entry.view
     if (role !== 'owner' || kind !== 'note' || vault !== 'here' || !sourcePath || !/\.(?:md|markdown|pdf)$/iu.test(sourcePath) || this.archiveOfShare(entry)) return
-    const info = await window.fanotes?.famdOwner?.(sourcePath, 'share')
-    if (info && !info.withFamd) this.withoutInk.add(sourcePath)
+    if (await inkIsOfAnother(sourcePath, 'share')) this.withoutInk.add(sourcePath)
     else this.withoutInk.delete(sourcePath)
   }
 

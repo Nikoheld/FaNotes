@@ -1125,9 +1125,9 @@ try {
   for (const way of ['conversion', 'import']) {
     await scene(`killed ${way}`, async () => {
       const script = path.join(appRoot, 'scripts', way === 'import' ? 'check-fanote-import.mjs' : 'check-fanote-convert.mjs')
-      // The n-th file that gets its name by a link is the archive.
+      // The n-th file that gets its name by a link is the archive (the backups are copies).
       const kill = async (vault) => {
-        const child = spawnSync(process.execPath, [script, '--child', vault.root, JSON.stringify({ fn: 'link', n: way === 'import' ? 2 : 3, when: 'after' })], { env: { ...process.env, TMPDIR: scratch } })
+        const child = spawnSync(process.execPath, [script, '--child', vault.root, JSON.stringify({ fn: 'link', n: way === 'import' ? 1 : 3, when: 'after' })], { env: { ...process.env, TMPDIR: scratch } })
         return child.signal === 'SIGKILL' && await exists(vault.abs('S/Plan.fanote')) && await exists(vault.abs('S/Plan.md'))
       }
       for (const elsewhere of [false, true]) {
@@ -3117,6 +3117,62 @@ try {
     end()
   })
 
+  // The shared cases of scripts/fixtures/famd-owner-cases.json, asked the way the shares ask: a disk for the desktop, the stores of the web app.
+  await scene('whose handwriting goes along, all shared cases', async () => {
+    const data = JSON.parse(await fsp.readFile(path.join(appRoot, 'scripts', 'fixtures', 'famd-owner-cases.json'), 'utf8'))
+    const { inkIsOfAnother } = await vite.ssrLoadModule('/src/lib/sync/shareOwner.ts')
+    const { createWebFamdOwners } = await vite.ssrLoadModule('/src/lib/famdOwnerWeb.ts')
+    const { payload } = data
+    const wrong = []
+    let asked = 0
+    for (const entry of data.cases) {
+      // A file the sync is still bringing is not known to a share.
+      if (entry.pending?.length) continue
+      const famdName = entry.famd?.file ?? `${(entry.notes[0]?.file ?? entry.pdf).replace(/\.[^.]+$/u, '')}.famd`
+      const files = new Map(entry.notes.map(({ file, text }) => [file, text]))
+      if (entry.famd) {
+        files.set(famdName, famd.serializeFamd(entry.famd.text, {
+          updatedAt: payload.updatedAt,
+          ink: entry.famd.holds.includes('ink') ? { ...payload.ink, strokes: [payload.stroke], ...(entry.famd.inkId ? { id: entry.famd.inkId } : {}), ...(entry.famd.pdfLayout ? { pdfLayout: payload.pdfLayout } : {}) } : null,
+          pageStats: payload.pageStats,
+          ...(entry.famd.holds.includes('textFields') ? { textFields: [payload.textField] } : {}),
+          ...(entry.famd.pdfFrame ? { pdfFrame: entry.famd.pdfFrame } : {}),
+        }))
+      }
+      if (entry.pdf) files.set(entry.pdf, '%PDF-1.4 made up')
+      const bad = (name) => { if (entry.unreadable?.includes(name)) throw Object.assign(new Error('EIO'), { code: 'EIO' }) }
+      const read = (name) => { bad(name); return files.get(name) }
+      const disk = createFamdOwners({
+        namesIn: async () => { bad('.'); return [...files.keys()] },
+        statOf: async (name) => (files.has(name) ? { mtimeMs: 1, size: files.get(name).length } : null),
+        readText: async (name) => read(name),
+        readBytes: async (name) => Buffer.from(read(name)),
+        archiveText: async (name) => read(name),
+        writeNew: async () => { throw new Error('nothing is written') },
+      })
+      const desktop = async (name) => { const found = await disk.ask(name); return found && !found.archive ? { outcome: found.answer.outcome, withFamd: found.row.share.endsWith('with-famd') } : null }
+      const stored = new Map([...files].filter(([name]) => !/\.(?:pdf|fanote)$/iu.test(name)).map(([name, content]) => [name, { path: name, content, modifiedAt: T0 }]))
+      const web = createWebFamdOwners({ files: stored, assets: new Map([...files.keys()].filter((name) => !stored.has(name)).map((name) => [name, new Blob(['x'])])), archiveText: async (name) => files.get(name) }).info
+      const kept = window.fanotes
+      try {
+        for (const name of [...entry.notes.map(({ file }) => file).filter((file) => !/\.fanote$/iu.test(file)), ...(entry.pdf ? [entry.pdf] : [])]) {
+          const row = data.outcomes[entry.expect.outcome][name === entry.pdf ? 'pdf' : 'note']
+          const other = entry.expect.outcome === 'note' && name !== entry.pdf && entry.expect.note !== name
+          const expected = entry.expect.outcome === 'unreadable' ? 'nothing is sent'
+            : ['note', 'pdf', 'pdf-not-here'].includes(entry.expect.outcome) && (other || !row.share.endsWith('with-famd'))
+          for (const [where, ask] of [['desktop', desktop], ['web', web]]) {
+            if (where === 'web' && entry.unreadable?.length) continue // its stores are always readable
+            window.fanotes = { ...kept, famdOwner: ask }
+            const answer = await inkIsOfAnother(name).catch(() => 'nothing is sent')
+            asked += 1
+            if (answer !== expected) wrong.push(`${where}, ${entry.name}, ${name}: ${answer}, expected ${expected}`)
+          }
+        }
+      } finally { window.fanotes = kept }
+    }
+    ok(`whose handwriting goes along: ${asked} answers on the desktop and in the web app`, asked > 60 && !wrong.length, wrong.join(' | '))
+  })
+
   // Whose `X.famd` is while `X.md` and `X.pdf` lie side by side (docs/FANOTE_FORMAT.md 11.6): shared goes only what is the note's.
   await scene('person, a PDF and a note of one name', async () => {
     const famdText = (text, of, extra = {}) => famd.serializeFamd(text, { ...famd.emptyFamdPayload(), ink: { id: of, strokes: strokesOf(3), ...(extra.pdfFrame ? { pdfLayout: { pages: [] } } : {}) }, ...extra })
@@ -3136,11 +3192,12 @@ try {
       writeNew: async () => { throw new Error('not here') },
     })
     let busy = false
-    window.fanotes.famdOwner = async (relative) => {
+    const ask = async (relative) => {
       if (busy) throw new Error('EIO: the drive does not answer')
       const asked = await owners.ask(relative)
       return asked && { outcome: asked.answer.outcome, says: null, withFamd: asked.row.share.endsWith('with-famd'), pdfPath: asked.pdfPath }
     }
+    window.fanotes.famdOwner = ask
     const files = async (id) => {
       const root = ben.shares.getState().shares.find((item) => item.id === id)?.localRoot
       const names = (await fsp.readdir(ben.vault.abs(root)).catch(() => [])).sort()
@@ -3151,6 +3208,36 @@ try {
       ok('person, one name: the handwriting of the PDF is not shared with the note', (await files(x)).names === 'X.md', (await files(x)).names)
       const y = await give('Bio/Y.md')
       ok('person, one name: the handwriting of the note is', (await files(y)).names === 'Y.famd,Y.md' && (await files(y)).ink.includes('drawn-in-the-note'), (await files(y)).names)
+      // A share from before, which took it along: it stays with the other person as it is, and what they change in it stays there too.
+      delete window.fanotes.famdOwner
+      await anna.vault.put('Bio/X.md', `${SHARED}Mehr\n`, 4)
+      await sync(x)
+      ok('person, one name: an older version did take it along', (await files(x)).names === 'X.famd,X.md', (await files(x)).names)
+      window.fanotes.famdOwner = ask
+      await anna.vault.put('Bio/X.md', `${SHARED}Mehr und mehr\n`, 3)
+      await sync(x)
+      const root = ben.shares.getState().shares.find((item) => item.id === x).localRoot
+      ok('person, one name: nothing is deleted at the other person', (await files(x)).names === 'X.famd,X.md', (await files(x)).names)
+      await anna.vault.put('Bio/X.famd', famdText('', 'drawn-later-on-the-pdf', { pdfFrame: 2 }), 2)
+      const later = await fsp.readFile(anna.vault.abs('Bio/X.famd'))
+      await sync(x)
+      ok('person, one name: what is drawn on the PDF from now on is not sent', !(await files(x)).ink.includes('drawn-later-on-the-pdf'))
+      await ben.vault.put(`${root}/X.famd`, famdText(SHARED, 'drawn-by-the-other-person'), 1)
+      await sync(x)
+      await sync(x)
+      ok('person, one name: their handwriting does not replace that of the PDF', later.equals(await fsp.readFile(anna.vault.abs('Bio/X.famd'))))
+      ok('person, one name: and stays with them', (await files(x)).ink.includes('drawn-by-the-other-person'))
+      // Links read the page of the note.
+      const strokes = (page) => (page?.ink ? JSON.parse(page.ink.drawingJson).strokes.length : 0)
+      ok('link, one name: the page of the note has no handwriting of the PDF', strokes(await share.readWholeCompanion('Bio/X.md', SHARED)) === 0)
+      ok('link, one name: the PDF has its handwriting', strokes(await share.readWholeCompanion('Bio/X.pdf', '')) === 3)
+      ok('link, one name: the note has its own', strokes(await share.readWholeCompanion('Bio/Y.md', SHARED)) === 3)
+      ok('link, one name: the PDF beside it does not get that of the note', strokes(await share.readWholeCompanion('Bio/Y.pdf', '')) === 0)
+      // While nobody can say whose it is, the note shows it, and so does its share.
+      await anna.vault.put('Bio/Z.md', SHARED)
+      await anna.vault.put('Bio/Z.pdf', '%PDF-1.4 made up')
+      await anna.vault.put('Bio/Z.famd', famdText('', 'nobody-knows'))
+      ok('link, one name: unclear stays as it was', strokes(await share.readWholeCompanion('Bio/Z.md', SHARED)) === 3)
       // Nobody can look now: nothing is sent, and what is there stays.
       busy = true
       await anna.vault.put('Bio/Y.md', `${SHARED}Ribosom\n`, 4)
@@ -3160,7 +3247,7 @@ try {
       await anna.vault.put('Bio/Y.famd', famdText(`${SHARED}Ribosom\n`, 'drawn-in-the-note'), 3)
       await sync(y)
       ok('person, one name: it goes on with the answer', (await fsp.readFile(ben.vault.abs(`${ben.shares.getState().shares.find((item) => item.id === y).localRoot}/Y.md`), 'utf8')).includes('Ribosom'))
-      ok('person, one name: nothing was changed at home', (await fsp.readdir(anna.vault.abs('Bio'))).sort().join() === 'X.famd,X.md,X.pdf,Y.famd,Y.md,Y.pdf')
+      ok('person, one name: nothing was changed at home', (await fsp.readdir(anna.vault.abs('Bio'))).sort().join() === 'X.famd,X.md,X.pdf,Y.famd,Y.md,Y.pdf,Z.famd,Z.md,Z.pdf')
     } finally { delete window.fanotes.famdOwner; end() }
   })
 

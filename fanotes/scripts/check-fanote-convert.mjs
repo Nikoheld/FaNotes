@@ -1,6 +1,6 @@
 // .fanote conversion (electron/fanote-convert.cjs, docs/FANOTE_FORMAT.md section 11): every note kind converted and
 // converted back byte for byte, resume after SIGKILL at many points (result equals an uninterrupted run), idempotent
-// re-runs, stragglers, whole-vault revert (unchanged and edited), hard-link backup, locks/busy/stop hooks, the free
+// re-runs, stragglers, whole-vault revert (unchanged and edited), backup copies, locks/busy/stop hooks, the free
 // space precondition, and a 50 MB PDF note (time + memory). Synthetic data in temp directories only.
 // Run: node scripts/check-fanote-convert.mjs [--big]
 // Child mode (internal): node scripts/check-fanote-convert.mjs --child <vault> <faultJson>
@@ -220,19 +220,20 @@ await test('revertVault: handwriting that a PDF beside a text got later stays wi
   }
 })
 
-await test('hard-link backup: no copies are made, the link count holds until the originals are gone; the copy fallback works too', async () => {
+await test('the backup is a copy, never a hard link to a file of the vault, flushed before it counts; also on a drive without hard links', async () => {
   const { root } = await fresh()
   const copyFile = fsp.copyFile
   let copies = 0
   fsp.copyFile = async (...args) => { copies += 1; return copyFile(...args) }
   try {
     const converter = converterFor()
-    let linked = 0
+    const linked = []
     const link = fsp.link
-    fsp.link = async (...args) => { if (String(args[1]).includes('legacy-backup')) linked += 1; return link(...args) }
+    fsp.link = async (...args) => { if (String(args[1]).includes('legacy-backup') && !String(args[0]).includes('legacy-backup')) linked.push(args[0]); return link(...args) }
     try { await converter.convertVault(root) } finally { fsp.link = link }
-    assert.equal(copies, 0)
-    assert.ok(linked >= 20, `linked ${linked}`)
+    assert.deepEqual(linked, [])
+    assert.ok(copies >= 20, `copies ${copies}`)
+    copies = 0
     const id = (await converter.listBackups(root))[0].id
     const info = await fsp.stat(path.join(root, '.fanotes/legacy-backup', id, 'Zelle.md'))
     assert.equal(info.nlink, 1)
@@ -1141,9 +1142,12 @@ await test('every save of handwriting, side pages, text boxes, links and marks w
   const main = await fsp.readFile(fileURLToPath(new URL('../electron/main.cjs', import.meta.url)), 'utf8')
   const part = (from, to) => main.slice(main.indexOf(from), main.indexOf(to, main.indexOf(from)))
   assert.match(main, /const holdingNote = \(relativePath, save\) => queueLogicalFileWrite\(currentVaultPath, currentVaultGeneration, relativePath, save\)/u)
+  // Several at once: a `.famd` saved by itself writes the text file beside it too, so it holds both.
+  assert.match(main, /const holdingNotes = \(relativePaths, save\) => queueLogicalFileWrites\(currentVaultPath, currentVaultGeneration, relativePaths, save\)/u)
+  assert.match(main, /const writtenWith = \(relativePath\) => \(.* === '\.famd' \? \[\.\.\.companionPaths\(relativePath\), relativePath\] : \[relativePath\]\)/u)
   assert.match(main, /withNoteLock: \(paths, operation\) => queueLogicalFileWrites\(currentVaultPath, currentVaultGeneration, paths, operation\)/u)
   // The path is looked up under the lock: it may be an entry of the new archive by then.
-  assert.match(part('handle(IPC.saveDrawing', 'handle(IPC.listDrawings'), /holdingNote\(famdRelativePath, async \(\) => \{\s+const \{ target: famdTarget \} = await writableNoteInkFile/u)
+  assert.match(part('handle(IPC.saveDrawing', 'handle(IPC.listDrawings'), /holdingNotes\(notePath === famdRelativePath \? writtenWith\(notePath\) : \[famdRelativePath\], async \(\) => \{\s+const \{ target: famdTarget \} = await writableNoteInkFile/u)
   assert.match(part('handle(IPC.writePdfSidePages', 'handle(IPC.readFamdInk'), /holdingNote\(notePath, async \(\) => \{\s+const root = .*\s+await resolveVaultPath/u)
   assert.match(part('async function mutateFamdCompanion(', 'async function mutateFamdCompanionNow('), /holdingNote\(companionNotePath\(notePath, '\.famd'\)/u)
   assert.equal(main.split('mutateFamdCompanionNow(').length, 3, 'nobody goes around it')

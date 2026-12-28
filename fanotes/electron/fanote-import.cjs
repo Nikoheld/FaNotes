@@ -6,7 +6,7 @@
 // Plain Node, no Electron: previews, note locks, busy notes and the linked folders are injected.
 //
 // Safety (owner, absolute: never lose a note or ink). Per note, in this order:
-//   1. every original is backed up in .fanotes/legacy-backup/<import id>/<path> (hard link, else a compared copy);
+//   1. every original is backed up in .fanotes/legacy-backup/<import id>/<path> (a compared copy);
 //   2. the archive is written under a free name (never over a file), read back from disk and every entry compared;
 //   3. every original is hashed again, set aside by a rename, hashed once more, and only then removed. One that
 //      changed or is locked puts the whole note back: a note is never left half imported.
@@ -1528,23 +1528,18 @@ const createImporter = (config = {}) => {
         return { target, made: false }
       }
       await makeFolders(path.dirname(target))
+      // From the bytes that were read and go into the archive, not from the file, which may have moved on. Never a hard link:
+      // what a program writes into the original until it goes (after a kill that can be days) must not reach the backup.
+      const temporary = temporaryBeside(target)
       try {
-        await fsp.link(source, target)
-      } catch (error) {
-        if (error?.code === 'EEXIST') { number -= 1; continue }
-        if (!LINK_FALLBACK.has(error?.code)) throw error
-        // From the bytes that were read and go into the archive, not from the file, which may have moved on.
-        const temporary = temporaryBeside(target)
-        try {
-          const handle = await fsp.open(temporary, 'wx', 0o600)
-          try { await handle.writeFile(file.bytes); await handle.sync() } finally { await handle.close() }
-          if (await hashFileStreaming(temporary) !== file.sha) throw errorOf('backup-mismatch', `Backup of ${file.path} does not match`)
-          await fsp.utimes(temporary, new Date(file.mtimeMs), new Date(file.mtimeMs)).catch(() => {})
-          // As with a link: "convert back" gives the note the rights its backup has.
-          await fsp.stat(source).then((info) => fsp.chmod(temporary, info.mode & 0o777)).catch(() => {})
-          await fsp.rename(temporary, target)
-        } finally { await fsp.rm(temporary, { force: true }).catch(() => {}) }
-      }
+        const handle = await fsp.open(temporary, 'wx', 0o600)
+        try { await handle.writeFile(file.bytes); await handle.sync() } finally { await handle.close() }
+        if (await hashFileStreaming(temporary) !== file.sha) throw errorOf('backup-mismatch', `Backup of ${file.path} does not match`)
+        await fsp.utimes(temporary, new Date(file.mtimeMs), new Date(file.mtimeMs)).catch(() => {})
+        // "Convert back" gives the note the rights its backup has.
+        await fsp.stat(source).then((info) => fsp.chmod(temporary, info.mode & 0o777)).catch(() => {})
+        await fsp.rename(temporary, target)
+      } finally { await fsp.rm(temporary, { force: true }).catch(() => {}) }
       if (await hashFileStreaming(target) !== file.sha) { await fsp.unlink(target); throw errorOf('changed', `${file.path} changed`) }
       await syncDirectory(path.dirname(target))
       keep()

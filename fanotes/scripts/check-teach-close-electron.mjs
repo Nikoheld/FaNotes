@@ -1,10 +1,11 @@
 // GlyphenWerk in the real app: "Gemerkt" stands there only for the line that is stored, and a line survives leaving the
 // screen or closing the app right after "Beibringen". The app must close also when the reader never answers or fails.
 // Needs `npm run build:web` and the stand-alone recognizer. Ink: glyphs of the openly licensed UJI set (recognition bench).
-import { appendFileSync, readdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 import { BENCH_WRITERS, Page } from './lib/recognition-bench-pages.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const writer = JSON.parse(readFileSync(path.join(root, 'scripts/fixtures/recognition-bench-ink.json'), 'utf8')).writers[BENCH_WRITERS.tune[0]]
 const profile = createProfile('teach-close-', { recognitionLanguage: 'de', autosaveDelay: 3000 })
@@ -81,8 +82,8 @@ const close = async ({ idle = false, again = 0, meanwhile } = {}) => {
   await stop(app, browser)
   return { ms, clean: code === 0, text: `${ms} ms, exit ${code}` }
 }
-const noteHas = (text) => readdirSync(profile.vault, { recursive: true, withFileTypes: true })
-  .some((entry) => entry.isFile() && entry.name.endsWith('.md') && readFileSync(path.join(entry.parentPath, entry.name), 'utf8').includes(text))
+const noteHas = (text) => vaultFiles(profile.vault)
+  .some((name) => name.endsWith('.md') && readFileSync(path.join(profile.vault, name), 'utf8').includes(text))
 
 try {
   await start()

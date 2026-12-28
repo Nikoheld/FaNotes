@@ -1144,6 +1144,8 @@ export type FaNotesApi = {
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
+  /** Which file a PDF note has now; other words once that file was replaced or rewritten. */
+  notePdfFile?: (relativePath: string) => Promise<string>
   /** Account statistics files of the vault (`.fanotes/stats/<device>.json`), desktop only. */
   readAccountStats?: () => Promise<Array<{ device: string; text: string; unreadable?: boolean }>>
   writeAccountStats?: (device: string, text: string) => Promise<boolean>

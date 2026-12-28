@@ -3,7 +3,7 @@
 // Conversion of a vault to .fanote and back (docs/FANOTE_FORMAT.md section 11). Plain Node, no Electron: everything
 // the app has to provide (preview rendering, note locks, busy notes, sync between batches, free space) is injected.
 //
-// Safety rules (owner, absolute): never lose a note or ink. Every legacy file is backed up (hard link, else copy)
+// Safety rules (owner, absolute): never lose a note or ink. Every legacy file is backed up (a verified copy)
 // before anything is removed; a legacy file is removed only after the archive was written, read back from disk and
 // every entry compared with the SHA-256 of the legacy file; the journal (`.fanotes/fanote-migration.json`) makes the
 // run resumable after a kill at any point, and an existing archive whose entries equal the legacy bytes is accepted
@@ -99,12 +99,23 @@ const findFamilies = async (root, scan, claimed, loc) => {
       if (scan.arriving?.has(fold(`${g.dir}${g.stem}`))) throw errorOf('EAGAIN', `${g.dir}${g.stem}: the sync is still bringing a file of this name`)
       const failed = all.find((file) => scan.unreadable.has(file.path))
       if (failed) throw errorOf(scan.unreadable.get(failed.path), `${scan.unreadable.get(failed.path)}: ${failed.path}`)
-      if (g.famd) companionOwner = await companionOwnerOf(loc, mains.map((main) => main.file.path), g.famd.path, scan.archives)
+      let takenIn = false
+      if (g.famd) {
+        // Also those an item has already: a text that waits for its own conversion keeps its handwriting, and takes it in then.
+        const here = MAIN_EXTENSIONS.map((extension) => `${g.dir}${g.stem}${extension}`).filter((relative) => claimed.has(relative) && scan.files.has(relative))
+        const order = (relative) => { const at = MAIN_EXTENSIONS.indexOf(splitStem(relative).extension.toLowerCase()); return at < 0 ? MAIN_EXTENSIONS.length : at }
+        const paths = [...mains.map((main) => main.file.path), ...here].sort((a, b) => order(a) - order(b))
+        const found = await companionOwnerOf(loc, paths, g.famd.path, scan.archives)
+        const owner = paths[found]
+        companionOwner = found === UNCLEAR ? UNCLEAR : mains.findIndex((main) => main.file.path === owner)
+        takenIn = mains.length > 0 && here.includes(owner)
+      }
       if (companionOwner === UNCLEAR || mixed(alike.get(fold(`${g.dir}${g.stem}`)))) {
         // A note and a PDF of one name, and nobody can say whose the handwriting is: nothing of the name is converted.
         for (const file of all) skipped.push({ path: file.path, reason: 'same-name' })
         continue
       }
+      if (takenIn) loose.push(g.famd)
       if (mains[companionOwner]?.kind === 'markdown' && await waitsForPdf(loc, g.famd.path, mains[companionOwner].file.path)) {
         companionOwner = -1
         loose.push(g.famd)
@@ -342,11 +353,21 @@ const createConverter = (config = {}) => {
     return path.join(base, ...name.split('/'))
   }
 
+  /** On the disk before the original may go. A copy has the rights of its source, and a read-only file cannot be opened for that. */
+  const flushCopy = async (file) => {
+    const rights = (await fsp.stat(file)).mode & 0o777
+    if (!(rights & 0o200)) await fsp.chmod(file, rights | 0o200)
+    const handle = await fsp.open(file, 'r+')
+    try { await handle.sync() } finally { await handle.close() }
+    if (!(rights & 0o200)) await fsp.chmod(file, rights).catch(() => {})
+  }
+
   /**
-   * Hard link where the file system allows it, else a verified copy. Never overwrites an existing backup file, and
+   * A verified copy of its own, never a hard link: what a program writes into the old file until it goes (after a kill that
+   * can be days) must not reach the backup. Never overwrites an existing backup file, and
    * never takes one with other content for this file's backup: the file then gets its own name, recorded in
-   * `item.backupNames` (the caller writes the journal before any legacy file goes). Returns 'present', 'link', 'copy',
-   * or 'renamed-link' / 'renamed-copy' when it got its own name.
+   * `item.backupNames` (the caller writes the journal before any legacy file goes). Returns 'present', 'copy', or
+   * 'renamed-copy' when it got its own name.
    */
   const backupFile = async (root, item, relative, expectedSha) => {
     const source = await at(root, relative, item.mainPath)
@@ -359,18 +380,12 @@ const createConverter = (config = {}) => {
       destination = backupPathOf(root, item, relative)
       renamed = true
     }
-    const kind = (how) => (renamed ? `renamed-${how}` : how)
     await makeFolders(path.dirname(destination))
+    const temporary = `${destination}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
     try {
-      await fsp.link(source, destination)
-      return kind('link')
-    } catch (error) {
-      if (error?.code === 'EEXIST') return backupFile(root, item, relative, expectedSha)
-      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS', 'EACCES'].includes(error?.code)) throw error
-    }
-    const temporary = `${destination}.${process.pid}.tmp`
-    try {
-      await fsp.copyFile(source, temporary, fs.constants.COPYFILE_EXCL)
+      // Where the drive can share the blocks of two files, the copy costs nothing.
+      await fsp.copyFile(source, temporary, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE)
+      await flushCopy(temporary)
       if (expectedSha && await hashFileStreaming(temporary) !== expectedSha) throw errorOf('backup-mismatch', `Backup of ${relative} does not match`)
       const info = await fsp.stat(source)
       await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
@@ -384,7 +399,7 @@ const createConverter = (config = {}) => {
     } finally {
       await fsp.rm(temporary, { force: true }).catch(() => {})
     }
-    return kind('copy')
+    return renamed ? 'renamed-copy' : 'copy'
   }
 
   const writeBackupInfo = async (root, id, patch) => {
@@ -511,19 +526,24 @@ const createConverter = (config = {}) => {
 
   const checkSpace = async (root, items, hardLinks) => {
     let bytes = 0
-    // Files in a linked folder on another drive are copied into the backup, never hard-linked.
+    // The backup is a copy. That of a file in a linked folder on another drive stays an extra one on this drive; else the
+    // original goes right after its copy, and there are never more extra bytes than those of one note.
     let copied = 0
+    let largest = 0
     for (const item of items) {
+      let ofItem = 0
       for (const relative of Object.keys(item.legacy)) {
         const physical = await at(root, relative)
         const info = await fsp.lstat(physical).catch(() => null)
         if (info) {
           bytes += info.size
           if (!insideDir(root, physical)) copied += info.size
+          else ofItem += info.size
         }
       }
+      largest = Math.max(largest, ofItem)
     }
-    const needed = Math.ceil(bytes * (SPACE_FACTOR + (hardLinks ? 0 : 1)) + (hardLinks ? copied : 0))
+    const needed = Math.ceil(bytes * (SPACE_FACTOR + (hardLinks ? 0 : 1)) + (hardLinks ? copied + largest : 0))
     const free = await cfg.freeBytes(root)
     if (free < needed) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.', { needed, free })
     return { needed, free, bytes }
@@ -842,25 +862,44 @@ const createConverter = (config = {}) => {
     await fsp.rmdir(await at(root, stopAt, relative)).catch(() => {})
   }
 
-  /**
-   * The `.famd` of a text note whose text a killed run removed already, when it is a new one that the PDF of the same name
-   * got since. It must not go into the text note, whose own one is in the archive and the backup. Null otherwise.
-   */
-  const madeForThePdf = async (root, item) => {
-    const famd = item.kind === 'markdown' ? item.entries[layout.ENTRY.noteFamd] : null
-    if (!famd || await exists(await at(root, item.mainPath))) return null
+  /** Whether the handwriting `famd` of `item`, changed by now, is that of the other loose note of its name. */
+  const isOfTheOther = async (root, item, famd) => {
     const { dir, stem } = splitStem(item.mainPath)
-    if (!await exists(await at(root, `${dir}${stem}.pdf`, item.mainPath))) return null
+    const others = []
+    for (const extension of MAIN_EXTENSIONS) {
+      const relative = `${dir}${stem}${extension}`
+      if (fold(relative) !== fold(item.mainPath) && await exists(await at(root, relative, item.mainPath))) others.push(relative)
+    }
+    if (!others.length) return false
+    const written = await fsp.readFile(await at(root, famd, item.mainPath), 'utf8')
+    const mirrors = async (file) => famdMirrorsMarkdown(written, await fsp.readFile(file, 'utf8').catch(unlessMissing('')))
+    if (item.kind === 'markdown') {
+      const main = await at(root, item.mainPath)
+      if (await mirrors(await exists(main) ? main : backupPathOf(root, item, item.mainPath))) return false
+    }
+    for (const relative of others) if (/\.pdf$/iu.test(relative) || await mirrors(await at(root, relative, item.mainPath))) return true
+    return false
+  }
+
+  /**
+   * The `.famd` of a note when it is not the one the note was planned with, but a new file. A run removes the note itself
+   * first and its `.famd` last, so without the note its own one is gone or about to go, and what is there now was made since:
+   * by the other note of this name, or by the sync. It must not get into the archive, which has the note's own one (as the
+   * backup does), and the archive must not be made again because of it: the handwriting in it would be in the vault no more.
+   * It stays where it is and is converted as what it is. Null when it is the note's own, also one that was edited.
+   */
+  const newHandwriting = async (root, item) => {
+    const famd = item.kind === 'famd' ? null : item.entries[layout.ENTRY.noteFamd]
+    if (!famd) return null
     const file = await at(root, famd, item.mainPath)
     if (!await exists(file) || await hashFileStreaming(file) === item.legacy[famd]) return null
-    const text = await fsp.readFile(backupPathOf(root, item, item.mainPath), 'utf8').catch(unlessMissing(null))
-    return text !== null && !famdMirrorsMarkdown(await fsp.readFile(file, 'utf8'), text) ? famd : null
+    return !await exists(await at(root, item.mainPath)) || await isOfTheOther(root, item, famd) ? famd : null
   }
 
   /** The locked part of one note. Returns 'removed' | 'replan' | 'gone'. */
   const convertLocked = async (root, journal, item) => {
     const backupId = item.migrationId
-    const notOurs = await madeForThePdf(root, item)
+    const notOurs = await newHandwriting(root, item)
     const removable = Object.keys(item.legacy).filter((relative) => relative !== notOurs && !item.keep.includes(relative))
     // 1. bytes of the legacy files (or of the backup for files an interrupted run already removed)
     let bytes = null
@@ -872,7 +911,7 @@ const createConverter = (config = {}) => {
     if (item.state === 'planned') {
       if (!item.wroteTarget && await wroteItself(root, item)) item.wroteTarget = true
       const loaded = await loadBytes(root, item, notOurs)
-      if (loaded.changed || (!loaded.missing && await arrivedSince(root, journal, item))) return 'replan'
+      if (loaded.changed || (!loaded.missing && !notOurs && await arrivedSince(root, journal, item))) return 'replan'
       if (loaded.missing) {
         // A legacy file vanished (deleted or moved by the user) before anything was written and it is in no backup:
         // there is nothing left to convert for this plan. The item is retired (not a failure that blocks the run); any
@@ -966,7 +1005,7 @@ const createConverter = (config = {}) => {
     if (item.folder && item.folder !== folder && !await exists(await at(root, item.target, item.mainPath))) throw errorOf('EAGAIN', `${item.target} is not there now`)
     // 5. remove the legacy files (the backup holds them). Every file is checked before the first one goes: a note
     // edited meanwhile is planned again whole, never left half removed.
-    if (await arrivedSince(root, journal, item)) return 'replan'
+    if (!notOurs && await arrivedSince(root, journal, item)) return 'replan'
     const toRemove = []
     let renamedBackup = false
     for (const relative of removable) {
@@ -1012,14 +1051,17 @@ const createConverter = (config = {}) => {
       // A save may have landed since the check above: look again right before the file goes, keep it when it changed.
       const hash = await hashFileStreaming(file).catch(unlessMissing(null))
       if (hash === null && await folderNow() !== folder) throw errorOf('EAGAIN', `${relative} is not there now`)
-      if (hash !== item.legacy[relative]) { keptEdited = true; continue }
+      if (hash !== item.legacy[relative]) {
+        if (hash === null || relative !== item.entries[layout.ENTRY.noteFamd] || !await isOfTheOther(root, item, relative)) keptEdited = true
+        continue
+      }
       await fsp.unlink(file)
       removedNow.add(relative)
       if (item.kind === 'story') await removeEmptyDirs(root, relative, item.mainPath)
     }
     // A file of the note may have been saved between the check of step 5 and the delete, by a program or a sync that
     // takes no lock: its note comes back from the backup and is converted with it.
-    if (keptEdited || (toRemove.length && await arrivedSince(root, journal, item))) return 'replan'
+    if (keptEdited || (toRemove.length && !notOurs && await arrivedSince(root, journal, item))) return 'replan'
     item.state = 'removed'
     delete item.error
     delete item.folder
@@ -1344,6 +1386,7 @@ const createConverter = (config = {}) => {
     const { notes } = await findFamilies(root, withArriving(scan, cfg.arriving(root)), claimed, loc)
     if (notes.length || claimed.size) await assertReadable(root)
     let bytes = 0
+    let largest = 0
     let total = 0
     const tooLarge = []
     for (const note of notes) {
@@ -1351,12 +1394,13 @@ const createConverter = (config = {}) => {
       const size = note.kind === 'story' ? note.main.files.reduce((sum, file) => sum + file.size, 0) : (note.main.size || 0) + (note.famd?.size || 0)
       if (maxArchiveBytes && size > maxArchiveBytes) { tooLarge.push({ path: note.main.path, bytes: size }); continue }
       bytes += size
+      largest = Math.max(largest, size)
       total += 1
     }
     const open = journal ? journal.items.filter((item) => item.migrationId === journal.data.id && OPEN_STATES.has(item.state)).length : 0
     if (!total) return { total: open, bytes: 0, needed: 0, free: null, tooLarge }
     const hardLinks = await hardLinksWork(root)
-    const needed = Math.ceil(bytes * (SPACE_FACTOR + (hardLinks ? 0 : 1)))
+    const needed = Math.ceil(bytes * (SPACE_FACTOR + (hardLinks ? 0 : 1)) + (hardLinks ? largest : 0))
     const free = await cfg.freeBytes(root)
     if (free < needed) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.', { needed, free })
     return { total: total + open, bytes, needed, free, tooLarge }

@@ -5,10 +5,10 @@
 // 3. a service in a test run collects but never sends, not even with every switch on.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const scripts = path.dirname(fileURLToPath(import.meta.url))
@@ -62,7 +62,7 @@ for (const [why, change] of [
 ]) assert.equal(isTestRun({ ...user, ...change }), true, `${why} marks a test run`)
 
 const runOnce = async (testRun) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-testrun-'))
+  const dir = tempFolder('fanotes-testrun-')
   let posts = 0
   let deletes = 0
   const service = createDiagnosticsService({
@@ -79,7 +79,7 @@ const runOnce = async (testRun) => {
   await service.send({ ignoreIdle: true })
   await service.deleteRemote(async () => { deletes += 1; return { status: 200 } })
   service.stop?.()
-  fs.rmSync(dir, { recursive: true, force: true })
+  removeFolder(dir)
   return posts + deletes
 }
 assert.equal(await runOnce(true), 0, 'a test run never reaches the server')

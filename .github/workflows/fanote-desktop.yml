@@ -45,6 +45,7 @@ on:
       - 'fanotes/scripts/lib/old-format-vault.mjs'
       - 'fanotes/scripts/lib/local-http.mjs'
       - 'fanotes/electron/exclusive-publish.cjs'
+      - 'fanotes/electron/replace-read*.cjs'
       - 'fanotes/scripts/build-fanote-icon.mjs'
       - 'fanotes/electron/protocol-handler.cjs'
       - 'fanotes/packaging/**'
@@ -67,6 +68,11 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   check:
@@ -104,6 +110,8 @@ jobs:
         run: node scripts/check-fanote-kill.mjs --copy
       - name: Conversion, backup, journal, convert back
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
+      - name: A killed conversion is finished after somebody wrote on (a PDF and a note of one name, every kill point)
+        run: node scripts/check-fanote-resume.mjs
       - name: Importer for old-format notes (kill points, names, locked/damaged/changing files, full disk, network share)
         run: node scripts/check-fanote-import.mjs
       - name: List of the old note names (before the old file goes, kill points, damaged list, two devices)

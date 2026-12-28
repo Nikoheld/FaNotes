@@ -31,6 +31,11 @@ permissions:
   actions: read
   pull-requests: read
 
+env:
+  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   version:
     # A called workflow still reports the caller's event name, so inputs are read directly.

@@ -199,8 +199,7 @@ class MainActivity : WatchedActivity() {
     internal val pageKeys = PageKeys(this)
 
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        pageKeys.beforeKey(event)
-        return super.dispatchKeyEvent(event)
+        return pageKeys.beforeKey(event) || super.dispatchKeyEvent(event)
     }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -1053,11 +1052,15 @@ fun FaNotesScreen(
         }
         activity?.pageKeys?.let { keys ->
             keys.shown = { shownPath to split }
-            keys.pageInFront = {
+            keys.opening = model::anotherNoteOpens
+            keys.asked = { model.notesAsked }
+            keys.opened = { model.shownPage }
+            keys.nothingOver = {
                 val open = currentEscapeLayer().copy(selection = false, selectedLink = false, sheet = false, pen = false, focus = false)
-                open == ch.fasrv.fanotes.desk.EscapeLayer() && (wide || !showList) && !tabsOpen && !statusOpen && !trashOpen &&
+                open == ch.fasrv.fanotes.desk.EscapeLayer() && !tabsOpen && !statusOpen && !trashOpen &&
                     movingMany == null && !model.aiAreaSelecting.value
             }
+            keys.pageInFront = { (wide || !showList) && keys.nothingOver() }
         }
     }
     val chromeBackground = ch.fasrv.fanotes.desk.workspaceBackground(desk["background"])
@@ -4012,6 +4015,7 @@ private fun PageSurface(
             val noteFields = freshest(noteFields, model.noteTextFields.value)
             val links = freshest(links, model.noteLinks.value)
             val boxes = freshest(boxes, model.worksheetBoxes.value)
+            page.shows = shown
             page.attachSession(model.session)
             page.ink.onChanged = { model.noteChanged() }
             model.noteInsert.textHeight = page.ink::textHeightPx
@@ -4269,6 +4273,8 @@ private fun PageSurface(
             page.onStyle = { model.style.value = it }
             page.onToolMemory = { model.updateDesk("tool-memory", it) }
             page.toolMemoryRaw = model.effectiveDesk()["tool-memory"]
+            page.onBrushWidths = { model.updateDesk("brush-widths", it) }
+            page.brushWidthsRaw = model.effectiveDesk()["brush-widths"]
             page.toolbarPosition = ch.fasrv.fanotes.desk.toolbarPosition(toolbarPositionRaw)
             page.toolbarFloatRaw = toolbarFloatRaw
             page.chromeHidden = focusOn
