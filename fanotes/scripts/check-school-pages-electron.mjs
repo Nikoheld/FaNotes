@@ -82,7 +82,8 @@ try {
     ok('1 the small month has a dot on a day outside the week shown', await page.locator('.cal-mini-grid button:not(.is-out)', { hasText: new RegExp(`^${far}$`, 'u') }).locator('i').count() === 1)
     await shot('calendar-week')
     await view('Tag')
-    await block('Probe Orchester').scrollIntoViewIfNeeded()
+    // In the middle: shortly after midnight 14:00 is at the lower edge, and beyond the edge an event goes no further.
+    await block('Probe Orchester').evaluate((node) => node.scrollIntoView({ block: 'center' }))
     await sleep(500)
     const box = await block('Probe Orchester').boundingBox()
     await drag({ x: box.x + 30, y: box.y + 8 }, { x: box.x + 30, y: box.y + 8 + 48 })

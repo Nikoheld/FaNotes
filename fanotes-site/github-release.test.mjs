@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -20,8 +21,11 @@ const tags = (list) => list.map((item) => item.tag_name.slice(1))
 /** A made-up GitHub, a clock and a folder. `restart()` gives a new service with the same folder. */
 const world = (t, options = {}) => {
   const directory = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'github-release-'))
-  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const sites = []
+  // load() answers while the list is still being written; the folder may only go after the last write of every service.
+  t.after(async () => { for (const site of sites) await site.settled(); rmSync(directory, { recursive: true, force: true }) })
   const w = {
+    directory,
     clock: START, list: OLD, etag: '"1"', answer: null, latest: release('2026.12.1'), calls: [], lines: [],
     file: join(directory, 'state.json'), handover: join(directory, 'release-list.json'),
   }
@@ -34,7 +38,7 @@ const world = (t, options = {}) => {
     if (headers['If-None-Match'] === w.etag) return new Response(null, { status: 304 })
     return Response.json(w.list, { headers: { etag: w.etag } })
   }
-  w.restart = (more = {}) => { w.site = createGithubReleases({ file: w.file, handover: w.handover, fetchImpl, now: () => w.clock, log: { warn: (line) => w.lines.push(line) }, waitMs: 5_000, ...options, ...more }) }
+  w.restart = (more = {}) => { w.site = createGithubReleases({ file: w.file, handover: w.handover, fetchImpl, now: () => w.clock, log: { warn: (line) => w.lines.push(line) }, waitMs: 5_000, ...options, ...more }); sites.push(w.site) }
   w.publish = (list, etag) => { w.list = list; w.etag = etag }
   w.handOver = (list, at = w.clock) => writeFileSync(w.handover, JSON.stringify({ v: 1, at, releases: list }))
   w.read = async () => tags(await w.site.load())
@@ -253,6 +257,63 @@ test('a damaged kept list or a folder that cannot be written does not stop the s
   const other = world(t, { file: '/nonexistent/folder/state.json' })
   assert.deepEqual(await other.read(), tags(OLD))
   assert.equal(other.lines.filter((line) => /cannot be kept on disk/u.test(line)).length, 1)
+})
+
+test('the last write is waited for, however slow the disk is', async (t) => {
+  let open = 0
+  const slowly = {
+    rm,
+    writeFile: async (path, text, options) => { open += 1; await new Promise((resolve) => setTimeout(resolve, 60)); await writeFile(path, text, options) },
+    rename: async (from, to) => { await rename(from, to); open -= 1 },
+  }
+  const w = world(t, { files: slowly })
+  // Runs after the clean-up of world(), which removes the folder: no write may be under way then.
+  t.after(() => assert.equal(open, 0, 'the folder went while a list was being written'))
+  await w.read()
+  w.handOver(NEW, w.clock + 1_000)
+  w.clock += 15_000
+  assert.deepEqual(await w.read(), tags(NEW))
+  assert.deepEqual(tags(JSON.parse(readFileSync(w.file, 'utf8')).releases), tags(OLD), 'the answer does not wait for the disk')
+  await w.site.settled()
+  assert.deepEqual(tags(JSON.parse(readFileSync(w.file, 'utf8')).releases), tags(NEW))
+  assert.deepEqual(readdirSync(w.directory).sort(), ['release-list.json', 'state.json'])
+  // Ends on purpose in the middle of a write: the clean-up of world() has to wait.
+  w.handOver([release('2026.12.2-beta.7'), ...NEW], w.clock + 1_000)
+  w.clock += 15_000
+  await w.read()
+  assert.equal(open, 1)
+})
+
+test('a service that is killed while it writes leaves the old list whole, and the left-over file does no harm', async (t) => {
+  const w = world(t)
+  await w.read()
+  const before = readFileSync(w.file, 'utf8')
+  w.handOver(NEW, w.clock + 1_000)
+  // Writes half of the new list, says so and never goes on.
+  const code = `import { createGithubReleases } from ${JSON.stringify(new URL('./github-release.mjs', import.meta.url).href)}
+import { writeFileSync } from 'node:fs'
+const files = { rename() {}, rm() {}, writeFile: (path, text) => { writeFileSync(path, text.slice(0, text.length / 2)); console.log('half'); return new Promise(() => {}) } }
+await createGithubReleases({ file: ${JSON.stringify(w.file)}, handover: ${JSON.stringify(w.handover)}, ask: false, now: () => ${w.clock + 15_000}, files }).load()
+setInterval(() => {}, 1000)`
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'ignore'] })
+  const gone = new Promise((resolve) => child.once('exit', (...how) => resolve(how)))
+  await Promise.race([new Promise((resolve) => child.stdout.once('data', resolve)), gone])
+  child.kill('SIGKILL')
+  assert.deepEqual(await gone, [null, 'SIGKILL'])
+  const leftOver = `${w.file}.${child.pid}.tmp`
+  assert.ok(existsSync(leftOver))
+  assert.throws(() => JSON.parse(readFileSync(leftOver, 'utf8')), SyntaxError)
+  assert.equal(readFileSync(w.file, 'utf8'), before)
+  rmSync(w.handover)
+  w.answer = down
+  w.restart()
+  assert.deepEqual(await w.read(), tags(OLD), 'the next start serves the old list')
+  w.answer = null
+  w.publish(NEW, '"2"')
+  w.clock += 6 * MINUTE
+  assert.deepEqual(await w.read(), tags(NEW), 'and goes on as usual')
+  await w.site.settled()
+  assert.deepEqual(tags(JSON.parse(readFileSync(w.file, 'utf8')).releases), tags(NEW))
 })
 
 test('what is kept has no drafts and only the fields the site reads', () => {

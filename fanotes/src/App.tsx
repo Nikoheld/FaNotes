@@ -12551,7 +12551,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         title={`Handschrift · ${activeTab.title}`}
                         inline
                         inputActive={drawingOpen}
-                        paneActive={focusedPane === 'main'}
+                        paneActive={focusedPane === 'main' || !loadSplitInk}
                         onClose={closeDrawing}
                         onSaveDrawing={pdfSide.board ? pdfSide.onSaveDrawing : saveDrawingAsset}
                         onInsertMarkdown={insertIntoNote}

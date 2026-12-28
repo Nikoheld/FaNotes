@@ -22,6 +22,7 @@ on:
       - 'fanotes/scripts/check-sync-note-judge.mjs'
       - 'fanotes/scripts/check-sync-edit-during-work.mjs'
       - 'fanotes/scripts/lib/note-worker-shim.mjs'
+      - 'fanotes/scripts/lib/local-http.mjs'
       - 'fanotes/scripts/lib/desktop-flow.mjs'
       - 'fanotes/scripts/check-autosave-main-stalls.mjs'
       - 'fanotes/scripts/check-main-write-load.cjs'
