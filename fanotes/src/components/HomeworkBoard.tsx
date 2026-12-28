@@ -245,7 +245,7 @@ const writeChoice = (name: string, value: string) => {
   try { window.localStorage.setItem(`fanotes.homework.${name}`, value) } catch { /* ignore */ }
 }
 
-type TaskDraft = { title: string; subject: string; dueDate: string; dueTime: string; notes: string }
+type TaskDraft = { title: string; subject: string; dueDate: string; dueTime: string; notes: string; kind: HomeworkKind; priority: 'normal' | 'high' }
 /** The task being changed, as its form was opened and as it stands. */
 type TaskEditing = { id: string; opened: TaskDraft; draft: TaskDraft; /** Its id if it has to become a task of its own: the same at every try, so there is never a second one. */ ownId: string }
 const isChanged = (editing: TaskEditing | null) => Boolean(editing && !sameTyped(editing.opened, editing.draft))
@@ -430,8 +430,14 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   /** The form of one task is open at a time: opening another one saves the first, like its button. */
   const startEdit = async (task: HomeworkTask) => {
     if (editingRef.current?.id === task.id || !await saveEdit()) return
-    const values = { title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '', notes: task.notes }
+    const values = { title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '', notes: task.notes, kind: task.kind, priority: task.priority }
     setEditing({ id: task.id, opened: values, draft: values, ownId: crypto.randomUUID() })
+  }
+
+  /** A task in the week or month: opens its form in the list below and brings it into sight. The same for the form that could not be saved and is still open. */
+  const openPlanned = async (task: HomeworkTask) => {
+    await startEdit(task)
+    window.requestAnimationFrame(() => { editTitleRef.current?.scrollIntoView({ block: 'center' }); editTitleRef.current?.focus() })
   }
 
   /** True when nothing typed is left behind: it is saved, or there was nothing to save. Otherwise the form stays as it is. */
@@ -453,6 +459,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     if (draft.dueDate !== opened.dueDate) patch.dueDate = draft.dueDate || null
     if (draft.dueTime !== opened.dueTime || !draft.dueDate) patch.dueTime = draft.dueDate ? (draft.dueTime || null) : null
     if (draft.notes !== opened.notes) patch.notes = draft.notes
+    if (draft.kind !== opened.kind) patch.kind = draft.kind
+    if (draft.priority !== opened.priority) patch.priority = draft.priority
     const before = store.pending()
     // Deleted meanwhile (another device): what was typed becomes a task of its own.
     const next = patchHomeworkTask(before, id, patch)
@@ -476,10 +484,18 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
         <input aria-label={homeworkText().subject} list="homework-subjects" placeholder={homeworkText().subject} value={draft.subject} maxLength={80} onChange={(event) => changeDraft({ subject: event.target.value })} />
         <input type="date" aria-label={homeworkText().date} value={draft.dueDate} onChange={(event) => changeDraft({ dueDate: event.target.value })} />
         <input type="time" aria-label={homeworkText().time} value={draft.dueTime} onChange={(event) => changeDraft({ dueTime: event.target.value })} />
+        <select aria-label={homeworkText().kind} value={draft.kind} onChange={(event) => changeDraft({ kind: event.target.value as HomeworkKind })}>
+          <option value="homework">{homeworkText().homework}</option>
+          <option value="appointment">{homeworkText().appointment}</option>
+        </select>
+        <select aria-label={homeworkText().priority} value={draft.priority} onChange={(event) => changeDraft({ priority: event.target.value as 'normal' | 'high' })}>
+          <option value="normal">{homeworkText().normal}</option>
+          <option value="high">{homeworkText().high}</option>
+        </select>
         <button type="submit" className="homework-primary" disabled={!draft.title.trim()}>{homeworkText().saveEdit}</button>
         <button type="button" className="homework-secondary" onClick={() => setEditing(null)}>{homeworkText().cancel}</button>
       </div>
-      <textarea aria-label={homeworkText().notes} placeholder={homeworkText().notes} value={draft.notes} rows={2} onChange={(event) => changeDraft({ notes: event.target.value })} />
+      <textarea aria-label={homeworkText().notes} placeholder={homeworkText().notes} value={draft.notes} rows={2} onChange={(event) => changeDraft({ notes: event.target.value })} onKeyDown={(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void saveEdit() } }} />
       {error && <p className="homework-edit-error" role="alert">{error}</p>}
     </form>
   )
@@ -766,12 +782,12 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
                     key={key}
                     type="button"
                     className={`homework-day ${key === todayIso ? 'is-today' : ''} ${outside ? 'is-outside' : ''}`}
-                    onClick={() => setDueDate(key)}
+                    onClick={() => { setDueDate(key); titleRef.current?.focus() }}
                   >
                     <span>{day.getDate()}</span>
                     <ul>
                       {items.slice(0, plannerView === 'week' ? 8 : 3).map((task) => (
-                        <li key={task.id} className={`${task.kind === 'appointment' ? 'is-appointment' : ''} ${task.priority === 'high' ? 'is-high' : ''} ${task.done ? 'is-done' : ''}`}>
+                        <li key={task.id} className={`${task.kind === 'appointment' ? 'is-appointment' : ''} ${task.priority === 'high' ? 'is-high' : ''} ${task.done ? 'is-done' : ''}`} title={copy.edit} onClick={(event) => { event.stopPropagation(); void openPlanned(task) }}>
                           {task.dueTime ? `${task.dueTime} · ` : ''}{task.title}
                         </li>
                       ))}
@@ -871,6 +887,7 @@ const homeworkStyles = `
 .homework-day>span{font-size: 12px;font-weight:720}
 .homework-day ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:3px}
 .homework-day li{overflow:hidden;padding:2px 5px;border-radius:var(--radius-sm);background:color-mix(in srgb,var(--accent) 14%,transparent);font-size: 12px;text-overflow:ellipsis;white-space:nowrap}
+.homework-day li:hover{background:color-mix(in srgb,var(--accent) 28%,transparent)}
 .homework-day li.is-appointment{background:color-mix(in srgb,var(--accent) 18%,transparent)}
 .homework-day li.is-high{background:color-mix(in srgb,var(--warning) 22%,transparent)}
 .homework-day li.is-done{opacity:.55;text-decoration:line-through}
@@ -902,7 +919,7 @@ const homeworkStyles = `
 .homework-card--typed{margin-bottom:16px}
 .homework-card-body .homework-edit-error{color:var(--danger)}
 .homework-edit{display:grid;gap:6px}
-.homework-edit input,.homework-edit textarea{min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg);color:var(--text);font:inherit;font-size:12px}
+.homework-edit input,.homework-edit select,.homework-edit textarea{min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg);color:var(--text);font:inherit;font-size:12px}
 .homework-edit-title{font-size:13px!important;font-weight:700}
 .homework-edit-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .homework-edit-row input[list]{flex:1 1 120px}
