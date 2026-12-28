@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DrawingBoard } from './DrawingBoard'
-import type { DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
+import type { DrawingBoardHandle, DrawingBoardProps, DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
+import { registerCloseSaver } from '../lib/closeSavers'
 import { splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
@@ -13,6 +14,8 @@ export function SplitInkEditor({
   settings,
   paper,
   onSaveDrawing,
+  onUnsavedInk,
+  flushRef,
 }: {
   path: string
   /** Stays the same when the note is renamed or moved: its board stays too. */
@@ -22,6 +25,9 @@ export function SplitInkEditor({
   settings: AppSettings
   paper?: PaperStyle
   onSaveDrawing: (payload: DrawingSavePayload, notePath: string) => Promise<DrawingSaveResult>
+  onUnsavedInk: DrawingBoardProps['onUnsavedInk']
+  /** Saves what is drawn here; null while there is nothing unsaved. */
+  flushRef: { current: (() => Promise<void>) | null }
 }) {
   const [loaded, setLoaded] = useState<SplitInkLoaded<DrawingLibraryDocument> | null>(null)
   useEffect(() => {
@@ -30,6 +36,39 @@ export function SplitInkEditor({
     void load().then((next) => { if (!cancelled) setLoaded({ path: noteName, document: next }) })
     return () => { cancelled = true }
   }, [load, noteName])
+  // The rest of the app asks here before it closes, renames or deletes: this board is not the one of the open note.
+  const boardRef = useRef<DrawingBoardHandle>(null)
+  const dirtyRef = useRef(false)
+  const aliveRef = useRef(true)
+  const pathRef = useRef(path)
+  pathRef.current = path
+  useEffect(() => {
+    const unregister = registerCloseSaver({
+      get path() { return pathRef.current },
+      save: async () => {
+        if (dirtyRef.current || boardRef.current?.penDown()) await boardRef.current?.flush()
+        return true
+      },
+      ink: () => {
+        const page = dirtyRef.current ? boardRef.current?.unsavedInk(true) : null
+        return page ? { path: pathRef.current, page } : null
+      },
+    })
+    aliveRef.current = true
+    return () => { unregister(); aliveRef.current = false; flushRef.current = null }
+  }, [flushRef])
+  // A board that has closed still reports, when its last save ends: that says nothing about the next one.
+  const shownRef = useRef<string | null>(null)
+  if (shownRef.current !== noteName) {
+    shownRef.current = noteName
+    dirtyRef.current = false
+    flushRef.current = null
+  }
+  const noteDirty = (dirty: boolean) => {
+    if (!aliveRef.current || shownRef.current !== noteName) return
+    dirtyRef.current = dirty
+    flushRef.current = dirty ? async () => { await boardRef.current?.flush() } : null
+  }
   // Only the note whose ink was loaded gets a board. The board is keyed by that note, so switching notes unmounts
   // the old board (its unmount save still goes to its own note) instead of reusing it with the new note's path.
   const ready = splitInkBoardFor(loaded, noteName)
@@ -37,6 +76,7 @@ export function SplitInkEditor({
   const document = ready.document
   return (
     <DrawingBoard
+      ref={boardRef}
       key={noteName}
       settings={settings}
       drawingId={document?.id}
@@ -48,12 +88,15 @@ export function SplitInkEditor({
       inputActive
       pagePaperStyle={paper}
       sectionsEnabled
+      // Never the board of the open note: a save that ends when the note has become that one sends its board to the file.
+      boardKey={-1}
       notePath={path}
       onSaveDrawing={(payload) => onSaveDrawing(payload, payload.notePath ?? path)}
       onClose={() => undefined}
       onInsertMarkdown={() => false}
       onSettingsChange={() => undefined}
-      onDirtyChange={() => undefined}
+      onDirtyChange={noteDirty}
+      onUnsavedInk={onUnsavedInk}
       onOpenGlyphenWerk={() => undefined}
     />
   )

@@ -222,7 +222,11 @@ const stemOf = (notePath) => (notePath.split('/').pop() ?? notePath).replace(/\.
 const missing = (error) => /ENOENT|ENOTDIR|no such file|nicht gefunden/iu.test(`${error?.code ?? ''} ${errorText(error)}`)
 const orMissing = (promise) => Promise.resolve(promise).catch((error) => { if (missing(error)) return null; throw error })
 
-/** What is still unsaved about a note, compared with the vault now: parts whose content is on disk already fall away. */
+/**
+ * What is still unsaved about a note, compared with the vault now: parts whose content is on disk already fall away.
+ * Handwriting that is there and damaged (RECORD_UNREADABLE in main.cjs) stays as it is, and the strokes go into a copy beside
+ * it. Any other read that fails decides nothing: the batch is kept.
+ */
 async function openParts(note, io) {
   const parts = {}
   if (note.text && !note.text.context) {
@@ -230,9 +234,10 @@ async function openParts(note, io) {
     if (disk === null || !sameText(disk, note.text.data.content)) parts.text = { disk, inPlace: disk !== null && note.text.base !== undefined && sameText(disk, note.text.base) }
   }
   if (note.ink && !note.ink.context) {
-    const stored = await orMissing(io.readInk(note.path))
+    let damaged = false
+    const stored = await orMissing(Promise.resolve(io.readInk(note.path)).catch((error) => { if (!/ist beschädigt/u.test(errorText(error))) throw error; damaged = true; return null }))
     const stamp = stored?.updatedAt ?? null
-    if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: note.ink.base !== undefined ? stamp === note.ink.base : stored === null, version: stored ? stored.inkVersion : '' }
+    if (stamp === null || stamp !== inkStampOf(note.ink.data)) parts.ink = { inPlace: damaged ? false : note.ink.base !== undefined ? stamp === note.ink.base : stored === null, version: stored ? stored.inkVersion : '' }
   }
   if (note.sidePages) {
     const disk = await orMissing(io.readSidePages(note.path))

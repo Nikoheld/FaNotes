@@ -4,7 +4,8 @@
 // Every note has a stroke of its own, both files are counted, and every note that is on the screen for a moment is written down.
 //   formats:  .md with .famd, .famd, .fanote and PDF, there and back while the save is held
 //   moments:  a short delay, an answer that comes late, a late read; the pen on the sheet as the save ends; several times to
-//             and fro; the same note twice; typed text; the second pane; Ctrl+digit; tabs brought back; closed and killed
+//             and fro; the same note twice; typed text; the second pane; Ctrl+digit; tabs brought back;
+//             a picture converted again with two clicks; closed and killed
 // PART=formats or PART=moments runs one half, CASE=<word> one moment (`only` below). Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -48,6 +49,8 @@ const put = async (name, y) => {
 }
 const PAIRS = [['Mathe.md', 'Physik.md'], ['Chemie.famd', 'Bio.famd'], ['Heft.fanote', 'Block.fanote'], ['Blatt.pdf', 'Karte.pdf']]
 for (const [at, name] of [...PAIRS.flat(), 'Musik.md'].entries()) await put(name, 0.15 + at * 0.02)
+
+fs.copyFileSync(path.join(root, 'build/icon.png'), inVault('Bild.png'))
 
 const stemOf = (name) => name.replace(/\.[^.]+$/u, '')
 const inkText = async (name) => (name.endsWith('.fanote') ? (await store.readFanoteFile(inVault(name))).archive.readText('note.famd') : fs.readFileSync(inVault(`${stemOf(name)}.famd`), 'utf8'))
@@ -271,6 +274,22 @@ try {
       const tabs = (await page.locator('.note-tab').allInnerTexts()).map((name) => name.trim())
       const names = await page.evaluate(() => window.__shown)
       ok('tabs brought back while another note is chosen: that note stays, and every tab is there', names.slice(names.findIndex((name) => name.includes('Bio'))).length === 1 && (await active()).includes('Bio') && ['Mathe', 'Physik', 'Musik'].every((name) => tabs.some((tab) => tab.includes(name))), `${names.join(' > ')}; ${tabs.join(', ')}`)
+    }
+    if (only('converted')) {
+      // "Neu umwandeln" clicked twice: the second click is refused while the first still works, and takes nothing from it.
+      await open(home)
+      const [held, hold] = [`${profile.dialogs}.held-call`, `${profile.dialogs}.hold-call`]
+      fs.writeFileSync(hold, 'import-office-document')
+      const again = async () => {
+        await page.locator('.file-tree__entry-button[data-path="Bild.png"]').first().click({ button: 'right' })
+        await page.getByRole('menuitem', { name: /Neu umwandeln/u }).click()
+      }
+      await again()
+      await until(() => fs.existsSync(held), 'the conversion has begun')
+      await again()
+      await sleep(300)
+      fs.rmSync(held)
+      ok('"Neu umwandeln" clicked twice: the new PDF note opens', await isActive('Bild.pdf').then(() => true, () => false), await active())
     }
     if (only('made')) {
       // A new note is asked for and takes a moment; another note is chosen meanwhile. It is made all the same, in a tab behind.

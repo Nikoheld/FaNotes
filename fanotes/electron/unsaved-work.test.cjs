@@ -53,6 +53,20 @@ test('the reason of a failed write is one of the fixed words', () => {
   assert.equal(failureReason(null), 'slow')
 })
 
+test('strokes for a note whose own handwriting is damaged become a copy beside it; another failed read keeps them stored', async () => {
+  const marked = 'Text\n<!-- fanotes-ink:ink-9 -->\n'
+  const { io, vault } = fakeVault({ 'a.md': marked })
+  io.readInk = async () => { throw new Error('Die gespeicherte Handschrift der Notiz ist beschädigt oder kann nicht sicher gelesen werden.') }
+  const batch = { items: [ink('a.md', '2026-02-01T00:00:00.000Z')] }
+  const done = await restoreBatch(batch, io)
+  assert.deepEqual(done.notes, [{ path: 'a.md', outcome: 'copy', copyPath: 'a (wiederhergestellt).md' }])
+  assert.equal(vault.files['a.md'], marked, 'the note is untouched')
+  assert.deepEqual(Object.keys(vault.ink), ['a (wiederhergestellt).md'])
+  assert.notEqual(vault.ink['a (wiederhergestellt).md'].id, 'ink-9', 'the copy has a drawing of its own')
+  io.readInk = async () => { throw failure('EIO') }
+  assert.equal((await restoreBatch(batch, io)).notes[0].outcome, 'kept')
+})
+
 test('failed writes are kept only while closing, and a later success clears them', async () => {
   const capture = createWriteCapture((channel, args) => (channel === 'write' ? { kind: 'text', key: args[0], path: args[0], data: { content: args[1] } } : null))
   assert.equal(capture.started('read', ['a']), null)
