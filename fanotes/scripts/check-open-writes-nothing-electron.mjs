@@ -23,6 +23,7 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 import { convertFixtureVault } from './lib/fanote-fixture.mjs'
 import { holdNoteWrite } from './lib/hold-note-write.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -74,7 +75,7 @@ const writeNotes = (vault, names) => {
 const famdContent = (raw) => { const { markdown, payload } = parseFamd(raw.toString('utf8')); const { pageStats: _stats, ...rest } = payload ?? {}; return JSON.stringify([markdown, rest]) }
 const vaultContent = async (vault) => {
   const out = {}
-  for (const name of fs.readdirSync(vault, { recursive: true }).map(String).filter((file) => !file.startsWith('.') && /\.(?:md|famd|pdf|fanote)$/u.test(file)).sort()) {
+  for (const name of vaultFiles(vault).filter((file) => /\.(?:md|famd|pdf|fanote)$/u.test(file))) {
     const raw = fs.readFileSync(path.join(vault, name))
     if (!name.endsWith('.fanote')) { out[name] = name.endsWith('.famd') ? famdContent(raw) : raw.toString('base64'); continue }
     for (const [entry, bytes] of await (await store.readFanoteFile(path.join(vault, name))).archive.readAll()) {
@@ -508,28 +509,23 @@ const againPart = async () => {
       await view.keyboard.press('Control+d')
       await same('Dazwischen', 'a version between the link and the ink', wanted, 7)
     })
-    // Known and open: another PROGRAM (a cloud folder's client, FaNotes on another computer with the same network folder) that
-    // replaces the file between the app's last look at it and the rename is not seen, and its stroke is gone. FaNotes' own sync
-    // cannot do that, both take the same lock (check-companion-lock-electron.mjs). Neither passed nor failed, it is only told.
-    // Once a save notices this too, the line below turns red: then make a real check of it.
-    if (only.has('Luecke')) {
-      await opened('Luecke')
-      held.arm('Luecke.famd', 'gap')
+    // Another program (a cloud folder's client, FaNotes on another computer with the same network folder) is in no lock of ours. It
+    // replaces the file after the app's last look at it (electron/replace-read.cjs).
+    await run('Luecke', async () => {
+      const name = 'Luecke'
+      const wanted = await opened(name)
+      const other = oneMore(name)
+      held.arm(`${name}.famd`, 'gap')
       await stroke(300, 700)
       await held.reached()
-      put('Luecke', oneMore('Luecke'))
+      put(name, other)
       held.release()
-      await report('Luecke', false)
-      await until(() => heightsIn('Luecke').some((y) => Math.abs(y - 700) < 4), 'the stroke drawn here is saved', 20_000).catch(() => {})
-      await sleep(1500)
-      const heights = heightsIn('Luecke')
-      const [own, other] = [700, 900].map((want) => heights.some((y) => Math.abs(y - want) < 4))
-      ok('again, Luecke: the stroke drawn here is in the file', own, `strokes at ${heights.join(' ')}`)
-      if (other) ok('again, Luecke: this gap is closed now, make a check of the known open item', false)
-      else console.log(`KNOWN OPEN again, Luecke: another program replaced the file between the last look and the rename; its stroke (900) is lost -> strokes at ${heights.join(' ')}`)
-      await sleep(1500)
+      await report(name, false)
+      await bothSaved(name)
+      await sleep(3000)
       await view.keyboard.press('Control+d')
-    }
+      await same(name, 'another program, after the last look at the file', wanted, 7)
+    })
     await quit(app, view)
   } finally { await stop(app, browser); profile.dispose() }
 }

@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const DATASET_URL = 'https://archive.ics.uci.edu/static/public/177/uji+pen+characters+version+2.zip'
 const DATASET_SHA256 = '0881b522911b99d9922820289441b50fd3d307f71cd7f9cc70e86872424a5f90'
@@ -18,7 +18,7 @@ const harnessFile = personalizedAudit
 const harnessFunction = personalizedAudit
   ? 'runUjiPersonalizedLineAudit'
   : 'runTrocrPreprocessingSweep'
-const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-trocr-sweep-'))
+const temporary = tempFolder('fanotes-trocr-sweep-')
 const archive = path.join(temporary, 'uji.zip')
 const dataset = path.join(temporary, 'ujipenchars2.txt')
 const output = path.join(temporary, 'dist')
@@ -266,9 +266,5 @@ try {
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve))
   await new Promise((resolve) => setTimeout(resolve, 250))
-  try {
-    fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 24, retryDelay: 100 })
-  } catch (error) {
-    console.warn(`Temporäres TrOCR-Profil wird später entfernt: ${error.code ?? error}`)
-  }
+  removeFolder(temporary)
 }

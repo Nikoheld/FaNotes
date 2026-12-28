@@ -1,11 +1,11 @@
 // Windows-only bugs, checked on any OS: busy-file retry, names NTFS cannot hold, NTFS case rules, byte order marks.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -60,9 +60,9 @@ assert.equal(stripBom('# Titel'), '# Titel')
 
 // The sync host never writes a name Windows would turn into a stream or a device.
 {
-  const root = mkdtempSync(join(tmpdir(), 'fanotes-win-review-'))
+  const root = tempFolder('fanotes-win-review-')
   try {
-    const user = mkdtempSync(join(tmpdir(), 'fanotes-win-review-user-'))
+    const user = tempFolder('fanotes-win-review-user-')
     const make = (platform) => createSyncHost({ vaultRoot: async () => root, userDataDirectory: user, safeStorage: { isEncryptionAvailable: () => false }, platform })
     const bytes = new Uint8Array([104, 105])
     const windows = make('win32')
@@ -72,9 +72,9 @@ assert.equal(stripBom('# Titel'), '# Titel')
     await windows.write('Mathe/Zeit 12-30.md', bytes, 0)
     assert.equal(readFileSync(join(root, 'Mathe', 'Zeit 12-30.md'), 'utf8'), 'hi')
     await make('linux').write('Mathe/a:b.md', bytes, 0)
-    rmSync(user, { recursive: true, force: true })
+    removeFolder(user)
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    removeFolder(root)
   }
 }
 
@@ -103,9 +103,12 @@ assert.match(main, /else await renameWithRetry\(temporaryPath, targetPath\)/u, '
 assert.match(readFileSync(join(appRoot, 'electron', 'relocate-path.cjs'), 'utf8'), /rename = renameWithRetry/u, 'moves retry a busy file')
 assert.match(main, /require\('\.\/relocate-path\.cjs'\)/u, 'moves go through relocatePath')
 assert.match(main, /stripBom\(buffer\.toString\('utf8'\)\)/u, 'read-file drops the byte order mark')
-for (const file of ['sync.cjs', 'note-history.cjs', 'onenote-importer.cjs', 'local-mcp-vault.cjs']) {
+for (const file of ['sync.cjs', 'note-history.cjs', 'onenote-importer.cjs']) {
   assert.match(readFileSync(join(appRoot, 'electron', file), 'utf8'), /renameWithRetry\(/u, `${file} retries busy renames`)
 }
+assert.match(readFileSync(join(appRoot, 'electron', 'local-mcp-vault.cjs'), 'utf8'), /await replaceRead\(/u, 'a note the AI access changes is replaced with retries')
+assert.match(readFileSync(join(appRoot, 'electron', 'replace-read.cjs'), 'utf8'), /retryWhileBusy\(\(\) => runStep\(/u, 'and so is every note')
+assert.match(main, /createSyncHost\(\{[\s\S]*?\n    replaceFile: replaceRead,\n/u, 'and what the sync downloads')
 // Relaunch arguments follow the CommandLineToArgvW rules: the PowerShell helper doubles backslashes before a quote
 // and before the closing quote. Take the two -replace patterns from the helper source and check them with a decoder.
 {

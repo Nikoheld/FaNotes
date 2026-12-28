@@ -6,7 +6,7 @@
 // Run: node scripts/check-fanote-power-cut.mjs
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import fs, { mkdtempSync, rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -89,6 +89,13 @@ const DAMAGE = {
   hole: async (target) => { const { size } = await fsp.stat(target); await fsp.truncate(target, Math.floor(size / 8192) * 4096); await fsp.truncate(target, size) },
   missing: (target) => fsp.rm(target),
 }
+/** Runs `action` right after the archive `file` was written, before the session hears of it. Returns how to undo that. */
+const afterArchive = (file, action) => {
+  const write = store.writeFanoteFile
+  store.writeFanoteFile = async (target, ...rest) => { const written = await write(target, ...rest); if (target === file) await action(); return written }
+  return () => { store.writeFanoteFile = write }
+}
+
 /** Puts a file's time back, rounded down as a file system with coarser times stores it. */
 const putTimeBack = (target, { mtimeMs }) => fsp.utimes(target, Math.floor(mtimeMs) / 1000, Math.floor(mtimeMs) / 1000)
 /** Leaves a file as a power cut does: the inode and its time stay what they were when it was written. */
@@ -351,9 +358,8 @@ await test('a picture removed while the note is written, then killed: it stays r
   const a = await opened()
   await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
   await a.sessions.markEdited(a.file)
-  const rename = fsp.rename
-  fsp.rename = async (from, to) => { await rename(from, to); if (to === a.file) await fsp.unlink(a.entry(PICTURE)) }
-  try { await a.sessions.pack(a.file) } finally { fsp.rename = rename }
+  const undo = afterArchive(a.file, () => fsp.unlink(a.entry(PICTURE)))
+  try { await a.sessions.pack(a.file) } finally { undo() }
   await a.sessions.markEdited(a.file)
   assert.equal(PICTURE in (await recordOf(a)).unpacked, false)
   await a.restart().recoverAll()
@@ -478,10 +484,9 @@ await test('killed after the archive was replaced, with newer ink here and a pic
   await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
   await a.sessions.markEdited(a.file)
   // The kill comes right after the rename of the archive: nothing after it happened.
-  const rename = fsp.rename
   let left = null
-  fsp.rename = async (from, to) => { await rename(from, to); if (to === a.file) { left = await fsp.readFile(recordFile); throw Object.assign(new Error('killed'), { code: 'EIO' }) } }
-  try { await a.sessions.pack(a.file).catch(() => {}) } finally { fsp.rename = rename }
+  const undo = afterArchive(a.file, async () => { left = await fsp.readFile(recordFile); throw Object.assign(new Error('killed'), { code: 'EIO' }) })
+  try { await a.sessions.pack(a.file).catch(() => {}) } finally { undo() }
   await fsp.writeFile(recordFile, left)
   await save(a.entry(FAMD), '{"v":1,"new":"later stroke"}')
   await a.restart().recoverAll()
@@ -497,10 +502,9 @@ await test('killed after the archive was replaced, with the ink undone to what t
   await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
   await a.sessions.markEdited(a.file)
   // The kill comes right after the rename of the archive: nothing after it happened.
-  const rename = fsp.rename
   let left = null
-  fsp.rename = async (from, to) => { await rename(from, to); if (to === a.file) { left = await fsp.readFile(recordFile); throw Object.assign(new Error('killed'), { code: 'EIO' }) } }
-  try { await a.sessions.pack(a.file).catch(() => {}) } finally { fsp.rename = rename }
+  const undo = afterArchive(a.file, async () => { left = await fsp.readFile(recordFile); throw Object.assign(new Error('killed'), { code: 'EIO' }) })
+  try { await a.sessions.pack(a.file).catch(() => {}) } finally { undo() }
   await fsp.writeFile(recordFile, left)
   await save(a.entry(FAMD), CONTENT[FAMD])
   await a.restart().recoverAll()
@@ -510,28 +514,29 @@ await test('killed after the archive was replaced, with the ink undone to what t
   assert.deepEqual(await notes(a.vault), ['Alles.fanote'])
 })
 
-await test('the archive is synced to the disk before it is renamed over the note, and the folder after it', async () => {
+await test('the archive is synced to the disk before it takes the place of the note, and the folder after it', async () => {
   const a = await opened()
   const events = []
   const open = fsp.open
-  const rename = fsp.rename
+  const rename = fs.renameSync
   fsp.open = async (target, ...rest) => {
     const handle = await open(target, ...rest)
     const sync = handle.sync.bind(handle)
     handle.sync = async () => { events.push(`sync ${path.resolve(target) === a.vault ? 'folder' : path.dirname(target) === a.vault ? 'temp' : 'other'}`); return sync() }
     return handle
   }
-  fsp.rename = async (from, to) => { if (to === a.file) events.push('rename'); return rename(from, to) }
+  // The finished file gets the name of the note (replace-read-worker.cjs).
+  fs.renameSync = (from, to) => { if (to === a.file) events.push('name'); return rename(from, to) }
   try {
     await save(a.entry(FAMD), '{"v":1,"new":"stroke"}')
     events.length = 0
     await a.sessions.pack(a.file)
   } finally {
     fsp.open = open
-    fsp.rename = rename
+    fs.renameSync = rename
   }
   // First session.json says which archive is about to be written (other), then the archive itself.
-  assert.deepEqual(events.slice(0, 4), ['sync other', 'sync temp', 'rename', 'sync folder'])
+  assert.deepEqual(events.slice(0, 4), ['sync other', 'sync temp', 'name', 'sync folder'])
 })
 
 // ---- session.json of the versions before the stamps (up to 2026.12.2-beta.4) ------------------------------------

@@ -120,4 +120,20 @@ class PaperMarkdownTest {
         assertEquals(PaperKind.PARAGRAPH, paperLines("Siehe 1) oben").single().kind)
         assertEquals(PaperKind.NUMBER, paperLines("12. Zwölf").single().kind)
     }
+
+    /** A text without `![` is not searched: the answer is the full search's for every text. */
+    @Test
+    fun theQuickAnswerForATextWithoutPicturesIsTheFullOne() {
+        fun full(text: String) = paperLines(text).filter { it.kind == PaperKind.IMAGE }.map { paperImageSource(it.text) }.filter { it.isNotBlank() }.distinct()
+        val pieces = listOf("", "!", "[", "![", "![a](a.png)", "  ![b](b.png)  ", "![c](c.png \"Titel\")", "Text ![d](d.png) danach", "```", "~~~", "    ![e](e.png)", "- ![f](f.png)",
+            "> ![g](g.png)", "\\![h](h.png)", "! [i](i.png)", "!\n[j](j.png)", "[k](k.png)", "<img src=\"l.png\">", "![[m.png]]", "| ![n](n.png) |", "# ![o](o.png)", "Text")
+        for (one in pieces) for (two in pieces) for (three in pieces) for (end in listOf("", "\n", "\r\n")) {
+            val text = listOf(one, two, three).joinToString("\n") + end
+            assertEquals(full(text), paperImageSources(text), text)
+        }
+        assertEquals(listOf("a.png"), paperImageSources("![a](a.png)"))
+        assertEquals(listOf("a.png"), paperImageSources("Text\n![a](a.png)"))
+        assertEquals(listOf("a.png"), paperImageSources("![a](a.png)\nText"))
+        assertEquals(emptyList(), paperImageSources("```\n![a](a.png)\n```"))
+    }
 }

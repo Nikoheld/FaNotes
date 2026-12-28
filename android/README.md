@@ -56,7 +56,9 @@ Every test task then prints `tests run WITHOUT waiting for the disk (FANOTES_TES
 
 ### Core tests in groups
 
-`./core-test-groups.sh` runs `:core:test` in four parts (the three long classes and the rest), each as its own Gradle run, and on a shared build machine as its own `heavy` job. `./core-test-groups.sh check` only checks that every test class is in exactly one group; it runs first every time and stops the run when a class is in none or in two. GitHub still runs `:core:test` as a whole.
+`./core-test-groups.sh` runs `:core:test` in four groups (`lists`, `sync`, `vault`, `rest`), each as its own Gradle run, and on a shared build machine as its own `heavy` job. GitHub runs the same groups as four jobs. `./core-test-groups.sh check` only checks that every test class is in exactly one group; it runs first every time and stops the run when a class is in none or in two. `verify <folder>` counts from the reports that every class ran exactly once.
+
+Every test has a limit of 10 minutes (`core/build.gradle.kts`). The log names the class that is running and, shortly before a test reaches its limit, shows all threads of the test process.
 
 ## GitHub and Google Play builds
 

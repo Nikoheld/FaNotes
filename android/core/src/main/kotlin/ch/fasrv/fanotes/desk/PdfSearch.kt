@@ -33,3 +33,6 @@ fun searchPdfPages(pages: List<String>, query: String, limit: Int = 400): List<P
     }
     return hits
 }
+
+/** The match a search starts with: the first one from [page] on (the page being read), else the first of all; 0 without matches. */
+fun firstPdfHitFrom(hits: List<PdfSearchHit>, page: Int): Int = hits.indexOfFirst { it.page >= page }.coerceAtLeast(0)

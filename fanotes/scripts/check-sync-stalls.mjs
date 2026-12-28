@@ -16,6 +16,7 @@ import { createServer } from 'vite'
 import { connect, createProfile, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
 import { buildVault } from './lib-latency-vault.mjs'
 import { pauseMeter } from './lib/window-pauses.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -93,7 +94,7 @@ try {
     const tasks = await page.evaluate(() => window.__tasks.splice(0))
     phases.push({ phase: name, seconds: Math.round(ms / 1000), longTasks: tasks.length, worstTaskMs: Math.max(0, ...tasks), taskTotalMs: tasks.reduce((a, b) => a + b, 0), mainLoopMaxMs: main.max, mainLoopP99Ms: main.p99 })
   }
-  const filesOnDisk = () => fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((f) => /\.(md|famd|pdf|fanote)$/u.test(f)).length
+  const filesOnDisk = () => vaultFiles(profile.vault).filter((f) => /\.(md|famd|pdf|fanote)$/u.test(f)).length
   const wanted = tabletFiles.size
 
   // Sign in on the desktop: the first cycle downloads and applies the whole vault.

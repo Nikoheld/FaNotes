@@ -12,11 +12,11 @@ import './lib/test-run.cjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
 import { pauseMeter } from './lib/window-pauses.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -33,7 +33,7 @@ const chromium = playwright.chromium ?? playwright.default.chromium
 const lines = Number(process.env.FANOTES_PERF_LINES || 30_000)
 const report = process.env.FANOTES_PERF_REPORT === '1'
 const scale = Number(process.env.FANOTES_PERF_SLACK || 1) // multiply every threshold on slow machines
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-perf-'))
+const temporary = tempFolder('fanotes-perf-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -280,7 +280,7 @@ try {
   try { process.kill(-child.pid, 'SIGTERM') } catch { /* gone */ }
   await sleep(800)
   try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ }
-  fs.rmSync(temporary, { recursive: true, force: true })
+  removeFolder(temporary)
 }
 if (failure) { console.error(failure.stack || failure); console.error(output.slice(-1500)); process.exit(1) }
 

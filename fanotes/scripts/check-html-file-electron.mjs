@@ -8,6 +8,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const skip = (why) => { console.log(`html-file-electron: skipped (${why})`); process.exit(77) }
@@ -135,7 +136,7 @@ try {
   ok('the note opens', await page.locator('.note-tab.active', { hasText: created?.replace(/\.md$/u, '') ?? '?' }).first().waitFor({ timeout: 10_000 }).then(() => true, () => false))
 
   // A drop with a page and a picture: one copy of the page, the picture goes the normal way (nothing is imported twice).
-  const countFiles = (pattern) => { let total = 0; const walk = (dir) => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { if (entry.isDirectory()) walk(path.join(dir, entry.name)); else if (pattern.test(entry.name)) total += 1 } }; walk(profile.vault); return total }
+  const countFiles = (pattern) => vaultFiles(profile.vault, { hidden: true }).filter((name) => pattern.test(path.basename(name))).length
   const pngBefore = countFiles(/\.png$/iu)
   await page.evaluate(async (png) => {
     const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0))

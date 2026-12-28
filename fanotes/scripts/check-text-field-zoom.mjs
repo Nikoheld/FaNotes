@@ -8,10 +8,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -33,7 +33,7 @@ if (missing) {
   process.exit(77)
 }
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-tf-zoom-'))
+const temporary = tempFolder('fanotes-tf-zoom-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -231,6 +231,6 @@ try {
   console.error(failure)
 } finally {
   await quit()
-  fs.rmSync(temporary, { recursive: true, force: true })
+  removeFolder(temporary)
 }
 if (failure) process.exit(1)

@@ -19,10 +19,10 @@
 require('./lib/test-run.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { applySecurityHeaders, buildContentSecurityPolicy } = require('../electron/content-security-policy.cjs')
+const { removeFolder, tempFolder } = require('./lib/temp-folder.cjs')
 
 const root = path.resolve(__dirname, '..')
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8')
@@ -168,7 +168,7 @@ void (async () => {
   const xvfb = needsDisplay ? spawnSync('xvfb-run', ['--help'], { encoding: 'utf8' }) : null
   if (needsDisplay && (!xvfb || xvfb.error)) return skip('no display and no xvfb-run')
 
-  const probeDir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-csp-'))
+  const probeDir = tempFolder('fanotes-csp-')
   try {
     const pages = path.join(probeDir, 'pages')
     fs.mkdirSync(pages, { recursive: true })
@@ -197,7 +197,7 @@ void (async () => {
     for (const result of results) expectations(result)
     console.log(`CSP delivery: ${results.length} probes passed (${[...new Set(labels)].join(', ')}).`)
   } finally {
-    fs.rmSync(probeDir, { recursive: true, force: true })
+    removeFolder(probeDir)
   }
 })().catch((error) => {
   console.error(error instanceof Error ? error.stack : String(error))

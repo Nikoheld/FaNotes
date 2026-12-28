@@ -20,6 +20,7 @@ import { createRequire } from 'node:module'
 import { createServer } from 'vite'
 import { connect, createProfile, dismissNotices, electronBinary, launch, root, routeSyncTo, sleep, startSite, stop, until } from './lib/desktop-flow.mjs'
 import { pauseMeter } from './lib/window-pauses.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !xvfb ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : !fs.existsSync(electronBinary) ? 'no electron' : ''
@@ -135,7 +136,7 @@ try {
     if (await cloud.count() && (await cloud.getAttribute('aria-checked')) !== 'true') await cloud.click()
     await page.locator('button', { hasText: 'Jetzt synchronisieren' }).first().click().catch(() => {})
     await page.keyboard.press('Escape')
-    const filesOnDisk = () => fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((f) => f.endsWith(`.${extension}`)).length
+    const filesOnDisk = () => vaultFiles(profile.vault).filter((f) => f.endsWith(`.${extension}`)).length
     await until(() => filesOnDisk() >= tabletFiles.size - 3, 'download', 900_000, 1000)
   }
   await sleep(FANOTE ? 15_000 : 8000)
@@ -232,7 +233,7 @@ try {
   if (process.env.FANOTES_AUTOSAVE_STALLS_PROFILE) fs.writeFileSync(process.env.FANOTES_AUTOSAVE_STALLS_PROFILE, JSON.stringify(profileResult.result.profile))
   result.snapshotLog = snapshotLog
   result.noteText = fs.readFileSync(path.join(profile.vault, 'Eingang', `Tippen.${extension}`), 'latin1').length
-  result.conflictCopies = fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((f) => /Konflikt/u.test(f)).length
+  result.conflictCopies = vaultFiles(profile.vault, { hidden: true }).filter((f) => /Konflikt/u.test(f)).length
 } finally {
   if (process.env.FANOTES_AUTOSAVE_STALLS_SWITCH_OUT) {
     const logs = path.join(profile.userData, 'logs')

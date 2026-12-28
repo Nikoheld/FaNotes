@@ -7,13 +7,15 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, quit, sleep, startSite, startSyncFront, stop, until } from './lib/desktop-flow.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 process.env.FANOTES_FANOTE_TEST_TIMINGS = JSON.stringify({ tickMs: 250, idleMs: 1_000, previewIdleMs: 600_000 })
 const { ok, failed } = createReporter()
 const shots = process.env.FANOTES_USERSHARE_SHOTS || ''
 if (shots) fs.mkdirSync(shots, { recursive: true })
 const flag = process.env.FANOTES_USERSHARE_FLAG !== '0'
-const base = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'user-share-e2e-'))
+const base = tempFolder('user-share-e2e-')
 const PASSWORD = 'correct horse battery staple'
 const site = await startSite(base)
 const owner = createProfile('us-owner-', { experimentalFanoteFormat: flag })
@@ -140,7 +142,7 @@ try {
   await pageF.locator('.shared-with-me__request .primary-button').first().click()
   await sleep(4000)
   await shoot(pageF, 'friend-accepted.png')
-  const received = (() => { const out = []; const walk = (dir) => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walk(full); else out.push(path.relative(friend.vault, full)) } }; walk(friend.vault); return out.filter((file) => !file.startsWith('.')) })()
+  const received = vaultFiles(friend.vault)
   console.log('friend files:', received.join(', '))
   ok('friend received the note files', received.some((file) => /Mit mir geteilt/u.test(file) && /\.(md|famd|pdf|fanote)$/u.test(file)), received.join(', '))
   const editorText = (page) => page.evaluate(() => [...document.querySelectorAll('.cm-content .cm-line')].map((line) => {
@@ -248,6 +250,6 @@ try {
   await site.stop().catch(() => undefined)
   owner.dispose()
   friend.dispose()
-  fs.rmSync(base, { recursive: true, force: true })
+  removeFolder(base)
 }
 process.exit(failed() ? 1 : 0)

@@ -28,10 +28,10 @@ import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
-import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connectApp } from './lib/connect-app.mjs'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -80,7 +80,7 @@ const chromium = playwright.chromium ?? playwright.default.chromium
 const rounds = Math.max(1, Number(process.env.OPEN_LAG_ROUNDS) || 3)
 const firstRound = Math.max(1, Math.floor(Number(process.env.OPEN_LAG_FIRST_ROUND) || 1)) - 1
 
-const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-open-lag-'))
+const temporary = tempFolder('fanotes-open-lag-')
 const home = path.join(temporary, 'home')
 const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
@@ -914,8 +914,8 @@ try {
 try { await browser?.close() } catch {}
 try { process.kill(-child.pid, 'SIGTERM') } catch {}
 await sleep(500)
-if (process.env.OPEN_LAG_KEEP) console.log(`kept ${temporary}`)
-else fs.rmSync(temporary, { recursive: true, force: true })
+if (process.env.OPEN_LAG_KEEP) process.env.KEEP_TEMP = '1'
+removeFolder(temporary)
 if (failure) {
   console.error(failure instanceof Error ? failure.stack : failure)
   process.exit(1)
