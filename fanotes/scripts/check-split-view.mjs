@@ -1,7 +1,7 @@
 // Split view (Geteilte Ansicht): pure layout rules plus a real Chromium run
 // through open, divider (mouse, keyboard, double click), orientation, swap,
-// focus routing, drop-on-edge, the same note requested in both panes and the
-// layout surviving a reload. The browser part is skipped with
+// focus routing, drop-on-edge, the same note requested in both panes, the
+// layout surviving a reload and a stroke in the second pane keeping the page. The browser part is skipped with
 // FANOTES_SKIP_BROWSER=1 or when no Chromium / playwright-core exists.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
@@ -345,6 +345,23 @@ try {
       await page.waitForSelector('.editor-split.is-split .split-pane .cm-content', { timeout: 10_000 })
       await settle(500)
       assert.notEqual((await texts())[0], (await texts())[1], 'a finger drag of a tab to the edge splits')
+
+      // The page is loaded again while the pen is on the second pane, and right after it: the browser asks. Once the stroke is
+      // stored it does not, and the stroke is there.
+      const leaving = () => page.evaluate(() => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented })
+      await page.locator('.split-pane .cm-content').first().click()
+      await page.locator('button[aria-label="Stift"]').first().click()
+      await page.locator('.split-pane .lw-drawing-board.is-input-active').first().waitFor({ timeout: 30_000 })
+      await settle(1500)
+      const unsaved = async (wanted) => { for (let tries = 0; tries < 100; tries += 1) { if (await leaving() === wanted) return true; await settle(100) } return false }
+      assert.ok(await unsaved(false), 'with nothing unsaved the page can be left')
+      const sheet = await page.locator('.split-pane').first().boundingBox()
+      const pen = (type, dx) => cdp.send('Input.dispatchMouseEvent', { type, x: sheet.x + sheet.width / 3 + dx, y: sheet.y + 320, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
+      await pen('mousePressed', 0)
+      for (let step = 1; step <= 12; step += 1) await pen('mouseMoved', step * 6)
+      assert.equal(await leaving(), true, 'a stroke under the pen in the second pane keeps the page')
+      await pen('mouseReleased', 72)
+      assert.ok(await unsaved(false), 'the stroke in the second pane is stored')
 
       assert.deepEqual(pageErrors, [], `page errors: ${pageErrors.join('\n')}`)
       console.log('split-view ok')

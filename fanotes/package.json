@@ -173,6 +173,7 @@
     "check:closed-ink-canvases-electron": "node scripts/check-closed-ink-canvases-electron.mjs",
     "check:rename-heading-electron": "node scripts/check-rename-heading-electron.mjs",
     "check:save-follows-rename-electron": "node scripts/check-note-moves.mjs && node scripts/check-save-follows-rename-electron.mjs",
+    "check:unsaved-ink-electron": "node scripts/check-unsaved-ink-electron.mjs",
     "check:last-chosen-note-electron": "node scripts/check-last-chosen-note-electron.mjs",
     "check:rename-keeps-input-electron": "node scripts/check-rename-keeps-input-electron.mjs",
     "check:sync-state-gc": "node scripts/check-sync-state-gc.mjs",
