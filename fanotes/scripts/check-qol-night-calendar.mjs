@@ -57,6 +57,15 @@ try {
   assert.equal(matchOn('zahnarzt', true, { start: new Date(2026, 11, 7), end: new Date(2026, 11, 14) }), '2026-11-02', 'none ahead: the nearest one before')
   assert.equal(matchOn('gibtesnicht', true), null)
   assert.equal(matchOn('  ', true), null)
+  const only = (extra, date) => ({ ...book, events: [entry('x', 'Weit', date, extra)] })
+  assert.equal(matchOn('weit', true, shown, only({}, '2031-05-04')), '2031-05-04', 'years away')
+  assert.equal(matchOn('weit', true, shown, only({ recurrence: 'yearly', recurrenceUntil: '2020-12-31' }, '2012-02-29')), '2020-02-29', 'a series that ended long ago: its last day')
+  assert.equal(matchOn('weit', true, shown, only({ recurrence: 'weekly', recurrenceDays: [1, 4], exceptionDates: ['2026-09-21', '2026-09-24'] }, '2026-01-05')), '2026-09-28', 'skipped days are no match')
+  assert.equal(matchOn('weit', false, shown, only({ allDay: true, start: '2026-09-10', end: '2026-09-13' }, '2026-09-10')), '2026-09-10')
+  // Asked with every letter: 2000 ended series took seconds when every day in between was built.
+  const full = { ...book, events: Array.from({ length: 2000 }, (_, i) => entry(`m${i}`, 'Weit', `2023-0${1 + i % 9}-1${i % 10}`, { recurrence: ['daily', 'weekly', 'monthly', 'yearly'][i % 4], recurrenceUntil: '2026-06-01' })) }
+  const took = Math.min(...[1, 2, 3].map(() => { const from = performance.now(); matchOn('weit', true, shown, full); return performance.now() - from }))
+  assert.ok(took < 250, `a letter in the search with 2000 events: ${Math.round(took)} ms`)
   assert.equal(matchOn('zahnarzt', true, shown, { ...book, calendars: [{ ...book.calendars[0], visible: false }] }), null, 'hidden calendars stay hidden')
 
   // scroll target
