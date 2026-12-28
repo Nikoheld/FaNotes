@@ -132,6 +132,10 @@ class LargeNoteTabletTest {
         open("Gross.md")
         val marks = marks()
         assertEquals("lines laid out beside ${editor().lineCount} lines of text", 1, marks.layout.lineCount)
+        // The note opens with the caret at its end; the marks are at its start.
+        editor().scrollTo(0, 0)
+        idle(100)
+        assertEquals("the column goes with the text", 0, marks.scrollY)
         // Below the last mark there is nothing to fold; on the mark the heading folds.
         fun touch(y: Float) {
             val now = SystemClock.uptimeMillis()
