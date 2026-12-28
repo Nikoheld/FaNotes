@@ -56,6 +56,12 @@ class KilledUploadTest {
     private class Proxy(private val target: String) : AutoCloseable {
         /** From the kill on nothing gets through and no answer comes back, until the app has started again. */
         @Volatile var dead = false
+        /** Which request the kill waits for. */
+        @Volatile var killOn: (method: String, path: String) -> Boolean = { method, path -> method == "PUT" && "/files/" in path }
+        /** The server names a small size from which files go up in parts. */
+        @Volatile var smallParts = false
+        /** Something before the server refuses every body sent as one request, with its own page. */
+        @Volatile var refuseWhole = false
         @Volatile var killBefore: (() -> Unit)? = null
         @Volatile var killAfter: (() -> Unit)? = null
         private val client = plainHttpTestClient()
@@ -69,7 +75,14 @@ class KilledUploadTest {
                 try {
                     val sent = exchange.requestBody.readBytes()
                     if (dead) return@createContext
-                    val upload = exchange.requestMethod == "PUT" && "/files/" in exchange.requestURI.path
+                    val upload = killOn(exchange.requestMethod, exchange.requestURI.path)
+                    if (refuseWhole && exchange.requestMethod == "PUT" && "/files/" in exchange.requestURI.path) {
+                        val page = "<html>413</html>".toByteArray()
+                        exchange.responseHeaders.add("Content-Type", "text/html")
+                        exchange.sendResponseHeaders(413, page.size.toLong())
+                        exchange.responseBody.write(page)
+                        return@createContext
+                    }
                     if (upload) killBefore?.let { killBefore = null; dead = true; it(); return@createContext }
                     val request = okhttp3.Request.Builder().url(target + exchange.requestURI.toString())
                     for ((name, values) in exchange.requestHeaders) {
@@ -79,7 +92,8 @@ class KilledUploadTest {
                     val method = exchange.requestMethod
                     request.method(method, if (method in setOf("PUT", "POST", "PATCH") || sent.isNotEmpty()) sent.toRequestBody() else null)
                     client.newCall(request.build()).execute().use { response ->
-                        val body = response.body?.bytes() ?: ByteArray(0)
+                        var body = response.body?.bytes() ?: ByteArray(0)
+                        if (smallParts && exchange.requestURI.path.endsWith("/limits")) body = body.decodeToString().replace(Regex("\"minBytes\"\\s*:\\s*\\d+"), "\"minBytes\":2000").toByteArray()
                         if (upload) killAfter?.let { check(response.isSuccessful) { "upload refused ${response.code}" }; killAfter = null; dead = true; it(); return@createContext }
                         for ((name, value) in response.headers) {
                             if (name.lowercase() !in setOf("content-length", "transfer-encoding", "connection")) exchange.responseHeaders.add(name, value)
@@ -128,7 +142,7 @@ class KilledUploadTest {
          * A cycle in which the app is killed: what it had written down at that moment is all the next start finds. With [lives] only
          * the connection breaks, and the app goes on.
          */
-        fun killedSync(arrived: Boolean, lives: Boolean) {
+        fun killedSync(arrived: Boolean, lives: Boolean, confirmsEarlier: Boolean = false) {
             fun known() = ch.fasrv.fanotes.json.parseJson(stateFile.readText()).let { it as ch.fasrv.fanotes.json.JsonValue.Obj }.obj("files")!!.fields
                 .mapValues { (_, file) -> (file as ch.fasrv.fanotes.json.JsonValue.Obj).let { it.string("sha256") to it.double("revision") } }
             val before = known()
@@ -136,10 +150,10 @@ class KilledUploadTest {
             val kill = { state = stateFile.readText() }
             if (arrived) proxy.killAfter = kill else proxy.killBefore = kill
             runCatching { a.sync() }
-            assertTrue(state != null, "the app was killed during an upload")
+            assertTrue(state != null, "the app was killed during its request")
             if (!lives) a.restart { state!! }
             // What the state says of a file is proof that the server has it (Kanti+ empties lists on it): never of a mere attempt.
-            assertEquals(before, known(), "the state knows only what the server confirmed")
+            if (!confirmsEarlier) assertEquals(before, known(), "the state knows only what the server confirmed")
             proxy.dead = false
         }
 
@@ -242,7 +256,7 @@ class KilledUploadTest {
                     w.a.put(path, content(format, "eins", "zwei"))
                     w.killedSync(arrived = true, lives = lives)
                     w.a.put(path, content(format, "eins", "zwei", "drei"))
-                    if (secondLost) w.killedSync(arrived = true, lives = lives) else w.a.sync()
+                    if (secondLost) w.killedSync(arrived = true, lives = lives, confirmsEarlier = true) else w.a.sync()
                     w.a.put(path, content(format, "eins", "zwei", "drei", "vier"))
                     w.exchange()
                     assertEquals(listOf(path), notes(w.a), w.a.log())
@@ -267,8 +281,8 @@ class KilledUploadTest {
                 w.killedSync(arrived = true, lives = false)
                 when (record) {
                     "none, as under another vault id or after an older build" -> w.a.replaceRecords()
-                    "damaged" -> w.a.replaceRecords("{\"v\":1,\"files\":{\"x\":[{\"sha256")
-                    "of a newer build" -> w.a.replaceRecords("{\"v\":2,\"files\":[]}")
+                    "damaged" -> w.a.replaceRecords("{\"v\":1,\"sent\":[{\"sha256")
+                    "of a newer build" -> w.a.replaceRecords("{\"v\":2,\"sent\":{}}")
                 }
                 w.a.put(path, content(format, "eins", "zwei", "drei"))
                 w.exchange()
@@ -279,6 +293,157 @@ class KilledUploadTest {
                 assertTrue("Neu.md" in notes(w.b))
             }
         }
+    }
+
+    /** Our own deletion comes back with the next pull. The user has the note again by then: it stays, and goes up again. */
+    @TestFactory
+    fun aNoteTakenBackAfterItsDeletionStays(): List<DynamicTest> = Format.entries.flatMap { format ->
+        listOf(false, true).flatMap { lives ->
+            listOf(false, true).map { renamed ->
+                DynamicTest.dynamicTest("${format.name.lowercase()} ${if (lives) "connection lost" else "killed"} ${if (renamed) "renamed back" else "out of the trash"}") {
+                    val w = World()
+                    if (format == Format.FANOTE) w.a.convertAccount()
+                    val path = path(format)
+                    w.a.put("Andere.md", "# Andere\n")
+                    w.a.put(path, content(format, "eins", "zwei"))
+                    w.exchange()
+                    val trashed = UUID.randomUUID().toString()
+                    val other = if (renamed) store(w.a).rename(path, "Anders") else { store(w.a).trashEntry(path, trashed, ch.fasrv.fanotes.famd.isoNow()); "" }
+                    w.a.engine.notifyLocalChange()
+                    w.proxy.killOn = { method, file -> method == "DELETE" && "/files/" in file }
+                    // The upload of the new name is confirmed in the same cycle.
+                    w.killedSync(arrived = true, lives = lives, confirmsEarlier = renamed)
+                    if (renamed) assertEquals(path, store(w.a).rename(other, path.substringBeforeLast('.'))) else assertEquals(path, store(w.a).restoreTrash(trashed))
+                    w.a.engine.notifyLocalChange()
+                    w.exchange()
+                    for (device in listOf(w.a, w.b)) {
+                        assertEquals(listOf("Andere.md", path).sorted(), notes(device), "files on ${device.name}\n${w.a.log()}")
+                        for (word in listOf("eins", "zwei")) assertTrue(word in text(device, path), text(device, path))
+                    }
+                }
+            }
+        }
+    }
+
+    /** The same for a file that goes up in parts, also when only a proxy before the server refused it as a whole. */
+    @TestFactory
+    fun aFileSentInParts(): List<DynamicTest> = listOf(Format.MD, Format.FANOTE).flatMap { format ->
+        listOf(false, true).flatMap { refused ->
+            listOf(Then.TYPED_ON, Then.TAKEN_BACK, Then.TRASHED, Then.RENAMED).map { then ->
+                DynamicTest.dynamicTest("${format.name.lowercase()} ${if (refused) "refused as a whole" else "large"} ${then.name.lowercase()}") {
+                    val w = World()
+                    if (format == Format.FANOTE) w.a.convertAccount()
+                    val path = path(format)
+                    val long = (1..80).joinToString(" ") { sha256Hex("made up $it".toByteArray()) }
+                    w.a.put(path, content(format, long, "eins"))
+                    w.exchange()
+                    if (refused) w.proxy.refuseWhole = true else w.proxy.smallParts = true
+                    w.a.put(path, content(format, long, "eins", "zwei"))
+                    w.proxy.killOn = { method, file -> method == "POST" && file.endsWith("/complete") }
+                    w.killedSync(arrived = true, lives = false)
+                    var at: String? = path
+                    when (then) {
+                        Then.TYPED_ON -> w.a.put(path, content(format, long, "eins", "zwei", "drei"))
+                        Then.TAKEN_BACK -> w.a.put(path, content(format, long, "eins"))
+                        Then.TRASHED -> { store(w.a).trashEntry(path, UUID.randomUUID().toString(), ch.fasrv.fanotes.famd.isoNow()); w.a.engine.notifyLocalChange(); at = null }
+                        else -> { at = store(w.a).rename(path, "Anders"); w.a.engine.notifyLocalChange() }
+                    }
+                    w.exchange()
+                    for (device in listOf(w.a, w.b)) {
+                        assertEquals(listOfNotNull(at), notes(device), "files on ${device.name}\n${w.a.log()}")
+                        if (at != null) {
+                            assertEquals(then != Then.TAKEN_BACK, "zwei" in text(device, at))
+                            assertEquals(then == Then.TYPED_ON, "drei" in text(device, at))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The version sent is the base once it is recognised: another device's edit elsewhere in the note is merged with ours. */
+    @TestFactory
+    fun theVersionSentIsTheBaseOfTheNextMerge(): List<DynamicTest> = listOf(Format.MD, Format.FANOTE).map { format ->
+        DynamicTest.dynamicTest(format.name.lowercase()) {
+            fun lines(first: String, last: String) = "# Notiz\n\n$first\n\nMitte\n\nnoch eine Zeile\n\n$last\n".toByteArray()
+                .let { if (format == Format.MD) it else ch.fasrv.fanotes.vault.newMarkdownFanote("Notiz", it, generator, "2026-12-01T08:00:00.000Z") }
+            val w = World()
+            if (format == Format.FANOTE) w.a.convertAccount()
+            val path = path(format)
+            w.a.put(path, lines("oben", "unten"))
+            w.exchange()
+            w.a.put(path, lines("oben neu", "unten"))
+            w.killedSync(arrived = true, lives = false)
+            w.a.put(path, lines("oben neu", "unten eins"))
+            // The next cycle recognises the version, and ends before the edit gets out.
+            w.killedSync(arrived = false, lives = false, confirmsEarlier = true)
+            w.b.sync()
+            w.b.put(path, lines("oben neu zwei", "unten"))
+            w.b.sync()
+            w.exchange()
+            for (device in listOf(w.a, w.b)) {
+                assertEquals(listOf(path), notes(device), "files on ${device.name}\n${w.a.log()}")
+                assertTrue("oben neu zwei" in text(device, path) && "unten eins" in text(device, path), text(device, path))
+            }
+        }
+    }
+
+    /** A record that cannot be read now decides nothing: that note waits, the others go on. */
+    @TestFactory
+    fun anUnreadableRecordDecidesNothing(): List<DynamicTest> = listOf(Then.TYPED_ON, Then.TRASHED).map { then ->
+        DynamicTest.dynamicTest(then.name.lowercase()) {
+            val w = World()
+            w.a.put("Notiz.md", content(Format.MD, "eins"))
+            w.exchange()
+            w.a.put("Notiz.md", content(Format.MD, "eins", "zwei"))
+            w.killedSync(arrived = true, lives = false)
+            if (then == Then.TRASHED) { store(w.a).trashEntry("Notiz.md", UUID.randomUUID().toString(), ch.fasrv.fanotes.famd.isoNow()); w.a.engine.notifyLocalChange() }
+            else w.a.put("Notiz.md", content(Format.MD, "eins", "zwei", "drei"))
+            w.a.put("Zweite.md", "# Zweite\n")
+            w.a.recordsUnreadable = true
+            repeat(2) { w.a.sync() }
+            assertEquals(if (then == Then.TRASHED) listOf("Zweite.md") else listOf("Notiz.md", "Zweite.md"), notes(w.a), "nothing decided\n${w.a.log()}")
+            w.b.sync()
+            assertTrue("Zweite.md" in notes(w.b), "the other note went up")
+            w.a.recordsUnreadable = false
+            w.exchange()
+            for (device in listOf(w.a, w.b)) {
+                assertEquals(if (then == Then.TRASHED) listOf("Zweite.md") else listOf("Notiz.md", "Zweite.md"), notes(device), w.a.log())
+                if (then != Then.TRASHED) assertTrue("eins zwei drei" in text(device, "Notiz.md"))
+            }
+        }
+    }
+
+    /** The sync state is new while the record is still there, and an older folder was put back: its text is no edit of what was sent. */
+    @TestFactory
+    fun aNewStateDoesNotKnowWhatAnOlderOneSent(): List<DynamicTest> = listOf(Format.MD, Format.FANOTE).map { format ->
+        DynamicTest.dynamicTest(format.name.lowercase()) {
+            val w = World()
+            if (format == Format.FANOTE) w.a.convertAccount()
+            val path = path(format)
+            w.a.put(path, content(format, "eins"))
+            w.exchange()
+            w.a.put(path, content(format, "eins", "zwei"))
+            w.killedSync(arrived = true, lives = false)
+            w.a.restart { "" }
+            w.a.put(path, content(format, "eins"))
+            w.exchange()
+            assertNothingLost(w, "zwei")
+        }
+    }
+
+    /** A first sync of many notes writes a small record for each, not all of them again for every one. */
+    @org.junit.jupiter.api.Test
+    fun theRecordsOfAFirstSyncStaySmall() {
+        val count = System.getenv("FANOTES_FIRST_SYNC_FILES")?.toInt() ?: 300
+        val w = World()
+        for (n in 1..count) w.a.vault.write("Ordner ${n % 20}/Notiz $n.md", "# Notiz $n\n\nText\n".toByteArray())
+        val before = w.a.recordBytes.get()
+        val began = System.nanoTime()
+        w.a.sync()
+        val bytes = w.a.recordBytes.get() - before
+        println("FIRST SYNC $count files ${(System.nanoTime() - began) / 1_000_000} ms, small records $bytes bytes")
+        assertTrue(bytes / count < 4_000, "$bytes bytes for $count files")
     }
 
     private fun check(format: Format, known: Boolean, arrived: Boolean, lives: Boolean, then: Then) {
