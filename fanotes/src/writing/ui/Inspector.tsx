@@ -9,6 +9,7 @@ import { runsText } from '../model/runs'
 import type { Align, FontFamilyId, PageSetup, PageSizeId, ParagraphStyle, StoryManifest } from '../model/types'
 import { L, styleName } from './i18n'
 import { CheckPanel } from './CheckPanel'
+import { StoryInput } from './StoryField'
 import type { ComponentProps } from 'react'
 
 export type InspectorTab = 'scene' | 'page' | 'styles' | 'notes' | 'check'
@@ -105,9 +106,9 @@ export const Inspector = memo(function Inspector({ controller, manifest, footnot
         <div className="wm-inspector-body">
           <section>
             <h4>{L('Geschichte', 'Story')}</h4>
-            <label className="wm-field wide"><span>{L('Titel', 'Title')}</span><input value={manifest.title} data-i18n-ignore onChange={(event) => setManifest({ ...manifest, title: event.target.value })} /></label>
-            <label className="wm-field wide"><span>{L('Untertitel', 'Subtitle')}</span><input value={manifest.subtitle ?? ''} data-i18n-ignore onChange={(event) => setManifest({ ...manifest, subtitle: event.target.value })} /></label>
-            <label className="wm-field wide"><span>{L('Autor:in', 'Author')}</span><input value={manifest.author ?? ''} data-i18n-ignore onChange={(event) => setManifest({ ...manifest, author: event.target.value })} /></label>
+            <label className="wm-field wide"><span>{L('Titel', 'Title')}</span><StoryInput value={manifest.title} data-i18n-ignore onText={(title) => setManifest({ ...manifest, title })} /></label>
+            <label className="wm-field wide"><span>{L('Untertitel', 'Subtitle')}</span><StoryInput value={manifest.subtitle ?? ''} data-i18n-ignore onText={(subtitle) => setManifest({ ...manifest, subtitle })} /></label>
+            <label className="wm-field wide"><span>{L('Autor:in', 'Author')}</span><StoryInput value={manifest.author ?? ''} data-i18n-ignore onText={(author) => setManifest({ ...manifest, author })} /></label>
           </section>
           <section>
             <h4>{L('Format', 'Format')}</h4>

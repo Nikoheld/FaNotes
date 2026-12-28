@@ -29,21 +29,56 @@ export const browserClock = (): FeedClock => ({
   },
 })
 
+/** Runs what was asked for last, at most once per frame. */
+export class FrameQueue {
+  private callOff: (() => void) | null = null
+  private run: (() => void) | null = null
+  private settling = false
+
+  constructor(private clock: FeedClock = browserClock()) {}
+
+  get waiting() { return this.callOff !== null }
+
+  ask(run: () => void) {
+    this.run = run
+    if (this.callOff) return
+    this.callOff = this.clock.frame(() => {
+      this.callOff = null
+      const next = this.run
+      if (!next) return
+      // The window's own follow-up to the last update comes first, so updates never pile up.
+      if (this.settling) { this.ask(next); return }
+      this.settling = true
+      this.clock.after(() => { this.settling = false })
+      this.run = null
+      next()
+    })
+  }
+
+  cancel() {
+    this.callOff?.()
+    this.callOff = null
+    this.run = null
+  }
+}
+
 export class ViewFeed<T> {
   private shown: T
   private listeners = new Set<() => void>()
   private stop: (() => void) | null = null
-  private callOff: (() => void) | null = null
-  private settling = false
+  private queue: FrameQueue
   private depth = 0
 
-  constructor(private source: FeedSource<T>, private clock: FeedClock = browserClock()) { this.shown = source.state }
+  constructor(private source: FeedSource<T>, clock?: FeedClock) {
+    this.shown = source.state
+    this.queue = new FrameQueue(clock)
+  }
 
   /** For useSyncExternalStore. */
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
     if (!this.stop) {
-      this.stop = this.source.subscribe(() => { if (this.depth) this.queue(); else this.flush() })
+      this.stop = this.source.subscribe(() => { if (this.depth) this.queue.ask(() => this.flush()); else this.flush() })
       this.shown = this.source.state
     }
     return () => {
@@ -51,14 +86,13 @@ export class ViewFeed<T> {
       if (this.listeners.size) return
       this.stop?.()
       this.stop = null
-      this.callOff?.()
-      this.callOff = null
+      this.queue.cancel()
     }
   }
   snapshot = () => this.shown
 
   /** The window is behind the text. */
-  get waiting() { return this.callOff !== null }
+  get waiting() { return this.queue.waiting }
 
   /** Changes made inside `work` (a key, a paste, a composition) reach the window with the next frame. */
   typing<R>(work: () => R): R {
@@ -68,22 +102,9 @@ export class ViewFeed<T> {
 
   /** The window shows the text as it is now. */
   flush() {
-    this.callOff?.()
-    this.callOff = null
+    this.queue.cancel()
     if (this.shown === this.source.state) return
     this.shown = this.source.state
     for (const listener of [...this.listeners]) listener()
-  }
-
-  private queue() {
-    if (this.callOff) return
-    this.callOff = this.clock.frame(() => {
-      this.callOff = null
-      // The window's own follow-up to the last update comes first, so updates never pile up.
-      if (this.settling) { this.queue(); return }
-      this.settling = true
-      this.clock.after(() => { this.settling = false })
-      this.flush()
-    })
   }
 }

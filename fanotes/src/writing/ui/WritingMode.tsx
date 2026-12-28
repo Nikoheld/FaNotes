@@ -6,6 +6,7 @@ import { colorSwatchName } from '../../lib/colorNames'
 import { flushSync } from 'react-dom'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import * as commands from '../editor/commands'
+import { flushStoryFields } from './StoryField'
 import { WritingController, type EditKind } from '../editor/controller'
 import { ViewFeed } from '../editor/viewFeed'
 import { blockAt, blockLength, caret, clampPos, isCollapsed, makeDoc, ordered, updateBinder, withScene, type Doc, type Pos } from '../editor/doc'
@@ -257,6 +258,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   // ── Autosave and journal ───────────────────────────────────────────────
   const save = useCallback(async () => {
     if (!controller || !host) return true
+    flushStoryFields()
     setSaveState('saving')
     const dirty = controller.dirtyScenes().map((scene) => `${path}/scenes/${scene.id}.json`)
     const ok = await controller.save(storageAdapter(host, path))
@@ -312,7 +314,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   }, [controller, version, save, path])
   useEffect(() => {
     if (!controller) return
-    const flush = () => { if (controller.isDirty()) { writeJournal(path, controller.journal()); void save() } }
+    const flush = () => { flushStoryFields(); if (controller.isDirty()) { writeJournal(path, controller.journal()); void save() } }
     window.addEventListener('blur', flush)
     window.addEventListener('beforeunload', flush)
     document.addEventListener('visibilitychange', flush)
@@ -324,6 +326,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   }, [controller, path, save])
   const close = useCallback(async () => {
     if (controller) {
+      flushStoryFields()
       try { localStorage.setItem(`fanotes.writing.caret:${path}`, JSON.stringify(controller.state.selection.head)) } catch { /* ignore */ }
       await tools.flush(countBlocks(controller.state.doc.flow).words, controller.foreignWords)
       if (!(await save())) {
@@ -1004,12 +1007,14 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     return registerCloseSaver({
       path,
       save: async () => {
+        flushStoryFields()
         try { localStorage.setItem(`fanotes.writing.caret:${path}`, JSON.stringify(controller.state.selection.head)) } catch { /* ignore */ }
         if (controller.isDirty()) writeJournal(path, controller.journal())
         const [entries, scenes] = await Promise.all([flushTools(countBlocks(controller.state.doc.flow).words, controller.foreignWords), save()])
         return entries && scenes
       },
       stories: () => {
+        flushStoryFields()
         const { scenes, manifest } = controller.unsavedFiles()
         return [
           ...scenes.map((scene) => ({ path: `${path}/scenes/${scene.id}.json`, content: `${JSON.stringify(scene)}\n` })),

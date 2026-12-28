@@ -196,6 +196,23 @@ try {
   const scenes = JSON.stringify([[`${second}eins`], [`zwei${first}`]])
   compare('another scene, then out of the story right after the last key: everything is in its own scene', await saved(story, scenes), scenes)
 
+  // ── The fields beside the text ────────────────────────────────────────
+  const inFields = await newStory()
+  await page.locator('.wm-toolbar button[title="Seite, Formate und Notizen"]').click()
+  await page.locator('.wm-inspector button', { hasText: 'Szene' }).first().click()
+  const synopsis = page.locator('.wm-inspector textarea.wm-input-text').first()
+  await synopsis.click()
+  await burst(numbers(300))
+  await page.locator('.wm-inspector input.wm-input-text').first().fill('Abreise')
+  await until(() => page.evaluate(() => [...document.querySelectorAll('.wm-binder-title')].some((node) => node.textContent === 'Abreise')), 'the new title is in the list')
+  compare('the field for the synopsis keeps every key', await synopsis.inputValue(), numbers(300))
+  await synopsis.click()
+  await burst(['Control+End'])
+  await Promise.all([...[...numbers(300, 500)].flatMap((key) => send(key)), ...back()])
+  await page.locator('.wm-root').waitFor({ state: 'detached' })
+  const sceneNode = () => { const found = []; const walk = (nodes) => { for (const node of nodes) { if (node.kind === 'scene') found.push(node); walk(node.children ?? []) } }; walk(JSON.parse(fs.readFileSync(path.join(folderPath, inFields, 'story.json'), 'utf8')).binder); return found[0] }
+  compare('and all of it is in the file when the story is left right after the last key', JSON.stringify([sceneNode().title, sceneNode().synopsis]), JSON.stringify(['Abreise', numbers(300) + numbers(300, 500)]))
+
   const last = await newStory()
   const line = numbers(300)
   const closing = Promise.allSettled([...line].flatMap((key) => send(key)))
