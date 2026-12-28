@@ -238,6 +238,7 @@
     "check:pdf-zoom-kept-electron": "node scripts/check-pdf-zoom-kept-electron.mjs",
     "check:tool-width-keys-electron": "node scripts/check-tool-width-keys-electron.mjs",
     "check:pen-keys-at-once-electron": "node scripts/check-pen-keys-at-once-electron.mjs",
+    "check:open-note-keys-electron": "node scripts/check-open-note-keys-electron.mjs",
     "check:pen-one-bar-electron": "node scripts/check-pen-one-bar-electron.mjs",
     "check:pen-escape-electron": "node scripts/check-pen-escape-electron.mjs",
     "check:picture-note-ink-electron": "node scripts/check-picture-note-ink-electron.mjs",

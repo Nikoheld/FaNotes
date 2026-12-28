@@ -252,6 +252,7 @@ import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from
 import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, clampInkSelectionShift, copyInkSelection, INK_SELECT_HANDLES, inkAngleAt, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, normalizeInkAngle, padInkRect, planInkRotation, resizeInkRect, resizeInkSelection, rotateInkSelection, tightBoundsOfInkIndexes, type InkSelectHandle, type InkSelectResize, type InkSelectRotation } from '../lib/inkSelect'
 import { holdInk, type HeldInk } from '../lib/heldInk'
+import { isPenKeyFromList } from '../lib/penKeysFromList'
 import { followPointerAngle, normalizeTurnSnap, pickTurnAngle, shownTurnAngle, type TurnDetent } from '../lib/inkTurnAngle'
 import { SelectionBar } from './SelectionBar'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
@@ -10141,6 +10142,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       window.cancelAnimationFrame(frame)
       document.removeEventListener('keydown', onKey, true)
     }
+  }, [inputActive, paneActive])
+
+  // The open note was clicked in the list or its tab: the letters pressed there are this board's (lib/penKeysFromList).
+  useEffect(() => {
+    if (!inputActive || !paneActive) return
+    const onKey = (event: KeyboardEvent) => {
+      const board = boardRef.current
+      if (!board || isModalOpen() || !isPenKeyFromList(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      board.focus({ preventScroll: true })
+      board.dispatchEvent(new KeyboardEvent('keydown', { key: event.key, code: event.code, shiftKey: event.shiftKey, repeat: event.repeat, bubbles: true, cancelable: true }))
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [inputActive, paneActive])
 
   /** The step an undo (or redo) entry stands for moves to the entry on the other stack; its text leaves the note or comes back. */

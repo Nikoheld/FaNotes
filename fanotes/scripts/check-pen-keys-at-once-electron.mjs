@@ -40,7 +40,8 @@ try {
   const tool = async (pane = 0) => { const tools = await page.evaluate(() => [...document.querySelectorAll('.lw-draw-toolbar button[data-ink-tool]')].filter((node) => node.classList.contains('is-active') && node.checkVisibility() && node.getBoundingClientRect().width > 0).map((node) => node.dataset.inkTool)); return tools.length > pane ? tools[pane] : tools.at(-1) ?? '' }
   const focus = () => page.evaluate(() => { const node = document.activeElement; return `${node.tagName}.${String(node.className).slice(0, 60)}` })
   const text = (pane = 0) => page.evaluate((index) => [...document.querySelectorAll('.cm-content')][index]?.innerText ?? '', pane)
-  const penIsOn = () => page.locator('.lw-drawing-board.is-input-active').waitFor({ timeout: 20_000 })
+  // In a split view both boards are active; which pane has the pen is checked by its keyboard below.
+  const penIsOn = () => page.locator('.lw-drawing-board.is-input-active').first().waitFor({ timeout: 20_000 })
   const penOff = async () => { if (await page.locator('.lw-drawing-board.is-input-active').count()) await page.locator('button[aria-label="Tastatur"]').first().click(); await sleep(600) }
   const ready = async (name) => { await openFile(page, name); await page.locator('button[aria-label="Stift"]').first().waitFor({ timeout: 60_000 }); await sleep(1500) }
   /** E, L and P right after the pen came into hand. */
