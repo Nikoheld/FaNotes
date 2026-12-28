@@ -141,6 +141,8 @@ const problems = []
 const result = { rows, memory: memoryRows, top: {} }
 const profile = createProfile('sync-real-', { syncAutomatic: true, experimentalFanoteFormat: true, syncDeviceName: 'Laptop', reduceMotion: false })
 fs.writeFileSync(path.join(profile.vault, 'Tippen.fanote'), await packed('markdown', 'Tippen', { 'note.md': enc('# Tippen\n\n') }, AT))
+// A new account has 1 GB for its first week, old versions included. Twelve cycles need more, and then nothing would arrive any more.
+process.env.FANOTES_SYNC_NEW_ACCOUNT_QUOTA_BYTES ??= String(8 * 1024 ** 3)
 const site = await startSite(profile.temporary)
 const front = await startSyncFront(site, profile.temporary)
 const user = `real.${Date.now().toString(36)}`
@@ -166,7 +168,7 @@ tablet.attach({
 await tablet.start()
 await tablet.createAccount({ username: user, password: PASSWORD })
 tablet.vaultSyncChanged()
-const tabletSync = async () => { await tablet.syncNow('manual'); const state = tablet.getState(); assert.equal(state.status, 'idle', `tablet: ${state.error}`) }
+const tabletSync = async () => { await tablet.syncNow('manual'); const state = tablet.getState(); assert.equal(state.status, 'idle', `tablet: ${state.error}`); assert.deepEqual(state.failed ?? [], [], 'the other device could send everything') }
 await tabletSync()
 await tablet.fanoteFormatStep('claim')
 await tablet.fanoteFormatStep('progress', { done: 0, total: 0 })
