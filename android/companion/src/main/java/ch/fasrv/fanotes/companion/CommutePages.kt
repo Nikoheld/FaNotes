@@ -59,12 +59,18 @@ private fun CommuteListPage(model: CompanionModel) {
     )
 }
 
+/** Asked over the route editor; in the first-run screens from inside its dialog, so that nothing lies over the question. */
+@Composable
+internal fun RouteQuestion(model: CompanionModel) {
+    if (model.commuteLeave != null && !model.commuteSaving) DiscardDialog(t(R.string.discard_route_title), model::keepRoute, t(R.string.discard_route_body), model::discardRoute)
+}
+
 @Composable
 private fun CommuteEditPage(model: CompanionModel) {
     val draft = model.commuteDraft
     if (draft == null) {
         // Nothing to edit (the draft was saved or dropped): leave, except inside the onboarding dialog, which closes itself.
-        if (!model.onboardingCommute) PageLoadEffect { model.back() }
+        if (!model.onboardingCommute) PageLoadEffect { if (model.route.page == Page.CommuteEdit) model.back() }
         return
     }
     CommuteEditor(
