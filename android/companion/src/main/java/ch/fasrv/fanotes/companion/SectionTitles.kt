@@ -130,14 +130,27 @@ class OpenBandStep(val with: JsonValue?, val without: JsonValue?, val titles: Li
 /** A dissolve or merge that opened a folded band and so is an ink step: the title boxes it made, by their band. */
 class FoldedBandStep(var boxes: Map<String, NoteTextField>, var state: SectionPageState)
 
+/** The box [id] was made from [title] on [page]. */
+class TitleBox(val id: String, val title: SectionTitle, page: InkDocument) {
+    private val originX = page.originX
+    private val originY = page.originY
+    private val bands = bandsOf(page)
+
+    /** Where the box was made, in px of [page]; null when the bands lie elsewhere now, so that place is another one. */
+    fun placeOn(page: InkDocument): Pair<Double, Double>? =
+        if (bandsOf(page) != bands) null else title.x - originX + page.originX to title.y - originY + page.originY
+
+    private fun bandsOf(page: InkDocument) = sectionsOf(page).map { Triple(it.id, it.collapsed, Math.round(it.top * page.sourceHeight - page.originY)) }
+}
+
 /** What dissolve and merge keep beside the ink history, for one loaded page. */
 class SectionBandHistory {
     /** At most one: the newest dissolve or merge without an ink step, while nothing else has happened. */
     var open: OpenBandStep? = null
     /** The ink steps among them, by their undo stamp. */
     val folded = HashMap<Long, FoldedBandStep>()
-    /** The id of the box the title of a band was last put in, by the band. */
-    val boxes = HashMap<String, String>()
+    /** The box the title of a band was last put in, by the band. */
+    val boxes = HashMap<String, TitleBox>()
 
     var key: String? = null
         private set

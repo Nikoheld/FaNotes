@@ -317,4 +317,132 @@ class SectionUndoTest {
             assertFalse("redo", editor.canRedo)
         }
     }
+
+    // ---- the page grows meanwhile ----------------------------------------------------------------------------------------
+
+    /** Writes over the lower edge of the page; [dropped]: the stroke is given up, and nobody is told. */
+    private fun NoteEditorController.growDown(dropped: Boolean) {
+        val had = doc()
+        val ink = session!!
+        ink.beginStroke()
+        for (i in 0..4) ink.addSample(StrokePoint(0.3, 0.97 + i * 0.01, i * 8.0, 0.5, 0.0, 0.0, "pen"))
+        if (dropped) ink.cancelStroke() else { ink.endStroke(StrokeStyle(color = "#202333", baseWidth = 3.0, pressureEnabled = false), isoNow()); inkChanged() }
+        assertTrue("the page did not grow", doc().sourceHeight > had.sourceHeight)
+        assertEquals(listOf(had.sourceWidth, had.originY), listOf(doc().sourceWidth, doc().originY))
+    }
+
+    private fun hiddenWhileGrowing(name: String, dropped: Boolean, unfold: Boolean) {
+        val doc = withSections(SectionFixtures.base(listOf(SectionFixtures.strokeOf(0.2, 3), SectionFixtures.strokeOf(0.9, 5))), listOf(InkSection("a", 0.05, 0.09, left = 0.1, width = 0.8)))
+        val editor = open(name, doc, listOf(box("one", 0.7, "Eins"), box("two", 0.85, "Zwei")))
+        val before = editor.boxes()
+        assertEquals(listOf(1260L, 1530L), before.map { it[2] })
+        editor.toggleSection("a")
+        assertTrue(editor.doc().sourceHeight < 1260)
+        editor.growDown(dropped)
+        if (unfold) {
+            editor.toggleSection("a")
+            assertEquals("unfolded", before, editor.boxes())
+            editor.undo()
+        }
+        while (sectionsOf(editor.doc()).single().collapsed) { assertTrue(editor.canUndo); editor.undo() }
+        assertEquals(before, editor.boxes())
+        assertEquals(before, reopen(editor, name).boxes())
+    }
+    @Test fun aHiddenBoxKeepsItsPlaceWhenADroppedStrokeGrowsTheFoldedPage() = hiddenWhileGrowing("GrowDrop", dropped = true, unfold = false)
+    @Test fun aHiddenBoxKeepsItsPlaceWhenAPenStrokeGrowsTheFoldedPage() = hiddenWhileGrowing("GrowPen", dropped = false, unfold = false)
+    @Test fun aHiddenBoxKeepsItsPlaceThroughAnUnfoldAndItsUndoOnAGrownPage() {
+        hiddenWhileGrowing("GrowDropOpen", dropped = true, unfold = true)
+        hiddenWhileGrowing("GrowPenOpen", dropped = false, unfold = true)
+    }
+
+    @Test fun aBoxPlacedOnAPageThatOnlyADroppedStrokeHadGrownStaysThere() {
+        val editor = open("GrowBox", two())
+        editor.growDown(dropped = true)
+        editor.setSectionTitle("a", "Zellen")
+        editor.placeTextField(270.0, 2385.0)
+        editor.setTextFieldText(editor.selectedTextField!!, "Unten")
+        val placed = editor.boxes()
+        assertTrue("$placed", placed.single()[2] as Long > 2300)
+        assertEquals(placed, reopen(editor, "GrowBox").boxes())
+    }
+
+    @Test fun aSectionActionThatChangesNothingOnAGrownPageIsNoEdit() {
+        val editor = open("GrowNothing", two())
+        val files = listOf("md", "famd").map { java.io.File(fixture.vault, "GrowNothing.$it") }
+        val had = files.map { it.readText() to it.lastModified() }
+        editor.growDown(dropped = true)
+        editor.setSectionTitle("a", "Zellen")
+        assertFalse(editor.dirty)
+        assertTrue(runBlocking { editor.close() })
+        assertEquals(had, files.map { it.readText() to it.lastModified() })
+    }
+
+    // ---- the box a redo makes for a title --------------------------------------------------------------------------------
+
+    @Test fun aRedoMakesNoSecondBoxForATitleWhoseBoxWasEdited() {
+        val editor = open("Edited", two())
+        editor.toggleSection("b")
+        editor.removeSection("a")
+        editor.setTextFieldText(editor.textFields.single().id, "Anders")
+        editor.draw()
+        repeat(2) { editor.undo() }
+        editor.redo()
+        assertEquals(listOf("Teilung", "Anders"), editor.words())
+        assertEquals(listOf("Teilung", "Anders"), reopen(editor, "Edited").words())
+    }
+
+    @Test fun aRedoPutsTheNewBoxOfATitleWhereTheFirstOneWas() {
+        val editor = open("Again", two())
+        editor.toggleSection("a")
+        editor.removeSection("b")
+        val first = editor.boxes()
+        editor.draw()
+        repeat(2) { editor.undo() }
+        editor.deleteTextField(editor.textFields.single().id)
+        editor.redo()
+        assertEquals(first, editor.boxes())
+        assertEquals(first, reopen(editor, "Again").boxes())
+    }
+
+    // ---- the note is read again ------------------------------------------------------------------------------------------
+
+    @Test fun undoAndRedoDoNothingWhileTheNoteIsReadAgain() {
+        for (redo in listOf(false, true)) {
+            val editor = open("Reading$redo", two())
+            editor.toggleSection("b")
+            if (redo) editor.undo()
+            assertTrue(runBlocking { editor.save() })
+            val page = editor.page()
+            // The main looper stands still until [idle]: the reading cannot end before.
+            editor.load()
+            assertTrue(editor.loading)
+            if (redo) editor.redo() else editor.undo()
+            assertEquals(page, editor.page())
+            assertFalse(editor.dirty)
+            ready(editor)
+            assertEquals(page, editor.page())
+        }
+    }
+
+    @Test fun aTitleThatAReadingTakesAwayIsSaid() {
+        val editor = open("Said", two())
+        editor.setSectionTitle("b", "Mitose")
+        val hand = Rubbing(editor)
+        // Rests where nothing is written.
+        hand.send(MotionEvent.ACTION_DOWN, 700f to 700f)
+        val file = java.io.File(fixture.vault, "Said.famd")
+        val payload = ch.fasrv.fanotes.famd.parseFamd(file.readText()).payload!!
+        val there = ch.fasrv.fanotes.ink.parseInkDocument(payload.obj("ink")!!, "Said", "blank", "2026-12-01T08:00:00.000Z")
+        payload.put("ink", there.copy(strokes = there.strokes + SectionFixtures.strokeOf(0.01, 9)).toJson())
+        file.writeText(ch.fasrv.fanotes.famd.serializeFamd(java.io.File(fixture.vault, "Said.md").readText(), payload))
+        runBlocking { editor.save() }
+        assertFalse("the reading waits for the hand", editor.loading)
+        assertEquals(null, editor.sectionNotice)
+        editor.setSectionTitle("a", "Zellkern")
+        assertTrue(editor.loading)
+        assertEquals(t(R.string.note_changed_meanwhile), editor.sectionNotice)
+        ready(editor)
+        assertEquals(3, editor.ink().size)
+        assertFalse("Zellkern" in editor.words())
+    }
 }

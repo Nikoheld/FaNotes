@@ -299,7 +299,13 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val grew = doc.sourceWidth >= sheetWidth && doc.sourceHeight >= sheetHeight
         if (grew) boxes?.let { editor ->
             val before = stored?.takeIf { it.boxes === editor.fields }
+            // A box folded away may lie below the short folded sheet: its place waits for the undo of the fold.
+            val folded = if (doc.sourceWidth != sheetWidth || doc.originY != sheetOriginY) emptyMap() else {
+                val ids = ch.fasrv.fanotes.ink.hiddenSectionTextBoxIds(doc)
+                editor.fields.filter { it.id in ids && it.aspect != null }.associate { it.id to ch.fasrv.fanotes.desk.SectionTextBoxHistory.Place(it.y, it.aspect) }
+            }
             if (editor.afterGrow(sheetWidth, sheetHeight, doc.sourceWidth, doc.sourceHeight, (doc.originX - sheetOriginX).coerceAtLeast(0.0), (doc.originY - sheetOriginY).coerceAtLeast(0.0))) {
+                editor.withPlaces(folded)
                 // The same boxes on a larger sheet are no edit.
                 if (before != null) stored = Content(before.text, before.ink, editor.fields)
                 showBoxes()
@@ -441,12 +447,14 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private fun settle() {
         sheet?.takeBackRubbing()
         // A dropped stroke may have grown the sheet at the bottom without a word.
-        if (!isPdf) session?.document?.let(::followSheetGrow)
+        // What is saved is that sheet too.
+        if (!isPdf) session?.document?.let { followSheetGrow(it); document = it }
     }
 
-    /** The session an edit may run on, or null (with a notice when the pictures are still loading). */
+    /** The session an edit may run on, or null (with a notice when the pictures are still loading, or the note is read again). */
     private fun sectionSession(): InkSession? {
         settle()
+        if (loading && session != null) sectionSay(t(R.string.note_changed_meanwhile))
         if (!sectionsEnabled) return null
         if (!sheetsReady || sheetMissing) {
             // Looked for again: it may have arrived meanwhile, and the next try then goes through.
@@ -704,7 +712,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val editor = boxes ?: return emptyMap()
         val sheet = session?.document ?: return emptyMap()
         val placed = SectionTitles.place(editor, sheet, titles)
-        placed.forEach { (band, box) -> bandHistory().boxes[band] = box.id }
+        for (title in titles) placed[title.band]?.let { bandHistory().boxes[title.band] = TitleBox(it.id, title, sheet) }
         if (placed.isNotEmpty()) boxesChanged()
         return placed
     }
@@ -789,10 +797,15 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (!ink.redo()) return
         val bands = history.folded[ink.undoStamp]
         // Where bands go again, each typed title that has no box of its own any more gets one. A step before an open
-        // section was dissolved takes that band along too.
+        // section was dissolved takes that band along too. A box whose text was changed since still stands for its title.
         val left = SectionTitles.bands(ink.document)
         val titles = SectionTitles.taken(now, ink.document, sheets, sectionBoxSpans(now))
-            .filter { title -> title.band !in left && history.boxes[title.band]?.let { boxes?.field(it)?.text } != title.text }
+            .filter { title ->
+                val made = history.boxes[title.band]
+                val box = made?.let { boxes?.field(it.id) }
+                title.band !in left && (box == null || (made.title.text != title.text && box.text != title.text))
+            }
+            .map { title -> history.boxes[title.band]?.placeOn(ink.document)?.let { (x, y) -> title.copy(x = x, y = y) } ?: title }
         // The bands stay while a title has no place to go. Deleting a box added or changed since makes room and keeps
         // the redo, so the strokes behind this step are not lost to it.
         if (!roomForTitles(titles)) { ink.undo(); return }
