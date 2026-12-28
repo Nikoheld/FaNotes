@@ -33,7 +33,7 @@ const server = await createServer({
   root,
   appType: 'spa',
   logLevel: 'error',
-  server: { host: '127.0.0.1', port: freePort, strictPort: true, fs: { strict: false } },
+  server: { host: '127.0.0.1', port: freePort, strictPort: false, fs: { strict: false } },
 })
 await server.listen()
 

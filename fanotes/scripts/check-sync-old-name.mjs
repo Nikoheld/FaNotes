@@ -3,13 +3,13 @@
 // Real sync server (fanotes-site/sync-api.mjs, temp data, 127.0.0.1), real vault folders and sync host, made-up notes. The
 // file moves of main.cjs are done here in the same order; check-old-name-electron.mjs does them in the app.
 import assert from 'node:assert/strict'
-import { createServer as createHttpServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 // Minutes of waiting become milliseconds where a step needs the engine's own timers.
@@ -26,20 +26,18 @@ const base = mkdtempSync(join(tmpdir(), 'fanotes-sync-dropped-'))
 process.env.FANOTES_SYNC_DIR = join(base, 'server')
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
 process.env.FANOTES_FANOTE_MIGRATION = '1'
-const PORT = await new Promise((resolve) => { const probe = createHttpServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) }) })
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const print = console.log
 const quiet = (...args) => { if (!(typeof args[0] === 'string' && args[0].startsWith('{"time"'))) print(...args) }
 console.log = quiet
 console.warn = quiet
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', cacheDir: join(base, 'vite'), optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine, loadPersistedSyncState } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')

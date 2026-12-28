@@ -209,13 +209,8 @@ test('E-5/E-12/E-30/E-39/E-42: the repo nginx config has the protections (not ap
   }
   // E-42: the visitor address is trusted from Cloudflare ranges only.
   assert.match(conf, /map "\$fanotes_from_cf:\$http_cf_connecting_ip" \$fanotes_client_ip/u)
-  // E-5: no cookies upstream, a per-client limit and a cache on both GitHub proxies.
-  for (const location of ['location ^~ /notes/addons-registry/', 'location ^~ /notes/addons-api/']) {
-    const text = block(location)
-    assert.match(text, /proxy_set_header Cookie "";/u, location)
-    assert.match(text, /limit_req zone=fanotes_addons/u, location)
-    assert.match(text, /proxy_cache fanotes_addons_cache;/u, location)
-  }
+  // E-5: nothing is passed on to GitHub any more; addon-store.mjs answers for the add-on store (addon-store.test.mjs).
+  assert.doesNotMatch(conf, /proxy_pass https:/u)
   // E-12: one Referrer-Policy and one X-Content-Type-Options on sync answers.
   const sync = block('location ^~ /api/v1/sync/')
   assert.match(sync, /proxy_hide_header Referrer-Policy;/u)

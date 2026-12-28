@@ -8,12 +8,12 @@
 //   node scripts/check-writing-sync.mjs           check
 //   node scripts/check-writing-sync.mjs --write   regenerate the fixture file
 import assert from 'node:assert/strict'
-import { createServer as createHttpServer } from 'node:http'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const fixtureFile = join(appRoot, 'scripts/fixtures/writing-sync/cases.json')
@@ -41,17 +41,15 @@ globalThis.fetch = (input, init = {}) => {
 
 const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-writing-sync-'))
 process.env.FANOTES_SYNC_DIR = dataDirectory
-const PORT = 19_000 + Math.floor(Math.random() * 400)
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   const url = new URL(request.url, 'http://localhost')
   if (await handleSyncRequest(request, response, url)) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 
 const encoder = new TextEncoder()

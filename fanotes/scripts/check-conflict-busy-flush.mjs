@@ -11,12 +11,12 @@
 //   - the background queue shows such a failure once and never retries on its own ("Erneut versuchen" does).
 // Synthetic data only.
 import assert from 'node:assert/strict'
-import { createServer as createHttpServer } from 'node:http'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 globalThis.window = Object.assign(Object.create(null), {
@@ -32,19 +32,17 @@ process.env.FANOTES_SYNC_DIR = path.join(temporary, 'server')
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
 // The account moves to the .fanote format through the real migration steps (claim, progress, done).
 process.env.FANOTES_FANOTE_MIGRATION = '1'
-const PORT = await new Promise((resolve) => { const probe = createHttpServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) }) })
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const quiet = console.log
 console.log = (...args) => { if (typeof args[0] === 'string' && args[0].startsWith('{"time"')) return; quiet(...args) }
 console.warn = (...args) => { if (typeof args[0] === 'string' && args[0].startsWith('{"time"')) return; quiet(...args) }
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 
 let passed = 0
