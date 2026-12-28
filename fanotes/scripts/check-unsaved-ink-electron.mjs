@@ -1,21 +1,28 @@
-// The real desktop app (Electron under Xvfb, temp profile, made-up notes): a board that shows ink writes it, keeps it for the
-// recovery of unsaved work, or says that it cannot. Each case was a way to lose strokes without a word.
-//   pane-quit     drawn in the second pane, the disk refuses, the app is closed: it asks, and the next start brings the stroke back
+// The real desktop app (Electron under Xvfb, temp profile, made-up notes): writing with the pen never costs the text of a
+// note, closing the app knows the board of the second pane as well as that of the open note, and a board that shows ink
+// writes it, keeps it for the recovery of unsaved work, or says that it cannot.
 //   pane-soon     drawn in the second pane, the app is closed at once: the stroke is in the file
+//   pane-pen      the same while the pen is still on the page
+//   pane-quit     the same while the disk refuses: the app asks, and the next start brings the stroke back
 //   pane-away     drawn in the second pane, the disk refuses, the first pane is clicked: a message, and the stroke is saved once it can be
 //   pane-back     left like that and come back to while the disk still refuses: the stroke is on the page, and one more with it is saved once
 //   pane-shut     the same, and the second pane is closed; then the app: it asks, and the next start brings the stroke back
-//   pane-first    the first stroke of a note, drawn in the second pane, and its tab is closed at once: the text stays, the stroke is there
-//   pane-gone     the same with the pane shut first, so that the save ends when the note has no tab any more
 //   pane-damaged  the second note's handwriting is damaged: it says so, and nothing is written over it
 //   late-damaged  drawn before the page of a note was read, and that page is damaged: the stroke is kept
 //   picture       a stroke waits for an export of the page that never ends: it is saved
-// CASE=pane-quit,picture runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
+//   text-pane     the first stroke of a note, its tab is closed at once: the text stays, the stroke is there
+//   text-gone     the same with the pane shut first and a slow disk: the save ends when the note has no tab any more
+//   text-main     a slow disk and the open note, its tab closed; text-main-all, text-pane-all: by "Close all"
+//   text-fanote   text-gone for a `.fanote`; text-famd: for a `.famd`, whose text is in the file of the ink
+//   version-md    typed twice, then a save that leaves only the mark of the ink: both typed parts are in the version history,
+//                 whatever its 12 hours say, and typing on makes no further versions; version-famd, version-fanote: the same
+// CASE=pane-quit,text-main runs some. Needs a built renderer (`vite build`), xvfb-run and playwright-core.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, openFile, openFileTab, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { convertFixtureVault, readNoteBytes } from './lib/fanote-fixture.mjs'
 
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
   : spawnSync('sh', ['-c', 'command -v xvfb-run']).status !== 0 ? 'no xvfb-run'
@@ -24,7 +31,7 @@ const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
 if (skip) { console.log(`unsaved ink: skipped (${skip})`); process.exit(77) }
 
 const require = createRequire(import.meta.url)
-const { emptyFamdPayload, parseFamd, serializeFamd } = require('../electron/famd.cjs')
+const { emptyFamdPayload, parseFamd, serializeFamd, stripFamdPayload } = require('../electron/famd.cjs')
 const { ok, failed, count } = createReporter()
 process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim()
 process.env.FANOTES_TEST_INK_WRITES = '1'
@@ -37,9 +44,9 @@ const RECOVERY = '.dialog-frame:has(#fanotes-unsaved-recovery-title), [aria-labe
 const DAMAGED = '{"schemaVersion":1,"strokes":[{"id":"kaputt"'
 
 const wanted = (process.env.CASE ?? '').split(',').filter(Boolean)
-const run = async (label, body) => {
+const run = async (label, body, { archive = false, famd = false } = {}) => {
   if (wanted.length && !wanted.includes(label)) return
-  const profile = createProfile(`unsaved-ink-${label}-`, { diagnosticsNoticeSeen: true })
+  const profile = createProfile(`unsaved-ink-${label}-`, { diagnosticsNoticeSeen: true, experimentalFanoteFormat: archive })
   const inVault = (name) => path.join(profile.vault, name)
   const orders = path.join(profile.configHome, 'ink-writes.json')
   const disk = (order) => (order ? fs.writeFileSync(orders, JSON.stringify(order)) : fs.rmSync(orders, { force: true }))
@@ -47,12 +54,22 @@ const run = async (label, body) => {
     fs.writeFileSync(inVault(`${stem}.md`), `${text(stem)}<!-- fanotes-ink:${stem.toLowerCase()}-1 -->\n`)
     fs.writeFileSync(inVault(`${stem}.famd`), serializeFamd(text(stem), ink(y)))
   }
-  fs.writeFileSync(inVault('Leer.md'), text('Leer'))
+  if (famd) fs.writeFileSync(inVault('Leer.famd'), serializeFamd(text('Leer'), emptyFamdPayload(AT)))
+  else fs.writeFileSync(inVault('Leer.md'), text('Leer'))
   // Handwriting from before the `.famd`: only a record in the vault, and that one is damaged.
-  fs.writeFileSync(inVault('Kaputt.md'), `${text('Kaputt')}<!-- fanotes-ink:kaputt-1 -->\n`)
   const record = inVault('.fanotes/assets/kaputt-1.json')
-  fs.mkdirSync(path.dirname(record), { recursive: true })
-  fs.writeFileSync(record, DAMAGED)
+  if (!archive) {
+    fs.writeFileSync(inVault('Kaputt.md'), `${text('Kaputt')}<!-- fanotes-ink:kaputt-1 -->\n`)
+    fs.mkdirSync(path.dirname(record), { recursive: true })
+    fs.writeFileSync(record, DAMAGED)
+  }
+  if (archive) await convertFixtureVault(profile.vault)
+  /** Text and strokes of the note without handwriting, wherever its files are. */
+  const noteNow = async () => {
+    const bytes = async (name) => (await readNoteBytes(profile.vault, name).catch(() => null))?.toString('utf8') ?? ''
+    const companion = await bytes('Leer.famd')
+    return { text: stripFamdPayload(famd ? companion : await bytes('Leer.md')), strokes: companion ? parseFamd(companion).payload?.ink?.strokes?.length ?? 0 : 0 }
+  }
   const strokesIn = (stem) => { try { return parseFamd(fs.readFileSync(inVault(`${stem}.famd`), 'utf8')).payload.ink.strokes.length } catch { return -1 } }
   /** Strokes in every note whose name begins like that (a recovered one can be a copy beside it). */
   const strokesOf = (stem) => fs.readdirSync(profile.vault).filter((name) => name.startsWith(stem) && name.endsWith('.famd')).map((name) => strokesIn(name.slice(0, -5)))
@@ -84,20 +101,20 @@ const run = async (label, body) => {
   /** The first note on the left, the second one in the pane beside it, with the pen on that one. */
   const inPane = async (left, right) => {
     await open(left)
-    await page.locator(`.file-tree__entry-button[data-path="${right}.md"]`).first().click({ modifiers: ['Shift'] })
+    await page.locator('.file-tree__entry-button').filter({ hasText: right }).first().click({ modifiers: ['Shift'] })
     await page.locator('.split-pane .cm-content').first().waitFor()
     await page.locator('.split-pane .cm-content').first().click()
     await page.locator('button[aria-label="Stift"]').first().click()
   }
   const paneBoard = () => page.locator('.split-pane .lw-drawing-board.is-input-active').first()
   /** A pen stroke in the middle of `area`, `row` lines further down. */
-  const draw = async (area, row = 0) => {
+  const draw = async (area, { row = 0, lift = true } = {}) => {
     const box = await page.locator(area).first().boundingBox()
     const [x, y] = [box.x + Math.min(200, box.width / 3), box.y + 260 + row * 40]
     const pointer = (type, dx) => cdp.send('Input.dispatchMouseEvent', { type, x: x + dx, y: y + dx / 20, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
     await pointer('mousePressed', 0)
     for (let step = 1; step <= 20; step += 1) { await pointer('mouseMoved', step * 6); await sleep(6) }
-    await pointer('mouseReleased', 120)
+    if (lift) await pointer('mouseReleased', 120)
   }
   const gone = (timeout) => until(() => app.child.exitCode !== null || app.child.signalCode !== null, 'the app is gone', timeout).then(() => true, () => false)
   const close = () => { app.ending = true; return page.evaluate(() => { void window.fanotes.requestClose() }).catch(() => undefined) }
@@ -127,8 +144,8 @@ const run = async (label, body) => {
   const comes = (stem, strokes, timeout = 15_000) => until(() => strokesIn(stem) === strokes, `${strokes} strokes in ${stem}`, timeout).then(() => true, () => false)
   try {
     await start()
-    await body({ label, page: () => page, open, inPane, paneBoard, draw, disk, says, said, close, gone, asksAndBringsBack, comes, strokesIn, strokesOf, record, read: (stem) => fs.readFileSync(inVault(`${stem}.md`), 'utf8') })
-    ok(`${label}: no other note has changed`, strokesIn('Musik') === 1 && strokesIn('Mathe') === (label === 'picture' ? 2 : 1), `Musik ${strokesIn('Musik')}, Mathe ${strokesIn('Mathe')}`)
+    await body({ label, archive, page: () => page, open, inPane, paneBoard, draw, disk, says, said, close, gone, asksAndBringsBack, comes, strokesIn, strokesOf, record, noteNow, historyDir: inVault('.fanotes/history') })
+    if (!archive) ok(`${label}: no other note has changed`, strokesIn('Musik') === 1 && strokesIn('Mathe') === (label === 'picture' ? 2 : 1), `Musik ${strokesIn('Musik')}, Mathe ${strokesIn('Mathe')}`)
     if (app.child.exitCode === null) {
       await quit(app, page)
       ok(`${label}: with everything saved the app closes without a question`, app.child.exitCode !== null)
@@ -142,24 +159,32 @@ const run = async (label, body) => {
 }
 
 const PANE = '.split-pane'
-await run('pane-quit', async ({ inPane, paneBoard, draw, disk, strokesIn, asksAndBringsBack }) => {
-  await inPane('Mathe', 'Physik')
+const penInPane = async ({ inPane, paneBoard }, note) => {
+  await inPane('Mathe', note)
   await paneBoard().waitFor()
   await sleep(800)
-  disk({ fail: true })
-  await draw(PANE)
-  await sleep(1200)
-  ok('pane-quit: the disk refused the stroke', strokesIn('Physik') === 1, `${strokesIn('Physik')}`)
-  await asksAndBringsBack('Physik', 2)
+}
+await run('pane-soon', async (at) => {
+  await penInPane(at, 'Physik')
+  await at.draw(PANE)
+  await at.close()
+  ok('pane-soon: the app closes without a question', await at.gone(20_000))
+  ok('pane-soon: the stroke is in the file', at.strokesIn('Physik') === 2, `${at.strokesIn('Physik')} of 2`)
 })
-await run('pane-soon', async ({ inPane, paneBoard, draw, close, gone, strokesIn }) => {
-  await inPane('Mathe', 'Physik')
-  await paneBoard().waitFor()
-  await sleep(800)
-  await draw(PANE)
-  await close()
-  ok('pane-soon: the app closes without a question', await gone(20_000))
-  ok('pane-soon: the stroke is in the file', strokesIn('Physik') === 2, `${strokesIn('Physik')} of 2`)
+await run('pane-pen', async (at) => {
+  await penInPane(at, 'Physik')
+  await at.draw(PANE, { lift: false })
+  await at.close()
+  ok('pane-pen: the app closes without a question', await at.gone(20_000))
+  ok('pane-pen: the stroke under the pen is in the file', at.strokesIn('Physik') === 2, `${at.strokesIn('Physik')} of 2`)
+})
+await run('pane-quit', async (at) => {
+  await penInPane(at, 'Physik')
+  at.disk({ fail: true })
+  await at.draw(PANE)
+  await sleep(1200)
+  ok('pane-quit: the disk refused the stroke', at.strokesIn('Physik') === 1, `${at.strokesIn('Physik')}`)
+  await at.asksAndBringsBack('Physik', 2)
 })
 await run('pane-away', async ({ page, inPane, paneBoard, draw, disk, says, said, comes }) => {
   await inPane('Mathe', 'Physik')
@@ -185,7 +210,7 @@ await run('pane-back', async ({ page, inPane, paneBoard, draw, disk, says, comes
   await page().locator(PANE).first().click({ position: { x: 300, y: 300 } })
   await paneBoard().waitFor()
   await sleep(1000)
-  await draw(PANE, 2)
+  await draw(PANE, { row: 2 })
   await sleep(1000)
   ok('pane-back: the disk refused both strokes', strokesIn('Physik') === 1)
   disk(null)
@@ -204,18 +229,6 @@ await run('pane-shut', async ({ page, inPane, paneBoard, draw, disk, strokesIn, 
   await sleep(1200)
   ok('pane-shut: the disk refused the stroke', strokesIn('Physik') === 1)
   await asksAndBringsBack('Physik', 2)
-})
-await run('pane-first', async ({ page, inPane, paneBoard, draw, disk, read, comes }) => {
-  await inPane('Mathe', 'Leer')
-  await paneBoard().waitFor()
-  await sleep(800)
-  disk({ delay: 700 })
-  await draw(PANE)
-  await page().locator('.note-tab-main').filter({ hasText: 'Leer' }).first().click({ button: 'middle' })
-  await page().locator(PANE).waitFor({ state: 'detached' })
-  ok('pane-first: the stroke is in the file', await comes('Leer', 1))
-  await sleep(1500)
-  ok('pane-first: the text of the note is untouched', read('Leer').startsWith(text('Leer').trimEnd()), JSON.stringify(read('Leer')))
 })
 await run('pane-damaged', async ({ inPane, says, said, draw, record, strokesOf }) => {
   await inPane('Mathe', 'Kaputt')
@@ -258,21 +271,65 @@ await run('picture', async ({ page, open, draw, disk, comes, strokesIn }) => {
   disk(null)
   ok('picture: the stroke is saved although the export never ends', await comes('Mathe', 2, 35_000), `${strokesIn('Mathe')} of 2`)
 })
-await run('pane-gone', async ({ page, inPane, paneBoard, draw, disk, read, comes }) => {
-  await inPane('Mathe', 'Leer')
-  await paneBoard().waitFor()
-  await sleep(800)
-  disk({ delay: 3000 })
-  await draw(PANE)
-  await page().locator('button[aria-label="Teilung schließen"]').first().click()
-  await page().locator('.note-tab-main').filter({ hasText: 'Leer' }).first().click({ button: 'middle' })
-  await until(async () => await page().locator('.note-tab').filter({ hasText: 'Leer' }).count() === 0, 'the tab is closed')
-  ok('pane-gone: the tab has closed before the stroke was saved', await comes('Leer', 1, 1) === false)
-  ok('pane-gone: the stroke is in the file', await comes('Leer', 1))
-  disk(null)
+
+/** The tab of the note is closed while its first ink is on the way to the disk: `how` closes it. */
+const textStays = (how, { inFront = false, delay = 0, late = false } = {}) => async (at) => {
+  if (inFront) {
+    await at.open('Mathe')
+    await at.open('Leer')
+    await at.page().locator('button[aria-label="Stift"]').first().click()
+    await at.page().locator('.lw-drawing-board.is-input-active').first().waitFor()
+    await sleep(800)
+  } else await penInPane(at, 'Leer')
+  if (delay) at.disk({ delay })
+  await at.draw(inFront ? '.paper-view' : PANE)
+  if (how === 'all') await at.page().locator('.tabs-close-all').first().click()
+  else {
+    if (how === 'shut') await at.page().locator('button[aria-label="Teilung schließen"]').first().click()
+    await at.page().locator('.note-tab-main').filter({ hasText: 'Leer' }).first().click({ button: 'middle' })
+  }
+  await until(async () => await at.page().locator('.note-tab').filter({ hasText: 'Leer' }).count() === 0, 'the tab is closed', 30_000)
+  if (late) ok(`${at.label}: the tab has closed before the stroke was saved`, (await at.noteNow()).strokes === 0)
+  const marked = await until(async () => { const now = await at.noteNow(); return now.strokes === 1 && now.text.includes('fanotes-ink:') }, 'the stroke and its mark', 30_000).then(() => true, () => false)
+  at.disk(null)
+  // The text would be replaced a moment after the ink.
   await sleep(1500)
-  ok('pane-gone: the text of the note is untouched', read('Leer').startsWith(text('Leer').trimEnd()), JSON.stringify(read('Leer')))
-})
+  const now = await at.noteNow()
+  ok(`${at.label}: the stroke is in the note, and its mark in the text`, marked && now.strokes === 1, JSON.stringify(now))
+  ok(`${at.label}: the text of the note is untouched`, now.text.startsWith(text('Leer').trimEnd()), JSON.stringify(now.text))
+}
+const LATE = { delay: 3000, late: true }
+await run('text-pane', textStays('tab'))
+await run('text-gone', textStays('shut', LATE))
+await run('text-main', textStays('tab', { inFront: true, delay: 700 }))
+await run('text-main-all', textStays('all', { inFront: true, delay: 700 }))
+await run('text-pane-all', textStays('all', { delay: 700 }))
+await run('text-fanote', textStays('shut', LATE), { archive: true })
+await run('text-famd', textStays('shut', LATE), { famd: true })
+
+const versionKept = (note) => async (at) => {
+  const page = at.page()
+  const versions = () => page.evaluate((name) => window.fanotes.listNoteHistory(name).then((list) => Promise.all(list.map((entry) => window.fanotes.readNoteHistory(name, entry.id).then((version) => version.content)))), note)
+  const type = async (words) => {
+    await page.locator('.cm-content').first().click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.type(` ${words}`, { delay: 8 })
+    await until(async () => (await at.noteNow()).text.includes(words) || at.archive, `${words} is saved`)
+    if (at.archive) await until(() => page.evaluate(([name, wanted]) => window.fanotes.readFile(name).then((text) => text.includes(wanted)), [note, words]), `${words} is saved`)
+  }
+  await at.open('Leer')
+  await type('Morgens.')
+  await type('Mittags.')
+  ok(`${at.label}: ordinary typing makes no version for each save`, (await versions()).length === 1, `${(await versions()).length}`)
+  await page.evaluate((name) => window.fanotes.writeFile(name, '<!-- fanotes-ink:leer-1 -->\n'), note)
+  const kept = await versions()
+  ok(`${at.label}: both typed parts are in the history`, kept.some((version) => version.includes('Leer beginnt so.') && version.includes('Morgens.') && version.includes('Mittags.')), JSON.stringify(kept.map((version) => version.slice(0, 80))))
+  for (const words of ['Neu', 'Neu angefangen', 'Neu angefangen und weiter']) await page.evaluate(([name, line]) => window.fanotes.writeFile(name, `${line}\n`), [note, words])
+  ok(`${at.label}: writing on makes no further versions`, (await versions()).length === kept.length, `${(await versions()).length} of ${kept.length}`)
+}
+await run('version-md', versionKept('Leer.md'))
+await run('version-famd', versionKept('Leer.famd'), { famd: true })
+await run('version-fanote', versionKept('Leer.md'), { archive: true })
 
 console.log(`\n${count() - failed()}/${count()} passed`)
 process.exit(failed() ? 1 : 0)

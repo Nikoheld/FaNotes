@@ -117,6 +117,14 @@ test('a damaged index is made anew from the files and kept beside the new one', 
   })
 })
 
+test('a save that leaves nothing of a text takes much of it away, also of a single line', () => {
+  const mark = '<!-- fanotes-ink:abc-1 -->\n'
+  assert.equal(history.losesMuch('Ein einziger langer Absatz.\n', mark), true)
+  assert.equal(history.losesMuch('Ein einziger langer Absatz.\n', 'Ein einziger langer Absatz. Und mehr.\n'), false, 'typing on in it does not')
+  assert.equal(history.losesMuch(mark, mark), false, 'there was no text')
+  assert.equal(history.losesMuch('', 'Neu.\n'), false)
+})
+
 test('a version that takes much of a note away is kept at once, not after 12 hours', async () => {
   await withVault(async (root) => {
     const old = Array.from({ length: 20 }, (_, line) => `Zeile ${line}`).join('\n')

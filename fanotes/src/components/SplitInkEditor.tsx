@@ -6,6 +6,9 @@ import { splitInkBoardFor, type SplitInkLoaded } from '../lib/splitInk'
 import type { AppSettings, DrawingLibraryDocument, PaperStyle } from '../types'
 
 /** Pen editor for the focused split pane. It keeps its own undo stack and autosave. */
+/** `unsaved`: also a stroke that is still under the pen. */
+export type SplitInkFlush = { unsaved: () => boolean; flush: () => Promise<void> }
+
 export function SplitInkEditor({
   path,
   noteName,
@@ -26,8 +29,8 @@ export function SplitInkEditor({
   paper?: PaperStyle
   onSaveDrawing: (payload: DrawingSavePayload, notePath: string) => Promise<DrawingSaveResult>
   onUnsavedInk: DrawingBoardProps['onUnsavedInk']
-  /** Saves what is drawn here; null while there is nothing unsaved. */
-  flushRef: { current: (() => Promise<void>) | null }
+  /** What the rest of the app asks before the note or the app closes; null while no board is shown here. */
+  flushRef: { current: SplitInkFlush | null }
 }) {
   const [loaded, setLoaded] = useState<SplitInkLoaded<DrawingLibraryDocument> | null>(null)
   useEffect(() => {
@@ -43,18 +46,18 @@ export function SplitInkEditor({
   const pathRef = useRef(path)
   pathRef.current = path
   useEffect(() => {
+    const unsaved = () => dirtyRef.current || Boolean(boardRef.current?.penDown())
+    const flush = async () => { if (unsaved()) await boardRef.current?.flush() }
     const unregister = registerCloseSaver({
       get path() { return pathRef.current },
-      save: async () => {
-        if (dirtyRef.current || boardRef.current?.penDown()) await boardRef.current?.flush()
-        return true
-      },
+      save: async () => { await flush(); return true },
       ink: () => {
-        const page = dirtyRef.current ? boardRef.current?.unsavedInk(true) : null
+        const page = unsaved() ? boardRef.current?.unsavedInk(true) : null
         return page ? { path: pathRef.current, page } : null
       },
     })
     aliveRef.current = true
+    flushRef.current = { unsaved, flush }
     return () => { unregister(); aliveRef.current = false; flushRef.current = null }
   }, [flushRef])
   // A board that has closed still reports, when its last save ends: that says nothing about the next one.
@@ -62,12 +65,10 @@ export function SplitInkEditor({
   if (shownRef.current !== noteName) {
     shownRef.current = noteName
     dirtyRef.current = false
-    flushRef.current = null
   }
   const noteDirty = (dirty: boolean) => {
     if (!aliveRef.current || shownRef.current !== noteName) return
     dirtyRef.current = dirty
-    flushRef.current = dirty ? async () => { await boardRef.current?.flush() } : null
   }
   // Only the note whose ink was loaded gets a board. The board is keyed by that note, so switching notes unmounts
   // the old board (its unmount save still goes to its own note) instead of reusing it with the new note's path.

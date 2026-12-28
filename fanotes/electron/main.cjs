@@ -6724,8 +6724,10 @@ function registerIpcHandlers() {
             const companion = extension === '.famd'
               ? undefined
               : await readNoteInkFile(normalizedRelativePath)
-            const { recordNoteHistorySnapshot } = require('./note-history.cjs')
-            await recordNoteHistorySnapshot(requestedVaultPath, normalizedRelativePath, previous.toString('utf8'), { companion, ...await textNoteAt(requestedVaultPath, normalizedRelativePath) })
+            const { losesMuch, recordNoteHistorySnapshot } = require('./note-history.cjs')
+            // The text alone: the ink is not in what the window saves.
+            const force = losesMuch(stripFamdPayload(stripBom(previous.toString('utf8'))), stripFamdPayload(content))
+            await recordNoteHistorySnapshot(requestedVaultPath, normalizedRelativePath, previous.toString('utf8'), { companion, force, ...await textNoteAt(requestedVaultPath, normalizedRelativePath) })
           } catch (error) {
             if (error?.code !== 'ENOENT') {
               console.warn('FaNotes: Verlauf konnte nicht gesichert werden:', error?.message ?? error)
@@ -7762,7 +7764,11 @@ function registerIpcHandlers() {
           // text in the very file that is rewritten: that one simply stays.
           const markdownPath = noteMarkdownSourcePath(notePath)
           const ownText = markdownPath === famdRelativePath
-          inkSaved = await queueFileWrite(famdTarget, () => writeFamdCompanion(notePath, ownText ? null : async () => stripFamdPayload((await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))) ?? ''), drawingDocument, {
+          inkSaved = await queueFileWrite(famdTarget, () => writeFamdCompanion(notePath, ownText ? null : async () => {
+            const prose = await readOptionalNoteFile(markdownPath, noteByteLimit(markdownPath))
+            // The text file is gone: the text in the companion is the last copy of it, and stays.
+            return prose === null ? null : stripFamdPayload(prose)
+          }, drawingDocument, {
             held: true,
             heldQueueTarget: famdTarget,
             ...(largeDrawing ? { inkJson: payload.drawingJson } : {}),
