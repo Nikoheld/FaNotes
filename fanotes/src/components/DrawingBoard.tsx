@@ -127,6 +127,7 @@ import { pdfFromRgbaPages, type CanvasPdfPage } from '../lib/canvasPdf'
 import type { NoteExportOptions } from '../lib/noteExport/types'
 import type { WorksheetExportItem } from '../lib/noteExport/worksheetExport'
 import type { PdfNoteMarksSnapshot } from '../lib/noteExport/pdfNote'
+import { releaseClosedCanvases } from '../lib/canvasRelease'
 import { rasterizePaperLayers, scrollPaperTo, waitForPaperPaint } from '../lib/canvasSnapshot'
 import { strokeDurationMs, strokeLengthMm, summarizeInkStrokes, type InkStrokeActivity, type InkSummary } from '../lib/pageStats'
 import { TextToHandwritingDialog } from './TextToHandwritingDialog'
@@ -4405,7 +4406,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   useEffect(() => {
     // Refs are detached before a passive cleanup runs: hold the element itself.
     const canvas = committedCanvasRef.current
-    return () => snapshotCommittedInkRef.current(canvas)
+    const live = canvasRef.current
+    return () => {
+      snapshotCommittedInkRef.current(canvas)
+      releaseClosedCanvases([canvas, live])
+    }
   }, [])
   const cachePaperStyleRef = useRef(paperStyle)
   useEffect(() => {

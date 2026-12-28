@@ -149,7 +149,7 @@ const exists = (target) => fsp.lstat(target).then(() => true, () => false)
 // (fs-retry.cjs; tests set `platform` to exercise the retries on Linux).
 const RETRY = { platform: process.platform, delays: DEFAULT_DELAYS_MS }
 const withRetry = (operation) => retryWhileBusy(operation, { platform: RETRY.platform, delays: RETRY.delays })
-// `.trash/` and `.staging/` go once empty (a concurrent user recreates them).
+// `.trash/` and `.staging/` go once empty (a concurrent user makes them again: moveToTrash, mkdir with `recursive`).
 const removeIfEmpty = (directory) => fsp.rmdir(directory).catch(() => {})
 const removeTree = (target) => withRetry(() => fsp.rm(target, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 }))
 const renameWithRetry = (from, to) => withRetry(() => fsp.rename(from, to))
@@ -457,12 +457,21 @@ class FanoteSessions {
     await renameWithRetry(legacy, directory).catch((error) => this.log('fanote: legacy working copy could not be renamed', { legacy, error: String(error?.message || error) }))
   }
 
-  /** Moves a directory into `.trash/` (one rename, so it disappears from its place at once). */
+  /**
+   * Moves a directory into `.trash/` (one rename, so it disappears from its place at once). Another note that is cleared away at
+   * the same time removes the empty `.trash/`, also right after it was made here (each note has a lock of its own): then again.
+   */
   async moveToTrash(directory) {
     const target = path.join(this.workRoot, TRASH_DIR, `${path.basename(directory)}-${crypto.randomBytes(6).toString('hex')}`)
-    await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
-    await renameWithRetry(directory, target)
-    return target
+    for (let attempt = 1; ; attempt += 1) {
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      try {
+        await renameWithRetry(directory, target)
+        return target
+      } catch (error) {
+        if (error?.code !== 'ENOENT' || attempt === 20 || !await exists(directory)) throw error
+      }
+    }
   }
 
   /**
