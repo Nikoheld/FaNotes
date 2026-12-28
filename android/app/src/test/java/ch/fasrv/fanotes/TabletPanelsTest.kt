@@ -1662,8 +1662,16 @@ class TabletPanelsTest {
         assertTrue("the name stays", seen().any { typed(it) == "Mathe" })
     }
 
+    /** [run] while it is about [hour] o'clock here: a new event from 23:00 on ends on the next day. */
+    private fun atHour(hour: Int, run: () -> Unit) {
+        val before = java.util.TimeZone.getDefault()
+        val ahead = Math.floorMod(hour - java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).hour + 11, 24) - 11
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT%+03d:00".format(ahead)))
+        try { run() } finally { java.util.TimeZone.setDefault(before) }
+    }
+
     @Test
-    fun theDialogsHaveRoomForTheirFields() {
+    fun theDialogsHaveRoomForTheirFields() = atHour(12) {
         note("Notiz", "alt")
         start("Notiz.md")
         model.showDestination("calendar")

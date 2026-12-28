@@ -93,6 +93,10 @@ on:
       - 'fanotes/scripts/check-figure-room-electron.mjs'
       - 'fanotes/src/lib/inkStamp.ts'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
+      - 'fanotes/scripts/check-lasso-colours-electron.mjs'
+      - 'fanotes/scripts/check-lasso-two-devices-electron.mjs'
+      - 'fanotes/scripts/check-tool-width-keys-electron.mjs'
+      - 'fanotes/scripts/check-pen-keys-at-once-electron.mjs'
       - 'fanotes/scripts/check-pen-escape-electron.mjs'
       - 'fanotes/scripts/check-pen-menus-pdf-page-electron.mjs'
       - 'fanotes/scripts/check-picture-note-ink-electron.mjs'
@@ -233,7 +237,7 @@ jobs:
       # Every shard reports, so one run shows everything that is broken.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:

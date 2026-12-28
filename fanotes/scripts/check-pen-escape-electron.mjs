@@ -84,6 +84,18 @@ try {
   await page.locator('button[data-ink-tool="eraser"]').first().click()
   await sleep(400)
   ok('the eraser leaves Figures', !await open('Figuren') && String(await drawing()) === 'eraser', String(await drawing()))
+
+  // The eraser button is a switch like the lasso and fill buttons: the second press puts back what was in hand before.
+  const tool = (id) => page.locator(`button[data-ink-tool="${id}"]`).first()
+  for (const id of ['write', 'draw']) {
+    await tool(id).click()
+    await tool('eraser').click()
+    await sleep(300)
+    ok(`eraser button from ${id}: the eraser is in hand`, String(await drawing()) === 'eraser', String(await drawing()))
+    await tool('eraser').click()
+    await sleep(300)
+    ok(`eraser button again: back to ${id}`, String(await drawing()) === id, String(await drawing()))
+  }
   await quit(app, page)
 } catch (error) {
   ok('the check ran to its end', false, error?.stack ?? error)

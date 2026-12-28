@@ -209,7 +209,7 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
   console.groupEnd()
 }
 import { formatPenWidth, penWidthShown, penWidthStored } from '../lib/penWidthScale'
-import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepPenWidth } from '../lib/penShortcuts'
+import { brushWidthPresets, cycleInkColor, ERASER_SIZE_PRESETS, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepBrushWidth, stepEraserSize, stepPenWidth } from '../lib/penShortcuts'
 import { translateUiText, uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
 import { publishSectionPictures, publishSectionTextFields, readSheetPictures, SHEET_ORIGIN_GROW_EVENT, sheetMayGrowLeft, sheetPictureUnitPx } from '../lib/sheetImage'
@@ -1285,6 +1285,8 @@ export type DrawingBoardProps = {
   inline?: boolean
   /** Enables pointer input without replacing or hiding the keyboard editor. */
   inputActive?: boolean
+  /** Split view: this board stands in the pane in use. The other pane becomes the one in use as soon as something in it has the focus. */
+  paneActive?: boolean
   /** The note's saved page has not been read yet: a stroke drawn now is kept and replayed once it is in (it would be overwritten otherwise). */
   inkPending?: boolean
   onSaveDrawing: (payload: DrawingSavePayload) => Promise<DrawingSaveResult>
@@ -1937,6 +1939,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   className = '',
   inline = false,
   inputActive = true,
+  paneActive = true,
   inkPending = false,
   onSaveDrawing,
   onInsertMarkdown,
@@ -10108,6 +10111,25 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inputActive])
 
+  // The pen was just put in hand (the pen button, Ctrl+D): its keys work at once, not only after the first stroke. The board
+  // takes the focus only from the pen button and from the page itself; a field, a dialog or the other pane keeps it. The text
+  // editor gives it up a moment after it was locked for the pen.
+  useEffect(() => {
+    if (!inputActive || !paneActive) return
+    let frame = 0
+    let left = 20
+    const take = () => {
+      const board = boardRef.current
+      const active = document.activeElement
+      if (!board || board.contains(active) || isModalOpen()) return
+      if (!active || active === document.body || active.matches('[data-pen-mode]')) { board.focus({ preventScroll: true }); return }
+      left -= 1
+      if (left > 0 && active.closest('.cm-editor')) frame = window.requestAnimationFrame(take)
+    }
+    frame = window.requestAnimationFrame(take)
+    return () => window.cancelAnimationFrame(frame)
+  }, [inputActive, paneActive])
+
   /** The step an undo (or redo) entry stands for moves to the entry on the other stack; its text leaves the note or comes back. */
   const stepConversionText = (from: InkStroke[], to: InkStroke[], direction: 'undo' | 'redo') => {
     const step = conversionStepsRef.current.get(from)
@@ -12296,15 +12318,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionRect((current) => current && { ...current, x: clamp(current.x + shift.dx), y: clamp(current.y + shift.dy, 0, 8) })
   }, [commitTransformedInk, pushInkUndo])
 
-  /** Paints the selected strokes in the current pen color (one undo step). */
-  const recolorSelectedInk = useCallback(() => {
+  /** Paints the selected strokes in `color`, else in the current pen color (one undo step). The pen keeps its own color. */
+  const recolorSelectedInk = useCallback((color: string = penColor) => {
     // Construction strokes keep the colour of their layer; only ordinary strokes of the selection are repainted.
     const indexes = new Set(selectedStrokeIndexesRef.current.filter((index) => strokesRef.current[index]?.construction !== true))
-    if (!indexes.size) return
+    if (!indexes.size || [...indexes].every((index) => strokesRef.current[index].color.toLowerCase() === color.toLowerCase())) return
     pushInkUndo()
     selectionOriginRef.current = null
     selectionMovedRef.current = true
-    commitTransformedInk(strokesRef.current.map((stroke, index) => (indexes.has(index) ? { ...stroke, color: penColor } : stroke)), true)
+    commitTransformedInk(strokesRef.current.map((stroke, index) => (indexes.has(index) ? { ...stroke, color } : stroke)), true)
   }, [commitTransformedInk, penColor, pushInkUndo])
 
   /**
@@ -13291,6 +13313,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setNotice(null)
   }
 
+  /** The eraser button: a second press puts back what was in hand before (pen or brush), like E, the lasso and the fill button. */
+  const toggleEraser = () => {
+    if (tool !== 'eraser') activateEraser()
+    else if (eraserReturnRef.current === 'drawing') activateDrawing()
+    else activateWriting()
+  }
+
   /** The lasso is the one ink selection: circle ink, then drag it, resize or mirror it at the eight grips. */
   const toggleLasso = () => {
     if (tool !== 'select') { beginInkEdit(); return }
@@ -13745,17 +13774,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       // L (lasso) and V (the old "Verschieben" key) pick the one selection tool; L again goes back to the pen.
       if (toolKey === 'l') { event.preventDefault(); toggleLasso(); return }
-      if (!hasInkSelection && tool === 'pen' && inkMode === 'writing' && (toolKey === 'c' || toolKey === 'x')) {
+      if (!hasInkSelection && tool === 'pen' && (toolKey === 'c' || toolKey === 'x')) {
         event.preventDefault()
-        choosePenColor(cycleInkColor(colorChoices, penColor, toolKey === 'c' ? 1 : -1))
+        cycleToolColor(toolKey === 'c' ? 1 : -1)
         return
       }
       if (hasInkSelection && toolKey === 'r') { event.preventDefault(); recolorSelectedInk(); return }
-      if (tool === 'pen' && inkMode === 'writing' && (event.key === ',' || event.key === '.')) {
+      if ((tool === 'pen' || tool === 'eraser') && (event.key === ',' || event.key === '.')) {
         event.preventDefault()
-        const next = stepPenWidth(penWidth, event.key === '.' ? 1 : -1)
-        setPenWidth(next)
-        onSettingsChange?.({ penWidth: next })
+        stepToolWidth(event.key === '.' ? 1 : -1)
         return
       }
       if (toolKey === 'v') { event.preventDefault(); beginInkEdit(); return }
@@ -13769,6 +13796,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         event.preventDefault()
         setPenWidth(widthPreset)
         onSettingsChange?.({ penWidth: widthPreset })
+        return
+      }
+      const toolPreset = toolWidthPresets()?.[Number(toolKey) - 1]
+      if (toolPreset) {
+        event.preventDefault()
+        setToolWidth(toolPreset)
         return
       }
     }
@@ -13927,6 +13960,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     else setArtColor(color)
   }
 
+  // The width and colour keys (and the pen buttons with the same commands) act on the tool in hand: pen, brush or eraser.
+  /** Thin, medium and thick of the brush or eraser in hand; null for the writing pen (it has PEN_WIDTH_PRESETS) and other tools. */
+  const toolWidthPresets = () => (tool === 'eraser'
+    ? ERASER_SIZE_PRESETS
+    : tool === 'pen' && inkMode === 'drawing' && !activeArtSymbol ? brushWidthPresets(activeArtBrush.defaultWidth) : null)
+  const setToolWidth = (width: number) => (tool === 'eraser' ? setEraserSize(width) : setArtWidth(width))
+  const stepToolWidth = (direction: 1 | -1) => {
+    if (tool === 'eraser') setEraserSize((size) => stepEraserSize(size, direction))
+    else if (tool === 'pen' && inkMode === 'drawing') {
+      if (activeArtSymbol) setArtSymbolSize((size) => Math.max(20, Math.min(180, size + direction * 4)))
+      else setArtWidth((width) => stepBrushWidth(width, direction))
+    } else {
+      const next = stepPenWidth(penWidth, direction)
+      setPenWidth(next)
+      onSettingsChange?.({ penWidth: next })
+    }
+  }
+  const cycleToolColor = (direction: 1 | -1) => {
+    if (tool === 'pen' && inkMode === 'drawing') chooseStripColor(cycleInkColor(stripPalette, stripColor, direction))
+    else choosePenColor(cycleInkColor(colorChoices, penColor, direction))
+  }
+
   // Wacom quick menu (pan button + tip): the same actions as the toolbar.
   openPenQuickMenuRef.current = (x, y, pointerId) => {
     setArtPanelOpen(false)
@@ -13979,7 +14034,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     write: { icon: PenLine, label: 'Schreiben', title: 'Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)', active: tool === 'pen' && inkMode === 'writing' && !tapTool && !figureLibraryOpen && !graphPanelOpen, onClick: activateWriting },
     draw: { icon: Brush, label: 'Marker', title: 'Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio', active: tool === 'pen' && inkMode === 'drawing' && !tapTool && !figureLibraryOpen && !graphPanelOpen, onClick: () => activateDrawing(MARKER_BRUSH) },
     fill: { icon: PaintBucket, label: 'Füllen', title: 'Füllen: in eine geschlossene Fläche tippen, um sie mit dem aktuellen Stift oder Marker zu füllen (F)', active: tapTool === 'fill', onClick: activateFill },
-    eraser: { icon: Eraser, label: 'Radierer', title: 'Radierer: löscht den Buchstaben, den er wirklich berührt (E)', active: tool === 'eraser', onClick: activateEraser },
+    eraser: { icon: Eraser, label: 'Radierer', title: 'Radierer: löscht den Buchstaben, den er wirklich berührt (E)', active: tool === 'eraser', onClick: toggleEraser },
     lasso: { icon: Lasso, label: 'Lasso', title: LASSO_TITLE, active: tool === 'select', onClick: toggleLasso },
     figures: { icon: Shapes, label: 'Figuren', title: 'Figurenbibliothek: Figur wählen und auf die Seite tippen', active: figureLibraryOpen, onClick: toggleFigureLibrary },
     ruler: { icon: Ruler, label: 'Lineal', title: 'Lineal einblenden: verschieben, drehen, Länge und Breite ändern, Zentimeter oder Zoll ablesen und an beiden Kanten nachzeichnen', active: Boolean(rulerPose), onClick: () => toggleDraftingTool('ruler') },
@@ -14014,7 +14069,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   penCommandsRef.current = {
     'tool.pen': activateWriting,
     'tool.marker': () => activateDrawing(MARKER_BRUSH),
-    'tool.eraser': () => { if (tool === 'eraser') { if (eraserReturnRef.current === 'drawing') activateDrawing(); else activateWriting() } else activateEraser() },
+    'tool.eraser': toggleEraser,
     'tool.lasso': toggleLasso,
     'tool.ruler': () => toggleDraftingTool('ruler'),
     'tool.setSquare': () => toggleDraftingTool('setSquare'),
@@ -14032,17 +14087,23 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     'view.panMode': () => { stickyPanRef.current = !stickyPanRef.current; setNotice({ kind: 'info', text: stickyPanRef.current ? 'Schwenkmodus an: der Stift verschiebt das Blatt.' : 'Schwenkmodus aus.' }) },
     'view.rotateCw': () => rotateBy(VIEW_ROTATE_STEP),
     'view.rotateCcw': () => rotateBy(-VIEW_ROTATE_STEP),
-    'color.next': () => choosePenColor(cycleInkColor(colorChoices, penColor, 1)),
-    'color.prev': () => choosePenColor(cycleInkColor(colorChoices, penColor, -1)),
+    'color.next': () => cycleToolColor(1),
+    'color.prev': () => cycleToolColor(-1),
     ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((slot) => [`color.slot${slot}`, () => { const color = colorChoices[slot - 1]; if (color) choosePenColor(color) }])),
     'width.cycle': () => {
+      const own = toolWidthPresets()
+      if (own) {
+        const current = tool === 'eraser' ? eraserSize : artWidth
+        setToolWidth(own.find((width) => width > current + 1e-6) ?? own[0])
+        return
+      }
       const presets = Object.values(PEN_WIDTH_PRESETS)
       const next = presets.find((width) => width > penWidth + 1e-6) ?? presets[0]
       setPenWidth(next)
       onSettingsChange?.({ penWidth: next })
     },
-    'width.thicker': () => { const next = stepPenWidth(penWidth, 1); setPenWidth(next); onSettingsChange?.({ penWidth: next }) },
-    'width.thinner': () => { const next = stepPenWidth(penWidth, -1); setPenWidth(next); onSettingsChange?.({ penWidth: next }) },
+    'width.thicker': () => stepToolWidth(1),
+    'width.thinner': () => stepToolWidth(-1),
     'page.next': () => scrollSheetByPage(1),
     'page.prev': () => scrollSheetByPage(-1),
   }
@@ -14448,6 +14509,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // sectionBandsKey stands for `sections`, also when their edges were moved in place.
   ), [sectionBandsKey, sectionTitleHost, mergePicking, mergePickIds, mergePlan, mergeKeeperId, inline, inputActive, titledSectionIds])
 
+  /** The lasso holds ink: the bar of the selection is shown. */
+  const inkSelected = tool === 'select' && selectionPurpose === 'edit' && !selectionMode && Boolean(selectionRect)
   const paintToolClass = selectionMode
     ? 'tool-select'
     : tool === 'pen' && inkMode === 'drawing'
@@ -14522,7 +14585,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           })}
         </div>}
 
-        {(tool === 'pen' || tool === 'eraser' || tool === 'laser') && <i className="ftb-sep" aria-hidden="true" />}
+        {(tool === 'pen' || tool === 'eraser' || tool === 'laser' || inkSelected) && <i className="ftb-sep" aria-hidden="true" />}
         {tool === 'pen' && inkMode === 'writing' ? (
           <div className="lw-pen-strip" data-ink-surface="pen-strip" aria-label="Stift">
           <div className="lw-draw-toolgroup lw-colors" aria-label="Stiftfarbe">
@@ -14616,7 +14679,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             </div>
             {sizeChip(
               activeArtSymbol ? 'Größe' : 'Breite',
-              activeArtSymbol ? 'Piktogrammgröße' : 'Pinselbreite und Deckkraft',
+              activeArtSymbol ? 'Piktogrammgröße' : 'Pinselbreite und Deckkraft (Tasten 1, 2, 3 für dünn, mittel, dick; , und . feiner und breiter; C und X wechseln die Farbe)',
               activeArtSymbol ? artSymbolSize : artWidth,
               activeArtSymbol ? 20 : PEN_WIDTH_MIN, activeArtSymbol ? 180 : 42, activeArtSymbol ? 2 : PEN_WIDTH_FINE_STEP,
               (value) => activeArtSymbol ? setArtSymbolSize(value) : setArtWidth(value),
@@ -14672,7 +14735,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               <Circle size={15} /> <span>Bereichsradierer</span>
             </button>
           </div>
-          {sizeChip('Größe', 'Radiergröße', eraserSize, 1, 72, 1, setEraserSize, String(eraserSize), Math.max(3, Math.min(12, eraserSize / 5)))}
+          {sizeChip('Größe', 'Radiergröße (Tasten 1, 2, 3 für klein, mittel, groß; , und . kleiner und größer)', eraserSize, 1, 72, 1, setEraserSize, String(eraserSize), Math.max(3, Math.min(12, eraserSize / 5)))}
         </> : tool === 'laser' ? (
           <div className="lw-draw-toolgroup lw-colors" role="radiogroup" aria-label="Laserfarbe">
             {LASER_COLORS.map((color) => (
@@ -14685,6 +14748,19 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 aria-label={`Laserfarbe ${color.label}`}
                 style={{ '--ink-color': color.hex } as React.CSSProperties}
                 onClick={() => { setLaserColorId(color.id); saveLaserColorId(color.id) }}
+              />
+            ))}
+          </div>
+        ) : inkSelected ? (
+          // The pen's colours stay in their place while ink is selected: one click paints the selection, the pen keeps its colour.
+          <div className="lw-draw-toolgroup lw-colors" role="group" aria-label="Färben" data-ink-surface="selection-colors">
+            {[...colorChoices, ...recentColors].map((color) => (
+              <button
+                key={color}
+                type="button"
+                aria-label={`Farbe ${color}`}
+                style={{ '--ink-color': color } as React.CSSProperties}
+                onClick={() => { recolorSelectedInk(color); keepBoardKeys() }}
               />
             ))}
           </div>
@@ -15455,7 +15531,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   <button type="button" onClick={() => { rotateSelectedInk(-90); keepBoardKeys() }} title="Auswahl um 90° nach links drehen (Strg+Umschalt+R)" aria-label="-90° drehen" data-rotate-step="-90"><RotateCcw size={14} /></button>
                   <button type="button" onClick={() => { rotateSelectedInk(90); keepBoardKeys() }} title="Auswahl um 90° nach rechts drehen (Strg+R)" aria-label="90° drehen" data-rotate-step="90"><RotateCw size={14} /></button>
                   <button type="button" onClick={copySelectedInk} title="Auswahl duplizieren (D)" aria-label="Duplizieren"><Copy size={14} /></button>
-                  <button type="button" onClick={recolorSelectedInk} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
+                  <button type="button" onClick={() => recolorSelectedInk()} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
                   <button type="button" className="lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen (Entf)" aria-label="Löschen"><Trash2 size={14} /></button>
                 </div>
                 </SelectionBar>

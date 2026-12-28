@@ -1,8 +1,8 @@
 // Runs one shard of the desktop flow checks (.github/workflows/desktop-flows.yml), one check after the other.
 //
-//   node scripts/run-desktop-flows.mjs --shard 1 --of 8      the checks of one shard
+//   node scripts/run-desktop-flows.mjs --shard 1 --of 9      the checks of one shard
 //   node scripts/run-desktop-flows.mjs --only <text>         the checks whose name contains the text
-//   node scripts/run-desktop-flows.mjs --list --of 8         how the checks are divided
+//   node scripts/run-desktop-flows.mjs --list --of 9         how the checks are divided
 //   … --file nightly-flows.json                              the slow ones (.github/workflows/nightly-checks.yml)
 //
 // The checks are in desktop-flows.json, sorted by name: { name, run, seconds, env? }. `run` is a bash script, started in
