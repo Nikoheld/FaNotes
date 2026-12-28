@@ -634,6 +634,7 @@ const IPC = Object.freeze({
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
   resolvePdfFrame: 'fanotes:resolve-pdf-frame',
   readNotePageStats: 'fanotes:read-note-page-stats',
+  notePdfFile: 'fanotes:note-pdf-file',
   readAccountStats: 'fanotes:read-account-stats',
   writeAccountStats: 'fanotes:write-account-stats',
   readNotePaperStyle: 'fanotes:read-note-paper-style',
@@ -8016,6 +8017,15 @@ function registerIpcHandlers() {
       while (pageStatsByCompanion.size > 20000) pageStatsByCompanion.delete(pageStatsByCompanion.keys().next().value)
     }
     return pageStats
+  })
+
+  // Which file a PDF note has now: the same words after a rename, others once a file was put in its place or rewritten.
+  handle(IPC.notePdfFile, async (_event, relativePath) => {
+    await ensureBootstrap()
+    if (typeof relativePath !== 'string' || path.extname(relativePath).toLocaleLowerCase('en-US') !== '.pdf') throw new Error('Ungültiger Dateipfad.')
+    const { target } = await resolveVaultPath(relativePath, { expected: 'file' })
+    const info = await fsp.lstat(target)
+    return `${info.ino}:${info.size}:${info.mtimeMs}`
   })
 
   handle(IPC.readNotePaperStyle, async (_event, relativePath) => {

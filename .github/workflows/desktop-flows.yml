@@ -183,6 +183,8 @@ on:
       - 'fanotes/scripts/check-pdf-render-perf.mjs'
       - 'fanotes/scripts/check-ocr-throttle.mjs'
       - 'fanotes/scripts/check-pdf-ink-tall-sheet.mjs'
+      - 'fanotes/scripts/check-qol-pdf-text-electron.mjs'
+      - 'fanotes/scripts/qol-pdf-text/**'
       - 'fanotes/scripts/check-pdf-encrypted-desktop.mjs'
       - 'fanotes/scripts/lib/scan-pdf-fixture.mjs'
       - 'fanotes/src/lib/docSearch/ocrShared.ts'
