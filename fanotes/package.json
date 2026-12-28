@@ -163,6 +163,7 @@
     "check:sync-old-name": "node scripts/check-sync-old-name.mjs",
     "check:another-note-cases": "node scripts/check-another-note-cases.mjs",
     "check:old-name-electron": "node scripts/check-old-name-electron.mjs",
+    "check:closed-ink-canvases-electron": "node scripts/check-closed-ink-canvases-electron.mjs",
     "check:rename-heading-electron": "node scripts/check-rename-heading-electron.mjs",
     "check:save-follows-rename-electron": "node scripts/check-note-moves.mjs && node scripts/check-save-follows-rename-electron.mjs",
     "check:sync-state-gc": "node scripts/check-sync-state-gc.mjs",

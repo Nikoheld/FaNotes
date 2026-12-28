@@ -35,6 +35,7 @@ on:
       - 'fanotes/scripts/check-sync-arrival-desktop.mjs'
       - 'fanotes/scripts/check-user-share-e2e.mjs'
       - 'fanotes/scripts/check-old-name-electron.mjs'
+      - 'fanotes/scripts/check-closed-ink-canvases-electron.mjs'
       - 'fanotes/scripts/check-rename-heading-electron.mjs'
       - 'fanotes/scripts/check-save-follows-rename-electron.mjs'
       - 'fanotes/scripts/check-two-apps-tasks-electron.mjs'
