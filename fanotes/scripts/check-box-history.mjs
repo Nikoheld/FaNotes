@@ -81,6 +81,15 @@ try {
   history.grow(grow, true)
   history.endHeld(false)
   assert.equal(history.step('undo', ask([]))[0].x, 0.2)
+
+  // The file did not answer: the step waits where it was, and until it does the moves before it are out of reach, too.
+  history = createBoxHistory()
+  history.add(b, null, depth())
+  assert.ok(history.step('undo', ask([a])))
+  history.putBack('undo')
+  assert.equal(history.step('redo', ask([a])), null)
+  assert.equal(history.step('undo', ask([a]), true), null, 'not while the file cannot be read')
+  assert.equal(history.step('undo', ask([a])).length, 2)
   console.log('box-history: ok')
 } finally {
   await server.close()

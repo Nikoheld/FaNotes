@@ -1,5 +1,6 @@
 // Small comforts of the PDF view, tables and text boxes, with real keys and mouse in the real app. Every file in
 // qol-pdf-text/ is one part, all in one start of the app. Argument: one part's name runs only that part.
+// FANOTES_E2E_ARCHIVES=1 with the part `marks`: the same on .fanote notes.
 // Needs `vite build` (dist/), xvfb-run, playwright-core.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -15,6 +16,7 @@ if (!fs.existsSync(path.join(appRoot, 'dist', 'index.html'))) skip('no dist/ (ru
 let flow
 try { flow = await import('./lib/desktop-flow.mjs') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
 const { createProfile, launch, connect, quit, stop, sleep, until, dismissNotices, openFile, waitPdfRendered } = flow
+const { fanoteSetting, prepareFixtureVault } = await import('./lib/fanote-fixture.mjs')
 const { serializeFamd, emptyFamdPayload, parseFamd } = createRequire(import.meta.url)('../electron/famd.cjs')
 const folder = path.join(appRoot, 'scripts', 'qol-pdf-text')
 const parts = (fs.existsSync(folder) ? fs.readdirSync(folder) : []).filter((file) => file.endsWith('.mjs') && (!process.argv[2] || file === `${process.argv[2]}.mjs`)).sort()
@@ -33,12 +35,15 @@ const pdf = Buffer.from(await doc.save())
 const box = (id, text, y) => ({ id, page: 1, x: 0.3, y, width: 0.3, text, fontSize: 16, updatedAt: 1 })
 const famd = (body, textFields) => serializeFamd(body, { ...emptyFamdPayload('2026-11-01T00:00:00.000Z'), paperStyle: 'lines', textFields })
 
-const profile = createProfile('qol-pdf-text-', { diagnosticsEnabled: false })
+const profile = createProfile('qol-pdf-text-', { diagnosticsEnabled: false, experimentalFanoteFormat: fanoteSetting })
 fs.writeFileSync(path.join(profile.vault, 'Skript.pdf'), pdf)
 fs.writeFileSync(path.join(profile.vault, 'Buch.pdf'), pdf)
 fs.writeFileSync(path.join(profile.vault, 'Formeln.pdf'), pdf)
 fs.writeFileSync(path.join(profile.vault, 'Tabelle.md'), '# Tabelle\n\nVorher ein Satz.\n\n| Wort | Zeichen |\n| --- | --- |\n| Kraft | F |\n| Arbeit | W |\n\nNachher Kraft im Text.\n')
 fs.writeFileSync(path.join(profile.vault, 'Heft.famd'), famd('# Heft\n\nText im Heft.\n', [box('box-a', 'Erste Antwort', 0.4), box('box-b', 'Zweite Antwort', 0.6)]))
+// lib/slow-ink-writes.cjs and electron-test-stub.cjs: `answers({ boxes: true })` holds the reads of the text boxes, `null` ends that.
+process.env.FANOTES_TEST_INK_WRITES = '1'
+const answers = (order) => { const file = path.join(profile.configHome, 'ink-writes.json'); if (order) fs.writeFileSync(file, JSON.stringify(order)); else fs.rmSync(file, { force: true }) }
 const at = (name) => path.join(profile.vault, name)
 const runs = []
 for (const file of parts) {
@@ -46,6 +51,7 @@ for (const file of parts) {
   await module.seed?.({ at, pdf, famd, box })
   runs.push([path.basename(file, '.mjs'), module.default])
 }
+await prepareFixtureVault(profile.vault, 'qol-pdf-text')
 let app = launch(profile)
 let browser
 let page
@@ -95,7 +101,19 @@ try {
     tools.page = page
     return page
   }
-  const tools = { at, arrive, read, restart, serializeFamd, page, profile, shot, until, sleep, openFile, waitPdfRendered, atPage, pageNumber, goTo, hits, focused, parseFamd }
+  /** Entry `label` of the menu of a note in the sidebar. */
+  const menu = async (name, label) => {
+    await page.locator(`.file-tree__entry-button[data-path=${JSON.stringify(name)}]`).first().click({ button: 'right' })
+    await page.locator('.file-tree__context-menu button', { hasText: label }).first().click()
+  }
+  const rename = async (name, to) => {
+    await menu(name, 'Umbenennen')
+    await page.locator('.file-tree__rename-input').fill(to)
+    await page.locator('.file-tree__rename-input').press('Enter')
+    await until(() => !fs.existsSync(at(name)), `${name} is renamed`)
+    await sleep(600)
+  }
+  const tools = { answers, menu, rename, at, arrive, read, restart, serializeFamd, page, profile, shot, until, sleep, openFile, waitPdfRendered, atPage, pageNumber, goTo, hits, focused, parseFamd }
   for (const [name, run] of runs) await part(name, run)
 } finally {
   await stop(app, browser)

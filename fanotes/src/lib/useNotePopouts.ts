@@ -252,6 +252,11 @@ export const useNotePopouts = (host: Host) => {
       else await hostRef.current.openLink(request.href, path)
       return
     }
+    if (request.type === 'mark-pdf') {
+      await pdfMarkHistory.checked(path, request.edit.kind)
+      // Renamed, moved or closed meanwhile: that key is lost, it never goes to another note.
+      if (tabsRef.current.find((entry) => entry.popout === request.id)?.path !== path) return
+    }
     if (holdsRef.current[path]) return
     const content = currentText(path)
     let next: string | null = null

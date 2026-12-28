@@ -75,13 +75,20 @@ export const createBoxHistory = () => {
     },
     /** When the next step of this direction was made; undefined without one. */
     nextAt: (direction: 'undo' | 'redo') => (direction === 'undo' ? undo : redo).at(-1)?.at,
-    /** The note's boxes after the step; null when no step is next. */
-    step(direction: 'undo' | 'redo', ask: Ask): NoteTextField[] | null {
+    /** Puts the last step back: it could not be done now (the file with the box cannot be read). */
+    putBack(direction: 'undo' | 'redo') {
+      const [from, to] = direction === 'undo' ? [redo, undo] : [undo, redo]
+      const step = from.pop()
+      if (step) to.push(step)
+    },
+    /** The note's boxes after the step; null when no step is next. `moves`: not when that step brings a box back. */
+    step(direction: 'undo' | 'redo', ask: Ask, moves = false): NoteTextField[] | null {
       const from = direction === 'undo' ? undo : redo
       for (let step = from.at(-1); step; step = from.at(-1)) {
         if (!applies(step, direction, ask.fields)) { from.pop(); continue }
         if (!isNext(step, direction, ask)) return null
         const { before, after } = step
+        if (moves && direction === 'undo' && !after) return null
         if (direction === 'undo' && !after && ask.fields.length >= NOTE_TEXT_FIELD_LIMIT) return null
         from.pop()
         ;(direction === 'undo' ? redo : undo).push(step)

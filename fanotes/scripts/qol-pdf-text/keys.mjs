@@ -1,5 +1,9 @@
 // Right after a PDF was opened from the list, page down / up and Strg+G work without a click on the page.
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+
+/** Never opened before: it opens on page 1. */
+export const seed = ({ at, pdf }) => { fs.writeFileSync(at('Tasten.pdf'), pdf) }
 
 export default async ({ until, page, sleep, openFile, waitPdfRendered, atPage, pageNumber, focused }) => {
   await openFile(page, 'Buch')
@@ -32,18 +36,18 @@ export default async ({ until, page, sleep, openFile, waitPdfRendered, atPage, p
   const next = await row()
   assert.ok(next && next !== 'Buch.pdf', 'arrow down goes to the next entry')
   assert.equal(await tab(), open, 'and opens nothing')
-  await page.locator('.file-tree__entry-button[data-path="Formeln.pdf"]').focus()
+  await page.locator('.file-tree__entry-button[data-path="Tasten.pdf"]').focus()
   await page.keyboard.press('Enter')
-  await until(async () => (await tab()).includes('Formeln'), 'Enter opens the PDF')
+  await until(async () => (await tab()).includes('Tasten'), 'Enter opens the PDF')
   await waitPdfRendered(page, 1)
   await sleep(600)
-  assert.equal(await row(), 'Formeln.pdf', 'the keyboard stays in the list')
+  assert.equal(await row(), 'Tasten.pdf', 'the keyboard stays in the list')
   const at = await pageNumber()
   await page.keyboard.press('ArrowDown')
   const below = await row()
-  assert.ok(below && below !== 'Formeln.pdf', 'arrow down still walks through the list')
+  assert.ok(below && below !== 'Tasten.pdf', 'arrow down still walks through the list')
   await page.keyboard.press('ArrowUp')
-  assert.equal(await row(), 'Formeln.pdf', 'arrow up too')
+  assert.equal(await row(), 'Tasten.pdf', 'arrow up too')
   assert.equal(await pageNumber(), at, 'the page of the PDF stays')
   // The preview tab (one click).
   await page.locator('.file-tree__entry-button[data-path="Skript.pdf"]').click()
