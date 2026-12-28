@@ -124,7 +124,9 @@ jobs:
   core:
     name: Core tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # A group takes 5 to 12 minutes. The classes of the package vault wait for the disk about 600,000 times, most of all
+    # TrashRestoreFaultTest, which is in "rest": 1 ms more per wait is 10 minutes more. So "rest" has the widest limit.
+    timeout-minutes: ${{ matrix.shard == 'rest' && 40 || 30 }}
     strategy:
       fail-fast: false
       matrix:

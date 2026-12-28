@@ -52,27 +52,31 @@ tasks.test {
     val limitMinutes = 10L
     systemProperty("junit.jupiter.execution.timeout.default", "$limitMinutes m")
     systemProperty("junit.jupiter.execution.timeout.thread.mode.default", "SEPARATE_THREAD")
-    addTestListener(RunningTests(limitMinutes * 60 - 20))
+    addTestListener(RunningTests(limitMinutes * 60))
 }
 
 /**
- * Names the class that is running, how long a slow one took, and, shortly before a test runs into its limit, prints
- * the stacks of all threads of the test process (`jcmd`, part of the JDK).
+ * Names the class that is running, how long a slow one took, and, 20 s before a test runs into its limit, prints the
+ * stacks of all threads of the test process (`jcmd`, part of the JDK). JUnit's limit does not count for the tests a
+ * @TestFactory makes: when one is still running 20 s after the limit, the test process is ended, and the run is red.
  */
-class RunningTests(private val dumpAfterSeconds: Long) : TestListener {
+class RunningTests(private val limitSeconds: Long) : TestListener {
     private fun say(text: String) = println("[core tests] $text")
+
+    /** The tests a @TestFactory makes stand in suites of their own, which carry the name of the class as well. */
+    private fun TestDescriptor.isClass() = className != null && parent?.className == null
 
     @Transient @Volatile private var running: Pair<String, Long>? = null
     @Transient private var watch: Thread? = null
 
     override fun beforeSuite(suite: TestDescriptor) {
-        suite.className?.let { say("$it ...") }
+        if (suite.isClass()) say("${suite.className} ...")
         if (suite.parent == null) watch = Thread(::watchTests).apply { isDaemon = true; start() }
     }
 
     override fun afterSuite(suite: TestDescriptor, result: TestResult) {
         val seconds = (result.endTime - result.startTime) / 1000
-        if (suite.className != null) {
+        if (suite.isClass()) {
             if (seconds >= 5) say("${suite.className} took $seconds s, ${result.testCount} tests")
         } else if (suite.parent == null) {
             watch?.interrupt()
@@ -94,11 +98,17 @@ class RunningTests(private val dumpAfterSeconds: Long) : TestListener {
             while (true) {
                 Thread.sleep(1_000)
                 val now = running ?: continue
-                if (now === dumped || System.nanoTime() - now.second < TimeUnit.SECONDS.toNanos(dumpAfterSeconds)) continue
+                val seconds = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - now.second)
+                if (seconds >= limitSeconds + 20) {
+                    say("${now.first} did not end within $limitSeconds s; the test process is stopped")
+                    testProcesses().forEach(ProcessHandle::destroyForcibly)
+                    return
+                }
+                if (now === dumped || seconds < limitSeconds - 20) continue
                 dumped = now
-                say("${now.first} has been running for $dumpAfterSeconds s; all threads of the test process:")
+                say("${now.first} has been running for $seconds s; all threads of the test process:")
                 val jcmd = File(System.getProperty("java.home"), "bin/jcmd").path
-                ProcessHandle.current().descendants().filter { "GradleWorkerMain" in it.info().commandLine().orElse("") }.forEach {
+                testProcesses().forEach {
                     val dump = ProcessBuilder(jcmd, it.pid().toString(), "Thread.print").redirectErrorStream(true).start()
                     say(dump.inputStream.bufferedReader().readText())
                 }
@@ -107,4 +117,7 @@ class RunningTests(private val dumpAfterSeconds: Long) : TestListener {
             // The run is over.
         }
     }
+
+    private fun testProcesses() =
+        ProcessHandle.current().descendants().filter { "GradleWorkerMain" in it.info().commandLine().orElse("") }.toList()
 }
