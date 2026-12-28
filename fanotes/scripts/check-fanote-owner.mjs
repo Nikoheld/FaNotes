@@ -38,30 +38,34 @@ const byRule = (entry) => {
   const note = (step, file) => ({ owner: 'note', note: file, step })
   const pdf = (step) => ({ owner: 'pdf', step })
   const unclear = (step) => ({ owner: 'unclear', step })
-  if ((entry.pending ?? []).length || unreadable.length) return unclear(1)
+  const ids = famd ? [...inkLines(famd.text), ...(famd.inkId ? [famd.inkId] : [])] : []
+  const claim = famd && (notes.find(({ text }) => plain(text).length > 0 && plain(text) === plain(famd.text))
+    ?? notes.find(({ text }) => inkLines(text).some((id) => ids.includes(id))))
+  if (unreadable.length) return unclear(1)
+  // A transfer alone does not take the file on disk from the note that claims it.
+  if ((entry.pending ?? []).length) return claim ? { ...unclear(1), noteSide: 'note', note: claim.file } : unclear(1)
   if (!famd) return notes.length ? note(2, notes[0].file) : pdf(2)
-  const ids = [...inkLines(famd.text), ...(famd.inkId ? [famd.inkId] : [])]
-  const claim = notes.find(({ text }) => plain(text).length > 0 && plain(text) === plain(famd.text))
-    ?? notes.find(({ text }) => inkLines(text).some((id) => ids.includes(id)))
   if (claim) return note(3, claim.file)
   if (!notes.length) return pdfHere ? pdf(4) : note(4, famdName(entry))
-  if (famd.pdfFrame) return pdf(5)
+  if (famd.pdfFrame && (!typedText(famd.text) || !pdfHere)) return pdf(5)
   if (!pdfHere) return note(6, notes[0].file)
   if (typedText(famd.text)) return unclear(7)
-  if (notes.some(({ text }) => !typedText(text) && !inkLines(text).length)) return unclear(8)
-  if (notes.every(({ text }) => inkLines(text).length) || ids.length || famd.pdfLayout) return pdf(9)
+  if (notes.some(({ text }) => !typedText(text))) return unclear(8)
+  if (famd.pdfLayout) return pdf(9)
   return unclear(10)
 }
 
 /** What follows from an answer: the row of `outcomes` and the sentences of the two sides. */
-const consequences = (entry, { owner }) => {
+const consequences = (entry, { owner, noteSide }) => {
   const pdfHere = entry.pdf !== null
   const unreadable = (entry.unreadable ?? []).length > 0
+  const marks = Boolean(entry.famd) && (entry.famd.holds.length > 0 || entry.famd.text.includes('<!-- fanotes-pdf-marks-'))
   const outcome = unreadable ? 'unreadable'
+    : noteSide === 'note' ? 'pending-claimed'
     : owner === 'unclear' ? 'unclear'
       : owner === 'pdf' ? (!pdfHere ? 'pdf-not-here' : entry.notes.length ? 'pdf' : 'no-note')
         : pdfHere ? 'note' : 'no-pdf'
-  const pdfSays = !pdfHere || owner === 'pdf' ? null : unreadable || entry.famd?.holds.length ? 'maybe-hidden' : 'name-taken'
+  const pdfSays = !pdfHere || owner === 'pdf' ? null : unreadable || marks ? 'maybe-hidden' : 'name-taken'
   const noteSays = owner === 'pdf' && entry.notes.length ? (pdfHere ? 'pdf-has-name' : 'pdf-not-here') : null
   return { outcome, pdfSays, noteSays }
 }
@@ -109,7 +113,8 @@ test('the case file is well formed', () => {
     const files = [...entry.notes.map((note) => note.file), ...(entry.pdf ? [entry.pdf] : []), ...(entry.famd?.file ? [entry.famd.file] : [])]
     const all = [...files, ...(entry.pending ?? []), ...(entry.unreadable ?? []).filter((name) => name !== '.')]
     assert.equal(new Set(all.map(nameKey)).size, 1, `${entry.name}: one name`)
-    only(entry.expect, ['owner', 'note', 'step', 'outcome', 'pdfSays', 'noteSays'])
+    only(entry.expect, ['owner', 'noteSide', 'note', 'step', 'outcome', 'pdfSays', 'noteSays'])
+    if (entry.expect.noteSide) assert.deepEqual([entry.expect.owner, entry.expect.noteSide], ['unclear', 'note'], entry.name)
     assert.ok(entry.expect.outcome in data.outcomes, entry.name)
     const { expect, name, ...input } = entry
     inputs.add(JSON.stringify(input))

@@ -1093,13 +1093,17 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    **Collisions:**
    - More than one of `X.md`, `X.markdown` and `X.pdf`: "Whose `X.famd` is" below says who takes the `.famd`; the others
      get `X (2).fanote`, `X (3).fanote`. When the answer is unclear, nothing of this name is converted: the texts, the
-     `.famd` and the PDF stay as they are and are listed as unclear (11.6). Other notes do not wait for them.
+     `.famd` and the PDF stay as they are and are listed as unclear (11.6). Other notes do not wait for them, and the name
+     is not tried again on a timer: only when one of these files has changed, or at the next start.
    - `X.famd` with a `pdfFrame` beside a text that does not claim it, and no `X.pdf`: copied before its PDF. The text is
      converted without it. It stays loose and holds up nothing: when the PDF comes, both become one archive, and until then
      the importer lists it as unclear (11.6). Pictures it shows stay too.
    - An existing `X.fanote`: numbered name.
 
-   **Whose `X.famd` is.** One question, asked by everything that shows or writes a `.famd`, converts, imports, renames,
+   **Whose `X.famd` is.** The question is asked only where a text note has the name of `X.pdf` (here or on its way), or of
+   a `.famd` with a `pdfFrame`. Every other note: no extra read and no change, so it does not belong into every save.
+
+   Where it arises, it is one question, asked by everything that shows or writes a `.famd`, converts, imports, renames,
    moves, deletes, trashes, duplicates or shares it (`companionOwnerOf` and `foreignCompanion` in
    `electron/fanote-import.cjs`, `famdOwner` on Android, and the same in the web app). The answer is a text note, the PDF,
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
@@ -1108,24 +1112,27 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 
    - The name: same folder, same stem after NFC and lowercase. Its text notes: `X.md`, `X.markdown` and the typed archive
      `X.fanote` (its `note.md`).
-   - Typed text: a text without its hidden `<!-- fanotes-… -->` comments, trimmed. A blank note has neither typed text
-     nor an ink line.
+   - Typed text: a text without its hidden `<!-- fanotes-… -->` comments, trimmed.
    - A note claims the `.famd` when it mirrors it (equal after CRLF → LF and trim, and not empty), or has an ink line
      whose id the `.famd` carries, in its text or as `ink.id`.
 
    The first step that fits decides:
 
    1. A transfer of a text note of the name, of `X.famd` or of `X.pdf` is pending, or the listing of the folder or one of
-      these files cannot be read: **unclear**.
+      these files cannot be read: **unclear**. Where it is only a transfer and a note claims the `.famd` as it is on disk
+      now, that holds for the PDF's side alone; the note's side is that of step 3.
    2. There is no `X.famd`: the **note**; without a note, the **PDF**.
    3. A note claims it: **that note**. A mirror counts before an ink line, then `.md`, `.markdown`, `.fanote`.
    4. There is no text note: the **PDF**; without `X.pdf` the `.famd` is a note of its own.
-   5. It has a `pdfFrame`: the **PDF**, also when that is not here yet.
+   5. It has a `pdfFrame`, and no typed text of its own or no `X.pdf` here: the **PDF**.
    6. There is no `X.pdf`: the first **note**.
    7. It has typed text of its own: **unclear**.
-   8. A text note of the name is blank: **unclear**.
-   9. Every text note has an ink line, or the `.famd` has an ink line or `ink.pdfLayout` of its own: the **PDF**.
+   8. A text note of the name has no typed text (blank, or only an ink line): **unclear**.
+   9. It has `ink.pdfLayout`: the **PDF**.
    10. Else: **unclear**.
+
+   Step 9 needs the layout to be recorded. Kanti+ (on a new PDF) and the desktop (from 2026.12.1) record it; the tablet
+   app does not yet, so its handwriting on a PDF beside a typed note is unclear.
 
    The answer is formed again inside the write lock, from the files as they are before the write, right before every
    write, rename, move and delete. The answer from opening a note is good for showing only.
@@ -1434,7 +1441,8 @@ decides what each may do. "Alone" means without `X.famd`, which stays where it i
 |---|---|---|
 | that note | as ever; rename, move, delete, trash, duplicate, convert and share take `X.famd` | shows no handwriting, takes no ink, boxes or marks; every operation alone |
 | the PDF | text goes into `X.md` only; shows only the `.fanotes/assets` copy of its own ink line, read only; takes no ink; every operation alone | shows and writes `X.famd`; every operation takes it |
-| unclear | shows it as before and stays writable (below); rename, move, delete, trash, duplicate and share take it; not converted | shows no handwriting, takes no ink; operations alone, a rename or move after the copy below; not converted |
+| unclear | shows it as before and stays writable (below); rename, move, delete, trash, duplicate and share take it (shared, the note goes as it shows itself); not converted | shows no handwriting, takes no ink; operations alone, a rename or move after the copy below; not converted |
+| unclear for a transfer only, and a note claims the file on disk | as "that note": writes as ever, no conflict copy; converting and importing wait | as unclear |
 
 With two text notes, the one that does not get the file does everything alone and shows no handwriting of it. While a file
 cannot be read, nothing writes, renames, moves or removes it.
@@ -1442,9 +1450,13 @@ cannot be read, nothing writes, renames, moves or removes it.
 **Writing while unclear.** The pupil goes on writing in the own note. Text and page statistics go into the `.md` alone
 (statistics stay on the device): `X.famd` keeps its bytes, so a save does not change the answer. Before the first change
 of `X.famd` by the user (a stroke, the eraser, a box, a mark), before the note is renamed, moved, deleted or trashed, and
-before the PDF is renamed or moved away (also by the button below), the file is kept byte for byte as a conflict copy `X (Konflikt …).famd` (once for the
-same content; only when `X.pdf` is here or pending and the file holds marks). Without the copy there is no change.
-Whatever the PDF had drawn is in the copy. After the first stroke the file holds the note's text, so it is the note's.
+before the PDF is renamed or moved away (also by the button below), the file is kept byte for byte as a conflict copy
+(only when `X.pdf` is here or pending and the file holds marks: handwriting, boxes, highlights, also those in its text
+part, annotations or links). The copy is `X (Konflikt <hash>).famd`, `<hash>` the first 8 hex digits of the SHA-256 of
+its bytes, so two devices make the same file and not two. A file of that name with other bytes is not written over: the
+copy then has the whole hash in its name. The copy is on disk and read back before the change; without it there is no
+change. Whatever the PDF had drawn is in the copy. After the first stroke the file holds the note's text, so it is the
+note's.
 
 **The first stroke that is not allowed** is not started: it shows one sentence and the button "Give the PDF its own name".
 Only a tap on the button renames: `X.pdf` becomes `X (PDF).pdf`, or `X (PDF 2).pdf` and so on while a note, a PDF or a
@@ -1454,9 +1466,9 @@ and the conversion list an unclear name with the last sentence below.
 
 | Where | Deutsch | English |
 |---|---|---|
-| On the PDF, `X.famd` holds marks and is not its own | „X“ heisst auch eine Notiz, darum lässt sich auf diesem PDF nicht schreiben. Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird; sie liegt bei der Notiz. | A note is also called “X”, so you cannot write on this PDF. The PDF may have handwriting that is not shown here; it is kept with the note. |
-| On the PDF, else | „X“ heisst auch eine Notiz, darum lässt sich auf diesem PDF nicht schreiben. | A note is also called “X”, so you cannot write on this PDF. |
-| In the note, the answer is the PDF | Auch ein PDF heisst „X“, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben. | A PDF is also called “X”, and the handwriting saved under this name belongs to it. So you cannot write by hand in this note. |
+| On the PDF, `X.famd` holds marks and is not its own | Es gibt auch eine Notiz mit dem Namen „X“. Darum lässt sich auf diesem PDF nicht schreiben. Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird; sie liegt bei der Notiz. | A note is also called “X”, so you cannot write on this PDF. The PDF may have handwriting that is not shown here; it is kept with the note. |
+| On the PDF, else | Es gibt auch eine Notiz mit dem Namen „X“. Darum lässt sich auf diesem PDF nicht schreiben. | A note is also called “X”, so you cannot write on this PDF. |
+| In the note, the answer is the PDF | Es gibt auch ein PDF mit dem Namen „X“, und die Handschrift unter diesem Namen gehört zu ihm. Darum lässt sich in dieser Notiz nicht von Hand schreiben. | A PDF is also called “X”, and the handwriting saved under this name belongs to it. So you cannot write by hand in this note. |
 | Button | Dem PDF einen eigenen Namen geben | Give the PDF its own name |
 | List of the importer | „X“: Notiz und PDF heissen gleich, und es ist nicht sicher, wem die Handschrift gehört. Nichts wurde geändert. Das PDF hat vielleicht Handschrift, die nicht angezeigt wird. | “X”: a note and a PDF have this name, and it is not certain which of the two the handwriting belongs to. Nothing was changed. The PDF may have handwriting that is not shown. |
 

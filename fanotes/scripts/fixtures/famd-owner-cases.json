@@ -3,7 +3,7 @@
   "Whose is X.famd, when a PDF and a text note have the same name? The rule is FANOTE_FORMAT.md 11.3 ('Whose X.famd is'); `step` is the rule's step that decides. All content is made up.",
   "Input: `notes` (file and text; a .fanote is a typed archive and `text` its note.md), `famd` (null: there is none), `pdf` (file name; null: not here), `pending` (files with a transfer under way), `unreadable` (files, or '.' for the listing of the folder).",
   "A side of an outcome is left out where that note or PDF is not here. famd: `file` where its name is not that of the first note or the PDF, `text` is what stands in front of the payload, `holds` the kinds of marks in the payload (empty: page statistics only), `inkId` its ink.id, `pdfLayout` whether ink.pdfLayout is there, `pdfFrame` its value. The templates are under `payload`.",
-  "expect: `owner` is note, pdf or unclear; `note` names the file when owner is note; `outcome` is the row of `outcomes`; `pdfSays` and `noteSays` are the sentences the two sides show (null: none).",
+  "expect: `owner` is note, pdf or unclear; `note` names the file when owner is note; `outcome` is the row of `outcomes`; `pdfSays` and `noteSays` are the sentences the two sides show (null: none). `noteSide` is there only where the two sides differ: `owner` holds for the PDF's side, the note's side behaves as for `noteSide` (and `note` names its file). Marks are everything in the payload that `holds` names, and highlights in the text part.",
   "show: famd = the page of X.famd, record = only the .fanotes/assets copy of the note's own ink line, read only, none. writeText: md+famd = the .famd keeps mirroring, md = only the text file, page statistics stay on the device. write (handwriting, boxes, marks): famd, copy-then-famd, blocked (sentence and button), refused. Other operations: with-famd = X.famd goes or is copied along, alone = without it and it stays, copy-then-with-famd and copy-then-alone = X.famd is first kept as a conflict copy (nothing to keep without marks), waits = nothing of this name is converted or imported now, refused = try again later."
  ],
  "payload": {
@@ -29,6 +29,10 @@
   },
   "unclear": {
    "note": {"show": "famd", "writeText": "md", "write": "copy-then-famd", "rename": "copy-then-with-famd", "move": "copy-then-with-famd", "delete": "copy-then-with-famd", "trash": "copy-then-with-famd", "duplicate": "with-famd", "convert": "waits", "import": "waits", "share": "with-famd"},
+   "pdf": {"show": "none", "write": "blocked", "rename": "copy-then-alone", "move": "copy-then-alone", "delete": "alone", "trash": "alone", "duplicate": "alone", "convert": "waits", "import": "waits", "share": "alone"}
+  },
+  "pending-claimed": {
+   "note": {"show": "famd", "writeText": "md+famd", "write": "famd", "rename": "with-famd", "move": "with-famd", "delete": "with-famd", "trash": "with-famd", "duplicate": "with-famd", "convert": "waits", "import": "waits", "share": "with-famd"},
    "pdf": {"show": "none", "write": "blocked", "rename": "copy-then-alone", "move": "copy-then-alone", "delete": "alone", "trash": "alone", "duplicate": "alone", "convert": "waits", "import": "waits", "share": "alone"}
   },
   "unreadable": {
@@ -64,7 +68,21 @@
    "notes": [{"file": "Biologie.md", "text": "# Zellen\n\nDie Zelle hat einen Kern.\n"}],
    "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"]},
    "pdf": "Biologie.pdf",
-   "expect": {"owner": "pdf", "step": 9, "outcome": "pdf", "pdfSays": null, "noteSays": "pdf-has-name"}
+   "expect": {"owner": "unclear", "step": 10, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
+  },
+  {
+   "name": "PDF file without page layout (tablet app, older desktop), typed note with its own ink line",
+   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
+   "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"]},
+   "pdf": "Biologie.pdf",
+   "expect": {"owner": "unclear", "step": 10, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
+  },
+  {
+   "name": "PDF file with highlights only, typed note",
+   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
+   "famd": {"text": "<!-- fanotes-pdf-marks-v1\n{\"marks\":[{\"id\":\"m1\",\"page\":1,\"quote\":\"Kern\",\"kind\":\"highlight\"}]}\n-->\n", "holds": []},
+   "pdf": "Biologie.pdf",
+   "expect": {"owner": "unclear", "step": 10, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
   },
   {
    "name": "highlights in the PDF file are not typed text",
@@ -81,11 +99,18 @@
    "expect": {"owner": "pdf", "step": 5, "outcome": "pdf", "pdfSays": null, "noteSays": "pdf-has-name"}
   },
   {
-   "name": "pdfFrame decides even beside typed text that no note claims",
+   "name": "pdfFrame and typed text no note claims: it can be a note's file drawn on through a turned PDF",
    "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
    "famd": {"text": "# Alte Fassung\n", "holds": ["ink"], "pdfFrame": 1},
    "pdf": "Biologie.pdf",
-   "expect": {"owner": "pdf", "step": 5, "outcome": "pdf", "pdfSays": null, "noteSays": "pdf-has-name"}
+   "expect": {"owner": "unclear", "step": 7, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
+  },
+  {
+   "name": "pdfFrame and typed text, the PDF not here",
+   "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
+   "famd": {"text": "# Alte Fassung\n", "holds": ["ink"], "pdfFrame": 1},
+   "pdf": null,
+   "expect": {"owner": "pdf", "step": 5, "outcome": "pdf-not-here", "pdfSays": null, "noteSays": "pdf-not-here"}
   },
   {
    "name": "PDF file with text boxes only, typed note without an ink line",
@@ -162,7 +187,14 @@
    "notes": [{"file": "Biologie.md", "text": "<!-- fanotes-ink:ink-note -->\n"}],
    "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"]},
    "pdf": "Biologie.pdf",
-   "expect": {"owner": "pdf", "step": 9, "outcome": "pdf", "pdfSays": null, "noteSays": "pdf-has-name"}
+   "expect": {"owner": "unclear", "step": 8, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
+  },
+  {
+   "name": "note with only its ink line, the file carries another and a PDF page layout",
+   "notes": [{"file": "Biologie.md", "text": "<!-- fanotes-ink:ink-note -->\n"}],
+   "famd": {"text": "<!-- fanotes-ink:ink-pdf -->\n", "holds": ["ink"], "pdfLayout": true},
+   "pdf": "Biologie.pdf",
+   "expect": {"owner": "unclear", "step": 8, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
   },
   {
    "name": "the text file is still arriving",
@@ -173,12 +205,12 @@
    "expect": {"owner": "unclear", "step": 1, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
   },
   {
-   "name": "the .famd is still arriving",
+   "name": "the .famd is still arriving, the note claims the one on disk",
    "notes": [{"file": "Biologie.md", "text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n"}],
    "famd": {"text": "# Zellen\n<!-- fanotes-ink:ink-note -->\n", "holds": ["ink"]},
    "pdf": "Biologie.pdf",
    "pending": ["Biologie.famd"],
-   "expect": {"owner": "unclear", "step": 1, "outcome": "unclear", "pdfSays": "maybe-hidden", "noteSays": null}
+   "expect": {"owner": "unclear", "noteSide": "note", "note": "Biologie.md", "step": 1, "outcome": "pending-claimed", "pdfSays": "maybe-hidden", "noteSays": null}
   },
   {
    "name": "the PDF is announced but not here yet",

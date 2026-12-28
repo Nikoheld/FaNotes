@@ -42,7 +42,7 @@ class FamdOwnerCasesTest {
     private fun typedText(text: String) = plain(text.replace(Regex("""<!--\s*fanotes-[\s\S]*?-->"""), ""))
     private fun inkLines(text: String) = Regex("""<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->""").findAll(text).map { it.groupValues[1] }.toList()
 
-    private data class Answer(val owner: String, val step: Int, val note: String? = null)
+    private data class Answer(val owner: String, val step: Int, val note: String? = null, val noteSide: String? = null)
 
     private fun byRule(entry: JsonValue.Obj): Answer {
         val notes = notesOf(entry)
@@ -51,19 +51,21 @@ class FamdOwnerCasesTest {
         fun note(step: Int, file: String) = Answer("note", step, file)
         fun pdf(step: Int) = Answer("pdf", step)
         fun unclear(step: Int) = Answer("unclear", step)
-        if (entry.strings("pending").isNotEmpty() || entry.strings("unreadable").isNotEmpty()) return unclear(1)
-        if (famd == null) return if (notes.isEmpty()) pdf(2) else note(2, notes.first().file)
-        val text = famd.string("text")!!
-        val ids = inkLines(text) + listOfNotNull(famd.string("inkId"))
-        val claim = notes.firstOrNull { plain(it.text).isNotEmpty() && plain(it.text) == plain(text) }
+        val text = famd?.string("text").orEmpty()
+        val ids = inkLines(text) + listOfNotNull(famd?.string("inkId"))
+        val claim = if (famd == null) null else notes.firstOrNull { plain(it.text).isNotEmpty() && plain(it.text) == plain(text) }
             ?: notes.firstOrNull { note -> inkLines(note.text).any { it in ids } }
+        if (entry.strings("unreadable").isNotEmpty()) return unclear(1)
+        // A transfer alone does not take the file on disk from the note that claims it.
+        if (entry.strings("pending").isNotEmpty()) return if (claim == null) unclear(1) else Answer("unclear", 1, claim.file, "note")
+        if (famd == null) return if (notes.isEmpty()) pdf(2) else note(2, notes.first().file)
         if (claim != null) return note(3, claim.file)
         if (notes.isEmpty()) return if (pdfHere) pdf(4) else note(4, famdName(entry))
-        if (famd.number("pdfFrame") != null) return pdf(5)
+        if (famd.number("pdfFrame") != null && (typedText(text).isEmpty() || !pdfHere)) return pdf(5)
         if (!pdfHere) return note(6, notes.first().file)
         if (typedText(text).isNotEmpty()) return unclear(7)
-        if (notes.any { typedText(it.text).isEmpty() && inkLines(it.text).isEmpty() }) return unclear(8)
-        if (notes.all { inkLines(it.text).isNotEmpty() } || ids.isNotEmpty() || famd.bool("pdfLayout") == true) return pdf(9)
+        if (notes.any { typedText(it.text).isEmpty() }) return unclear(8)
+        if (famd.bool("pdfLayout") == true) return pdf(9)
         return unclear(10)
     }
 
@@ -74,20 +76,22 @@ class FamdOwnerCasesTest {
         val hasNote = notesOf(entry).isNotEmpty()
         val outcome = when {
             unreadable -> "unreadable"
+            answer.noteSide == "note" -> "pending-claimed"
             answer.owner == "unclear" -> "unclear"
             answer.owner == "pdf" -> if (!pdfHere) "pdf-not-here" else if (hasNote) "pdf" else "no-note"
             else -> if (pdfHere) "note" else "no-pdf"
         }
-        val marks = entry.obj("famd")?.strings("holds").orEmpty().isNotEmpty()
+        val famd = entry.obj("famd")
+        val marks = famd != null && (famd.strings("holds").isNotEmpty() || "<!-- fanotes-pdf-marks-" in famd.string("text")!!)
         val pdfSays = if (!pdfHere || answer.owner == "pdf") null else if (unreadable || marks) "maybe-hidden" else "name-taken"
         val noteSays = if (answer.owner == "pdf" && hasNote) (if (pdfHere) "pdf-has-name" else "pdf-not-here") else null
-        return mapOf("owner" to answer.owner, "note" to answer.note, "step" to answer.step, "outcome" to outcome, "pdfSays" to pdfSays, "noteSays" to noteSays)
+        return mapOf("owner" to answer.owner, "noteSide" to answer.noteSide, "note" to answer.note, "step" to answer.step, "outcome" to outcome, "pdfSays" to pdfSays, "noteSays" to noteSays)
     }
 
     private fun expected(entry: JsonValue.Obj): Map<String, Any?> {
         val expect = entry.obj("expect")!!
         return mapOf(
-            "owner" to expect.string("owner"), "note" to expect.string("note"), "step" to expect.number("step"),
+            "owner" to expect.string("owner"), "noteSide" to expect.string("noteSide"), "note" to expect.string("note"), "step" to expect.number("step"),
             "outcome" to expect.string("outcome"), "pdfSays" to expect.string("pdfSays"), "noteSays" to expect.string("noteSays"),
         )
     }
@@ -131,7 +135,9 @@ class FamdOwnerCasesTest {
             val files = notesOf(entry).map { it.file } + listOfNotNull(entry.string("pdf"), famd?.string("file")) +
                 entry.strings("pending") + entry.strings("unreadable").filter { it != "." }
             assertEquals(1, files.map { Normalizer.normalize(it.substringBeforeLast('.'), Normalizer.Form.NFC).lowercase() }.toSet().size, "$name: one name")
-            assertTrue(entry.obj("expect")!!.string("outcome") in outcomes.fields.keys, name)
+            val expect = entry.obj("expect")!!
+            assertTrue(expect.string("outcome") in outcomes.fields.keys, name)
+            if (expect.string("noteSide") != null) assertEquals(listOf("unclear", "note"), listOf(expect.string("owner"), expect.string("noteSide")), name)
         }
     }
 
