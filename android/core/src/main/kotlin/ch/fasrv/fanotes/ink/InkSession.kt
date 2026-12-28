@@ -67,6 +67,8 @@ class InkSession(document: InkDocument) {
         private set
     private val undo = ArrayDeque<InkChange>()
     private val redo = ArrayDeque<InkChange>()
+    /** What the page steps hold of folded ink; null until the first [pageStep]. */
+    private var folded: FoldedInk? = null
     /** Heap the strokes of [undo] and [redo] hold (an estimate that counts shared strokes in full). */
     private var historyBytes = 0L
     /**
@@ -121,7 +123,12 @@ class InkSession(document: InkDocument) {
     val undoDepth: Int get() = undo.size + (if (pendingBefore != null) 1 else 0)
 
     /** Estimated heap the undo and redo history holds, in bytes (tests and diagnostics). */
-    val historyHeapBytes: Long get() = historyBytes
+    val historyHeapBytes: Long get() { countFolded(); return historyBytes }
+
+    /** True while the step [id] can still be undone or redone. Under a [pageStep]'s id its owner keeps what lies beside the ink. */
+    fun holds(id: Long): Boolean = (pendingBefore != null && id == pendingId) ||
+        undo.binarySearchBy(id) { it.id } >= 0 || redo.binarySearchBy(-id) { -it.id } >= 0
+
     /** Count of changes pushed so far; a new change also empties the redo list. */
     val changeCount: Long get() = nextUndoId - 1
     /** Counts [replace] calls: each one starts a new history. */
@@ -147,6 +154,7 @@ class InkSession(document: InkDocument) {
         undo.clear()
         redo.clear()
         historyBytes = 0L
+        folded = null
         pendingBefore = null
         frameLog.clear()
         generation += 1
@@ -200,7 +208,12 @@ class InkSession(document: InkDocument) {
      */
     fun pageStep(next: InkDocument): Long {
         closeStep()
+        // Section edits write every folded body anew. What is the same as before is the same JSON again, so a step holds only
+        // the bodies it changed; also what the page got a copy of since the last step (it grew, a transcript came).
+        val last = lastPage()
+        shareFolded()
         val before = document
+        val next = next.copy(extras = sharedExtras(before.extras, next.extras).let { if (last == null) it else sharedExtras(last, it) })
         val same = before.strokes === next.strokes
         val keys = (before.extras.fields.keys + next.extras.fields.keys).filterTo(HashSet()) { key ->
             !sameJson(before.extras.fields[key], next.extras.fields[key])
@@ -213,8 +226,9 @@ class InkSession(document: InkDocument) {
         redo.clear()
         undo.addLast(step)
         historyBytes += step.bytes
-        trimHistory()
         document = next.copy(updatedAt = maxOf(before.updatedAt, next.updatedAt))
+        folded = (folded ?: FoldedInk()).also { it.stale = true }
+        trimHistory()
         pageTurned(before)
         return step.id
     }
@@ -231,7 +245,9 @@ class InkSession(document: InkDocument) {
             other = growInkPage(other, width + grow.nextWidth - grow.prevWidth, height + grow.nextHeight - grow.prevHeight, grow.padX, grow.padY)
             otherLog += FrameOp(width, other.sourceWidth, grow.padX, height, other.sourceHeight, grow.padY)
         }
+        if (other !== swap.document) other = other.copy(extras = sharedExtras(before.extras, other.extras))
         swap.document = before
+        folded?.stale = true
         swap.frameLog = frameLog.toList()
         frameLog.clear()
         frameLog.addAll(otherLog)
@@ -916,6 +932,7 @@ class InkSession(document: InkDocument) {
         undo.clear()
         redo.clear()
         historyBytes = 0L
+        folded = null
         pendingBefore = null
         return false
     }
@@ -930,7 +947,26 @@ class InkSession(document: InkDocument) {
         trimHistory()
     }
 
+    /** Counts the folded ink of the page steps again when the page or a step has other JSON than at the last count. */
+    private fun countFolded() {
+        val folded = folded ?: return
+        historyBytes += folded.count(document, undo, redo)
+    }
+
+    /** Extras of the page the newest [pageStep] keeps; null without one. */
+    private fun lastPage(): JsonValue.Obj? = undo.lastOrNull { it.swap?.keys != null }?.swap?.document?.extras
+
+    /** A page that grew at the bottom or the right wrote the same folded ink anew: the page and the history hold one copy again. */
+    private fun shareFolded() {
+        if (folded?.isNew(document) != true) return
+        val last = lastPage() ?: return
+        val shared = sharedExtras(last, document.extras)
+        if (shared !== document.extras) document = document.copy(extras = shared)
+    }
+
     private fun trimHistory() {
+        shareFolded()
+        countFolded()
         // The newest step always stays, however large (clearing a big page must be undoable).
         while (undo.size > 1 && (historyBytes > HISTORY_BUDGET_BYTES || undo.size > MAX_UNDO_STEPS)) {
             historyBytes -= undo.removeFirst().bytes

@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.ink
 import ch.fasrv.fanotes.famd.isoNow
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonString
+import ch.fasrv.fanotes.json.stringify
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -175,7 +176,8 @@ class PageStepTest {
         session.write(0.96, 0.02, 0.5)
         repeat(MAX_UNDO_STEPS + 50) { session.title("T$it") }
         assertEquals(MAX_UNDO_STEPS, session.undoDepth)
-        assertTrue(session.historyHeapBytes < 1_000_000, "${session.historyHeapBytes}")
+        // Under 1 KB each: the header as it was.
+        assertTrue(session.historyHeapBytes < MAX_UNDO_STEPS * 1000L, "${session.historyHeapBytes}")
         val ink = session.ink()
         while (session.canUndo) session.undo()
         assertEquals("T49", sectionsOf(session.document).single().title)
@@ -201,6 +203,153 @@ class PageStepTest {
         while (session.canRedo) { session.redo(); steps-- }
         assertEquals(0, steps)
         assertEquals(folded, session.paper())
+    }
+
+    // ---- folded ink ------------------------------------------------------------------------------------------------------------
+
+    private fun strokes(n: Int) = (0 until n).map { i -> InkStroke((0 until 50).map { StrokePoint(0.1 + (i % 40) * 0.02 + it * 0.0003, 0.1 + 0.8 * i / n, it * 8.0, 0.5, 0.0, 0.0, "pen") }, 3.0, true, "#202333") }
+    /** a holds [n] strokes (folded away or not), b and c lie below it. */
+    private fun page(n: Int, folded: Boolean = true) = withSections(newInkDocument("Page", "dots", now()).copy(sourceHeight = 9000.0, strokes = strokes(n)), listOf(InkSection("a", 0.02, 0.04), InkSection("b", 0.95, 0.96), InkSection("c", 0.97, 0.98)))
+        .let { if (folded) toggleSection(it, "a") else it }
+    private fun heap(): Long { repeat(4) { System.gc(); Thread.sleep(30) }; return Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() } }
+    /** Heap the history alone keeps alive, and what the session says it is. */
+    private fun InkSession.held(): Pair<Long, Long> { val said = historyHeapBytes; val all = heap(); replace(document); return all - heap() to said }
+    private fun InkDocument.hiddenOf(id: String) = (extras.array("sections")!!.items.single { (it as JsonValue.Obj).string("id") == id } as JsonValue.Obj)["hidden"]
+
+    @Test fun stepsThatLeaveTheFoldedInkAloneHoldNoCopyOfIt() {
+        // One copy of it is some 12 MB.
+        val steps = listOf<Pair<String, (InkDocument, Int) -> InkDocument>>(
+            "title" to { d, i -> setSectionTitle(d, "b", "T$i").document },
+            "edge" to { d, i -> setSectionEdges(d, "b", 0.1, 0.5 + 0.02 * i).document },
+            "drag" to { d, _ -> dragSectionWithPictures(d, sectionsOf(d).last().id, 0.0, sectionsOf(d)[1].top).document },
+        )
+        for ((name, step) in steps) {
+            val session = InkSession(page(300))
+            repeat(10) { session.pageStep(step(session.document, it)) }
+            assertEquals(10, session.undoDepth, name)
+            val hidden = session.document.hiddenOf("a")
+            repeat(5) { session.undo() }
+            assertTrue(hidden === session.document.hiddenOf("a"), name)
+            val (held, said) = session.held()
+            assertTrue(held < 6_000_000, "$name: $held")
+            assertTrue(said < 1_000_000, "$name says $said")
+        }
+    }
+
+    @Test fun aPageThatGrewOrGotATranscriptBetweenTheStepsIsNotHeldAgainForEach() {
+        val session = InkSession(page(300))
+        repeat(10) {
+            session.title("T$it")
+            session.setSearchTranscript("Haus $it")
+            session.beginStroke(); session.addSample(StrokePoint(0.5, 0.9999, 0.0, 0.5, 0.0, 0.0, "touch")); session.cancelStroke()
+        }
+        val (held, said) = session.held()
+        // The page itself has a copy of its own since the last step.
+        assertTrue(held < 20_000_000, "$held")
+        assertTrue(said in held / 2..held * 2, "says $said, holds $held")
+    }
+
+    @Test fun foldedInkThatAStepHoldsIsCountedAndTheBudgetTrimsIt() {
+        // An unfold takes the JSON off the page: its step holds it.
+        val one = InkSession(page(300))
+        one.pageStep(toggleSection(one.document, "a"))
+        one.held().let { (held, said) -> assertTrue(held > 5_000_000 && said in held / 2..held * 2, "says $said, holds $held") }
+        // A fold holds the strokes alone, until it is undone.
+        val two = InkSession(page(300, folded = false))
+        two.pageStep(toggleSection(two.document, "a"))
+        assertTrue(two.historyHeapBytes < 4_000_000, "${two.historyHeapBytes}")
+        two.undo()
+        two.held().let { (held, said) -> assertTrue(held > 5_000_000 && said in held / 2..held * 2, "undone: says $said, holds $held") }
+        // Folded and unfolded in turns: nearly every point is the one the step before had, and is held once.
+        repeat(6) { two.pageStep(toggleSection(two.document, "a")) }
+        two.held().let { (held, said) -> assertTrue(said in held / 2..held * 2 + 1_000_000, "in turns: says $said, holds $held") }
+        // Ten bodies unfolded, more than the budget together: the oldest steps go.
+        val open = withSections(newInkDocument("Page", "dots", now()).copy(sourceHeight = 9000.0, strokes = strokes(1_500)), (0 until 10).map { InkSection("s$it", 0.09 + 0.08 * it, 0.095 + 0.08 * it) })
+        val many = InkSession((0 until 10).fold(open) { page, i -> toggleSection(page, "s$i") })
+        repeat(10) { many.pageStep(toggleSection(many.document, "s$it")) }
+        assertTrue(many.undoDepth in 2..9, "${many.undoDepth}")
+        val (held, said) = many.held()
+        assertTrue(said <= HISTORY_BUDGET_BYTES && held <= HISTORY_BUDGET_BYTES * 3 / 2, "says $said, holds $held")
+    }
+
+    /** JSON that throws when anybody changes it. */
+    private fun frozen(value: JsonValue): JsonValue = when (value) {
+        is JsonValue.Obj -> JsonValue.Obj(object : LinkedHashMap<String, JsonValue>(value.fields.mapValues { frozen(it.value) }) {
+            // The copy constructor does not come through here.
+            override fun put(key: String, value: JsonValue): JsonValue? = throw UnsupportedOperationException(key)
+            override fun remove(key: String): JsonValue? = throw UnsupportedOperationException(key)
+            override fun clear() = throw UnsupportedOperationException()
+        })
+        is JsonValue.Arr -> JsonValue.Arr(java.util.Collections.unmodifiableList(value.items.map { frozen(it) }))
+        else -> value
+    }
+
+    @Test fun nobodyChangesTheJsonThatStepsShare() {
+        val session = session()
+        for (i in 0 until 8) session.write(0.3, 0.01, 0.1 + 0.1 * i)
+        val a = session.insert(0.15); val b = session.insert(0.55)
+        val states = arrayListOf(session.paper())
+        fun step(next: InkDocument) { session.pageStep(next.copy(extras = frozen(next.extras) as JsonValue.Obj)); states += session.paper() }
+        fun stroke(x: Double, dx: Double, y: Double, dy: Double = 0.0) { session.write(x, dx, y, dy); states += session.paper() }
+        step(insertSubsection(session.document, sectionsOf(session.document).first { it.id == a }.bodyTop + 0.1))
+        step(toggleSection(session.document, a))
+        step(setSectionTitle(session.document, b, "Zellen").document)
+        stroke(0.04, -0.02, 0.9); stroke(0.96, 0.02, 0.9); stroke(0.5, 0.01, 0.03, -0.01); stroke(0.5, 0.01, 0.97, 0.01)
+        session.setSearchTranscript("Haus")
+        step(setSectionEdges(session.document, b, 0.1, 0.7).document)
+        step(toggleSection(session.document, b))
+        step(dragSectionWithPictures(session.document, b, 0.0, 0.0).document)
+        step(toggleSection(session.document, a))
+        step(removeSection(session.document, b))
+        // To a tenth of a px: a value that lies on the edge of two tenths may be read as either.
+        fun flat(value: Any?): List<Any?> = when (value) { is Pair<*, *> -> flat(value.first) + flat(value.second); is List<*> -> value.flatMap(::flat) + "end"; else -> listOf(value) }
+        fun same(at: Int, what: String) {
+            val want = flat(states[at]); val got = flat(session.paper())
+            assertEquals(want.size, got.size, "$what $at")
+            want.zip(got).forEach { (a, b) -> assertTrue(if (a is Long && b is Long) a - b in -1L..1L else a == b, "$what $at: $a, $b") }
+            session.document.toJson()
+        }
+        repeat(2) {
+            for (at in states.size - 2 downTo 0) { assertTrue(session.undo()); same(at, "undo to") }
+            for (at in 1 until states.size) { assertTrue(session.redo()); same(at, "redo to") }
+        }
+    }
+
+    @Test fun sharingChangesNothingOfWhatAPageSays() {
+        fun section(id: String, n: Int, hidden: JsonValue = JsonValue.Null) = ch.fasrv.fanotes.json.jsonObject("id" to jsonString(id), "top" to ch.fasrv.fanotes.json.jsonNumber(n / 10.0), "hidden" to hidden)
+        fun ink(vararg x: Int) = ch.fasrv.fanotes.json.jsonObject("strokes" to JsonValue.Arr(x.map { ch.fasrv.fanotes.json.jsonObject("x" to ch.fasrv.fanotes.json.jsonNumber(it.toDouble())) as JsonValue }.toMutableList()))
+        fun extras(vararg s: JsonValue) = ch.fasrv.fanotes.json.jsonObject("sections" to JsonValue.Arr(s.toMutableList()), "words" to jsonString("Haus"))
+        fun JsonValue.text() = this.stringify()
+        val old = extras(section("a", 1, ink(1, 2)), section("b", 2, ink(3)))
+        val oldText = old.text()
+        val moved = listOf(
+            extras(section("b", 2, ink(3)), section("a", 1, ink(1, 2))), extras(section("n", 0), section("a", 4, ink(1, 2)), section("b", 5, ink(3))),
+            extras(section("a", 1, ink(1, 2, 3)), section("b", 2)), extras(section("a", 1, ink(1)), section("a", 2, ink(3))),
+            extras(section("p", 1, ink(9).also { it.put("sections", JsonValue.Arr(mutableListOf(section("a", 3, ink(1, 2))))) })), extras(jsonString("?"), JsonValue.Null), extras(),
+        )
+        for (next in moved) {
+            val text = next.text()
+            assertEquals(text, sharedExtras(old, next).text())
+            assertEquals(text, next.text()); assertEquals(oldText, old.text())
+        }
+        assertTrue(old === sharedExtras(old, extras(section("a", 1, ink(1, 2)), section("b", 2, ink(3)))))
+        val parked = sharedExtras(old, moved[4]).array("sections")!!.items.single() as JsonValue.Obj
+        assertTrue(((parked.obj("hidden")!!.array("sections")!!.items.single() as JsonValue.Obj)["hidden"]) === old.array("sections")!!.items.first().let { (it as JsonValue.Obj)["hidden"] })
+    }
+
+    @Test fun holdsKnowsTheStepsThatCanStillBeUndoneOrRedone() {
+        val session = session()
+        assertFalse(session.holds(0))
+        session.write(0.3, 0.02, 0.2)
+        assertTrue(session.holds(session.undoStamp), "the open step")
+        val ids = arrayListOf(session.undoStamp, session.pageStep(insertSection(session.document, 0.5)), session.title("A"), session.title("B"))
+        session.undo(); session.undo()
+        assertEquals(listOf(true, true, true, true), ids.map(session::holds))
+        session.write(0.3, 0.02, 0.8)
+        assertEquals(listOf(true, true, false, false), ids.map(session::holds))
+        assertTrue(session.holds(session.undoStamp))
+        session.replace(session.document)
+        assertTrue(ids.none(session::holds))
     }
 
     // ---- what is no part of the step -----------------------------------------------------------------------------------------
