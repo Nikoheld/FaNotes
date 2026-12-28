@@ -6793,8 +6793,11 @@ function registerIpcHandlers() {
           if (path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd') {
             invalidateFamdCompanion(normalizedRelativePath)
           }
+          /** The text of the note as this save found it, or as another program has left it since. */
+          let textBefore = null
           try {
             const previous = await readRegularFileNoFollow(target, noteByteLimit(normalizedRelativePath))
+            textBefore = stripFamdPayload(stripBom(previous.toString('utf8')))
             const extension = path.extname(normalizedRelativePath).toLocaleLowerCase('en-US')
             const companion = extension === '.famd'
               ? undefined
@@ -6817,6 +6820,12 @@ function registerIpcHandlers() {
           const rewrite = async (since, attempt = 1) => {
             sameText = false
             // Another program wrote the note since it was read, and this save knows nothing of that: its text goes to the history first.
+            // A `.famd` holds the ink as well, which is written far more often: only when its text is another one.
+            if (attempt > 1 && isFamdFile) {
+              const now = stripFamdPayload(stripBom((await readOptionalNoteFile(normalizedRelativePath)) ?? ''))
+              if (now.trim() && now !== textBefore && now !== stripFamdPayload(content)) await snapshotNoteHistory(normalizedRelativePath, { force: true, strict: true })
+              textBefore = now
+            }
             if (attempt > 1 && !isFamdFile) await snapshotNoteHistory(normalizedRelativePath, { force: true, strict: true })
             if (isFamdFile) {
               const markdownBody = stripFamdPayload(content)
