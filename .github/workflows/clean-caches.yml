@@ -16,6 +16,11 @@ concurrency:
   group: clean-caches
   cancel-in-progress: false
 
+env:
+  # A git download that stands still (under 1000 bytes/s for 60 s) ends, and actions/checkout tries it again.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   clean:
     runs-on: ubuntu-24.04
