@@ -3,10 +3,11 @@
 // fails on any visible input, select, textarea or button that still renders with user-agent styling.
 // Skipped with FANOTES_SKIP_BROWSER=1 or when Playwright/Chromium is not installed.
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createServer } from 'vite'
+import { preview } from 'vite'
 
 let chromium
 try {
@@ -21,8 +22,10 @@ if (process.env.FANOTES_SKIP_BROWSER === '1' || !chromium) {
   process.exit(77)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const server = await createServer({ root, appType: 'spa', logLevel: 'error', server: { host: '127.0.0.1', port: 5394, strictPort: false, fs: { strict: false } } })
-await server.listen()
+// The built app, as people get it. The dev server finds more packages while the app runs when its cache is empty, and
+// loads the page again each time: the open settings were gone then.
+assert.ok(existsSync(join(root, 'dist', 'index.html')), 'run "npx vite build" first')
+const server = await preview({ root, logLevel: 'error', preview: { host: '127.0.0.1', port: 5394, strictPort: false } })
 const browser = await chromium.launch(process.env.FANOTES_CHROMIUM ? { executablePath: process.env.FANOTES_CHROMIUM } : {})
 let failed = false
 try {

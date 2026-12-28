@@ -1673,4 +1673,180 @@ class TabletPanelsTest {
         settle("the event") { model.calendar.value.events.size == 1 }
         assertEquals("2099-01-05T09:00", model.calendar.value.events.single().start)
     }
+
+    // ---- finding and filing with few steps ----
+
+    @Test
+    fun enterInTheSearchOpensTheFirstHitOfTheWordsInTheField() {
+        put("Obst.md", "# Obst\n\nEin Kirschbaum.\n")
+        put("Gemuese.md", "# Gemuese\n\nTomaten.\n")
+        put("Notiz.md", "# Notiz\n")
+        start("Notiz.md")
+        model.refreshDocIndex()
+        tap("Suchen")
+        type("kirschbaum")
+        settle("the hit") { model.searchHits.value.any { it.path == "Obst.md" } }
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the note of the hit") { model.open.value?.path == "Obst.md" }
+        // Other words and Enter at once: the hits are still those of the words before.
+        tap("Suchen")
+        tap("Suchbegriff löschen")
+        type("kirschbaum")
+        settle("the hit again") { model.searchHits.value.any { it.path == "Obst.md" } }
+        repeat("kirschbaum".length) { key(KeyEvent.KEYCODE_DEL) }
+        type("tomaten")
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the note of the new words") { model.open.value?.path == "Gemuese.md" }
+        tap("Suchen")
+        tap("Suchbegriff löschen")
+        type("xyzxyz")
+        key(KeyEvent.KEYCODE_ENTER)
+        rest()
+        assertEquals("nothing found, nothing opened", "Gemuese.md", model.open.value?.path)
+        assertEquals("xyzxyz", model.searchQuery.value)
+    }
+
+    @Test
+    fun aMovedNoteGoesBackWithTheButtonOfTheNotice() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n\nLiebe Anna\n")
+        start("Brief.md")
+        showTree()
+        longPress(treeRow("Brief"))
+        tap("Verschieben")
+        tap("Garten")
+        settle("the note in the folder") { file("Garten/Brief.md").exists() && !file("Brief.md").exists() }
+        settle("the open note follows") { model.open.value?.path == "Garten/Brief.md" }
+        settle("the notice") { "„Brief“ nach „Garten“ verschoben." in texts() }
+        tap("Rückgängig")
+        settle("the note back") { file("Brief.md").exists() && !file("Garten/Brief.md").exists() }
+        assertEquals("# Brief\n\nLiebe Anna\n", file("Brief.md").readText())
+        settle("the open note back too") { model.open.value?.path == "Brief.md" }
+    }
+
+    // ---- a move taken back when something came in between ----
+
+    private fun everyFile(word: String) = graph.defaultRoot.walk().onEnter { !it.name.startsWith(".") }.filter { it.isFile && word in it.name }.map { it.relativeTo(graph.defaultRoot).path }.sorted().joinToString()
+
+    private fun moveWithTheMenu(name: String, folder: String) {
+        longPress(treeRow(name))
+        tap("Verschieben")
+        tap(folder)
+        settle("the notice of the move") { texts().any { "„$name“ nach „$folder“ verschoben." in it } }
+    }
+
+    private fun saysAfterwards(text: String) = settle("„$text“") { texts().any { text in it } }
+
+    @Test
+    fun aMoveTakenBackNeverReplacesANoteThatHasTheNameByThen() {
+        put("Garten/Obst.md", "# Obst\n")
+        note("Brief", "mein Feld")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        put("Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ ist zurück und heisst jetzt „Brief 2“")
+        assertEquals("# Andere\n", file("Brief.md").readText())
+        assertEquals("Brief 2.famd, Brief 2.md, Brief.md", everyFile("Brief"))
+        assertTrue("its box and ink went along", "mein Feld" in file("Brief 2.famd").readText())
+    }
+
+    @Test
+    fun aMoveTakenBackDoesNotMakeAFolderThatIsGone() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        assertTrue(file("Fach").deleteRecursively())
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ bleibt in „Garten“, den alten Ordner „Fach“ gibt es nicht mehr.")
+        assertEquals("Garten/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackFollowsTheOldFolderToItsNewName() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        model.rename("Fach", "Kurs")
+        settle("the folder renamed") { file("Kurs").exists() && !file("Fach").exists() }
+        tap("Rückgängig")
+        saysAfterwards("Wieder am alten Ort.")
+        assertEquals("Kurs/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackAfterARenameTakesThatNoteAndNoOther() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        model.rename("Garten/Brief.md", "Brief neu")
+        settle("renamed") { file("Garten/Brief neu.md").exists() }
+        put("Garten/Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("Wieder am alten Ort.")
+        assertEquals("# Andere\n", file("Garten/Brief.md").readText())
+        assertEquals("Brief neu.md, Garten/Brief.md", everyFile("Brief"))
+    }
+
+    @Test
+    fun aMoveTakenBackLeavesAnotherNoteInItsPlaceAlone() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Ziel/Punkt.md", "# Punkt\n")
+        put("Brief.md", "# Brief\n")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        assertTrue(file("Garten/Brief.md").renameTo(file("Ziel/Brief.md")))
+        model.refreshTree()
+        settle("the list has seen it") { model.flatNotes().none { it.path == "Garten/Brief.md" } }
+        put("Garten/Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ liegt nicht mehr in „Garten“.")
+        assertEquals("Garten/Brief.md, Ziel/Brief.md", everyFile("Brief"))
+        assertEquals("# Andere\n", file("Garten/Brief.md").readText())
+    }
+
+    @Test
+    fun oneOfSeveralThatCannotGoBackKeepsNoneOfTheOthersAndIsNamed() {
+        put("Garten/Obst.md", "# Obst\n")
+        for (name in listOf("Reihe A", "Reihe C")) put("$name.md", "# $name\n")
+        put("Fach/Reihe B.md", "# Reihe B\n")
+        start()
+        showTree()
+        model.moveEntries(listOf("Reihe A.md", "Fach/Reihe B.md", "Reihe C.md"), "Garten")
+        settle("the notice") { "3 Einträge verschoben." in texts() }
+        assertTrue(file("Fach").deleteRecursively())
+        tap("Rückgängig")
+        saysAfterwards("„Reihe B“ bleibt in „Garten“")
+        saysAfterwards("Die anderen sind wieder am alten Ort.")
+        assertEquals("Garten/Reihe B.md, Reihe A.md, Reihe C.md", everyFile("Reihe"))
+    }
+
+    @Test
+    fun whatIsTypedAroundAMoveTakenBackIsInTheNoteOnce() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n\nLiebe Anna\n")
+        start("Brief.md")
+        showTree()
+        model.updateMarkdown("# Brief\n\nLiebe Anna, vor\n")
+        moveWithTheMenu("Brief", "Garten")
+        settle("the open note follows") { model.open.value?.path == "Garten/Brief.md" }
+        model.updateMarkdown("# Brief\n\nLiebe Anna, vor kurz davor\n")
+        tap("Rückgängig")
+        model.updateMarkdown(model.markdown.value.trimEnd() + " danach\n")
+        settle("the note back") { model.open.value?.path == "Brief.md" && !file("Garten/Brief.md").exists() }
+        settle("the words saved") { "danach" in file("Brief.md").readText() }
+        rest()
+        assertEquals("# Brief\n\nLiebe Anna, vor kurz davor danach", file("Brief.md").readText().trimEnd())
+        assertEquals("Brief.md", everyFile("Brief"))
+    }
 }
