@@ -2077,12 +2077,18 @@ private fun HomeworkBucket(
                 if (typed == null) HomeworkTaskCard(task, bucket, { model.toggleHomework(task.id) }, { model.editTask(task) }, { model.removeHomework(task.id) })
                 else {
                     val place = remember(task.id) { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-                    Box(Modifier.bringIntoViewRequester(place)) { HomeworkEditor(model, task.id, typed, columns) }
+                    var form by remember(task.id) { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+                    Box(Modifier.bringIntoViewRequester(place).onGloballyPositioned { form = it }) { HomeworkEditor(model, task.id, typed, columns) }
                     LaunchedEffect(bring) {
                         if (bring != task.id) return@LaunchedEffect
-                        // The form has its height with the next frame.
-                        androidx.compose.runtime.withFrameNanos { }
-                        place.bringIntoView()
+                        // The form has its height with the next frame. While the list still rolls from the last swipe, the call comes
+                        // back without having scrolled: asked again until the form is in sight. A finger that scrolls ends it.
+                        for (tries in 1..40) {
+                            androidx.compose.runtime.withFrameNanos { }
+                            val inSight = form?.takeIf { it.isAttached }?.let { it.boundsInRoot().height >= it.size.height - 1 } == true
+                            if (inSight) break
+                            place.bringIntoView()
+                        }
                         onBrought()
                     }
                 }

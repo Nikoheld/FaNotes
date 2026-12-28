@@ -50,13 +50,13 @@ class CalendarNextMatchTest {
     fun aMatchYearsAwayIsFoundAndALetterStaysQuick() {
         assertEquals("2031-05-04", nextCalendarMatch(listOf(event(1, LocalDate.of(2031, 5, 4))), week)?.first.toString())
         assertEquals("2020-02-29", nextCalendarMatch(listOf(event(1, LocalDate.of(2012, 2, 29), "yearly", LocalDate.of(2020, 12, 31))), week)?.first.toString())
-        fun took(name: String, events: List<CalendarEvent>, run: (List<CalendarEvent>) -> Unit): Long = (1..5).minOf { val from = System.nanoTime(); run(events); (System.nanoTime() - from) / 1000 }.also { println("MEASURED $name: $it us") }
+        fun took(events: List<CalendarEvent>, run: (List<CalendarEvent>) -> Unit): Long = (1..5).minOf { val from = System.nanoTime(); run(events); (System.nanoTime() - from) / 1000 }
         val cases = mapOf(
             "2000 single" to List(2000) { event(it, week.first().plusDays((if (it % 2 == 0) 1 else -1) * (10L + it % 600))) },
             "2000 single, more than two years away" to List(2000) { event(it, week.first().plusDays((if (it % 2 == 0) 1 else -1) * (800L + it))) },
             "2000 series that ended" to List(2000) { event(it, week.first().minusDays(900L + it % 300), listOf("daily", "weekly", "monthly", "yearly")[it % 4], LocalDate.of(2026, 6, 1)) },
         )
-        // Day by day the last one took seconds.
-        for ((name, events) in cases) assertTrue(name, took(name, events) { nextCalendarMatch(it, week) } < 250_000)
+        // Day by day the last one took half a second on the same computer, more on a tablet.
+        for ((name, events) in cases) assertTrue(name, took(events) { nextCalendarMatch(it, week) } < 250_000)
     }
 }

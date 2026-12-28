@@ -1512,8 +1512,8 @@ class TabletPanelsTest {
             drag(Offset(900f, 600f), Offset(900f, 450f), MotionEvent.TOOL_TYPE_FINGER)
             rest(300)
         }
-        chip()!!.box.let { tap(it.center.x, it.center.y) }
-        rest(1500); println("MEASURED $list " + seen().filter { typed(it) != null }.map { "${typed(it)}@${it.box}" })
+        // Tapped at once: a list that still rolls takes the first tap as "stop", and the form has to come into sight all the same.
+        for (tries in 1..3) if (model.editedTask("id-Vokabeln") == null) chip()!!.box.let { tap(it.center.x, it.center.y) }
         settle("the form of the done task in sight") { seen().any { typed(it) == "Vokabeln" && it.box.top >= 0 && it.box.bottom <= screen && it.box.height > 6 } }
         assertEquals("the other form keeps what was typed", "Unsinn", model.editedTask("id-Aufsatz")?.due?.value)
         assertTrue("and is on the page", seen().any { typed(it) == "Unsinn" })
