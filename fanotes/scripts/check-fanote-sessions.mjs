@@ -1732,6 +1732,50 @@ await test('L1: moving the working copies of a moved vault is crash-safe (a fail
   }
 })
 
+/** `slow` moves the working copy `directory` into `.trash/`; after that folder was made, and before the move, `other` runs to its end. */
+const whileMovedToTrash = async (directory, slow, other) => {
+  const files = require('node:fs/promises')
+  const rename = files.rename
+  let came = false
+  files.rename = async (from, to) => {
+    if (!came && from === directory && path.basename(path.dirname(to)) === '.trash') { came = true; await other() }
+    return rename(from, to)
+  }
+  try { return await slow() } finally { files.rename = rename; assert.ok(came, 'the other note came in between') }
+}
+const twoOpen = async () => {
+  const { vault, work } = await fresh()
+  const [file, other] = ['Eins.fanote', 'Zwei.fanote'].map((name) => path.join(vault, name))
+  for (const target of [file, other]) await makeArchive(target, { entries: { 'note.md': utf8('alt') } })
+  const sessions = manager(work)
+  const session = await sessions.open(file)
+  await sessions.open(other)
+  return { work, file, other, sessions, session }
+}
+
+await test('a note reloads after a sync while another one is closed: the new version is shown at once', async () => {
+  const { work, file, other, sessions, session } = await twoOpen()
+  await makeArchive(file, { entries: { 'note.md': utf8('vom Tablet') } })
+  assert.deepEqual(await whileMovedToTrash(session.directory, () => sessions.archiveChanged(file), () => sessions.close(other)), { action: 'reloaded' })
+  assert.equal(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'vom Tablet')
+  assert.deepEqual(await fsp.readdir(work), [path.basename(session.directory)])
+  sessions.stop()
+})
+
+await test('two notes are closed at the same time: no working copy is left behind', async () => {
+  const { work, file, other, sessions, session } = await twoOpen()
+  assert.deepEqual(await whileMovedToTrash(session.directory, () => sessions.close(file), () => sessions.close(other)), { closed: true })
+  assert.deepEqual(await fsp.readdir(work), [])
+  sessions.stop()
+})
+
+await test('a working copy that is gone already is not waited for', async () => {
+  const { sessions, session } = await twoOpen()
+  await fsp.rm(session.directory, { recursive: true })
+  await assert.rejects(sessions.moveToTrash(session.directory), { code: 'ENOENT' })
+  sessions.stop()
+})
+
 await test('L2: open() never returns the recovered working copy of another file whose name folds to the same key', async () => {
   const { vault, work } = await fresh()
   const kelvin = path.join(vault, 'Kelvin.fanote')
