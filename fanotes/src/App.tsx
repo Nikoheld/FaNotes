@@ -86,6 +86,7 @@ import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type SetStateAction } from 'react'
 import { flushSync } from 'react-dom'
 import { useCallback } from './lib/useContextFreeCallback'
+import { SearchPanel } from './components/SearchPanel'
 import type { PaletteAction } from './components/CommandPalette'
 import { onPenCommandUnavailable, registerPenCommands, registerPenPaletteProvider } from './lib/penActions'
 import { detectConnectedTablet, installPenBindingsRuntime } from './lib/penBindingsRuntime'
@@ -347,6 +348,7 @@ import {
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { CLOSE_WRITING_EVENT } from './lib/closeWriting'
+import { movedItemNow, movedItemsListed, newerMoveOf, notBackMessage, oldFolderNow, renamedBackMessage, type MovedItem, type MoveUndo, type NotBack } from './lib/moveUndo'
 import { carryNoteNames, noteAfterMove, noteMoveShown, noteMoveTurn, noteName, notePathNow, pathOfNote, recordNoteMove, recordVaultLeft, whileNoteMoves, writeNoteInk, writingNote } from './lib/noteMoves'
 import { rememberNoteCaret, remapSavedNoteCarets } from './lib/noteCaretMemory'
 import { ownPathForNewNote } from './lib/autoHeading'
@@ -520,7 +522,6 @@ const RightInspector = lazy(() => import('./components/RightInspector').then((mo
 const AddonStoreModal = lazy(() => import('./components/addons/AddonStoreModal').then((module) => ({ default: module.AddonStoreModal })))
 const AddonPanelDock = lazy(() => import('./components/addons/AddonPanelDock').then((module) => ({ default: module.AddonPanelDock })))
 const AddonPromptDialog = lazy(() => import('./components/addons/AddonPromptDialog').then((module) => ({ default: module.AddonPromptDialog })))
-const SearchPanel = lazy(() => import('./components/SearchPanel').then((module) => ({ default: module.SearchPanel })))
 const PenBindingsDialog = lazy(() => import('./components/PenBindingsDialog').then((module) => ({ default: module.PenBindingsDialog })))
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })))
 const WorkRequestsPanel = lazy(() => import('./components/WorkRequestsPanel').then((module) => ({ default: module.WorkRequestsPanel })))
@@ -1237,6 +1238,37 @@ export default function App({ startupBootstrap }: AppProps) {
   const [glyphenWerkView, setGlyphenWerkView] = useState<GlyphenWerkView>('teach')
   const [glyphenWerkSampleCount, setGlyphenWerkSampleCount] = useState<number | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const searchQueryRef = useRef('')
+  searchQueryRef.current = searchQuery
+  /** The words the last hit was opened from: they stand in the field, selected, when the search is opened the next time. */
+  const lastSearchRef = useRef('')
+  /** Those words, as long as the search shows them and nobody typed: closed like that, the sidebar field is empty again. */
+  const recalledSearchRef = useRef('')
+  const [searchFocus, setSearchFocus] = useState({ token: 0, words: '' })
+  /** Where the cursor was when the search was opened: closed without a hit, it goes back there. */
+  const searchOpenerRef = useRef<HTMLElement | null>(null)
+  const openSearch = useCallback((from: Element | null = document.activeElement) => {
+    // Not a control of the sidebar or of the search itself: its field would open the search again.
+    if (!from?.closest('.search-panel')) searchOpenerRef.current = from instanceof HTMLElement && from !== document.body && !from.closest('.sidebar') ? from : null
+    const words = searchQueryRef.current || lastSearchRef.current
+    if (words && !searchQueryRef.current) {
+      recalledSearchRef.current = words
+      setSearchQuery(words)
+    }
+    setSearchFocus((current) => ({ token: current.token + 1, words }))
+    setSearchOpen(true)
+  }, [])
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false)
+    const opener = searchOpenerRef.current
+    searchOpenerRef.current = null
+    if (opener?.isConnected) opener.focus({ preventScroll: true })
+  }, [])
+  useEffect(() => {
+    if (searchOpen) return
+    if (recalledSearchRef.current && searchQueryRef.current === recalledSearchRef.current) setSearchQuery('')
+    recalledSearchRef.current = ''
+  }, [searchOpen])
   const [searchHits, setSearchHits] = useState<SearchHit[]>([])
   const [searchFailed, setSearchFailed] = useState(false)
   const [inkReveal, setInkReveal] = useState<{ path: string; y: number; token: number } | null>(null)
@@ -1647,6 +1679,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const openingNotesRef = useRef(new Map<string, { sequence: number; done: Promise<boolean> }>())
   const toastCounter = useRef(0)
   const trashUndoCounter = useRef(0)
+  /** Messages of moves that can still be taken back, the newest last. */
+  const moveUndosRef = useRef<MoveUndo[]>([])
   const updateStatusRef = useRef<UpdateState['status']>('idle')
   const justUpdatedNoteRef = useRef<string | null>(null)
   const rolledBackNoteRef = useRef<string | null>(null)
@@ -2803,10 +2837,12 @@ export default function App({ startupBootstrap }: AppProps) {
     const session = vaultSessionGenerationRef.current
     const sync = treeSyncRef.current!
     const ticket = sync.begin()
+    const turn = noteMoveTurn()
     const nextTree = await window.fanotes.getTree({ shown: true })
     if (session !== vaultSessionGenerationRef.current) return treeRef.current
     // A request issued after this one may already have been applied: keep that one.
     const applied = sync.accept(ticket, nextTree)
+    if (applied && noteMoveTurn() === turn) movedItemsListed(moveUndosRef.current, (path) => treeHasPath(nextTree, path))
     syncEngine.notifyLocalChange()
     lastOwnTreeRefreshRef.current = Date.now()
     return applied ? nextTree : treeRef.current
@@ -2834,6 +2870,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (onlyActiveChanged) return
       const sync = treeSyncRef.current!
       const ticket = sync.begin()
+      const turn = noteMoveTurn()
       void window.fanotes.getTree({ fromWatcher: true }).then((fetchedTree) => {
         // Only the tree is swapped. Open tabs, unsaved edits, selection, expanded
         // folders and scroll position live elsewhere and stay untouched.
@@ -2843,6 +2880,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const nextTree = sync.accept(ticket, fetchedTree) ? fetchedTree : treeRef.current
         syncEngine.notifyLocalChange()
         const present = new Set(collectTreePaths(nextTree))
+        if (noteMoveTurn() === turn) movedItemsListed(moveUndosRef.current, (entryPath) => present.has(entryPath))
         // Files that went away outside the app: their pins and tags go too, or a new note at the same path would inherit them.
         const openPaths = new Set(tabsRef.current.map((tab) => tab.path))
         const gone = (entryPath: string) => !present.has(entryPath) && !openPaths.has(entryPath) &&
@@ -7291,6 +7329,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [refreshTree, saveContent, takeNewPath])
 
+  const showMovedRef = useRef<(items: MovedItem[], folder: string) => void>(() => undefined)
   const beginChangeRef = useRef<() => EntryChange>(() => { throw new Error('not rendered yet') })
   const renameEntry = useCallback(async (path: string, nextName: string) => {
     if (refuseOutsideNote(path, 'Umbenennen gibt es für Notizen im Vault. Mit „In FaNotes übernehmen“ im Tab-Menü wird die Datei eine Notiz.')) return
@@ -7472,15 +7511,17 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => treeShown(tree), [tree, treeShown])
 
   /** `change`: one of several that are moved in one go. */
-  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current()): Promise<string | undefined> => {
+  /** `moved`: takes the entry instead of a message of its own (several in one go, or the way back). */
+  const moveEntry = useCallback(async (path: string, destFolder = '', change: EntryChange = beginChangeRef.current(), told?: { moved?: (item: MovedItem) => void; failed?: (reason: string) => void }): Promise<string | undefined> => {
     const { session } = change
+    const failed = told?.failed ?? ((reason: string) => toast(reason, 'error'))
     const active = activePathRef.current
     const split = splitPathRef.current
     if (split && (split === path || split.startsWith(`${path}/`))) splitEditorRef.current?.settleHeldTyping()
     if (active && (active === path || active.startsWith(`${path}/`))) {
       editorRef.current?.settleHeldTyping()
       if (!await flushDocumentLayers()) {
-        toast('Verschieben abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.', 'error')
+        failed('Verschieben abgebrochen: Handschrift oder Arbeitsblatt konnte nicht sicher gespeichert werden.')
         return
       }
     }
@@ -7492,14 +7533,14 @@ export default function App({ startupBootstrap }: AppProps) {
       let nextPath: string
       let failure: Error | null = null
       try {
-        const moved = await whileNoteMoves(path, async () => {
+        const done = await whileNoteMoves(path, async () => {
           const ready = await change.before(syncPath, inside)
           if (!ready) return null
           return { to: await window.fanotes.moveEntry(path, destFolder, ready.vaultId), ready }
-        }, (done) => done?.to || undefined)
-        if (!moved) { left(true); return }
-        const { ready } = moved
-        nextPath = moved.to
+        }, (result) => result?.to || undefined)
+        if (!done) { left(true); return }
+        const { ready } = done
+        nextPath = done.to
         // As in `renameEntry`: nothing may keep the tabs from following.
         if (nextPath && nextPath !== path) {
           const goneWith = await filesGoneWith(path).catch(() => null)
@@ -7513,6 +7554,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session !== vaultSessionGenerationRef.current) { noteMoveShown(path); return }
       if (nextPath === path) return
       const movedPending = takeNewPath(path, nextPath)
+      const item = { from: path, to: nextPath, turn: noteMoveTurn() }
       if (destFolder) setRevealPath(destFolder)
       try {
         await refreshTree()
@@ -7520,17 +7562,12 @@ export default function App({ startupBootstrap }: AppProps) {
         await Promise.all(movedPending.map(([movedPath, content]) => saveContent(movedPath, content)))
       }
       if (failure) { toast(failure.message, 'error'); return nextPath }
-      const label = stripExtension(fileName(nextPath))
-      toast(
-        destFolder
-          ? `„${label}“ nach „${destFolder.split('/').pop()}“ verschoben.`
-          : `„${label}“ in die oberste Ebene verschoben.`,
-        'success',
-      )
+      if (told?.moved) told.moved(item)
+      else showMovedRef.current([item], destFolder)
       return nextPath
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
-        toast(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.', 'error')
+        failed(error instanceof Error ? error.message : 'Verschieben fehlgeschlagen.')
       }
     }
   }, [flushDocumentLayers, refreshTree, saveContent, takeNewPath, toast])
@@ -7539,15 +7576,29 @@ export default function App({ startupBootstrap }: AppProps) {
   const moveEntries = useCallback((paths: string[]) => {
     const change = beginChangeRef.current()
     change.ahead(paths.map((path) => ({ file: syncPathOfEntry(treeRef.current, path), inside: filesInFolder(treeRef.current, path) })))
-    return async (path: string, folder: string) => (change.here() ? moveEntry(path, folder, change) : undefined)
+    if (paths.length < 2) return async (path: string, folder: string) => (change.here() ? moveEntry(path, folder, change) : undefined)
+    // One message for all of them, after the last one.
+    const done: MovedItem[] = []
+    let left = paths.length
+    return async (path: string, folder: string) => {
+      try {
+        return change.here() ? await moveEntry(path, folder, change, { moved: (item) => { done.push(item) } }) : undefined
+      } finally {
+        left -= 1
+        if (!left && done.length && change.here()) showMovedRef.current(done, folder)
+      }
+    }
   }, [moveEntry])
+  /** The folder chosen last in "Verschieben nach …": several notes in a row mostly go to the same one. */
+  const lastMoveFolderRef = useRef<string | null>(null)
   const moveEntriesTo = useCallback(async (paths: string[], folder: string) => {
     setMoveToPaths(null)
+    lastMoveFolderRef.current = folder
     const move = moveEntries(paths)
     for (const path of paths) await move(path, folder)
   }, [moveEntries])
 
-  /** The newest trash with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
+  /** The newest trash or move with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
   const trashUndoRef = useRef<{ id: number; run: () => void } | null>(null)
   const showTrashUndo = useCallback((items: TrashedItem[]) => {
     const restoreTrashed = window.fanotes.restoreTrashed
@@ -7606,6 +7657,69 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     arm(undoable)
   }, [refreshTree, toast, updatePinnedNotes])
+
+  /** Says where the entries went and offers the way back; Ctrl+Z outside a text does the same as long as the message stands. */
+  showMovedRef.current = (items, folder) => {
+    const label = stripExtension(fileName(items[0].to))
+    const target = folder.split('/').pop() ?? ''
+    const message = items.length > 1
+      ? folder
+        ? uiFormat('{p1} Einträge nach „{p2}“ verschoben.', 'Moved {p1} items to “{p2}”.', { p1: items.length, p2: target })
+        : uiFormat('{p1} Einträge in die oberste Ebene verschoben.', 'Moved {p1} items to the top level.', { p1: items.length })
+      : folder ? `„${label}“ nach „${target}“ verschoben.` : `„${label}“ in die oberste Ebene verschoben.`
+    // One that got another name, because its own was taken there, would not come back under its old one.
+    const offered = items.every((item) => fileName(item.from) === fileName(item.to))
+    const session = vaultSessionGenerationRef.current
+    const undoId = ++trashUndoCounter.current
+    let used = false
+    const drop = () => {
+      used = true
+      if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
+      setToasts((current) => current.filter((item) => item.action?.run !== run))
+    }
+    const undo: MoveUndo = { items, lost: new Set(), drop }
+    const run = () => {
+      if (used) return
+      drop()
+      if (session === vaultSessionGenerationRef.current) void takeMoveBack(undo)
+    }
+    moveUndosRef.current = newerMoveOf(moveUndosRef.current, items)
+    if (!offered) { toast(message, 'success'); return }
+    moveUndosRef.current = [...moveUndosRef.current.slice(-19), undo]
+    trashUndoRef.current = { id: undoId, run }
+    window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
+    toast(message, 'success', { label: 'Rückgängig', run })
+  }
+
+  /** The way back, the last one first. One that cannot go stays where it is and is named; it keeps none of the others. */
+  const takeMoveBack = async (undo: MoveUndo) => {
+    const change = beginChangeRef.current()
+    const left: NotBack[] = []
+    const renamed: Array<{ name: string; now: string }> = []
+    let back = 0
+    // The list as it is on the disk now: the old folder can have gone meanwhile. Every move reads it again.
+    await refreshTree().catch(() => undefined)
+    moveUndosRef.current = moveUndosRef.current.filter((other) => other !== undo)
+    if (!change.here()) return
+    for (const item of [...undo.items].reverse()) {
+      const now = movedItemNow(undo, item)
+      const name = stripExtension(fileName(now ?? item.to))
+      const at = (now ?? item.to).split('/').slice(0, -1).join('/')
+      const folder = oldFolderNow(item)
+      if (now === null) { left.push({ name, at, why: 'gone' }); continue }
+      if (folder === at) { back += 1; continue }
+      if (folder && !treeHasPath(treeRef.current, folder)) { left.push({ name, at, why: treeHasPath(treeRef.current, now) ? 'folder' : 'gone', folder }); continue }
+      let reason = ''
+      const next = await moveEntry(now, folder, change, { moved: () => undefined, failed: (text) => { reason = sanitizeToastMessage(text) } })
+      if (!change.here()) return
+      if (!next) { left.push({ name, at, why: treeHasPath(await refreshTree().catch(() => treeRef.current), now) ? 'failed' : 'gone', reason }); continue }
+      back += 1
+      if (fileName(next) !== fileName(now)) renamed.push({ name, now: stripExtension(fileName(next)) })
+    }
+    if (renamed.length) toast(renamedBackMessage(renamed), 'info')
+    if (left.length) toast(notBackMessage(left, back > 0), 'error')
+    else if (!renamed.length) toast('Wieder am alten Ort.', 'success')
+  }
 
   /** `batch`: one of several that are deleted in one go. */
   const trashEntry = useCallback(async (path: string, batch?: { items: TrashedItem[]; change: EntryChange }) => {
@@ -8789,6 +8903,8 @@ export default function App({ startupBootstrap }: AppProps) {
       setNoteHistory(EMPTY_NOTE_HISTORY)
       closedTabsRef.current = []
       workspaceRestoredRef.current = false
+      lastSearchRef.current = ''
+      lastMoveFolderRef.current = null
       setSearchQuery('')
       setSearchHits([])
       setSearchFailed(false)
@@ -9389,6 +9505,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const openSearchHit = useCallback(async (hit: SearchHit) => {
     setSearchOpen(false)
+    lastSearchRef.current = searchQueryRef.current
     // The sidebar box is only a launcher for the vault search: a stale query would look like an active filter.
     setSearchQuery('')
     setSearchHits([])
@@ -10814,7 +10931,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'new-subfolder', label: 'Unterordner anlegen', detail: activeTab ? (parentPath(activeTab.path) ? uiFormat('In {p1}', 'In {p1}', { p1: parentPath(activeTab.path) }) : 'Auf der obersten Ebene') : 'Rechtsklick auf einen Ordner oder hier nach dem Öffnen einer Notiz', group: 'Dateien', keywords: 'unterordner ordner verschachteln fach', icon: <FolderPlus size={15} />, run: () => void createFolder(activeTab ? parentPath(activeTab.path) || undefined : undefined) },
     { id: 'save', label: 'Aktuelle Notiz speichern', detail: 'Text, Handschrift und Arbeitsblätter sichern', shortcut: 'Strg+S', group: 'Dateien', icon: <Save size={15} />, run: () => { void saveCurrentWork(true) } },
     { id: 'whats-new', label: 'Was ist neu', detail: 'Neuigkeiten dieser Version ansehen', group: 'Navigation', keywords: 'neu neuigkeiten version release changelog news', icon: <Sparkles size={15} />, run: whatsNew.openManually },
-    { id: 'search', label: 'Im Vault suchen', shortcut: 'Strg+Umschalt+F', group: 'Navigation', icon: <Search size={15} />, run: () => setSearchOpen(true) },
+    { id: 'search', label: 'Im Vault suchen', shortcut: 'Strg+Umschalt+F', group: 'Navigation', icon: <Search size={15} />, run: () => openSearch() },
     { id: 'drawing', label: drawingOpen ? 'Zur Tastatur wechseln' : 'Mit Stift schreiben', detail: 'Eingabeart auf derselben Notizseite wechseln', shortcut: 'Strg+D', group: 'Werkzeuge', keywords: 'tablet stift erkennen mathe', icon: <PenLine size={15} />, run: toggleDrawing },
     { id: 'note-link', label: 'Verlinkung setzen', detail: 'Irgendwo auf der Seite eine neue Notiz verlinken', group: 'Werkzeuge', keywords: 'verlinkung link notiz pdf symbol text', icon: <Link2 size={15} />, run: startNoteLinkPlacement },
     { id: 'text-field', label: 'Textfeld einfügen', detail: 'Irgendwo auf der Seite mit der Tastatur schreiben', group: 'Werkzeuge', keywords: 'textfeld text tastatur pdf schreiben', icon: <TextCursorInput size={15} />, shortcut: 'Alt+Umschalt+T', run: startTextFieldPlacement },
@@ -10909,7 +11026,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Strg+Umschalt+B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Strg+Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [openSearch, openStudy, settings.pdfFormFields, togglePdfFormFields, addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openCalendar, openKanti, schoolState.linked, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
   const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
   // ---- Add-ons -------------------------------------------------------------
@@ -10932,7 +11049,7 @@ export default function App({ startupBootstrap }: AppProps) {
     'app.palette': () => { setPaletteMode('commands'); setPaletteOpen(true) },
     'app.save': () => { void saveCurrentWork(true) },
     'app.ai': () => openAiActions(),
-    'app.search': () => setSearchOpen(true),
+    'app.search': () => openSearch(),
     'app.shortcuts': () => { setPaletteMode('shortcuts'); setPaletteOpen(true) },
     'app.settings': () => openSettings(),
     'app.sidebar': () => setSidebarVisible((value) => !value),
@@ -11467,7 +11584,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       if (mod && letterKey === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
-      if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); setSearchOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); openSearch() }
       if (mod && event.shiftKey && !event.altKey && event.code === 'Digit8' && !isModalOpen()) { event.preventDefault(); toggleFormattingMarks() }
       if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openAiActions() }
       if (mod && event.shiftKey && letterKey === 'g') { event.preventDefault(); openGlyphenWerk() }
@@ -11525,7 +11642,7 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (selectedNoteLinkId) setSelectedNoteLinkId(null)
         else if (worksheetImportOpen) setWorksheetImportOpen(false)
         else if (paletteOpen) setPaletteOpen(false)
-        else if (searchOpen) setSearchOpen(false)
+        else if (searchOpen) closeSearch()
         else if (settingsOpen) setSettingsOpen(false)
         else if (lmStudioOpen) setLmStudioOpen(false)
         else if (kantiOpen) setKantiOpen(false)
@@ -11556,7 +11673,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, kantiOpen, studyOpen, htmlActivePath, closeAllTabs, closeDrawing, closeSearch, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSearch, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, startTextFieldPlacement, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -11796,7 +11913,7 @@ export default function App({ startupBootstrap }: AppProps) {
       <nav className="ribbon" aria-label="Hauptnavigation">
         <button type="button" title={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} aria-label={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} onClick={() => setSidebarVisible((value) => !value)}>{sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}</button>
         <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !kantiOpen && !studyOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
-        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg+Umschalt+F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
+        <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg+Umschalt+F" aria-label="Im gesamten Vault suchen" onClick={() => { openSearch(); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
         <button type="button" className={homeworkOpen ? 'active' : ''} title="Hausaufgaben & Termine" data-tooltip="Aufgaben" aria-label="Aufgaben: Hausaufgaben und Termine öffnen" onClick={openHomework}><ClipboardList size={14} /><span className="ribbon-label">Aufgaben</span></button>
         <button type="button" className={calendarOpen ? 'active' : ''} title="Kalender" data-tooltip="Kalender" aria-label="Kalender öffnen" onClick={openCalendar}><CalendarDays size={14} /><span className="ribbon-label">Kalender</span></button>
         {schoolState.linked && <button type="button" className={kantiOpen ? 'active' : ''} title="Kanti+" data-tooltip="Kanti+" aria-label="Kanti+ öffnen" onClick={() => openKanti()}><GraduationCap size={14} /><span className="ribbon-label">Kanti+</span></button>}
@@ -11875,7 +11992,7 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div className="sidebar-search" role="search" title="Notizen und Handschrift durchsuchen">
               <Search aria-hidden="true" size={14} />
-              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={() => setSearchOpen(!tagFilter)} />
+              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); if (!searchOpen) setSearchFocus((current) => ({ token: current.token + 1, words: '' })); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={(event) => { if (tagFilter) setSearchOpen(false); else if (!searchOpen) openSearch(event.relatedTarget) }} />
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>
@@ -12740,7 +12857,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
         {inspectorVisible && !overviewOpen && !studyOpen && !htmlActivePath && !homeworkOpen && !calendarOpen && !kantiOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
         {addonState.dockOpen && addonState.panels.length > 0 && !glyphenWerkOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Dock" fallbackTitle="Das Add-on-Dock ist abgestürzt"><AddonPanelDock panels={addonState.panels} activeKey={addonState.activePanel} runtime={addonRuntime} onClose={() => addonRuntime.setDockOpen(false)} /></SafeBoundary></Suspense>}
-        {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} onQueryChange={setSearchQuery} onOpen={(hit) => { void openSearchHit(hit) }} onClose={() => setSearchOpen(false)} /></Suspense>}
+        {searchOpen && <SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} focus={searchFocus} onQueryChange={(value) => { if (!value) lastSearchRef.current = ''; setSearchQuery(value) }} onOpen={(hit) => { void openSearchHit(hit) }} onClose={closeSearch} />}
       </div>
 
       {exportDialog && <Suspense fallback={null}><NoteExportDialog title={exportDialog.title} kind={exportDialog.kind} sidePages={pdfSide.shown} onExport={runNoteExport} onClose={() => setExportDialog(null)} /></Suspense>}
@@ -12749,6 +12866,7 @@ export default function App({ startupBootstrap }: AppProps) {
         <MoveToDialog
           label={moveToPaths.length === 1 ? stripExtension(fileName(moveToPaths[0])) : uiFormat('{p1} Einträge', '{p1} entries', { p1: moveToPaths.length })}
           targets={moveTargets(tree, moveToPaths)}
+          last={lastMoveFolderRef.current}
           onPick={(folder) => void moveEntriesTo(moveToPaths, folder)}
           onClose={() => setMoveToPaths(null)}
         />
