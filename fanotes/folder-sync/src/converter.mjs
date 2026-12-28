@@ -16,6 +16,29 @@ export const familyOf = (relative) => /^(.*?[^/]\.story)\//iu.exec(relative)?.[1
 /** Also the side pages of a PDF: one whose PDF is an archive by now goes into it. */
 export const isOldNote = (relative) => (SIDE_PAGES.test(relative) || (OLD_NOTE.test(relative) && !relative.startsWith('.fanotes/'))) && !relative.startsWith(SHARED_INBOX)
 
+/** The name a note, its handwriting (`X.famd`) and the side pages of a PDF have in common. */
+const stemOf = (relative) => familyOf(relative).replace(/^\.fanotes\/pdf-side\/(.+)\.famd$/iu, '$1').replace(/\.(?:md|markdown|famd|pdf)$/iu, '').toLowerCase()
+const isInk = (relative) => /\.famd$/iu.test(relative)
+
+/** The old notes that have not synced, and what belongs to them: the loose handwriting of a new note, the note of new handwriting, the rest of a story. */
+export const newOldNotes = (entries, hasSynced) => {
+  const stems = new Set()
+  const inked = new Set()
+  for (const { path: relative } of entries) {
+    if (hasSynced(relative)) continue
+    stems.add(stemOf(relative))
+    if (isInk(relative)) inked.add(stemOf(relative))
+  }
+  return entries.filter(({ path: relative }) => !hasSynced(relative)
+    || (isInk(relative) || familyOf(relative) !== relative ? stems : inked).has(stemOf(relative)))
+}
+
+/** Looks up how the importer left a file. It names a note by its main file: handwriting waits as long as the note it is for. */
+export const leftOf = (left) => {
+  const waiting = new Map([...left].filter(([, { passing }]) => passing).map(([main, how]) => [stemOf(main), how]))
+  return (relative) => left.get(familyOf(relative)) ?? (isInk(relative) ? waiting.get(stemOf(relative)) : undefined)
+}
+
 /**
  * The one place that knows the importer: old-format notes in the folder become `.fanote` archives. The importer looks
  * through the folder by itself, so `mayConvert(path)` has the last word: it is asked right before a note (or a story

@@ -65,11 +65,17 @@ const run = async (format, restart) => {
       await owner.start()
       if (!await owner.penOn()) { if (!await owner.board()) await owner.open('Heft', 'Fach'); await owner.pen(true) }
     }
+    const arrives = Date.now() + ARRIVES_MS
     let there = null
     await until(async () => { there = await inFile(friend); return there?.all === COUNT }, 'the note at the friend', ARRIVES_MS).catch(() => undefined)
     ok('the friend has the note with all its handwriting', there?.all === COUNT && !there.twice, there ? `${there.all} strokes, ${there.twice} twice` : `no file (${inboxOf(friend).join(', ')})`)
     ok('and the pen was never put away', await owner.penOn())
-    if (format === 'pdf') { ok('the PDF is there too', inboxOf(friend).some((name) => /Heft\.pdf$/u.test(name))); return }
+    if (format === 'pdf') {
+      // A file of its own, sent after or before the handwriting: it has the rest of the same time.
+      const pdfThere = () => inboxOf(friend).some((name) => /Heft\.pdf$/u.test(name))
+      await until(pdfThere, 'the PDF at the friend', Math.max(0, arrives - Date.now())).catch(() => undefined)
+      ok('the PDF is there too', pdfThere()); return
+    }
 
     // Now the live session: it knows the strokes of the file that just went out.
     fronts[0].setRoomDelay(0)

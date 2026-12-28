@@ -1,6 +1,9 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 package ch.fasrv.fanotes.companion
 
+import ch.fasrv.fanotes.schulnetz.serializeGradeBook
+import ch.fasrv.fanotes.schulnetz.parseGradeBook
+import ch.fasrv.fanotes.schulnetz.GradeBook
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -16,6 +19,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -170,39 +175,80 @@ fun ArchivedSubjectsScreen(model: CompanionModel) {
     }
 }
 
+/**
+ * An own or collective mark's dialog: the course and school it was opened for, and the mark as it was then ([entry]
+ * holds it; nothing for a new one). [school] is not saved with the screen, it is found again by its ids.
+ */
+internal class GradeForm(val courseId: String, val collective: Boolean, val entry: GradeBook, val together: Boolean,
+    val schools: List<Pair<String, String>>, val school: SchoolView? = null)
+
+private val GradeFormSaver = listSaver<GradeForm?, String>(
+    save = { form -> form?.let { listOf(it.courseId, it.collective.toString(), serializeGradeBook(it.entry), it.together.toString()) + it.schools.flatMap { (slot, id) -> listOf(slot, id) } }.orEmpty() },
+    restore = { saved -> GradeForm(saved[0], saved[1].toBoolean(), parseGradeBook(saved[2]), saved[3].toBoolean(), saved.drop(4).chunked(2).map { it[0] to it[1] }) },
+)
+
+/** Holds the dialog of one mark, saved with the screen. What it returns opens it. */
 @Composable
-fun OwnGradeDialog(courseId: String, existing: OwnGrade?, onDismiss: () -> Unit, onSave: (OwnGrade) -> Unit) {
+internal fun rememberGradeForms(model: CompanionModel): (GradeForm) -> Unit {
+    var open by rememberSaveable(stateSaver = GradeFormSaver) { mutableStateOf<GradeForm?>(null) }
+    open?.let { form ->
+        val close = { open = null }
+        // False, and the dialog stays, when its school is not found or gone.
+        fun stored(save: (SchoolView) -> Boolean) = (model.viewOf(form)?.let(save) == true).also { if (it) close() }
+        if (form.collective) CollectiveGradeDialog(form.courseId, form.entry.collective.firstOrNull(), close) { grade -> stored { model.saveCollectiveGrade(grade, it) } }
+        else OwnGradeDialog(form.courseId, form.entry.own.firstOrNull(), close) { grade -> stored { model.saveOwnGrade(grade, it) } }
+    }
+    return { open = it }
+}
+
+@Composable
+fun OwnGradeDialog(courseId: String, existing: OwnGrade?, onDismiss: () -> Unit, onSave: (OwnGrade) -> Boolean) {
     var title by rememberSaveable { mutableStateOf(existing?.title.orEmpty()) }
     var mark by rememberSaveable { mutableStateOf(existing?.mark?.let { uiMark(it, 3) }.orEmpty()) }
     var weight by rememberSaveable { mutableStateOf(existing?.weight?.let { uiMark(it, 3) } ?: "1") }
     var date by rememberSaveable { mutableStateOf(existing?.date?.ifBlank { LocalDate.now().toString() } ?: LocalDate.now().toString()) }
+    val opened = rememberSaveable { arrayListOf(title, mark, weight, date) }
+    var discard by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    fun requestClose() { if (listOf(title, mark, weight, date) != opened) discard = true else onDismiss() }
     val number = parseMarkField(mark)
     val factor = parseWeightField(weight)
     val iso = parseGradeDate(date)
     val ready = number != null && factor != null && iso != null
-    AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.add_your_mark) else t(R.string.edit_your_mark)) }, text = {
-        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    AlertDialog(onDismissRequest = ::requestClose, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.add_your_mark) else t(R.string.edit_your_mark)) }, text = {
+        WithSaveError(failed) { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(t(R.string.counted_in_this_subject_your_promotion_points_an), style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(title, { title = it }, label = { Text(t(R.string.name)) }, singleLine = true, shape = MaterialTheme.shapes.small)
             OutlinedTextField(mark, { mark = it }, label = { Text(t(R.string.mark_1_to_6)) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             OutlinedTextField(weight, { weight = it }, label = { Text(t(R.string.weight_3)) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
             OutlinedTextField(date, { date = it }, label = { Text(t(R.string.date)) }, singleLine = true, supportingText = { Text(t(R.string.s_4_11_2026_or_2026_11_04)) })
-        }
+        } }
     }, confirmButton = {
         TextButton(onClick = {
-            onSave(OwnGrade(existing?.id ?: UUID.randomUUID().toString(), courseId, title.trim().ifBlank { t(R.string.own_mark) }, number!!, factor!!, iso!!))
+            failed = !onSave(OwnGrade(existing?.id ?: UUID.randomUUID().toString(), courseId, title.trim().ifBlank { t(R.string.own_mark) }, number!!, factor!!, iso!!))
         }, enabled = ready) { Text(t(R.string.save)) }
-    }, dismissButton = { TextButton(onClick = onDismiss) { Text(t(R.string.cancel)) } })
+    }, dismissButton = { TextButton(onClick = ::requestClose) { Text(t(R.string.cancel)) } })
+    if (discard) DiscardDialog(t(if (existing == null) R.string.discard_mark_title else R.string.discard_changes_title), { discard = false }) { discard = false; onDismiss() }
+}
+
+/** The fields of a mark's dialog, with what is said when Save could not store it. */
+@Composable
+private fun WithSaveError(failed: Boolean, fields: @Composable () -> Unit) = Column {
+    Box(Modifier.weight(1f, fill = false)) { fields() }
+    if (failed) Text(t(R.string.mark_not_saved), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
 }
 
 private data class PartDraft(val id: String, val title: String, val mark: String, val weight: String)
 
 @Composable
-fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismiss: () -> Unit, onSave: (CollectiveGrade) -> Unit) {
+fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismiss: () -> Unit, onSave: (CollectiveGrade) -> Boolean) {
     var title by rememberSaveable { mutableStateOf(existing?.title.orEmpty()) }
     var weight by rememberSaveable { mutableStateOf(existing?.weight?.let { uiMark(it, 3) } ?: "1") }
     var date by rememberSaveable { mutableStateOf(existing?.date?.ifBlank { LocalDate.now().toString() } ?: LocalDate.now().toString()) }
-    val drafts = remember {
+    val drafts = rememberSaveable(saver = listSaver<SnapshotStateList<PartDraft>, String>(
+        save = { list -> list.flatMap { listOf(it.id, it.title, it.mark, it.weight) } },
+        restore = { saved -> saved.chunked(4).map { PartDraft(it[0], it[1], it[2], it[3]) }.toMutableStateList() },
+    )) {
         mutableStateListOf<PartDraft>().apply {
             val seed = existing?.parts?.takeIf { it.isNotEmpty() }
             if (seed == null) {
@@ -213,6 +259,11 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
             }
         }
     }
+    fun typed() = arrayListOf(title, weight, date).apply { drafts.forEach { add(it.title); add(it.mark); add(it.weight) } }
+    val opened = rememberSaveable { typed() }
+    var discard by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    fun requestClose() { if (typed() != opened) discard = true else onDismiss() }
     val parts = drafts.mapNotNull { draft ->
         val mark = parseMarkField(draft.mark)
         val factor = parseWeightField(draft.weight)
@@ -221,8 +272,8 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
     val factor = parseWeightField(weight)
     val iso = parseGradeDate(date)
     val ready = title.isNotBlank() && parts.size >= 2 && parts.size == drafts.size && factor != null && iso != null
-    AlertDialog(onDismissRequest = onDismiss, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.collective_grade) else t(R.string.edit_collective_grade)) }, text = {
-        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    AlertDialog(onDismissRequest = ::requestClose, modifier = Modifier.imePadding(), shape = MaterialTheme.shapes.extraLarge, title = { Text(if (existing == null) t(R.string.collective_grade) else t(R.string.edit_collective_grade)) }, text = {
+        WithSaveError(failed) { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(t(R.string.partial_tests_combine_into_one_sammelnote_only_t), style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(title, { title = it }, label = { Text(t(R.string.name)) }, singleLine = true, shape = MaterialTheme.shapes.small)
             OutlinedTextField(date, { date = it }, label = { Text(t(R.string.date)) }, singleLine = true, shape = MaterialTheme.shapes.small)
@@ -239,12 +290,13 @@ fun CollectiveGradeDialog(courseId: String, existing: CollectiveGrade?, onDismis
             TextButton(onClick = { drafts.add(PartDraft(UUID.randomUUID().toString(), "", "", "1")) }) { Text(t(R.string.add_partial_test)) }
             val value = collectiveValue(parts)
             if (value != null) Text(t(R.string.counts_as, uiMark(value)), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
-        }
+        } }
     }, confirmButton = {
         TextButton(onClick = {
-            onSave(CollectiveGrade(existing?.id ?: UUID.randomUUID().toString(), courseId, title.trim(), iso!!, factor!!, parts))
+            failed = !onSave(CollectiveGrade(existing?.id ?: UUID.randomUUID().toString(), courseId, title.trim(), iso!!, factor!!, parts))
         }, enabled = ready) { Text(t(R.string.save)) }
-    }, dismissButton = { TextButton(onClick = onDismiss) { Text(t(R.string.cancel)) } })
+    }, dismissButton = { TextButton(onClick = ::requestClose) { Text(t(R.string.cancel)) } })
+    if (discard) DiscardDialog(t(if (existing == null) R.string.discard_mark_title else R.string.discard_changes_title), { discard = false }) { discard = false; onDismiss() }
 }
 
 @Composable

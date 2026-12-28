@@ -353,6 +353,12 @@ fun taskDraftDirty(
         notes != originalNotes || important != originalImportant || appointment != originalAppointment
 }
 
+/**
+ * A due task is in the calendar as well, as the event `hw:<task id>` (MANAGED_NOTES_MERGE.md). While the task is there,
+ * only the task is shown and opened.
+ */
+fun CalendarEvent.standsForTaskIn(tasks: List<HomeworkTask>): Boolean = isHomeworkEventId(id) && tasks.any { homeworkEventId(it.id) == id }
+
 fun agendaForDays(
     days: List<LocalDate>,
     snapshot: SchulnetzSnapshot,
@@ -411,7 +417,7 @@ fun agendaForDay(
                 listOf(room.takeIf { it.isNotBlank() }?.let { t(R.string.room_named, it) }.orEmpty(), event.teachers.joinToString(", ") { cleanSchulnetzText(it) }).filter { it.isNotBlank() }.joinToString(" · "), school = event)
         }
     val visibleCalendars = calendar.calendars.filter { it.visible }.map { it.id }.toSet()
-    val local = calendar.events.filter { it.calendarId in visibleCalendars && !(it.id.startsWith("hw:") && tasks.any { t -> "hw:${t.id}" == it.id }) }
+    val local = calendar.events.filter { it.calendarId in visibleCalendars && !it.standsForTaskIn(tasks) }
         .mapNotNull { event ->
             val (start, end) = calendarSpanOn(event, day, zone) ?: return@mapNotNull null
             AgendaEntry("local:${event.id}:$day", event.title, AgendaKind.Event, day,

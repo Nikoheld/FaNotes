@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package ch.fasrv.fanotes.companion
 
+import ch.fasrv.fanotes.schulnetz.GradeBook
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -317,6 +318,8 @@ private fun ScenarioRow(icon: androidx.compose.ui.graphics.vector.ImageVector, t
 fun CourseScreen(model: CompanionModel) {
     val official = remember(model.snapshot.grades, model.gradeBook, model.unrevealedIds, model.settings.guessGrades) { courseSummaries(model.snapshot.grades, hiddenTargetIds = model.hiddenGradeIds(), book = model.gradeBook) }
     val course = official.firstOrNull { it.courseId == model.focusCourseId }
+    // The dialogs of own and collective marks are held by the root, not by this page; a page shown without it holds them itself.
+    val openMark = LocalEntryForms.current.grade ?: rememberGradeForms(model)
     val courseStars = model.snapshot.starsByGradeKey().filter { it.courseId == model.focusCourseId }
     if (course == null && courseStars.isNotEmpty()) {
         // A grade that is not released yet and no visible mark: the course has nothing to calculate, only the notice.
@@ -345,10 +348,6 @@ fun CourseScreen(model: CompanionModel) {
     val outlook = remember(course.marks, course.courseId) { if (course in belowFour(listOf(course))) outlookFor(course) else null }
     var calculator by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
-    var addingOwn by remember { mutableStateOf(false) }
-    var editingOwn by remember { mutableStateOf<OwnGrade?>(null) }
-    var addingCollective by remember { mutableStateOf(false) }
-    var editingCollective by remember { mutableStateOf<CollectiveGrade?>(null) }
     var adjusting by remember { mutableStateOf<WeightedMark?>(null) }
     var customize by remember { mutableStateOf(false) }
     var confirmArchive by remember { mutableStateOf(false) }
@@ -360,6 +359,7 @@ fun CourseScreen(model: CompanionModel) {
     var weight by rememberSaveable { mutableStateOf("1") }
     val color = paletteColor(subjectColor(course.label, overrides = model.colors))
     val name = courseAlias(course.label, model.desk.courseAliases)
+    fun openForm(collective: Boolean, entry: GradeBook = GradeBook()) = model.listView.let { openMark(GradeForm(course.courseId, collective, entry, it.together, it.schools, it)) }
     ScreenList {
         item(key = "head") {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 14.dp), verticalAlignment = Alignment.Top) {
@@ -415,16 +415,16 @@ fun CourseScreen(model: CompanionModel) {
         }
         item(key = "scenarios") {
             Group {
-                ScenarioRow(Icons.Outlined.Edit, KitTone.Accent, t(R.string.your_marks), t(R.string.grades_own_sub), t(R.string.grades_add_short)) { editingOwn = null; addingOwn = true }
+                ScenarioRow(Icons.Outlined.Edit, KitTone.Accent, t(R.string.your_marks), t(R.string.grades_own_sub), t(R.string.grades_add_short)) { openForm(false) }
                 ownGrades.forEach { grade ->
                     FineDivider()
-                    OwnMarkRow(grade, decimals, onEdit = { editingOwn = grade; addingOwn = true }, onDelete = { model.deleteOwnGrade(grade.id) })
+                    OwnMarkRow(grade, decimals, onEdit = { openForm(false, GradeBook(own = listOf(grade))) }, onDelete = { model.deleteOwnGrade(grade.id) })
                 }
                 FineDivider()
-                ScenarioRow(Icons.Outlined.Checklist, KitTone.Accent, t(R.string.collective_grades), t(R.string.grades_collective_sub), t(R.string.grades_add_short)) { editingCollective = null; addingCollective = true }
+                ScenarioRow(Icons.Outlined.Checklist, KitTone.Accent, t(R.string.collective_grades), t(R.string.grades_collective_sub), t(R.string.grades_add_short)) { openForm(true) }
                 collectiveGrades.forEach { grade ->
                     FineDivider()
-                    CollectiveMarkRow(grade, decimals, onEdit = { editingCollective = grade; addingCollective = true }, onDelete = { model.deleteCollectiveGrade(grade.id) })
+                    CollectiveMarkRow(grade, decimals, onEdit = { openForm(true, GradeBook(collective = listOf(grade))) }, onDelete = { model.deleteCollectiveGrade(grade.id) })
                 }
                 FineDivider()
                 ScenarioRow(Icons.Outlined.TrendingUp, KitTone.Warning, t(R.string.what_if), t(R.string.grades_whatif_sub), t(R.string.grades_add_short)) { adding = true }
@@ -483,14 +483,6 @@ fun CourseScreen(model: CompanionModel) {
     }
     versions?.let { track -> GradeVersionSheet(track, decimals, track.targetIds().any { model.isUnrevealed(it) }) { versions = null } }
     // Each dialog keeps the school it was opened for: another one may be chosen while it is open.
-    if (addingOwn) {
-        val school = remember { model.listView }
-        OwnGradeDialog(course.courseId, editingOwn, { addingOwn = false; editingOwn = null }) { grade -> model.saveOwnGrade(grade, school); addingOwn = false; editingOwn = null }
-    }
-    if (addingCollective) {
-        val school = remember { model.listView }
-        CollectiveGradeDialog(course.courseId, editingCollective, { addingCollective = false; editingCollective = null }) { grade -> model.saveCollectiveGrade(grade, school); addingCollective = false; editingCollective = null }
-    }
     adjusting?.let { mark ->
         val school = remember { model.listView }
         GradeAdjustmentDialog(mark, decimals, model.gradeBook.adjustments.firstOrNull { it.targetId == mark.targetId }, { adjusting = null }, { model.saveGradeAdjustment(it, school); adjusting = null }, { model.restoreGradeAdjustment(mark.targetId, school); adjusting = null })
