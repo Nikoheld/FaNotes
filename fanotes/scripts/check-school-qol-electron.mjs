@@ -200,8 +200,10 @@ try {
     const counter = page.locator('.wm-find-count')
     await page.keyboard.press('Control+Home')
     await page.keyboard.press('Control+f')
-    await query.waitFor()
+    // Typed at once, as a quick hand does: no letter may get lost.
     await page.keyboard.type('Hund')
+    await query.waitFor()
+    ok('story: what is typed right after Ctrl+F is all in the field', await query.inputValue() === 'Hund', await query.inputValue())
     await page.keyboard.press('Enter')
     await sleep(200)
     ok('story: the first Enter goes to the first match', await counter.innerText() === '1 von 3', await counter.innerText())

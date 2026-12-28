@@ -125,6 +125,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   /** The small in-app dialog for footnote and comment text (window.prompt does not exist in Electron). */
   const [noteDialog, setNoteDialog] = useState<{ kind: 'footnote' | 'comment'; text: string; selection: commands.EditorState['selection'] } | null>(null)
   const findInput = useRef<HTMLInputElement>(null)
+  const [findAsked, setFindAsked] = useState(0)
   const [find, setFind] = useState<FindState>({ open: false, replace: false, query: '', replacement: '', caseSensitive: false, wholeWord: false, regex: false })
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved')
   const [caretOn, setCaretOn] = useState(true)
@@ -614,8 +615,10 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     const marked = controller && !isCollapsed(controller.state.selection) ? commands.selectedText(controller.state) : ''
     const query = marked.trim() && marked.length <= 200 && !marked.includes('\n') ? marked : null
     setFind((value) => ({ ...value, open: true, replace, ...(query && query !== value.query ? { query, regex: false } : {}) }))
-    window.requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select() })
+    setFindAsked((value) => value + 1)
   }
+  // With the drawing of the bar, before the next key: a frame later it would select, and so lose, what is typed quickly.
+  useLayoutEffect(() => { if (findAsked) { findInput.current?.focus(); findInput.current?.select() } }, [findAsked])
   const closeFind = () => { setFind((value) => ({ ...value, open: false })); refocus() }
 
   // ── Keyboard ───────────────────────────────────────────────────────────
