@@ -2,9 +2,11 @@
 
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
+const { spawn } = require('node:child_process')
+const { once } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
-const { ENGINE, createNativeOcrHost, nativeOcrExecutable, nativeOcrRuntime } = require('../electron/native-ocr.cjs')
+const { ENGINE, createFrameReader, createNativeOcrHost, encodeFrame, nativeOcrExecutable, nativeOcrRuntime } = require('../electron/native-ocr.cjs')
 
 const root = path.resolve(__dirname, '..')
 const read = (...parts) => fs.readFileSync(path.join(root, ...parts), 'utf8')
@@ -129,6 +131,22 @@ async function main() {
   // optimization level alone already moves them by about 5e-6.
   assert.equal(largest, 0, `fanotes-ort differs from onnxruntime-node by ${largest}`)
   host.stop()
+
+  // The app was killed while a line is read: all three pipes close at once. The committed sidecar ends with
+  // its own status (74, nobody takes the reply), not with a crash inside ONNX Runtime.
+  const orphan = spawn(executable, ['--model', model.path, '--size', String(model.size), '--sha256', model.sha256, '--runtime', runtime], { stdio: 'pipe' })
+  const ended = once(orphan, 'exit')
+  orphan.stdin.on('error', () => {})
+  const line = (width) => encodeFrame({ id: String(width), width, height: 128, threads: 2 }, Buffer.from(strokes(width).buffer))
+  const loaded = new Promise((resolve, reject) => {
+    orphan.stdout.on('data', createFrameReader(resolve, reject))
+    orphan.once('exit', (code, signal) => reject(new Error(`the sidecar ended early: ${signal ?? code}`)))
+  })
+  orphan.stdin.write(line(333))
+  await loaded
+  await new Promise((resolve) => { orphan.stdin.write(line(4000), resolve) })
+  for (const pipe of [orphan.stdout, orphan.stderr, orphan.stdin]) pipe.destroy()
+  assert.deepEqual(await ended, [74, null], 'the sidecar ends cleanly when the app dies during a line')
 
   // The SHA-256 gate: weights that do not match the manifest never reach a session.
   const tampered = createNativeOcrHost({ executable, runtime, model: { ...model, sha256: `${model.sha256[0] === '0' ? '1' : '0'}${model.sha256.slice(1)}` } })

@@ -108,6 +108,7 @@ const world = (change = {}) => {
     save: (state) => { w.saved = structuredClone(state) },
     notes: () => w.notes,
     writeNotes: () => {},
+    handOver: async (version) => { did.push(`hand over ${version}`); if (w.handOverFails) throw new Error('no sudo') },
     sha256: async (file) => w.files.get(file) ?? '',
     download: async (tag, name, directory) => { did.push(`download ${name}`); w.files.set(`${directory}/${name}`, w.badDownload === name ? 'sha256:bad' : `sha256:${hash(name)}`) },
     text: async () => sums,
@@ -135,10 +136,22 @@ test('one command: start, verify, upload both apps, update e2e, report', async (
   assert.deepEqual(playSteps(w), ['play fanotes dry run', 'play kantiplus dry run', 'play fanotes commit', 'play kantiplus commit'])
   assert.match(result.line, /^RELEASED 2026\.12\.1-beta\.11: 13 assets verified, Play internal: fanotes 51100061, kantiplus 51100061, update e2e ok, \d+:\d\d min/u)
   assert.equal(w.saved.done, true)
+  assert.deepEqual(w.did.filter((entry) => entry.startsWith('hand over')), [`hand over ${VERSION}`], 'the website gets the new list, once')
+  assert.ok(w.did.indexOf(`hand over ${VERSION}`) < w.did.indexOf('play fanotes dry run'))
   // The same command again changes nothing.
   const before = w.did.length
   await finish(w.io, w.saved, { start: true, commit: true })
   assert.deepEqual(w.did.slice(before), [])
+})
+
+test('a website that cannot be reached does not stop the release', async () => {
+  const w = world()
+  w.handOverFails = true
+  const lines = []
+  w.io.log = (line) => lines.push(line)
+  await finish(w.io, {}, { start: true, commit: true })
+  assert.equal(w.saved.done, true)
+  assert.ok(lines.some((line) => /not handed over \(no sudo\).*hand-over-releases\.mjs --expect 2026\.12\.1-beta\.11/u.test(line)), lines.join('\n'))
 })
 
 test('without --commit nothing is published on Play', async () => {
@@ -148,6 +161,7 @@ test('without --commit nothing is published on Play', async () => {
   assert.match(result.line, /^CHECKED .*dry run only/u)
   assert.notEqual(w.saved.done, true)
   assert.ok(!w.did.includes('workflow run alpha.yml'))
+  assert.ok(!w.did.some((entry) => entry.startsWith('hand over')))
 })
 
 test('checks: a red one stops, others are left to the release itself', async () => {

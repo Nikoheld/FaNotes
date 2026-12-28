@@ -37,8 +37,11 @@ on:
       - 'fanotes/scripts/check-old-name-electron.mjs'
       - 'fanotes/scripts/check-rename-heading-electron.mjs'
       - 'fanotes/scripts/check-save-follows-rename-electron.mjs'
+      - 'fanotes/scripts/check-rename-keeps-input-electron.mjs'
       - 'fanotes/scripts/check-two-apps-tasks-electron.mjs'
       - 'fanotes/scripts/check-school-pages-electron.mjs'
+      - 'fanotes/scripts/check-calendar-any-week-electron.mjs'
+      - 'fanotes/scripts/check-school-qol-electron.mjs'
       - 'fanotes/scripts/check-typed-text-kept-electron.mjs'
       - 'fanotes/scripts/check-list-arrival-electron.mjs'
       - 'fanotes/scripts/check-late-note-writes-electron.mjs'
@@ -93,10 +96,16 @@ on:
       - 'fanotes/scripts/check-figure-room-electron.mjs'
       - 'fanotes/src/lib/inkStamp.ts'
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
+      - 'fanotes/scripts/check-lasso-colours-electron.mjs'
+      - 'fanotes/scripts/check-lasso-two-devices-electron.mjs'
+      - 'fanotes/scripts/check-tool-width-keys-electron.mjs'
+      - 'fanotes/scripts/check-pen-keys-at-once-electron.mjs'
+      - 'fanotes/scripts/check-pen-one-bar-electron.mjs'
       - 'fanotes/scripts/check-pen-escape-electron.mjs'
       - 'fanotes/scripts/check-pen-menus-pdf-page-electron.mjs'
       - 'fanotes/scripts/check-picture-note-ink-electron.mjs'
       - 'fanotes/scripts/check-pdf-zoom-kept-electron.mjs'
+      - 'fanotes/scripts/check-second-pane-pdf-electron.mjs'
       - 'fanotes/scripts/check-page-sideways-electron.mjs'
       - 'fanotes/scripts/check-page-reading-battery-electron.mjs'
       - 'fanotes/src/lib/useBackgroundReading.ts'
@@ -235,7 +244,7 @@ jobs:
       # Every shard reports, so one run shows everything that is broken.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:

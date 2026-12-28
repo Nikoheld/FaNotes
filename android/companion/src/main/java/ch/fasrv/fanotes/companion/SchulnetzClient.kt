@@ -301,8 +301,9 @@ class SchulnetzClient(
         return body.takeIf { code in 200..299 }
     }
 
-    fun status(session: SchoolAuth): SchulnetzLinkState {
-        val (code, body) = fanotes("GET", "/status", session, null)
+    /** [quick]: something the user waits for must not hang on it. */
+    fun status(session: SchoolAuth, quick: Boolean = false): SchulnetzLinkState {
+        val (code, body) = fanotes("GET", "/status", session, null, if (quick) quickHttp else http)
         if (code == 404) return SchulnetzLinkState(reachable = false)
         if (code !in 200..299) throw SchulnetzHttpException(code, errorMessage(body, code))
         return parseStatus(body)

@@ -1,0 +1,9 @@
+# For `heavy --cached` on the shared computer (see `heavy-cache --help`): folders git ignores.
+# "with": checks read it, so its content counts. "without": it cannot change the result of a check.
+# A folder missing here means: the command is not cached, and says so.
+without .scratch
+without .fanotes-build-cache
+with dist
+with fanotes/public/glyphenwerk
+with fanotes/public/spell
+with fanotes/dist

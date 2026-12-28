@@ -18,6 +18,7 @@ starts and starts them again when the release is verified or has stopped.
 | --- | --- |
 | `finish-beta.mjs --commit` | finishes the current release, or with `--run <id>` a given Alpha run |
 | `finish-beta.mjs --run <id>` | the same as a dry run: nothing is published on Play |
+| `hand-over-releases.mjs --expect <version>` | gives the website the new release list at once (`finish-beta.mjs` does it; run it by hand after a stable) |
 | `checks.mjs [--sha <commit>] [--wait <min>]` | is this commit green? |
 | `notes.mjs --out <dir>` | writes the Play texts and the GitHub notes since the last release, to read or edit before the start |
 

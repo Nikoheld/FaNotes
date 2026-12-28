@@ -767,6 +767,11 @@ html.is-touch-input .ribbon button[data-tooltip]::after { content: none; }
 .subject-book-pdf-toolbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow: hidden; }
 .subject-book-pdf-toolbar .pdf-note-toolbar { position: static; top: auto; width: auto; max-width: none; margin: 0; flex: 1 1 auto; min-width: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; color: var(--text); }
 .subject-book-pdf-toolbar .pdf-note-toolbar { flex-wrap: nowrap; padding: 0; overflow: auto hidden; }
+/* In a narrow pane the row scrolls; its groups keep their width instead of lying on top of each other. */
+.subject-book-pdf-toolbar .pdf-note-toolbar > * { flex: none; }
+.subject-book-pdf-toolbar .pdf-note-toolbar > .pdf-note-identity { flex: 0 1 auto; min-width: 24px; overflow: hidden; }
+/* The number of pages is in the pager too, as in the main pane; cut off, only its first digits were left. */
+.subject-book-pdf-toolbar .pdf-note-identity strong + small { display: none; }
 .subject-book-pdf-toolbar .pdf-note-identity strong { color: var(--text); }
 .subject-book-pdf-toolbar .pdf-note-identity small,
 .subject-book-pdf-toolbar .pdf-note-pager span { color: var(--text-muted); }
@@ -3978,6 +3983,15 @@ label.cal-icon { position: relative; }
 /* When the bar needs a second row, new, export and import go there together. */
 .cal-actions { display: flex; align-items: center; gap: 6px; }
 @container caltoolbar (max-width: 1040px) { .cal-toolbar .cal-primary > span { display: none; } .cal-toolbar .cal-views button { padding: 0 6px; } }
+/* The longest title ("Mo., 28. Dez. – So., 3. Jan.") does not fit in one row with the rest: the break is always in front of the views, so no button is left alone below. */
+@container caltoolbar (max-width: 900px) {
+  .cal-toolbar::after { content: ""; order: 1; flex: 0 0 100%; margin-top: -6px; }
+  .cal-toolbar > .cal-views, .cal-toolbar > .cal-actions { order: 2; }
+}
+@container caltoolbar (max-width: 400px) {
+  .cal-toolbar > .cal-views { flex: 1; }
+  .cal-toolbar .cal-views button { flex: 1 0 auto; padding: 0 3px; }
+}
 .cal-scope { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 6px 0 2px; border: 0; font-size: 12px; }
 .cal-rule-choice { display: flex; flex-wrap: wrap; gap: 6px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-card); font-size: 12px; }
 .cal-rule-choice p { flex-basis: 100%; margin: 0; }

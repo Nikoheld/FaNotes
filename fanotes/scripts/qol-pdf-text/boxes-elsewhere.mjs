@@ -3,12 +3,12 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 
-const names = ['Kiste davor', 'Kiste danach', 'Kiste andere', 'Kiste zug', 'Kiste wechsel', 'Kiste start', 'Kiste vor', 'Kiste still']
+const names = ['Kiste davor', 'Kiste danach', 'Kiste andere', 'Kiste zug', 'Kiste wechsel', 'Kiste start', 'Kiste vor', 'Kiste still', 'Kiste name']
 export const seed = ({ at, famd, box }) => { for (const name of names) fs.writeFileSync(at(`${name}.famd`), famd(`# ${name}\n\nText.\n`, [box('box-a', 'Eins', 0.4), box('box-b', 'Zwei', 0.6)])) }
 
 export default async (tools) => {
   let { page } = tools
-  const { arrive, read, serializeFamd, until, sleep, openFile, restart } = tools
+  const { arrive, read, rename, serializeFamd, until, sleep, openFile, restart } = tools
   const shown = async () => (await page.locator('.note-text-field').evaluateAll((nodes) => nodes.map((node) => node.innerText.trim()))).sort().join()
   const stored = (name) => (read(`${name}.famd`).payload.textFields ?? []).map(({ text }) => text).sort().join()
   const both = (name, want, what) => until(async () => await shown() === want && stored(name) === want, what, 6000).catch(async (error) => { throw new Error(`${name}: ${error.message}: shown ${await shown()}, stored ${stored(name)}`) })
@@ -78,6 +78,13 @@ export default async (tools) => {
   await page.keyboard.press('Control+z')
   await sleep(1200)
   assert.ok(Math.abs(placed().x - 0.1) < 0.001, `the place the others chose stays (${placed().x})`)
+
+  // Renamed after a box was taken off: the step belongs to the note, and the box comes back into its file.
+  await open('Kiste name')
+  await remove('Kiste name', 'Zwei')
+  await rename('Kiste name.famd', 'Kiste neu')
+  await page.keyboard.press('Control+z')
+  await both('Kiste neu', 'Eins,Zwei', 'the box is back in the renamed note')
 
   // Another note and back, meanwhile changed: no step is left, nothing comes back.
   await open('Kiste wechsel')

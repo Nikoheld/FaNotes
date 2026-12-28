@@ -134,6 +134,12 @@ try {
     return { zoom, offset, plane: readUsedSheetZoom(plane), editor: readUsedSheetZoom(editor) }
   }
 
+  // The checks of text, ruling and ink all measure with this function, and most of them only ask whether a layer moved. The sign
+  // says to which side: the first layer 30 px right of the second and 12 px below it is +30, +12, and the other way round.
+  const at = (left, top) => ({ getBoundingClientRect: () => ({ left, top }) })
+  assert.deepEqual(sheetLayerOriginOffset(at(130, 52), at(100, 40)), { x: 30, y: 12 }, 'the first layer lies right of and below the second')
+  assert.deepEqual(sheetLayerOriginOffset(at(100, 40), at(130, 52)), { x: -30, y: -12 }, 'the first layer lies left of and above the second')
+
   const atOne = measure(1)
   const atTwo = measure(2)
   console.log(JSON.stringify({ atOne, atTwo }))

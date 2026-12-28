@@ -18,6 +18,7 @@ import { handleWorkRequestsRequest } from './work-requests-api.mjs'
 import { handleSyncRequest, setAccountDeletedHook } from './sync-api.mjs'
 import { credentialOr } from './credentials.mjs'
 import { handleAiProxyRequest } from './ai-proxy.mjs'
+import { createAddonStore } from './addon-store.mjs'
 import { accountDeletionHook, createSchulnetzRuntime } from './schulnetz-api.mjs'
 import { createMensa } from './mensa.mjs'
 import { createClassTimetables } from './class-timetables.mjs'
@@ -25,7 +26,7 @@ import { createWebPush } from './web-push.mjs'
 import { createKantiWebApi, createKantiWebAppRoutes, createKantiWebStore } from './kanti-web-api.mjs'
 import { languageForRequest, localizeExactText, localizeResponse } from './i18n.mjs'
 import { createAnalyticsService } from './analytics.mjs'
-import { describeGithubRelease, loadGithubReleases, pickGithubPackage } from './github-release.mjs'
+import { describeGithubRelease, githubReleaseStatus, loadGithubReleases, pickGithubPackage } from './github-release.mjs'
 import { startSystemdWatchdog } from './systemd-notify.mjs'
 import { readBackupStatus } from './backup-status.mjs'
 import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
@@ -339,10 +340,6 @@ const RELEASE_STATE_DIR = resolve(process.env.FANOTES_RELEASE_STATE_DIR || ANALY
 const releaseCache = createReleaseCache(discoverReleases, 5 * 60 * 1000, Date.now, {
   persist: createReleaseListStore(RELEASE_STATE_DIR, { fs, join }),
 })
-
-// The updater's release list, the last good one kept while GitHub fails. loadGithubReleases decides how often GitHub is
-// asked (every 2 minutes); this cache only saves rebuilding the answer, so a new release shows up within 2.5 minutes.
-const releaseFeedCache = createReleaseCache(async () => buildReleaseFeed(await loadGithubReleases()), 30 * 1000, Date.now)
 
 /** The release the download buttons lead to (GitHub), in the form of the share's releases; null when GitHub has none. */
 const githubRelease = async () => {
@@ -735,6 +732,7 @@ const API_HANDLERS = [
   handleDiagnosticsRequest,
   handleWorkRequestsRequest,
   handleAiProxyRequest,
+  createAddonStore({ ask: process.env.NODE_ENV === 'production' && process.env.FANOTES_TEST_RUN !== '1' }),
 ]
 
 const server = createServer(async (request, response) => {
@@ -808,7 +806,7 @@ const server = createServer(async (request, response) => {
         status: 'ok',
         version,
         windowsVersion,
-        ...(viaProxy ? {} : { backup }),
+        ...(viaProxy ? {} : { backup, releaseList: githubReleaseStatus() }),
         ...(kanti && !viaProxy ? { schulnetz: { status: kanti.status, reason: kanti.reason, needsReauth: kanti.gradeChecks.needsReauth, gradeCheckMaxAgeSeconds: kanti.gradeChecks.maxAgeSeconds, overdue: kanti.gradeChecks.overdue, slaSeconds: kanti.slaSeconds, pollErrors: kanti.pollErrors, push: { p50LatencyMs: kanti.pushes24h.p50LatencyMs, p95LatencyMs: kanti.pushes24h.p95LatencyMs, maxLatencyMs: kanti.pushes24h.maxLatencyMs, overdue: kanti.pushes24h.overdue } } } : {}),
       })
       return
@@ -828,7 +826,7 @@ const server = createServer(async (request, response) => {
       }
       let feed
       try {
-        feed = await releaseFeedCache.get('github-feed')
+        feed = buildReleaseFeed(await loadGithubReleases())
       } catch {
         json(response, 503, { error: 'Die Release-Liste ist vorübergehend nicht verfügbar.' }, {}, false)
         return

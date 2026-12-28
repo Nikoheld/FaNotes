@@ -22,7 +22,14 @@ const dbus = require('./dbus-lite.cjs')
 const service = require('./os-search-service.cjs')
 
 const VAULT = 'a1'.repeat(16)
-const tmp = () => fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ossearch-'))
+// Every folder goes when the tests end, also when one of them failed.
+const folders = []
+process.on('exit', () => { for (const folder of folders) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }) })
+const tmp = () => {
+  const folder = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-ossearch-'))
+  folders.push(folder)
+  return folder
+}
 const doc = (notePath, title, ...texts) => ({ path: notePath, title, units: texts.map((text, index) => ({ kind: index ? 'ink' : 'note', source: index ? 'transcript' : 'text', text })) })
 
 // ── deep links ──────────────────────────────────────────────────────────────

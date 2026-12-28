@@ -198,10 +198,9 @@ class PlannerTwoDeviceSyncTest {
             opened += this
         }
 
+        /** The sign-in starts the first cycle by itself: waits until that cycle has ended, well or with an error. */
         private suspend fun settle() {
-            withTimeout(120_000) { while (engine.state.value.status == SyncStatus.SYNCING || (engine.state.value.lastSyncAt == null && engine.state.value.error == null && engine.state.value.status != SyncStatus.IDLE)) delay(10) }
-            delay(50)
-            withTimeout(120_000) { while (engine.state.value.status == SyncStatus.SYNCING) delay(10) }
+            withTimeout(120_000) { while (engine.state.value.status == SyncStatus.SYNCING || (engine.state.value.lastSyncAt == null && engine.state.value.error == null)) delay(10) }
         }
 
         fun register(email: String) = runBlocking { engine.register(email, password); settle() }

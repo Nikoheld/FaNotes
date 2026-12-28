@@ -8,8 +8,8 @@
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createProfile, createReporter, sleep, startSite, startSyncFront, until } from './lib/desktop-flow.mjs'
-import { Device, acceptShare, shareWith } from './lib/share-device.mjs'
+import { createProfile, createReporter, sleep, startSite, startSyncFront, still, until } from './lib/desktop-flow.mjs'
+import { Device, acceptShare, openShared, shareWith } from './lib/share-device.mjs'
 import { registerAccount } from './lib/user-share-steps.mjs'
 
 const { emptyFamdPayload, parseFamd, serializeFamd, stripFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
@@ -63,9 +63,10 @@ const run = async (format, part) => {
     const row = page.locator('.backup-browser .bb-pane--notes .bb-note', { hasText: 'Heft' }).first()
     await row.waitFor({ timeout: 20_000 }); await row.click()
     await page.waitForSelector('.backup-browser .bb-entry', { timeout: 15_000 })
-    await sleep(800)
+    const list = () => page.locator('.backup-browser .bb-entry').allInnerTexts().then((rows) => rows.join('|'))
+    await still(list, 300, 800)
     await page.locator('.backup-browser .bb-chips button', { hasText: /Version|Automatisch/u }).first().click().catch(() => undefined)
-    await page.locator('.backup-browser .bb-entry').last().click(); await sleep(1200)
+    await page.locator('.backup-browser .bb-entry').last().click(); await still(() => page.locator('.backup-browser').innerText(), 400, 1200)
     await page.locator('.backup-browser .bb-footer button', { hasText: 'Wiederherstellen…' }).click()
     await page.locator('.backup-browser .bb-footer button', { hasText: 'Ja, wiederherstellen' }).click()
     await until(async () => !await page.locator('.backup-browser .bb-footer button', { hasText: 'Ja, wiederherstellen' }).count() || await page.locator('.backup-browser .bb-notice').count(), 'the restore ends', 40_000).catch(() => undefined)
@@ -84,7 +85,8 @@ const run = async (format, part) => {
     await owner.draw(520, 330, 1)
     await everywhere('the owner wrote, the version before is kept', COUNT + 1, [owner])
     // The page gets taller: strokes of the old version are fractions of another page.
-    await owner.type(`\n${Array.from({ length: 40 }, (_, line) => `Zeile ${line + 1}`).join('\n')}`); await sleep(2500)
+    await owner.type(`\n${Array.from({ length: 40 }, (_, line) => `Zeile ${line + 1}`).join('\n')}`)
+    await until(async () => !await hasOldText(owner), 'the lines are in the file', 2500).catch(() => undefined)
     await owner.pen(true)
     if (part === 'nobody') {
       // The dialog of another note lists the notes with a backup.
@@ -94,16 +96,16 @@ const run = async (format, part) => {
       await owner.page.keyboard.press('Escape'); await sleep(500)
     }
     const mayEdit = part !== 'read' && part !== 'offer'
-    const friendOpens = async () => { await friend.page.locator('.shared-with-me__item').first().click(); await sleep(5000); if (mayEdit) await friend.pen(true) }
+    const friendOpens = async () => { await openShared(friend); if (mayEdit) await friend.pen(true) }
     await shareWith(owner, 'ben.k', mayEdit)
     if (part === 'offer') {
       ok('not accepted yet: the older version is restored', !await restoreOldest())
-      await acceptShare(friend); await sleep(4000); await friendOpens(); await owner.pen(true)
+      await acceptShare(friend); await friendOpens(); await owner.pen(true)
       await everywhere('accepted afterwards: both have that version', COUNT, [owner, friend])
       await texts('with its text', true, [owner, friend])
       return
     }
-    await acceptShare(friend); await sleep(4000)
+    await acceptShare(friend)
     await friendOpens(); await owner.pen(true)
     await (mayEdit ? friend : owner).draw(520, 600, 3)
     await everywhere('open together', COUNT + 4, [owner, friend])
@@ -116,7 +118,7 @@ const run = async (format, part) => {
       const said = await restoreOldest()
       ok('restoring an older version is refused, and the dialog says why', REFUSED.test(said), said)
       front.setOnline(true); await sleep(35_000)
-      await friendOpens(); await owner.pen(true)
+      await friendOpens(); await sleep(5000); await owner.pen(true)
       await everywhere('connected again, nothing changed', COUNT + 4, [owner, friend])
       await texts('the text is the one from before', false, [owner, friend])
       return
@@ -204,7 +206,7 @@ const run = async (format, part) => {
     await (mayEdit ? friend : owner).draw(520, 330, 1)
     await everywhere('writing goes on', count + 1, [owner, friend])
     await friend.open('Privat'); await owner.open('Andere'); await sleep(4000)
-    await owner.open('Heft', 'Fach'); await friendOpens(); await owner.pen(true)
+    await owner.open('Heft', 'Fach'); await friendOpens(); await sleep(5000); await owner.pen(true)
     await everywhere('opened again by both, still the same', count + 1, [owner, friend])
     await textIs('also the text', true)
   } catch (error) {

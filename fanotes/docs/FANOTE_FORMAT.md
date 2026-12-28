@@ -515,6 +515,13 @@ Non-fatal **warnings** tell the app to rewrite the manifest on the next save:
 - `hash-mismatch` and `content-hash-mismatch`: someone edited `note.md` inside an archive tool. CRC-32 still
   proves the bytes are intact, so this is a user edit, not damage, and the app takes it as the new content.
 
+**A listed entry that is missing** (`listed-entry-missing`, other than `preview.pdf`) is the exception. FaNotes writes the
+list anew with every change, so another program took that part out, and the list is the only trace of it. The desktop opens
+the note and writes nothing (no new list, no preview) until the note is edited. The edit then looks for the part, by its
+SHA-256, in the kept versions and puts it back; without one, the note is saved with what it has. An open working copy that
+still has the part puts it back. A kept version (7.4) lists what it really holds, so it can always be read again. The web app
+and the AI access do not write into such a note.
+
 Extraction to a working copy writes only validated names below the session directory. Names are compared after
 NFC and case folding, and files are created with `O_EXCL`/no-follow (the desktop's existing `atomicWrite`
 flags). That is the zip-slip protection on top of the name rules.

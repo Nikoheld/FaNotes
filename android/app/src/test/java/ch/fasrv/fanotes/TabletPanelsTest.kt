@@ -1396,6 +1396,170 @@ class TabletPanelsTest {
         assertTrue("still open with the text", seen().any { typed(it) == "mathe" })
     }
 
+    // ---- the small steps of the school pages ----
+
+    /** The dates a dialog shows in its fields. */
+    private fun datesTyped() = seen().filter { it.window == windows().last() }.mapNotNull { typed(it) }.filter { Regex("""\d{4}-\d\d-\d\d""").matches(it) }
+
+    @Test
+    fun aNewEventIsOnTheDayThatIsShown() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        tap("Tag")
+        // The other arrow belongs to the small month at the side.
+        repeat(3) { seen().filter { "›" in it.says() }.maxByOrNull { it.box.left }!!.let { tap(it.box.center.x, it.box.center.y) } }
+        tap("Neuer Termin")
+        val wanted = java.time.LocalDate.now().plusDays(3).toString()
+        settle("the dialog with $wanted, it has ${datesTyped()}") { datesTyped().firstOrNull() == wanted }
+    }
+
+    @Test
+    fun aNewEventStartsNowAndNeverSlipsPastTheShownDay() {
+        val day = java.time.LocalDate.of(2026, 9, 16)
+        assertEquals("2026-09-16T10:15", newEventStart(day, day.atTime(10, 8)).toString())
+        assertEquals("2026-09-24T10:15", newEventStart(day.plusDays(8), day.atTime(10, 8)).toString())
+        assertEquals("2026-09-24T23:45", newEventStart(day.plusDays(8), day.atTime(23, 56)).toString())
+        assertEquals("2026-09-17T00:00", newEventStart(day, day.atTime(23, 56)).toString())
+    }
+
+    @Test
+    fun theSearchOfTheCalendarGoesToAMatchWeeksAway() {
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("calendar")
+        val far = java.time.LocalDate.now().plusDays(70)
+        model.addCalendarEvent("Zahnarzt", far.toString(), model.calendar.value.calendars.first().id, "none", "10:00")
+        settle("the event") { model.calendar.value.events.size == 1 }
+        tap("Woche")
+        val heading = ch.fasrv.fanotes.desk.calendarHeading("week", far)
+        assertFalse("not there yet", heading in texts())
+        tap("Termine suchen")
+        settle("the search ready") { typingField() != null }
+        type("zahn")
+        find("Keine Treffer in diesem Zeitraum.")
+        tap("Zum nächsten Treffer")
+        settle("the week of the match") { heading in texts() }
+        find("Zahnarzt")
+        assertFalse("Zum nächsten Treffer" in texts())
+        tap("Heute")
+        settle("this week again") { heading !in texts() }
+        // The key of the keyboard does the same.
+        val field = seen().first { typed(it) == "zahn" }
+        tap(field.box.center.x, field.box.center.y)
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the week of the match with Enter") { heading in texts() }
+    }
+
+    @Test
+    fun theNextMatchIsTheNearestOne() {
+        val event = ch.fasrv.fanotes.desk.CalendarEvent("e", "c", "Probe", "2026-10-05T10:00", "2026-10-05T11:00")
+        val week = ch.fasrv.fanotes.desk.calendarRange("week", java.time.LocalDate.of(2026, 9, 16))
+        val later = event.copy(id = "l", start = "2026-11-02T10:00", end = "2026-11-02T11:00")
+        val before = event.copy(id = "b", start = "2026-06-01T10:00", end = "2026-06-01T11:00")
+        assertEquals("2026-10-05", nextCalendarMatch(listOf(later, event, before), week)?.first.toString())
+        assertEquals("2026-06-01", nextCalendarMatch(listOf(before), week)?.first.toString())
+        assertEquals("2026-09-23", nextCalendarMatch(listOf(event.copy(start = "2026-01-07T10:00", end = "2026-01-07T11:00", recurrence = "weekly")), week)?.first.toString())
+        assertNull(nextCalendarMatch(emptyList(), week))
+    }
+
+    @Test
+    fun aTapOnATaskInTheWeekOpensItInSight() {
+        val today = java.time.LocalDate.now().toString()
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz").let { list -> list.copy(tasks = list.tasks.map { it.copy(dueDate = today) }) }))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        settle("the task") { shownTasks() == setOf("Aufsatz") }
+        // The first of the two is in the week, the second in the list.
+        reach("Woche").let { tap(it.box.center.x, it.box.center.y) }
+        rest(300)
+        val screen = activity.window.decorView.height
+        // Only what is on the screen: a box below its edge is empty.
+        fun chip() = seen().filter { "Aufsatz" in it.says() && it.box.height > 6 && it.box.bottom < screen - 20 }.minByOrNull { it.box.top }
+        for (i in 1..6) {
+            if (chip() != null) break
+            drag(Offset(900f, 600f), Offset(900f, 450f), MotionEvent.TOOL_TYPE_FINGER)
+            rest(300)
+        }
+        val at = chip()!!.box
+        tap(at.center.x, at.center.y)
+        settle("the form of the task in sight, tapped at $at") { seen().any { typed(it) == "Aufsatz" && it.box.top >= 0 && it.box.bottom <= screen && it.box.height > 6 } }
+        assertFalse("the day of a new task is not touched", model.typedTask().due.value == today)
+    }
+
+    /** Under the filter [list]: the done task opens in sight, with the form of the other one open that cannot be saved. */
+    private fun aDoneTaskOpensInSight(list: String, fold: Boolean) {
+        val today = java.time.LocalDate.now().toString()
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz", "Vokabeln").let { all -> all.copy(tasks = all.tasks.map { it.copy(dueDate = today, done = it.title == "Vokabeln") }) }))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        model.showDestination("tasks")
+        settle("the tasks") { shownTasks() == setOf("Aufsatz", "Vokabeln") }
+        model.editTask(model.homework.value.tasks.first { it.title == "Aufsatz" })
+        model.editedTask("id-Aufsatz")!!.due.value = "Unsinn"
+        press("Woche")
+        press(list)
+        if (fold) {
+            press(ch.fasrv.fanotes.desk.HOMEWORK_COLLAPSE)
+            repeat(8) { drag(Offset(900f, 400f), Offset(900f, 650f), MotionEvent.TOOL_TYPE_FINGER) }
+            rest(300)
+        }
+        val screen = activity.window.decorView.height
+        fun chip() = seen().filter { "Vokabeln" in it.says() && it.box.height > 6 && it.box.bottom < screen - 20 }.minByOrNull { it.box.top }
+        for (i in 1..6) {
+            if (chip() != null) break
+            drag(Offset(900f, 600f), Offset(900f, 450f), MotionEvent.TOOL_TYPE_FINGER)
+            rest(300)
+        }
+        // Tapped at once: a list that still rolls takes the first tap as "stop", and the form has to come into sight all the same.
+        for (tries in 1..3) if (model.editedTask("id-Vokabeln") == null) chip()!!.box.let { tap(it.center.x, it.center.y) }
+        settle("the form of the done task in sight") { seen().any { typed(it) == "Vokabeln" && it.box.top >= 0 && it.box.bottom <= screen && it.box.height > 6 } }
+        assertEquals("the other form keeps what was typed", "Unsinn", model.editedTask("id-Aufsatz")?.due?.value)
+        assertTrue("and is on the page", seen().any { typed(it) == "Unsinn" })
+    }
+
+    @Test
+    fun aDoneTaskTappedInTheWeekOpensInSightUnderAll() = aDoneTaskOpensInSight("Alle", fold = true)
+
+    @Test
+    fun aDoneTaskTappedInTheWeekOpensInSightUnderDone() = aDoneTaskOpensInSight("Erledigt", fold = false)
+
+    @Test
+    fun theViewOfTheCalendarAndTheListOfTheTasksAreRemembered() {
+        put("Hausaufgaben.md", ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(listed("Aufsatz")))
+        note("Notiz", "alt")
+        start("Notiz.md")
+        val today = java.time.LocalDate.now()
+        val week = ch.fasrv.fanotes.desk.calendarHeading("week", today)
+        val heading = ch.fasrv.fanotes.desk.calendarHeading("month", today)
+        // The small month at the side has the same heading.
+        fun inMonth() = texts().count { it == heading } == 2
+        model.showDestination("calendar")
+        settle("the month") { inMonth() }
+        tap("Woche")
+        find(week)
+        model.showDestination("tasks")
+        settle("the task") { shownTasks() == setOf("Aufsatz") }
+        press("Erledigt")
+        settle("no done task") { "Aufsatz" !in texts() }
+        model.showDestination("calendar")
+        settle("the week again, on screen: ${texts()}") { week in texts() }
+        model.showDestination("tasks")
+        rest()
+        assertFalse("still the done ones", "Aufsatz" in texts())
+        // A look at one day from the month is no choice.
+        model.showDestination("calendar")
+        tap("Monat")
+        settle("the month") { inMonth() }
+        seen().filter { today.dayOfMonth.toString() in it.says() }.maxByOrNull { it.box.left }!!.let { tap(it.box.center.x, it.box.center.y) }
+        settle("the day") { !inMonth() }
+        model.showDestination("notes")
+        rest(300)
+        model.showDestination("calendar")
+        settle("the month again, not the day") { inMonth() }
+    }
+
     // ---- sharing in ----
 
     @Test
@@ -1472,8 +1636,16 @@ class TabletPanelsTest {
         assertTrue("the name stays", seen().any { typed(it) == "Mathe" })
     }
 
+    /** [run] while it is about [hour] o'clock here: a new event from 23:00 on ends on the next day. */
+    private fun atHour(hour: Int, run: () -> Unit) {
+        val before = java.util.TimeZone.getDefault()
+        val ahead = Math.floorMod(hour - java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).hour + 11, 24) - 11
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("GMT%+03d:00".format(ahead)))
+        try { run() } finally { java.util.TimeZone.setDefault(before) }
+    }
+
     @Test
-    fun theDialogsHaveRoomForTheirFields() {
+    fun theDialogsHaveRoomForTheirFields() = atHour(12) {
         note("Notiz", "alt")
         start("Notiz.md")
         model.showDestination("calendar")
@@ -1500,5 +1672,181 @@ class TabletPanelsTest {
         model.addCalendarEvent("Arzt", "2099-01-05", list, "none", "9:00")
         settle("the event") { model.calendar.value.events.size == 1 }
         assertEquals("2099-01-05T09:00", model.calendar.value.events.single().start)
+    }
+
+    // ---- finding and filing with few steps ----
+
+    @Test
+    fun enterInTheSearchOpensTheFirstHitOfTheWordsInTheField() {
+        put("Obst.md", "# Obst\n\nEin Kirschbaum.\n")
+        put("Gemuese.md", "# Gemuese\n\nTomaten.\n")
+        put("Notiz.md", "# Notiz\n")
+        start("Notiz.md")
+        model.refreshDocIndex()
+        tap("Suchen")
+        type("kirschbaum")
+        settle("the hit") { model.searchHits.value.any { it.path == "Obst.md" } }
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the note of the hit") { model.open.value?.path == "Obst.md" }
+        // Other words and Enter at once: the hits are still those of the words before.
+        tap("Suchen")
+        tap("Suchbegriff löschen")
+        type("kirschbaum")
+        settle("the hit again") { model.searchHits.value.any { it.path == "Obst.md" } }
+        repeat("kirschbaum".length) { key(KeyEvent.KEYCODE_DEL) }
+        type("tomaten")
+        key(KeyEvent.KEYCODE_ENTER)
+        settle("the note of the new words") { model.open.value?.path == "Gemuese.md" }
+        tap("Suchen")
+        tap("Suchbegriff löschen")
+        type("xyzxyz")
+        key(KeyEvent.KEYCODE_ENTER)
+        rest()
+        assertEquals("nothing found, nothing opened", "Gemuese.md", model.open.value?.path)
+        assertEquals("xyzxyz", model.searchQuery.value)
+    }
+
+    @Test
+    fun aMovedNoteGoesBackWithTheButtonOfTheNotice() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n\nLiebe Anna\n")
+        start("Brief.md")
+        showTree()
+        longPress(treeRow("Brief"))
+        tap("Verschieben")
+        tap("Garten")
+        settle("the note in the folder") { file("Garten/Brief.md").exists() && !file("Brief.md").exists() }
+        settle("the open note follows") { model.open.value?.path == "Garten/Brief.md" }
+        settle("the notice") { "„Brief“ nach „Garten“ verschoben." in texts() }
+        tap("Rückgängig")
+        settle("the note back") { file("Brief.md").exists() && !file("Garten/Brief.md").exists() }
+        assertEquals("# Brief\n\nLiebe Anna\n", file("Brief.md").readText())
+        settle("the open note back too") { model.open.value?.path == "Brief.md" }
+    }
+
+    // ---- a move taken back when something came in between ----
+
+    private fun everyFile(word: String) = graph.defaultRoot.walk().onEnter { !it.name.startsWith(".") }.filter { it.isFile && word in it.name }.map { it.relativeTo(graph.defaultRoot).path }.sorted().joinToString()
+
+    private fun moveWithTheMenu(name: String, folder: String) {
+        longPress(treeRow(name))
+        tap("Verschieben")
+        tap(folder)
+        settle("the notice of the move") { texts().any { "„$name“ nach „$folder“ verschoben." in it } }
+    }
+
+    private fun saysAfterwards(text: String) = settle("„$text“") { texts().any { text in it } }
+
+    @Test
+    fun aMoveTakenBackNeverReplacesANoteThatHasTheNameByThen() {
+        put("Garten/Obst.md", "# Obst\n")
+        note("Brief", "mein Feld")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        put("Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ ist zurück und heisst jetzt „Brief 2“")
+        assertEquals("# Andere\n", file("Brief.md").readText())
+        assertEquals("Brief 2.famd, Brief 2.md, Brief.md", everyFile("Brief"))
+        assertTrue("its box and ink went along", "mein Feld" in file("Brief 2.famd").readText())
+    }
+
+    @Test
+    fun aMoveTakenBackDoesNotMakeAFolderThatIsGone() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        assertTrue(file("Fach").deleteRecursively())
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ bleibt in „Garten“, den alten Ordner „Fach“ gibt es nicht mehr.")
+        assertEquals("Garten/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackFollowsTheOldFolderToItsNewName() {
+        put("Fach/Brief.md", "# Brief\n")
+        put("Garten/Obst.md", "# Obst\n")
+        start("Fach/Brief.md")
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        model.rename("Fach", "Kurs")
+        settle("the folder renamed") { file("Kurs").exists() && !file("Fach").exists() }
+        tap("Rückgängig")
+        saysAfterwards("Wieder am alten Ort.")
+        assertEquals("Kurs/Brief.md", everyFile("Brief"))
+        assertFalse(file("Fach").exists())
+    }
+
+    @Test
+    fun aMoveTakenBackAfterARenameTakesThatNoteAndNoOther() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        model.rename("Garten/Brief.md", "Brief neu")
+        settle("renamed") { file("Garten/Brief neu.md").exists() }
+        put("Garten/Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("Wieder am alten Ort.")
+        assertEquals("# Andere\n", file("Garten/Brief.md").readText())
+        assertEquals("Brief neu.md, Garten/Brief.md", everyFile("Brief"))
+    }
+
+    @Test
+    fun aMoveTakenBackLeavesAnotherNoteInItsPlaceAlone() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Ziel/Punkt.md", "# Punkt\n")
+        put("Brief.md", "# Brief\n")
+        start()
+        showTree()
+        moveWithTheMenu("Brief", "Garten")
+        assertTrue(file("Garten/Brief.md").renameTo(file("Ziel/Brief.md")))
+        model.refreshTree()
+        settle("the list has seen it") { model.flatNotes().none { it.path == "Garten/Brief.md" } }
+        put("Garten/Brief.md", "# Andere\n")
+        tap("Rückgängig")
+        saysAfterwards("„Brief“ liegt nicht mehr in „Garten“.")
+        assertEquals("Garten/Brief.md, Ziel/Brief.md", everyFile("Brief"))
+        assertEquals("# Andere\n", file("Garten/Brief.md").readText())
+    }
+
+    @Test
+    fun oneOfSeveralThatCannotGoBackKeepsNoneOfTheOthersAndIsNamed() {
+        put("Garten/Obst.md", "# Obst\n")
+        for (name in listOf("Reihe A", "Reihe C")) put("$name.md", "# $name\n")
+        put("Fach/Reihe B.md", "# Reihe B\n")
+        start()
+        showTree()
+        model.moveEntries(listOf("Reihe A.md", "Fach/Reihe B.md", "Reihe C.md"), "Garten")
+        settle("the notice") { "3 Einträge verschoben." in texts() }
+        assertTrue(file("Fach").deleteRecursively())
+        tap("Rückgängig")
+        saysAfterwards("„Reihe B“ bleibt in „Garten“")
+        saysAfterwards("Die anderen sind wieder am alten Ort.")
+        assertEquals("Garten/Reihe B.md, Reihe A.md, Reihe C.md", everyFile("Reihe"))
+    }
+
+    @Test
+    fun whatIsTypedAroundAMoveTakenBackIsInTheNoteOnce() {
+        put("Garten/Obst.md", "# Obst\n")
+        put("Brief.md", "# Brief\n\nLiebe Anna\n")
+        start("Brief.md")
+        showTree()
+        model.updateMarkdown("# Brief\n\nLiebe Anna, vor\n")
+        moveWithTheMenu("Brief", "Garten")
+        settle("the open note follows") { model.open.value?.path == "Garten/Brief.md" }
+        model.updateMarkdown("# Brief\n\nLiebe Anna, vor kurz davor\n")
+        tap("Rückgängig")
+        model.updateMarkdown(model.markdown.value.trimEnd() + " danach\n")
+        settle("the note back") { model.open.value?.path == "Brief.md" && !file("Garten/Brief.md").exists() }
+        settle("the words saved") { "danach" in file("Brief.md").readText() }
+        rest()
+        assertEquals("# Brief\n\nLiebe Anna, vor kurz davor danach", file("Brief.md").readText().trimEnd())
+        assertEquals("Brief.md", everyFile("Brief"))
     }
 }

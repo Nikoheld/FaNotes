@@ -16,7 +16,7 @@ const { staleNoteError } = require('./note-save-guard.cjs')
 const { FanoteSessions, canonicalPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, writeDurable, writeJsonAtomic } = require('./fanote-sessions.cjs')
 
 const { core } = store
-const { HISTORY_KEEP, recordSnapshot } = require('./fanote-history.cjs')
+const { HISTORY_KEEP, findEntry, recordSnapshot } = require('./fanote-history.cjs')
 
 /** The work folder name of a vault: its path, case-folded on a case-insensitive file system. */
 const vaultKey = (root, caseInsensitive = false) => crypto.createHash('sha1').update(canonicalPath(root, caseInsensitive)).digest('hex').slice(0, 16)
@@ -146,6 +146,7 @@ class FanoteVault {
       windowCall: this.options.windowCall,
       renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(rootPath, session, contentHash) : null,
       snapshotPrevious: (archivePath, bytes, manifest, options) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest, options),
+      findLost: (archivePath, name, sha256) => this.findLost(rootPath, archivePath, name, sha256),
       prepareEntries: (session) => this.absorbWorksheets(rootPath, session),
       recordedDates: async (archivePath) => await this.options.recordedDates?.(rootPath, archivePath) ?? [],
       isList: (archivePath) => ['Hausaufgaben.fanote', 'Kalender.fanote'].includes(path.relative(rootPath, archivePath)),
@@ -358,6 +359,11 @@ class FanoteVault {
     }
     if (failure) throw failure
     return null
+  }
+
+  /** Where the working copy of an archive is, or would be. */
+  workingCopy(root, archivePath) {
+    return this.sessions(root).sessionDir(archivePath)
   }
 
   /** Packs (no preview wait) and forgets every session of archives at or below `absolutePath`. */
@@ -613,14 +619,25 @@ class FanoteVault {
     }
   }
 
+  /** The path the versions of an archive are kept under: in a linked folder its vault path (`identityOf`), like a note inside the vault. */
+  historyPath(root, archivePath) {
+    const relative = (this.options.identityOf ? this.options.identityOf(root, archivePath) : null) ?? path.relative(root, archivePath).split(path.sep).join('/')
+    return !relative || relative.startsWith('..') || path.isAbsolute(relative) ? null : relative
+  }
+
+  /** A part of a note that is missing in its file, from a kept version; null when none has it. */
+  async findLost(root, archivePath, name, sha256) {
+    const relative = this.historyPath(root, archivePath)
+    return relative ? findEntry({ root, relative, name, sha256 }) : null
+  }
+
   /**
    * Previous version of an archive (7.4): a thin snapshot in `.fanotes/history/<sha1(archive path)>/`. It holds the
    * manifest and every entry except document.pdf and preview.pdf; the PDF is only kept when it changed. Local only.
    */
   async snapshotPrevious(root, archivePath, bytes, manifest, { force = false } = {}) {
-    // An archive in a linked folder is kept under its vault path (`identityOf`), like a note inside the vault.
-    const relative = (this.options.identityOf ? this.options.identityOf(root, archivePath) : null) ?? path.relative(root, archivePath).split(path.sep).join('/')
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return
+    const relative = this.historyPath(root, archivePath)
+    if (!relative) return
     return recordSnapshot({ root, relative, bytes, manifest, force, pace: this.lastSnapshotAt, log: this.options.log })
   }
 }

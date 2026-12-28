@@ -21,6 +21,10 @@ struct Sidecar {
 
 impl Sidecar {
     fn start(size: u64, sha256: &str) -> Self {
+        Self::start_with(size, sha256, Stdio::inherit())
+    }
+
+    fn start_with(size: u64, sha256: &str, stderr: Stdio) -> Self {
         let (path, _) = model();
         let mut child = Command::new(env!("CARGO_BIN_EXE_fanotes-ocr"))
             .arg("--model")
@@ -30,7 +34,7 @@ impl Sidecar {
             .arg(runtime())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let stdin = child.stdin.take();
@@ -50,18 +54,7 @@ impl Sidecar {
     }
 
     fn ask(&mut self, id: &str, width: usize, threads: usize) -> Reply {
-        self.send(
-            &Request {
-                id: id.to_owned(),
-                width,
-                height: 128,
-                threads,
-                input_name: "x".to_owned(),
-                output_name: "probabilities".to_owned(),
-                input: line(width),
-            }
-            .encode(),
-        )
+        self.send(&request(id, width, threads))
     }
 
     /// Linux: whether the given ONNX Runtime file is mapped, and the resident size, from `/proc`.
@@ -83,6 +76,19 @@ impl Sidecar {
         drop(self.stdin.take());
         self.child.wait().unwrap()
     }
+}
+
+fn request(id: &str, width: usize, threads: usize) -> Frame {
+    Request {
+        id: id.to_owned(),
+        width,
+        height: 128,
+        threads,
+        input_name: "x".to_owned(),
+        output_name: "probabilities".to_owned(),
+        input: line(width),
+    }
+    .encode()
 }
 
 fn prediction(reply: Reply, id: &str) -> Prediction {
@@ -154,6 +160,25 @@ fn the_sidecar_loads_nothing_until_the_first_line() {
         sidecar.finish().success(),
         "closing stdin ends the sidecar cleanly"
     );
+}
+
+/// The app was killed while a line is read: stdin, stdout and stderr close together. The sidecar must end
+/// with its own status, not crash in the exit hooks (`exit_process`).
+#[test]
+fn the_sidecar_ends_cleanly_when_the_app_dies_during_a_line() {
+    let (_, descriptor) = model();
+    let mut sidecar =
+        Sidecar::start_with(descriptor.size(), &descriptor.sha256_hex(), Stdio::piped());
+    prediction(sidecar.ask("loaded", 333, 2), "loaded");
+    let frame = request("unread", 4000, 2);
+    let mut stdin = sidecar.stdin.take().unwrap();
+    write_frame(&mut stdin, &frame.header, &frame.payload).unwrap();
+    // The reply is larger than a pipe holds, so it cannot be written before stdout closes.
+    drop(sidecar.child.stderr.take());
+    drop(sidecar.stdout);
+    drop(stdin);
+    let status = sidecar.child.wait().unwrap();
+    assert_eq!(status.code(), Some(74), "{status}");
 }
 
 #[test]

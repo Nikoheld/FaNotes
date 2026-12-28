@@ -24,7 +24,7 @@ import { applyIcsImport, exportIcs } from '../lib/icsCalendar'
 import { ManagedClashError, createManagedNoteStore, type ManagedNoteFormat, type ManagedNoteState } from '../lib/managedNoteStore'
 import { mergeCalendarDocuments } from '../lib/sync/managedMerge'
 import { ManagedNoteRestore } from './ManagedNoteRestore'
-import { initialScrollTop, readStoredView, storeView, withStartChange } from '../lib/calendarQol'
+import { initialScrollTop, newEventStart, readStoredView, storeView, withStartChange } from '../lib/calendarQol'
 import {
   CALENDAR_MARKER_START,
   CALENDAR_NOTE_PATH,
@@ -47,6 +47,7 @@ import {
   layoutDayColumns,
   loadCalendarMarkdown,
   minutesSinceMidnight,
+  nextSearchMatch,
   moveOccurrence,
   type OccurrenceScope,
   occurrenceOnDay,
@@ -62,7 +63,6 @@ import {
   shiftCursor,
   skipOccurrence,
   sliceOnDay,
-  snapMinutes,
   startOfDay,
   upsertEvent,
   viewRange,
@@ -109,6 +109,10 @@ const COPY = {
     previous: 'Vorheriger Zeitraum',
     next: 'Nächster Zeitraum',
     search: 'Termine suchen',
+    searchHint: 'Termine suchen (/). Enter: nächster Treffer, Umschalt+Enter: vorheriger',
+    noMatchHere: 'Keine Treffer in diesem Zeitraum.',
+    noMatch: 'Keine Treffer.',
+    nextMatch: 'Zum nächsten Treffer',
     newEvent: 'Neuer Termin',
     calendars: 'Kalender',
     school: 'Stundenplan (Kanti+)',
@@ -184,6 +188,10 @@ const COPY = {
     previous: 'Previous range',
     next: 'Next range',
     search: 'Search events',
+    searchHint: 'Search events (/). Enter: next match, Shift+Enter: previous',
+    noMatchHere: 'No matches in this range.',
+    noMatch: 'No matches.',
+    nextMatch: 'Go to the next match',
     newEvent: 'New event',
     calendars: 'Calendars',
     school: 'Timetable (Kanti+)',
@@ -324,6 +332,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   const [cursor, setCursor] = useState(() => startOfDay(new Date()))
   const cursorRef = useRef(cursor)
   cursorRef.current = cursor
+  /** The day that was today when the calendar was opened or "Heute" was pressed: left open over night it still means today. */
+  const todayShown = useRef(cursor)
   const searchRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   // Kept while another page is open. A click beside the dialog or Escape closes it only while nothing was changed.
@@ -443,7 +453,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     setView('day')
   }, [focusDay])
   const goToday = useCallback(() => {
-    setCursor(startOfDay(new Date()))
+    todayShown.current = startOfDay(new Date())
+    setCursor(todayShown.current)
     window.requestAnimationFrame(() => scrollToNow(true))
   }, [scrollToNow])
   const undoable = undoCount + taskUndoCount
@@ -464,6 +475,16 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
   const occurrences = useMemo(() => (
     searchOccurrences(expandOccurrences(viewDocument, range.start, range.end), query, viewDocument.calendars)
   ), [query, range.end, range.start, viewDocument])
+  /** Goes to the nearest match outside the days that are shown, in the same view, and brings its hour into sight. */
+  const goToMatch = (forward: boolean) => {
+    const match = nextSearchMatch(viewDocument, query, range, forward)
+    if (!match) return
+    setCursor(startOfDay(match.start))
+    if (!match.event.allDay) window.requestAnimationFrame(() => scrollerRef.current?.scrollTo({ top: Math.max(0, (minutesSinceMidnight(match.start) - 60) / 60 * HOUR_PX) }))
+  }
+  // Asked only while nothing with the typed text is on the shown days.
+  const searchingElsewhere = Boolean(query.trim()) && occurrences.length === 0
+  const matchElsewhere = useMemo(() => searchingElsewhere && Boolean(nextSearchMatch(viewDocument, query, range, true)), [query, range, searchingElsewhere, viewDocument])
   const miniRange = useMemo(() => viewRange('month', cursor), [cursor])
   const miniOccurrences = useMemo(() => (
     searchOccurrences(expandOccurrences(viewDocument, miniRange.start, miniRange.end), query, viewDocument.calendars)
@@ -478,6 +499,12 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     const event = createEvent({ calendarId, title: copy.untitled, start, end, allDay })
     setEditor({ key: null, event, opened: event })
   }, [copy.unreadable, copy.untitled, damaged, document.calendars, setEditor])
+
+  /** The button, the key N and an empty view: the new event is on the day that is shown, not always today. */
+  const composeOnShownDay = useCallback(() => {
+    const start = newEventStart(sameDay(cursorRef.current, todayShown.current) ? new Date() : cursorRef.current)
+    openComposer(start, addMinutes(start, 60))
+  }, [openComposer])
 
   /** The dialog shows the task as the list has it now, not the copy in the calendar. */
   const openTask = async (key: string, event: CalendarEvent) => {
@@ -514,7 +541,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       if (event.metaKey || event.ctrlKey || event.altKey) return
       if (key === '/') { event.preventDefault(); searchRef.current?.focus(); return }
       if (key === 't') { event.preventDefault(); goToday() }
-      else if (key === 'n') { event.preventDefault(); const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }
+      else if (key === 'n') { event.preventDefault(); composeOnShownDay() }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); setCursor((current) => shiftCursor(view, current, -1)) }
       else if (event.key === 'ArrowRight') { event.preventDefault(); setCursor((current) => shiftCursor(view, current, 1)) }
       else if (key === '1') setView('day')
@@ -525,14 +552,17 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [editor, goToday, openComposer, undo, undoable, view])
+  }, [composeOnShownDay, editor, goToday, undo, undoable, view])
 
+  /** The day and height a pointer means. Beyond the hours in sight it is their nearest edge: what is dragged stays in sight, and lands where it is drawn. */
   const columnAt = (clientX: number, clientY: number) => {
-    const nodes = window.document.elementsFromPoint(clientX, clientY)
-    const column = nodes.find((node) => node instanceof HTMLElement && node.classList.contains('cal-day-col'))
-    if (!(column instanceof HTMLElement)) return null
-    const day = parseDateKey(column.dataset.day ?? '')
-    return day ? { column, day } : null
+    const scroller = scrollerRef.current
+    const columns = [...(scroller?.querySelectorAll<HTMLElement>('.cal-day-col') ?? [])]
+    const column = columns.find((node) => clientX < node.getBoundingClientRect().right) ?? columns.at(-1)
+    const day = parseDateKey(column?.dataset.day ?? '')
+    if (!scroller || !column || !day) return null
+    const top = scroller.getBoundingClientRect().top + scroller.clientTop
+    return { column, day, y: Math.min(top + scroller.clientHeight, Math.max(top, clientY)) }
   }
 
   useEffect(() => {
@@ -543,10 +573,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       if (!drag || drag.pointerId !== event.pointerId) return
       if (drag.touch && !drag.armed) return
       const hit = columnAt(event.clientX, event.clientY)
-      const column = hit?.column ?? null
-      const day = hit?.day ?? drag.day
-      if (!column) return
-      const minutes = minutesFromPointer(column, event.clientY)
+      if (!hit) return
+      const { column, day, y } = hit
+      const minutes = minutesFromPointer(column, y)
       if (drag.kind === 'create') {
         if (Math.abs(minutes - drag.origin) >= SNAP) drag.moved = true
         const startMin = Math.min(drag.origin, minutes)
@@ -569,7 +598,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
       }
       // An end may be midnight, a start may not.
       const from = sameDay(drag.start, drag.day) ? minutesSinceMidnight(drag.start) : 0
-      const end = atMinutes(drag.day, Math.max(from + SNAP, minutesFromPointer(column, event.clientY, 24 * 60)))
+      const end = atMinutes(drag.day, Math.max(from + SNAP, minutesFromPointer(column, y, 24 * 60)))
       if (end.getTime() !== drag.end.getTime()) drag.moved = true
       drag.end = end
       setDraftSpan({ day: drag.day, start: drag.start, end: drag.end })
@@ -846,7 +875,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
           <h2>{heading}{view === 'week' && <small>{copy.week} {isoWeek(range.days[0])}</small>}</h2>
           <label className="cal-search">
             <Search size={14} />
-            <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setQuery(''); event.currentTarget.blur() } }} placeholder={copy.search} aria-label={copy.search} title="/" />
+            <input ref={searchRef} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setQuery(''); event.currentTarget.blur() } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); goToMatch(!event.shiftKey) } }} placeholder={copy.search} aria-label={copy.search} title={copy.searchHint} />
           </label>
           <div className="cal-views" role="tablist" aria-label={copy.title}>
             {CALENDAR_VIEWS.map((id) => (
@@ -854,7 +883,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
             ))}
           </div>
           <div className="cal-actions">
-          <button type="button" className="cal-primary" aria-label={copy.newEvent} title={copy.newEvent} onClick={() => { const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }}><Plus size={14} /><span>{copy.newEvent}</span></button>
+          <button type="button" className="cal-primary" aria-label={copy.newEvent} title={copy.newEvent} onClick={composeOnShownDay}><Plus size={14} /><span>{copy.newEvent}</span></button>
           <button type="button" className="cal-icon" aria-label={copy.exportIcs} title={copy.exportIcs} onClick={() => {
             const ics = exportIcs(document)
             const blob = new Blob([ics], { type: 'text/calendar' })
@@ -970,7 +999,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenLesso
             </div>
           </div>
         )}
-        {!loading && occurrences.length === 0 && view !== 'month' && <p className="cal-empty">{copy.empty} {view !== 'agenda' && copy.emptyHint} <button type="button" className="cal-empty-action" onClick={() => { const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }}>{copy.newEvent}</button></p>}
+        {!loading && searchingElsewhere && <p className="cal-empty">{matchElsewhere ? copy.noMatchHere : copy.noMatch}{matchElsewhere && <button type="button" className="cal-empty-action" onClick={() => goToMatch(true)}>{copy.nextMatch}</button>}</p>}
+        {!loading && !searchingElsewhere && occurrences.length === 0 && view !== 'month' && <p className="cal-empty">{copy.empty} {view !== 'agenda' && copy.emptyHint} <button type="button" className="cal-empty-action" onClick={composeOnShownDay}>{copy.newEvent}</button></p>}
         <p className="cal-status">{saving ? copy.saving : copy.saved}{undoable > 0 && <button type="button" className="cal-undo" title={copy.undoHint} onClick={undo}><Undo2 size={12} />{copy.undo}</button>}</p>
       </div>
       {schoolCard && <SchoolCard copy={copy} occurrence={schoolCard} onClose={() => setSchoolCard(null)} onOpenLesson={onOpenLesson} onOpenExam={onOpenExam} />}

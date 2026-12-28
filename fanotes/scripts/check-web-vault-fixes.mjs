@@ -18,9 +18,9 @@ try {
   assert.equal(splitInkBoardFor(null, 'B.md'), null)
   assert.deepEqual(splitInkBoardFor({ path: 'B.md', document: null }, 'B.md'), { path: 'B.md', document: null }, 'a note without ink still gets a (blank) board')
   const split = read('src/components/SplitInkEditor.tsx')
-  assert.match(split, /splitInkBoardFor\(loaded, path\)/u)
-  assert.match(split, /<DrawingBoard\s+key=\{boardPath\}/u, 'the board is keyed by its note')
-  assert.match(split, /onSaveDrawing\(payload, boardPath\)/u, 'the save is bound to the loaded note, not the current prop')
+  assert.match(split, /splitInkBoardFor\(loaded, noteName\)/u)
+  assert.match(split, /<DrawingBoard\s+key=\{noteName\}/u, 'the board is keyed by its note')
+  assert.match(split, /onSaveDrawing\(payload, payload\.notePath \?\? path\)/u, 'the save is bound to the note the board says it is of, not the current prop')
   assert.doesNotMatch(split, /onSaveDrawing\(payload, path\)/u)
 
   // Web vault paths.

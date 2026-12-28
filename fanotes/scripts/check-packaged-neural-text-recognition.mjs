@@ -1,4 +1,5 @@
 import './lib/test-run.cjs'
+import noLiveHost from './lib/no-live-host.cjs'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -96,7 +97,7 @@ const child = liveUrl
     stdio: ['ignore', 'ignore', 'pipe'],
   })
   : spawn('xvfb-run', [
-    '-a', executable,
+    '-a', executable, noLiveHost.LIVE_HOST_BLOCK,
     '--no-sandbox', '--disable-dev-shm-usage', '--remote-debugging-address=127.0.0.1',
     `--remote-debugging-port=${debugPort}`, `--user-data-dir=${profile}`,
   ], {
