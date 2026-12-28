@@ -124,6 +124,7 @@ check-paper-ruling-grid.mjs
 check-paper-ruling-ui.mjs
 check-paper-view-memory.mjs
 check-pdf-ink-sheet.mjs
+check-tablet-pdf-layout.mjs
 check-pdf-open-center.mjs
 check-pdf-paint-sharp.mjs
 check-pdf-reading-spot.mjs
