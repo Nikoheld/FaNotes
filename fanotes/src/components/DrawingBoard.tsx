@@ -421,8 +421,8 @@ import {
   keepSectionEdgesOnPage,
   fitSectionRight,
   applyBodyResize,
-  lowestSectionHeadEnd,
   minBodyHeightPx,
+  pageHeightForHeads,
   planBodyResize,
   planSectionDrag,
   planSectionRaise,
@@ -7442,6 +7442,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
    * an undo snapshot from before would resurrect them where they no longer
    * belong, so those two start the history afresh.
    */
+  /** `pageHeightForHeads` of this page. The sheet of a PDF is its pages and does not grow for a head. */
+  const headsNeedHeight = useCallback((sheetHeight: number, pageHeight: number) => (
+    resolvePaperElement()?.classList.contains('is-pdf-note') ? pageHeight : pageHeightForHeads(sectionsRef.current, sheetHeight, pageHeight)
+  ), [resolvePaperElement])
+
   const afterSectionChange = useCallback((options: { resetHistory?: boolean } = {}) => {
     if (options.resetHistory) {
       undoRef.current = []
@@ -7455,17 +7460,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     bumpInkRevision({ redrawCommitted: true })
     setDirty(true)
     // Every head stays on the page: only its height grows, nothing moves on the paper.
-    const headEnd = lowestSectionHeadEnd(sectionsRef.current)
-    if (headEnd > 1 + 1e-6) setPageExtent(Math.ceil(headEnd * sheetPx().height), sourceWidthRef.current)
+    const { height } = sheetPx()
+    const needed = headsNeedHeight(height, height)
+    if (needed > height) setPageExtent(needed, sourceWidthRef.current)
     fitPageToInk()
     planInkWindowNow()
     redraw(true)
-  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, planInkWindowNow, redraw, setDirty, setPageExtent, sheetPx, updateHistoryState])
+  }, [bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, headsNeedHeight, planInkWindowNow, redraw, setDirty, setPageExtent, sheetPx, updateHistoryState])
 
   /** The page height a section step may shrink to: what hung below the page is not taken off the heads above it. `sheet`: the one the sections are measured against now. */
   const shrunkPageHeight = useCallback((height: number, sheet: { height: number }) => (
-    Math.max(WRITE_SLACK_HEIGHT, height, Math.ceil(lowestSectionHeadEnd(sectionsRef.current) * sheet.height - 1e-6))
-  ), [])
+    headsNeedHeight(sheet.height, Math.max(WRITE_SLACK_HEIGHT, height))
+  ), [headsNeedHeight])
 
   /** Grows the write page by `px` at the bottom without moving any mark; returns the sheet after the grow. */
   const growSheetBy = useCallback((px: number) => {

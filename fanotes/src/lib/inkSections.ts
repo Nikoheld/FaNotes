@@ -211,8 +211,15 @@ export const collapsibleBodyEnd = <S extends SectionStroke>(strokes: readonly S[
   return lowest === section.bodyTop.y ? section.bodyTop.y : lowest + SECTION_BODY_MARGIN_PX / sheet.height
 }
 
-/** The lowest edge of a head on the sheet (0–1 of its height; 0 without one). No section step may leave the page shorter: a head below the page is out of reach. */
-export const lowestSectionHeadEnd = <S extends SectionStroke>(sections: readonly InkSection<S>[]) => sections.reduce((lowest, section) => Math.max(lowest, section.bodyTop.y), 0)
+/**
+ * The height a page of `pageHeight` px needs after a section step: down to the lowest head on it, for one below the page is out
+ * of reach. `sheetHeight`: the px the edges are fractions of. Rounded as on the tablet (InkSections.kt), so that both save the
+ * same page: a hair of floating point is no px more, and a page that reaches its head stays as it is.
+ */
+export const pageHeightForHeads = <S extends SectionStroke>(sections: readonly InkSection<S>[], sheetHeight: number, pageHeight: number) => {
+  const lowest = sections.reduce((end, section) => Math.max(end, section.bodyTop.y), 0) * sheetHeight
+  return lowest > pageHeight + 1e-3 ? Math.ceil(lowest - 1e-6) : pageHeight
+}
 
 /** Index among sections only. A subsection does not take a heading slot. */
 export const topLevelSectionIndex = <S extends SectionStroke>(sections: readonly InkSection<S>[], id: string) => (

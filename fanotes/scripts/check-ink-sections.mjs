@@ -34,6 +34,7 @@ const {
   planInsertSection,
   leftoversHoldInk,
   planMergeSections,
+  pageHeightForHeads,
   planSectionRaise,
   applyBodyResize,
   readSections,
@@ -992,6 +993,23 @@ const near = (actual, expected, message, tolerance = 0.51) => assert.ok(Math.abs
     assert.deepEqual(all(live, []), every, `${name}: without any section`)
     assert.deepEqual(all(live, structuredClone(sections)), every, `${name}: with the sections of an undo step`)
   }
+}
+
+// ── The page reaches down to its lowest head, rounded as on the tablet ──────
+{
+  const ends = (...px) => px.map((value, index) => ({ id: `s${index}`, top: { x: 0, y: 0 }, bodyTop: { x: 0, y: value / 2100 } }))
+  const height = (page, ...px) => pageHeightForHeads(ends(...px), 2100, page)
+  assert.equal(height(1895, 172, 2000), 2000, 'the page of the app check')
+  assert.equal(height(1895, 2000 + 1e-7), 2000, 'a whole px and a hair of floating point is that px')
+  assert.equal(height(2000, 2000 + 1e-7), 2000, 'and no reason to grow')
+  assert.equal(height(1895, 2000.4), 2001, 'part of a px needs a whole one')
+  assert.equal(height(1273.4, 1273.4), 1273.4, 'a page with a fraction whose head ends exactly at its end stays')
+  assert.equal(height(1273.4, 1273.9), 1274, 'half a px below it grows')
+  assert.equal(height(1500, 172, 900), 1500, 'a page never gets shorter')
+  assert.equal(pageHeightForHeads([], 2100, 1500), 1500)
+  const board = readFileSync(new URL('../src/components/DrawingBoard.tsx', import.meta.url), 'utf8')
+  assert.equal(board.match(/pageHeightForHeads\(/g)?.length, 1, 'the board asks in one place')
+  assert.match(board, /classList\.contains\('is-pdf-note'\) \? pageHeight : pageHeightForHeads\(/, 'which leaves the sheet of a PDF alone')
 }
 
 // ── A head raised as far as it goes is at the top of the page, not above it ──
