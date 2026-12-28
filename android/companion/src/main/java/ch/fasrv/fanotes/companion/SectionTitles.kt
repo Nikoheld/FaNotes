@@ -7,6 +7,7 @@ import ch.fasrv.fanotes.desk.NoteTextFieldEditor
 import ch.fasrv.fanotes.desk.NoteTextFieldSurface
 import ch.fasrv.fanotes.desk.PlacedSheet
 import ch.fasrv.fanotes.ink.InkDocument
+import ch.fasrv.fanotes.ink.InkSection
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.SheetTextBoxSpan
@@ -70,18 +71,26 @@ object SectionTitles {
     }
 
     /**
-     * [page], which a swap of the whole page brought, with the titles typed since on the bands that were [before] too.
-     * The same object when there are none.
+     * [page], which an undo or redo brought, with the titles typed since on the bands that were [before] too, also on
+     * those inside a folded section. The same object when there are none.
      */
     fun retitled(page: InkDocument, before: InkDocument): InkDocument {
-        val typed = sectionsOf(before).associate { it.id to it.title }
+        if (page.extras["sections"] === before.extras["sections"]) return page
+        val typed = all(sectionsOf(before)).associate { it.id to it.title }
         var changed = false
-        val next = sectionsOf(page).map { section ->
-            val title = typed[section.id]
-            if (title.isNullOrEmpty() || title == section.title) section else section.copy(title = title).also { changed = true }
+        fun retitle(list: List<InkSection>): List<InkSection> = list.map { section ->
+            val title = typed[section.id].orEmpty().ifEmpty { section.title }
+            if (title != section.title) changed = true
+            section.copy(title = title, hidden = section.hidden?.let { it.copy(sections = retitle(it.sections)) })
         }
+        val next = retitle(sectionsOf(page))
         return if (changed) withSections(page, next) else page
     }
+
+    /** The ids of every band, those inside a folded section included. */
+    fun bands(page: InkDocument): Set<String> = all(sectionsOf(page)).mapTo(HashSet()) { it.id }
+
+    private fun all(list: List<InkSection>): List<InkSection> = list.flatMap { listOf(it) + all(it.hidden?.sections.orEmpty()) }
 }
 
 /** A text box in everything the user can change (a save may stamp it anew). */
@@ -127,6 +136,8 @@ class SectionBandHistory {
     var open: OpenBandStep? = null
     /** The ink steps among them, by their undo stamp. */
     val folded = HashMap<Long, FoldedBandStep>()
+    /** The id of the box the title of a band was last put in, by the band. */
+    val boxes = HashMap<String, String>()
 
     var key: String? = null
         private set
@@ -135,5 +146,6 @@ class SectionBandHistory {
         this.key = key
         open = null
         folded.clear()
+        boxes.clear()
     }
 }
