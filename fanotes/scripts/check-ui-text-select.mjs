@@ -38,7 +38,7 @@ const server = await createServer({
   root,
   appType: 'spa',
   logLevel: 'error',
-  server: { host: '127.0.0.1', port: freePort, strictPort: true, fs: { strict: false } },
+  server: { host: '127.0.0.1', port: freePort, strictPort: false, fs: { strict: false } },
 })
 await server.listen()
 
@@ -89,7 +89,7 @@ try {
     return found
   }, selector)
 
-  await page.goto(`http://127.0.0.1:${freePort}/`, { waitUntil: 'domcontentloaded' })
+  await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/`, { waitUntil: 'domcontentloaded' })
   await page.locator('.first-run-continue, .file-tree__entry-button').first().waitFor({ timeout: 120_000 })
   if (await page.locator('.first-run-continue').count()) {
     assert.deepEqual(await selectableChrome('body'), [], 'first run text')

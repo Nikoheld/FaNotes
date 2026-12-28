@@ -1,6 +1,5 @@
 // Sync never uploads a PDF text sidecar (.fanotes/pdf-ocr|page-text) whose recorded PDF lies in a folder kept on this device.
 
-import { createServer as createHttpServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -8,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -30,17 +30,15 @@ globalThis.fetch = (input, init = {}) => {
 const scratch = mkdtempSync(join(tmpdir(), 'fanotes-sync-sidecar-'))
 process.env.FANOTES_SYNC_DIR = join(scratch, 'server')
 process.env.FANOTES_MCP_DIR = join(scratch, 'server', 'mcp')
-const PORT = 18_900 + Math.floor(Math.random() * 300)
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   const url = new URL(request.url, 'http://localhost')
   if (await handleSyncRequest(request, response, url)) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine, mapLimited, SIDECAR_READ_CONCURRENCY } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')

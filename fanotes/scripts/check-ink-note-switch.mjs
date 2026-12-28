@@ -71,12 +71,12 @@ assert.deepEqual(overlaySessionAfterNoteSwitch({ drawingOpen: true, session: { k
 assert.equal(overlayInert(true, false), true, 'keyboard-mode overlay stays inert')
 assert.equal(overlayInert(true, true), false)
 
-const switchEffect = section(app, 'const requestId = ++drawingLoadRequestRef.current\n    drawingDirtyRef.current = false', '}, [activeTab?.path])', 'note-switch effect')
+const switchEffect = section(app, 'const requestId = ++drawingLoadRequestRef.current\n    drawingDirtyRef.current = false', '}, [activeNote])', 'note-switch effect')
 assert.doesNotMatch(switchEffect, /overlayInkLoadOnNoteSwitch/, 'keyboard-mode switch must not skip the ink read')
 assert.doesNotMatch(app, /overlayInkLoadOnNoteSwitch/)
 // One read for a note that opens; only its own page or another note ends it.
-const openingRead = section(app, 'readOpeningPageRef.current = (requestId, path, content) => {', '\n  }\n', 'the read of an opening note')
-assert.match(openingRead, /const wanted = \(\) => requestId === drawingLoadRequestRef\.current && activePathRef\.current === path\n/)
+const openingRead = section(app, 'readOpeningPageRef.current = (requestId, from, content) => {', '\n  }\n', 'the read of an opening note')
+assert.match(openingRead, /const wanted = \(\) => requestId === drawingLoadRequestRef\.current && activePathRef\.current === pathOfNote\(note\)\n/)
 assert.match(openingRead, /for \(let attempt = 0; wanted\(\); attempt \+= 1\)[\s\S]*await readNoteInk\(path, [^\n]*\{ sure: true \}\)[^\n]*\n\s+if \(!wanted\(\)\) return/)
 assert.match(openingRead, /\.\.\.overlaySessionAfterInkReady\(drawingOpenRef\.current \|\| drawingDirtyRef\.current, drawingSessionFromLoad\(requestId, document\)\), path \}/)
 assert.match(switchEffect, /setDrawingSession\(\{ \.\.\.overlaySessionAfterNoteSwitch\(switched\), path, pending: true \}\)/)
@@ -199,7 +199,8 @@ assert.equal(inkSaveNote('Links.famd', null), 'Links.famd')
 assert.equal(inkSaveNote(undefined, 'Rechts.famd'), 'Rechts.famd', 'a host whose board does not name its note')
 const read = (file) => readFileSync(join(root, file), 'utf8')
 for (const [file, source] of [['App', app], ['PDF side pages', read('src/components/usePdfSidePages.ts')]]) assert.match(source, /notePathOverride \?\? inkSaveNote\(payload\.notePath,/u, file)
-for (const [file, source] of [['App', app], ['book', read('src/components/SubjectBookPane.tsx')], ['split', read('src/components/SplitInkEditor.tsx')]]) assert.match(source, /\n\s+notePath=\{(?:inkBoard\.path|book\.bookPath|boardPath)\}\n/u, `${file}: its board names its note`)
+for (const [file, source] of [['App', app], ['book', read('src/components/SubjectBookPane.tsx')], ['split', read('src/components/SplitInkEditor.tsx')]]) assert.match(source, /\n\s+notePath=\{(?:inkBoard\.path|book\.bookPath|path)\}\n/u, `${file}: its board names its note`)
+assert.match(read('src/components/SplitInkEditor.tsx'), /<DrawingBoard\s+key=\{noteName\}/u, 'split: another note is another board')
 
 console.log(JSON.stringify({
   keyboardModeShowsInk: true,

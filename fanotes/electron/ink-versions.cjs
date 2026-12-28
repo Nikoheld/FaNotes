@@ -1,6 +1,7 @@
 'use strict'
 
 const { randomUUID } = require('node:crypto')
+const path = require('node:path')
 const { sameFileIdentity } = require('./note-save-guard.cjs')
 
 /**
@@ -9,7 +10,7 @@ const { sameFileIdentity } = require('./note-save-guard.cjs')
  * board from one the board never had. In memory only, and the oldest pages go: of those only the file is still known.
  *
  * `apart`: the page is not a version of the file that is written now. It came from another file (a loose `X.famd` arrived beside the
- * open archive, the importer took it in, the note was renamed), or nobody knows it any more. What that file has and the page has
+ * open archive, the importer took it in), or nobody knows it any more. What that file has and the page has
  * not is new then, and what it lacks was never erased in it (`composeInkSave`).
  */
 const FILES_KNOWN = 1000
@@ -66,6 +67,15 @@ function createInkVersions({ maxCount = 24, maxChars = 48 * 1024 * 1024 } = {}) 
       const apart = name !== '' && (version?.target !== target || version.apart === true)
       return keep(version?.target === target && !version.loaded ? name : randomUUID(), { target, identity, source, loaded: false, ...(apart ? { apart } : {}) })
     },
+    /** The app renamed or moved a file, or the folder it is in: the pages on the boards are versions of it under its new name. */
+    moved(from, to) {
+      for (const version of [...versions.values(), ...gone.values()]) {
+        if (version.target === from) version.target = to
+        else if (version.target.startsWith(`${from}${path.sep}`)) version.target = `${to}${version.target.slice(from.length)}`
+      }
+    },
+    /** A page of a file in this folder is known. */
+    knowsIn: (folder) => [...versions.values(), ...gone.values()].some((version) => version.target.startsWith(`${folder}${path.sep}`)),
     /** The app wrote the file anew and kept its ink (text, statistics): whoever knew the old one knows the new one. */
     sameInk(target, before, after) {
       if (!before || !after) return

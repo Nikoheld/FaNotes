@@ -30,6 +30,18 @@ export const until = async (check, what, timeout = 15_000, step = 150) => {
     await sleep(step)
   }
 }
+/** Waits until what `look` answers is the same for `rest` ms, at most `most` ms in all; answers whether it came to rest. */
+export const still = async (look, rest, most, step = 50) => {
+  const began = Date.now()
+  let [last, since] = [await look(), Date.now()]
+  while (Date.now() - since < rest) {
+    if (Date.now() - began >= most) return false
+    await sleep(step)
+    const now = await look()
+    if (now !== last) [last, since] = [now, Date.now()]
+  }
+  return true
+}
 
 /** A multi-page PDF: one text line per page, sizes like '[0 0 595 842]'. */
 export const makePdf = (boxes = ['[0 0 595 842]', '[0 0 842 595]'], label = 'Seite') => {

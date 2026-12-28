@@ -31,7 +31,7 @@ const { serializeHomeworkMarkdown } = await vite.ssrLoadModule('/src/lib/homewor
 await vite.close()
 const famd = require('../electron/famd.cjs')
 const { createLocalMcpServer } = require('../electron/local-mcp.cjs')
-const { contextFromConfigFile, createHttpTransport, loadTokenStore, regenerateToken } = require('../electron/local-mcp-transport.cjs')
+const { contextFromConfigFile, createHttpTransport, loadTokenStore, regenerateToken, saveTokenStore } = require('../electron/local-mcp-transport.cjs')
 const { createVault, normalizeExcluded } = require('../electron/local-mcp-vault.cjs')
 const { createLocalMcpHost, syncMcpRuntime, MCP_RUNTIME_FILES } = require('../electron/local-mcp-host.cjs')
 const net = require('node:net')
@@ -637,20 +637,12 @@ try {
   await check('regression: the HTTP host falls back to another port when the stored port is busy', async () => {
     const hostData = join(base, 'hostData')
     mkdirSync(hostData, { recursive: true })
-    // The stored port is random; on Windows it can fall into an OS-reserved range (EACCES), so draw another one.
-    let stored
-    let blocker
-    for (let attempt = 0; ; attempt += 1) {
-      stored = loadTokenStore(hostData)
-      blocker = net.createServer()
-      try {
-        await new Promise((resolve, reject) => { blocker.once('error', reject); blocker.listen(stored.port, '127.0.0.1', resolve) })
-        break
-      } catch (error) {
-        if (error?.code !== 'EACCES' || attempt >= 20) throw error
-        rmSync(join(hostData, 'mcp-local.json'), { force: true })
-      }
-    }
+    // The blocker takes a port of the system and keeps it; then it is stored as the one of the app. The other way round the
+    // stored number, drawn at random, could belong to another program or to a range Windows reserves.
+    const blocker = net.createServer()
+    await new Promise((resolve, reject) => { blocker.once('error', reject); blocker.listen(0, '127.0.0.1', resolve) })
+    const stored = { ...loadTokenStore(hostData), port: blocker.address().port }
+    saveTokenStore(hostData, stored)
     const host = createLocalMcpHost({ userData: hostData, getState: () => ({ settings: { ...SETTINGS, mcpWriteAccess: false }, vaultPath: vault }) })
     try {
       await host.apply({ mcpEnabled: true, mcpHttpEnabled: true })

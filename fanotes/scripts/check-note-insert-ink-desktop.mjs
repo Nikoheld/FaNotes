@@ -64,7 +64,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, openFile as clickFile, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, launch, makePdf, openFile as clickFile, quit, root, sleep, still, stop, until } from './lib/desktop-flow.mjs'
 import { convertFixtureVault } from './lib/fanote-fixture.mjs'
 
 process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --require=${path.join(root, 'scripts', 'lib', 'slow-ink-writes.cjs')}`.trim()
@@ -176,6 +176,11 @@ const run = async (format, size) => {
   let app = null
   let browser = null
   let page = null
+  /**
+   * The step whose strokes are in the file is over: for 400 ms the app reads and writes no ink, and the sheet and its text stay as
+   * they are. At most `most` ms, the fixed wait this was before. Not for what must stay as it is: there the full time has to pass.
+   */
+  const atRest = (most) => still(async () => JSON.stringify([fs.existsSync(calls) ? fs.statSync(calls).size : 0, await page.evaluate(() => [window.__noteInsertTrace?.length, window.__inkExternalTrace?.length, document.querySelector('.unified-paper')?.getBoundingClientRect().height, document.querySelector('.unified-paper .cm-content')?.textContent.length, document.querySelectorAll('[class*="toast"]').length])]), 400, most)
   const start = async () => {
     app = launch(profile);
     ({ browser, page } = await connect(app))
@@ -188,7 +193,8 @@ const run = async (format, size) => {
       await clickFile(page, name)
       await until(() => page.locator('.note-tab.active').evaluateAll((tabs, wanted) => tabs.some((tab) => (tab.getAttribute('title') ?? '').replace(/\.[a-z]+$/u, '') === wanted), name), `${name} is the open note`, 20_000)
       if (format === 'pdf' && name !== 'Start') await until(() => page.locator('.pdf-note-page').count(), `${name} shows its pages`, 30_000)
-      await sleep(900)
+      // The sheet of a note keeps its full time: what opening it writes would come then.
+      await (name === 'Start' ? atRest(900) : sleep(900))
     }
     const pen = async () => {
       await page.locator('button[aria-label="Stift"]').first().click()
@@ -251,8 +257,8 @@ const run = async (format, size) => {
     /** Own strokes are changed, more is put in, or the note is not even open between the insertion and its undo. */
     const changed = async ({ name, note, say, before }) => {
       const first = await keepButton()
-      await untilPut(note, 2, 'inserted'); await sleep(1500)
-      await history('Control+z'); await untilPut(note, 0, 'undone'); await sleep(1500)
+      await untilPut(note, 2, 'inserted'); await atRest(1500)
+      await history('Control+z'); await untilPut(note, 0, 'undone'); await atRest(1500)
       const cdp = await page.context().newCDPSession(page)
       if (name === 'place-friend') inkWrites({ read: 2500 })
       await history('Control+Shift+Z')
@@ -388,7 +394,7 @@ const run = async (format, size) => {
         if (name.startsWith('place')) {
           // Not waiting for the file with a stroke: a `.fanote` is written later than the message with the button stays.
           if (name === 'place-drawn') await until(() => page.locator('[class*="toast"] button:has-text("Rückgängig")').count(), 'the message')
-          else { await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1500) }
+          else { await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1500) }
           const drawnAt = name === 'place-drawn' ? await draw() : null
           const put = drawnAt ? 1 : 0
           const same = async (what) => {
@@ -401,9 +407,9 @@ const run = async (format, size) => {
           if (put) { await sleep(600); await undoByButton() } else await history('Control+z')
           await holds('undone', `${mine}/0/${put}`); await same('undone once')
           for (let step = 1; step < 4; step += 1) {
-            await history('Control+Shift+Z'); await untilTally(note, `${mine}/2/${put}`, 'redone'); await sleep(1500)
+            await history('Control+Shift+Z'); await untilTally(note, `${mine}/2/${put}`, 'redone'); await atRest(1500)
             if (process.env.NOTE_INSERT_INK_TRACE) { const now = await ownPlaces(); console.log(`     redone ${step}: ${now.at[0][0][1].toFixed(1)} / ${now.at.at(-1)[0][1].toFixed(1)}; page ${now.page}; sheet ${now.shown}`) }
-            await history('Control+z'); await untilTally(note, `${mine}/0/${put}`, 'undone'); await sleep(1500)
+            await history('Control+z'); await untilTally(note, `${mine}/0/${put}`, 'undone'); await atRest(1500)
           }
           await holds('undone four times', `${mine}/0/${put}`); await same('undone four times')
           await openFile('Start'); await openFile(note); await sleep(1500); await same('opened again')
@@ -411,7 +417,7 @@ const run = async (format, size) => {
           continue
         }
         if (name === 'erase' || name === 'lasso') {
-          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1200)
           const [x, y, w] = target
           const path = name === 'erase' ? Array.from({ length: 14 }, (_u, k) => [x - 8 + k * (w + 16) / 13, y]) : Array.from({ length: 10 }, (_u, k) => [x + w / 2 + k * 5, y + k * 12])
           const rows = async () => { const [ink, { height }] = [await inkFile(note), await sheet()]; return JSON.stringify(ink.strokes.filter(({ color }) => color === OWN).map(({ points }) => [points.length, Math.round(points[0].x * ink.sourceWidth), Math.round(points[0].y * height)])) }
@@ -468,7 +474,7 @@ const run = async (format, size) => {
           window.__seenLines = () => { for (const type of ['pointermove', 'pointerup']) window.removeEventListener(type, sent, true); window.removeEventListener('pointerdown', seen, true); document.removeEventListener('pointerdown', reached, true) }
         })
         if (name === 'press-ready') {
-          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1200)
           await watchLines()
           const view = await page.locator('.unified-note-view').first().boundingBox()
           const [x, y] = [Math.round(view.x + view.width / 2 - 100), Math.round(view.y + 150)]
@@ -496,8 +502,8 @@ const run = async (format, size) => {
         }
         if (name === 'rest-undo' || name === 'rest-redo') {
           const put = name === 'rest-undo' ? 0 : 2
-          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
-          if (put) { await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await sleep(1200) }
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1200)
+          if (put) { await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await atRest(1200) }
           // The step's page is written only once the pen has rested: the line is straight before the sheet changes.
           inkWrites({ delay: true })
           await watchLines()
@@ -530,8 +536,8 @@ const run = async (format, size) => {
           continue
         }
         if (name === 'tidy-redo') {
-          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
-          await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await sleep(1200)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1200)
+          await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await atRest(1200)
           // The step waits for the picture (6 s at most); it comes as soon as the handwriting is tidied.
           inkWrites({ pictures: true })
           await page.evaluate(() => { window.__oldBoard = document.querySelector('.lw-drawing-board'); window.__beautifyTest = true })
@@ -569,8 +575,8 @@ const run = async (format, size) => {
         }
         if (name === 'write-on' || name === 'write-redo') {
           const put = name === 'write-on' ? 0 : 2
-          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
-          if (put) { await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await sleep(1200) }
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1200)
+          if (put) { await history('Control+z'); await untilTally(note, `${mine}/0/0`, 'undone'); await atRest(1200) }
           const cdp = await page.context().newCDPSession(page)
           await watchLines()
           const view = await page.locator('.unified-note-view').first().boundingBox()
@@ -589,7 +595,7 @@ const run = async (format, size) => {
           const reads = (says) => fs.writeFileSync(process.env.FANOTES_TEST_READ_DELAY, says)
           const pages = () => page.locator('.unified-paper .pdf-note-page').count()
           const next = () => [fs.existsSync(at('Start.famd')), fs.readFileSync(at('Quelle.famd'), 'latin1'), fs.readFileSync(at('Quelle.md'), 'latin1')].join('|')
-          await untilTally(note, '0/2/0', 'inserted'); await sleep(1500)
+          await untilTally(note, '0/2/0', 'inserted'); await atRest(1500)
           const before = await pages()
           const insertion = await keepButton()
           await page.evaluate((bytes) => {
@@ -717,7 +723,7 @@ const run = async (format, size) => {
           continue
         }
         if (name.startsWith('half-')) {
-          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1200)
           const [text, line] = [at(`${note}.md`), 'Zeile 1 der']
           const shown = () => page.locator('.unified-paper .cm-content').first().innerText()
           const onDisk = () => fs.readFileSync(text, 'utf8')
@@ -776,7 +782,7 @@ const run = async (format, size) => {
           continue
         }
         if (name === 'redo-stroke' || name === 'redo-older') {
-          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1200)
           if (name === 'redo-older') { await draw(); await holds('a stroke on the insertion', `${mine}/2/1`); await history('Control+z'); await holds('it is undone', `${mine}/2/0`) }
           await history('Control+z'); await holds('the insertion is taken back', `${mine}/0/0`); await sleep(1200)
           const drawnAt = await draw(); await holds('a stroke after that', `${mine}/0/1`)
@@ -789,7 +795,7 @@ const run = async (format, size) => {
         if (name === 'redo-typed') {
           const content = page.locator('.unified-paper .cm-content').first()
           const shows = (word, there, what) => until(() => content.innerText().then((shown) => shown.includes(word) === there), what, 8000, 20)
-          await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(1200)
+          await untilTally(note, `${mine}/2/0`, 'inserted'); await atRest(1200)
           const type = async (word) => { await page.locator('.cm-line', { hasText: 'Eigener Text.' }).first().click(); await page.keyboard.press('End'); await page.keyboard.type(word); await shows(word, true, `${word} is typed`) }
           await page.locator('button[aria-label="Tastatur"]').first().click().catch(() => {})
           await type(' Vorher'); await history('Control+z'); await shows('Vorher', false, 'the older word is undone')
@@ -820,7 +826,7 @@ const run = async (format, size) => {
         if (name === 'slow') { await untilTally(note, `${mine}/2/0`, 'inserted'); inkWrites({ delay: 700 }) }
         if (name === 'slow-read') { await untilTally(note, `${mine}/2/0`, 'inserted'); await sleep(800); inkWrites({ read: 2500 }) }
         if (name.startsWith('draw-switch')) {
-          await untilTally(note, '0/2/0', 'inserted'); await sleep(1500)
+          await untilTally(note, '0/2/0', 'inserted'); await atRest(1500)
           // The view of the open note goes for a moment only: the pen comes down exactly then.
           await page.evaluate((note) => {
             window.__switched = false

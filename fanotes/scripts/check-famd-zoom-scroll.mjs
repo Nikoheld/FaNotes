@@ -43,7 +43,7 @@ const port = await new Promise((resolve, reject) => {
   probe.once('error', reject)
   probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) })
 })
-const server = await createServer({ root, appType: 'spa', logLevel: 'error', server: { host: '127.0.0.1', port, strictPort: true, fs: { strict: false } } })
+const server = await createServer({ root, appType: 'spa', logLevel: 'error', server: { host: '127.0.0.1', port, strictPort: false, fs: { strict: false } } })
 await server.listen()
 
 const strokes = Array.from({ length: 60 }, (_, i) => ({
@@ -57,7 +57,7 @@ const body = Array.from({ length: 40 }, (_, i) => `Paragraph ${i}: the quick bro
 const files = [{ path: 'Probe.md', content: `# Probe\n\n${body}\n\n<!-- fanotes-ink:${id} -->\n`, modifiedAt: now }]
 const drawings = [{ id, title: 'p', updatedAt: now, imageRelativePath: `.fanotes/assets/${id}.png`, dataRelativePath: `.fanotes/assets/${id}.json`, drawingJson: JSON.stringify(drawing) }]
 
-const base = `http://127.0.0.1:${port}`
+const base = `http://127.0.0.1:${server.httpServer.address().port}`
 const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
 const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'de-CH', deviceScaleFactor: 1 })).newPage()
 const pageErrors = []
