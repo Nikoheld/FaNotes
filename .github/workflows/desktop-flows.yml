@@ -101,6 +101,7 @@ on:
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
       - 'fanotes/scripts/check-ink-copy-electron.mjs'
       - 'fanotes/scripts/check-lasso-colours-electron.mjs'
+      - 'fanotes/scripts/check-lasso-tap-electron.mjs'
       - 'fanotes/scripts/check-lasso-two-devices-electron.mjs'
       - 'fanotes/scripts/check-tool-width-keys-electron.mjs'
       - 'fanotes/scripts/check-pen-keys-at-once-electron.mjs'
