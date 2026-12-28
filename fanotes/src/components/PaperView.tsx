@@ -1612,7 +1612,7 @@ export function PaperView({ children, className = '', viewKey, noteName = viewKe
         startFling()
       },
       onSwipe: (direction, origin) => {
-        if (origin.target instanceof Element && getComputedStyle(origin.target).touchAction.split(/\s+/u).includes('none')) return
+        if (origin.target instanceof Element && getComputedStyle(origin.target).touchAction.split(/\s+/u).includes('none')) return false
         const box = root.getBoundingClientRect()
         const x = origin.x - box.left
         if (direction === 'right' && x <= 36) onEdgeSwipeRef.current?.('back')
