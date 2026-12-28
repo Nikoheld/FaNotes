@@ -39,10 +39,11 @@ object FanoteTestVault {
         Files.write(root.resolve(".fanotes/worksheets/$WORKSHEET_ID.png"), byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3))
         Files.writeString(root.resolve(".fanotes/worksheets/$WORKSHEET_ID.json"), """{"schemaVersion":1,"kind":"image","id":"$WORKSHEET_ID"}""")
         Files.writeString(root.resolve("Bio/Blatt.md"), "# Blatt\n\n<!-- fanotes-worksheet:$WORKSHEET_ID -->\n")
-        // md + pdf with the same stem; the famd mirrors the PDF note (no prose there), so the md is numbered.
-        Files.writeString(root.resolve("Mix.md"), "# Mix Text\n")
+        // md + pdf with the same stem. The PDF was drawn on before the note was there, so its famd records the layout and
+        // is the PDF's (11.3 step 9): the md is numbered.
         Files.write(root.resolve("Mix.pdf"), pdfBytes)
         drawOnPdf(store, "Mix.pdf")
+        Files.writeString(root.resolve("Mix.md"), "# Mix Text\n")
         // An existing archive name: the legacy note is numbered.
         Files.writeString(root.resolve("Alt.md"), "# Alt\n")
         Files.write(root.resolve("Alt.fanote"), ch.fasrv.fanotes.vault.newMarkdownFanote("Alt", "schon da\n".toByteArray(), generator, "2026-01-01T00:00:00.000Z"))

@@ -499,6 +499,10 @@ class FanoteMigration(
                 val mayShare = name in coming && (prose.isNotEmpty() || typed || pdf != null) || (prose.isNotEmpty() || typed) && (famd != null || pdf != null)
                 val shared = if (mayShare) look(group.first()) { famdName(io, famd ?: pdf ?: prose.first(), awaited(), onlyAsked = true) } else null
                 if (shared?.answer?.unreadable == true) throw NoAnswer(shared.famd ?: group.first())
+                // This look must show the files the plan's listing showed: a file that one of the two lacks is not judged.
+                if (mayShare && (if (shared == null) pdf != null && prose.isNotEmpty()
+                        else (famd == null) != (shared.famd == null) || (pdf == null) != (shared.pdf == null) || prose.any { it !in shared.texts })
+                ) throw NoAnswer(famd ?: group.first())
                 // Spelled apart (capitals, the two ways to write an umlaut), the .famd is not found beside its note on every storage.
                 val apart = shared != null && famd != null && (prose + listOfNotNull(pdf)).any { it.substringBeforeLast('.') != famd.substringBeforeLast('.') }
                 if (shared?.waits == true || apart) {
@@ -1072,6 +1076,8 @@ class FanoteMigration(
         val companion = if (item.main == famd) present(".md", ".markdown", ".pdf").isNotEmpty() else famd !in item.legacy && exists(famd)
         // Asked again right before the files of this note are written or go.
         val ruled = ruledNow(item, others)
+        // A read that failed is tried again; only a clear look at the files leaves the name for a later run.
+        if (ruled?.answer?.unreadable == true) throw NoAnswer(item.main)
         if (ruled?.waits == true) throw NoteUnclear()
         val asked = ruled?.takeIf { it.famd != null }
         val agrees = asked == null || (famd in item.legacy) == (ruledOwner(asked) == item.main)
@@ -1118,7 +1124,9 @@ class FanoteMigration(
         val now = current(migrationId, item, others, last = true) ?: return null
         val newer = now.legacy.filter { (file, hash) -> item.legacy[file] != hash }
         // Handwriting that is not this note's any more (11.3): its archive is written again without it, and the file stays.
-        val lost = item.legacy.keys.any { it.endsWith(FAMD_EXTENSION, true) && !it.startsWith(".fanotes/") && it !in now.legacy && exists(it) }
+        // Asked only while every file of the name is there: after one has gone, a .famd by the name can be a new one.
+        val lost = item.legacy.keys.any { it.endsWith(FAMD_EXTENSION, true) && !it.startsWith(".fanotes/") && it !in now.legacy && exists(it) } &&
+            ruledNow(item, others)?.famd != null
         if (newer.isEmpty() && !lost) return null
         waitUnlessSettled(newer)
         for (file in item.moved) if (isGone(file)) putBack(migrationId, item, file)

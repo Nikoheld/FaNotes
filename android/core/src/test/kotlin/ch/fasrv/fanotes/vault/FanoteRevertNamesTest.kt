@@ -65,7 +65,7 @@ class FanoteRevertNamesTest {
 
     /** A `.famd` whose text is [text], so that it belongs to the note that says the same. */
     private fun famd(mark: String, text: String): String {
-        val payload = """{"textFields":[{"id":"$mark","page":1,"x":0.5,"y":0.5,"width":0.3,"fontSize":16,"text":"$mark"}],"strokes":[]}"""
+        val payload = """{"schema":"fanotes-famd-v1","textFields":[{"id":"$mark","page":1,"x":0.5,"y":0.5,"width":0.3,"fontSize":16,"text":"$mark"}],"strokes":[]}"""
         val body = if (text.isEmpty()) "" else text.trimEnd() + "\n\n"
         return "$body<!-- fanotes-famd:v1 chars=${payload.length} -->\n$payload\n"
     }

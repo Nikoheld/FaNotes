@@ -222,9 +222,14 @@ class FanoteMigrationRemovalTest {
 
     @Test
     fun theInkOfATextWhoseArchiveWasEditedAfterAKillIsNotGivenToThePdf() {
-        val root = vault("X.md" to "# X\n".encodeToByteArray(), "X.famd" to famd("# X\n", "text"), "X.pdf" to FanoteTestVault.pdfBytes)
+        val ink = famd("# X\n", "text")
+        val root = vault("X.md" to "# X\n".encodeToByteArray(), "X.famd" to ink, "X.pdf" to FanoteTestVault.pdfBytes)
         val io = DirectoryVault(root)
         runCatching { migration(io, object : MigrationSyncHooks { override fun legacyGone(legacy: String, archive: String) { if (legacy == "X.md") throw MigrationKilled() } }).run() }
+        // Beside a PDF of its name the .famd goes before the text.
+        assertEquals(listOf("X.fanote", "X.pdf"), names(root))
+        // An older release removed the text first: it can have left the .famd here.
+        io.write("X.famd", ink)
         assertEquals(listOf("X.famd", "X.fanote", "X.pdf"), names(root))
         edit(io, "X.fanote", "# X edited\n")
         repeat(2) { assertTrue(migration(io).run().finished) }

@@ -62,6 +62,7 @@ class PdfTwinTest {
     private fun file(path: String) = File(fixture.vault, path)
     private fun payload() = parseFamd(file("Blatt.famd").readText()).payload!!
     private fun layout() = payload().obj("ink")!!.obj("pdfLayout")
+    private fun stored() = ch.fasrv.fanotes.famd.readFamdForEdit(file("Blatt.famd").readBytes(), "Blatt", null).document
     private fun owner() = famdOwner(DirectoryVault(fixture.vault.toPath()), "Blatt.pdf").owner
 
     /** A `.famd` with one stroke on the desktop's sheet, which says neither whose it is nor in which layout. */
@@ -98,7 +99,7 @@ class PdfTwinTest {
         assertNull("ink.pdfLayout", layout())
         drawAndSave(editor, 0.5)
         assertNull("ink.pdfLayout after the second save", layout())
-        assertEquals(3, parseFamd(file("Blatt.famd").readText()).document.strokes.size)
+        assertEquals(3, stored().strokes.size)
         assertEquals("the answer stays", FamdSide.UNCLEAR, owner())
         assertEquals(typedNote, file("Blatt.md").readText())
         // The strokes are read back on the same page boxes without the record.
@@ -114,7 +115,7 @@ class PdfTwinTest {
         val (editor, setup) = openPdf()
         drawAndSave(editor, 0.4)
         assertNull("ink.pdfLayout", layout())
-        assertEquals(1, parseFamd(file("Blatt.famd").readText()).document.strokes.size)
+        assertEquals(1, stored().strokes.size)
         assertEquals(setup.pages, openPdf().second.pages)
     }
 

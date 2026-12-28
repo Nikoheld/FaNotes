@@ -399,10 +399,22 @@ class VanishedFilesTest {
     @Test
     fun handwritingAddedElsewhereSurvivesATrashSyncedBefore() = drawnElsewhere("trash", "B") { it.trash("Heft.md") }
 
-    /** A same-name text beside a PDF is another note, but the store takes the PDF's `.famd` with it. The account must keep it. */
+    /** A PDF whose first stroke was laid out as Kanti+ lays it out: its `.famd` says that it is the PDF's. */
+    private fun laidOutBlatt(): World = World().also {
+        val path = it.a.store.importPdf("", "Blatt.pdf", "%PDF-1.4 old sheet".toByteArray())
+        val note = it.a.store.readNote(path)
+        val laid = ch.fasrv.fanotes.ink.preparePdfInkEdit(note.document, note.payload, listOf(ch.fasrv.fanotes.ink.PdfRenderedPage(595.0, 842.0))).document
+        val stroke = InkStroke(listOf(StrokePoint(0.2, 0.2, 0.0, 0.5, 0.0, 0.0, "pen"), StrokePoint(0.6, 0.4, 0.0, 0.5, 0.0, 0.0, "pen")), 3.0, true, "#ff0000")
+        it.a.store.save(note, laid.copy(strokes = laid.strokes + stroke), note.markdown)
+        it.a.sync.engine.notifyLocalChange()
+        it.share()
+        assertEquals(1, it.b.strokes(path))
+    }
+
+    /** A same-name text beside a PDF is another note: what is surely the PDF's stays with it (FANOTE_FORMAT.md 11.6). */
     @Test
     fun trashingATextBesideAPdfKeepsThePdfsAnnotations() {
-        val w = blatt()
+        val w = laidOutBlatt()
         w.a.sync.put("Blatt.md", "# Invented, unrelated text\n")
         w.exchange()
         w.a.trash("Blatt.md")
@@ -411,6 +423,26 @@ class VanishedFilesTest {
         report("trash an unrelated same-name text beside a PDF", "${outcome(w)}\tstrokesA=${w.a.strokes("Blatt.pdf")}\tstrokesB=${w.b.strokes("Blatt.pdf")}")
         assertEquals(listOf("Blatt.famd", "Blatt.pdf"), w.account())
         assertEquals(1, w.b.strokes("Blatt.pdf"), "the PDF's annotations on B")
+    }
+
+    /**
+     * Without a layout record it is not certain whose the handwriting is (11.3 step 10): the text takes it into the trash,
+     * and a copy of it stays beside the PDF, on every device.
+     */
+    @Test
+    fun trashingATextBesideAPdfWithUnclearHandwritingLeavesACopy() {
+        val w = blatt()
+        w.a.sync.put("Blatt.md", "# Invented, unrelated text\n")
+        w.exchange()
+        w.a.trash("Blatt.md")
+        w.exchange()
+        w.exchange()
+        report("trash a same-name text beside a PDF with unclear handwriting", outcome(w))
+        val account = w.account().sorted()
+        val copy = account.single { Regex("""Blatt \(Konflikt [0-9a-f]{8}\)\.famd""").matches(it) }
+        assertEquals(listOf(copy, "Blatt.pdf").sorted(), account)
+        assertEquals(1, w.b.strokes(copy), "the handwriting, in the copy on B")
+        assertEquals(0, w.b.strokes("Blatt.pdf"))
     }
 
     /** What was not there is not marked: here no side pages, and not the history, which stays for the note that comes back. */

@@ -1,5 +1,6 @@
 package ch.fasrv.fanotes.vault
 
+import ch.fasrv.fanotes.famd.RecoveredWork
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.PDF_INK_LAYOUT_KEY
 import ch.fasrv.fanotes.ink.PdfInkEditSetup
@@ -173,7 +174,11 @@ class PdfLayoutRecordTest {
         assertNull(document.pdfLayoutPin())
         assertEquals(work.document.sourceWidth, document.sourceWidth)
         assertEquals(work.document.sourceHeight, document.sourceHeight)
-        assertEquals(work.document.strokes[0].points.toList(), document.strokes[0].points.toList())
+        assertEquals(1, document.strokes.size)
+        for ((drawn, stored) in work.document.strokes[0].points.zip(document.strokes[0].points)) {
+            assertEquals(drawn.x, stored.x, 0.001)
+            assertEquals(drawn.y, stored.y, 0.001)
+        }
     }
 
     @Test

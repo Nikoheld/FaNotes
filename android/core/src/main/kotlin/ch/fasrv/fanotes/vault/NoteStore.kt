@@ -733,9 +733,9 @@ class NoteStore(
         guardDisk: Boolean,
         payloadPatch: ((JsonValue.Obj) -> Unit)?,
         own: (String, String?) -> Boolean = { _, _ -> false },
-        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
         /** False inside a working copy: its folder says nothing about the names beside the note. */
         inVault: Boolean = true,
+        before: ((java.io.File?, List<NoteFileChange>) -> Unit)?,
     ): OpenNote {
         if (isFanotePath(opened.path)) return saveFanoteNote(opened, document, text, now, textFieldBase, guardDisk, payloadPatch, own, before)
         // The editor's text may still have the line it was opened with: there is one line, and it names this note's record.
@@ -899,7 +899,7 @@ class NoteStore(
             val inner = note.copy(path = session.mainTreePath, diskStamp = note.diskStamp.takeIf { guarded })
             val allowed = withPdfRecordAllowed(note, document)
             val saved = try {
-                session.store.saveFiles(inner, allowed, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, own, before?.let { hear -> { _, files -> hear(session.treeRoot, files) } }, inVault = false)
+                session.store.saveFiles(inner, allowed, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch, own, inVault = false, before = before?.let { hear -> { _, files -> hear(session.treeRoot, files) } })
             } catch (changed: NoteChangedOnDiskException) {
                 throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
             }

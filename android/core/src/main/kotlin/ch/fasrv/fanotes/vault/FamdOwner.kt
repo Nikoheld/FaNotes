@@ -149,6 +149,12 @@ internal fun famdName(io: VaultIo, path: String, awaited: Collection<String> = e
     val listed = try {
         io.list(folder).filter { !it.directory }.map { it.path.trim('/') }
     } catch (error: Exception) {
+        // Without the listing a text note is looked for by its name. Where none is, 11.3 does not ask: a PDF on its own
+        // must not leave its handwriting behind because one look failed.
+        if (onlyAsked) {
+            val stem = normalized.substringBeforeLast('.')
+            if (awaited.none { stemKey(it) == key && extensionOf(it) in TEXT_ENDINGS } && TEXT_ENDINGS.none { io.exists(stem + it) }) return null
+        }
         return FamdName(null, emptyList(), null, false, false, FamdOwner(FamdSide.UNCLEAR, 1, unreadable = true), false)
     }
     var members = listed.filter(::ofName)
