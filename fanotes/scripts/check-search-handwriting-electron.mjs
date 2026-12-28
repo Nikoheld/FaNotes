@@ -10,6 +10,7 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, launch, quit, root, sleep, stop } from './lib/desktop-flow.mjs'
 import { buildConvertPage } from './lib/convert-page-fixture.mjs'
 import { benchPages } from './lib/recognition-bench-pages.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
@@ -41,8 +42,7 @@ write('Fach/Tief/Seite 3.famd', famd('Seite 3', german[2]))
 write('Seite 4.famd', famd('Seite 4', german[3]))
 const notes = ['Seite 1.famd', 'Fach/Seite 2.md', 'Fach/Tief/Seite 3.famd', 'Seite 4.famd']
 /** The user's files; `.fanotes` is the app's own folder. */
-const vaultFiles = () => fs.readdirSync(profile.vault, { recursive: true })
-  .filter((name) => !name.startsWith('.fanotes') && fs.statSync(path.join(profile.vault, name)).isFile()).sort()
+const userFiles = () => vaultFiles(profile.vault)
   .map((name) => [name, fs.statSync(path.join(profile.vault, name)).mtimeMs, fs.readFileSync(path.join(profile.vault, name), 'latin1')])
 const readings = path.join(profile.userData, 'ink-readings')
 const readingFiles = () => (fs.existsSync(readings) ? fs.readdirSync(readings).filter((name) => name.endsWith('.txt')).sort().map((name) => [name, fs.statSync(path.join(readings, name)).mtimeMs]) : [])
@@ -74,7 +74,7 @@ const start = async (busy = false) => {
   await dismissNotices(page)
 }
 try {
-  const before = vaultFiles()
+  const before = userFiles()
   await start(true)
   const early = await found(page)
   check('at first the handwriting is not found', early.every((hits) => hits === 0), `${early.join(' ')}, ${readingFiles().length} read`)
@@ -90,7 +90,7 @@ try {
   check('all pages are read', await until(() => readingFiles().length === german.length, 120), `${readingFiles().length}/${german.length}`)
   const counts = await found(page)
   check('their words are found', enough(counts), counts.map((hits, index) => `${hits}/${words(german[index]).length}`).join(' '))
-  check('the notes keep their bytes and times', JSON.stringify(vaultFiles()) === JSON.stringify(before))
+  check('the notes keep their bytes and times', JSON.stringify(userFiles()) === JSON.stringify(before))
   const [hit] = (await page.evaluate((text) => window.fanotes.search(text), words(german[2]).at(-1))).filter((item) => item.relativePath === notes[2])
   check('a hit points to its line on the page', hit?.inkAnchor?.y > 0, JSON.stringify(hit?.inkAnchor))
 
@@ -105,7 +105,7 @@ try {
   // The note on screen gets its page statistics, read or not.
   const kept = (files) => files.map(([name, , bytes]) => { const { markdown, payload } = parseFamd(Buffer.from(bytes, 'latin1').toString('utf8')); return [name, markdown, { ...payload, pageStats: null }] })
   const flat = ([name, markdown, payload]) => ({ name, markdown, ...payload, ...payload.ink, ink: null })
-  const [was, is] = [kept(before), kept(vaultFiles())].map((files) => files.map(flat))
+  const [was, is] = [kept(before), kept(userFiles())].map((files) => files.map(flat))
   const changed = is.flatMap((file, index) => Object.keys({ ...file, ...was[index] }).filter((key) => JSON.stringify(file[key]) !== JSON.stringify(was[index]?.[key]))
     .map((key) => `${file.name} ${key}: ${JSON.stringify(was[index]?.[key])?.slice(0, 80)} > ${JSON.stringify(file[key])?.slice(0, 80)}`))
   check('the notes keep their ink and text', is.length === was.length && !changed.length, changed.join('; ').slice(0, 900))

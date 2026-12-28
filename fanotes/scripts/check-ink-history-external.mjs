@@ -15,6 +15,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { createServer } from 'vite'
 import { connect, createProfile, dismissNotices, launch, openFile, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const has = (command) => Boolean(spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim())
 const skip = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1' : !has('xvfb-run') ? 'no xvfb-run' : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)' : ''
@@ -107,7 +108,7 @@ const writeNoteDuringSave = async (next, start, moment = 'pack') => {
 const openCopyIsCurrent = () => {
   const work = path.join(profile.userData, 'fanote-work')
   const now = createHash('sha256').update(fs.readFileSync(onDisk(NOTE))).digest('hex')
-  return fs.readdirSync(work, { recursive: true }).filter((name) => path.basename(name) === 'session.json').some((name) => {
+  return vaultFiles(work, { hidden: true }).filter((name) => path.basename(name) === 'session.json').some((name) => {
     try {
       const record = JSON.parse(fs.readFileSync(path.join(work, name), 'utf8'))
       return record.archivePath === onDisk(NOTE) && record.archiveSha256 === now

@@ -9,6 +9,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { PDFDocument, PDFName } from 'pdf-lib'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, openFile, root, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const famd = require('../electron/famd.cjs')
@@ -46,7 +47,7 @@ ok('the source is as large as meant', fs.statSync(inVault('Gross.pdf')).size > 5
 
 const sha = (name) => createHash('sha256').update(fs.readFileSync(inVault(name))).digest('hex')
 /** Every file of the vault except history and caches the app keeps for itself. */
-const vault = () => Object.fromEntries(fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((name) => fs.statSync(inVault(name)).isFile() && !/history|cache|index/iu.test(name)).sort().map((name) => [name, sha(name)]))
+const vault = () => Object.fromEntries(vaultFiles(profile.vault, { hidden: true }).filter((name) => !/history|cache|index/iu.test(name)).map((name) => [name, sha(name)]))
 const pages = async (name) => (await PDFDocument.load(fs.readFileSync(inVault(name)))).getPageCount()
 
 const watch = (page) => page.evaluate(() => {

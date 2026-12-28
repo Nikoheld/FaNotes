@@ -33,9 +33,10 @@ const arm = () => {
   for (const [signal, code] of SIGNALS) process.once(signal, () => { if (!process.listenerCount(signal)) process.exit(code) })
 }
 
-const tempFolder = (prefix) => {
+/** `parent`: inside this folder instead of the temporary one of the system. */
+const tempFolder = (prefix, parent = process.env.TMPDIR || os.tmpdir()) => {
   arm()
-  const folder = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), prefix))
+  const folder = fs.mkdtempSync(path.join(parent, prefix))
   folders.add(folder)
   return folder
 }

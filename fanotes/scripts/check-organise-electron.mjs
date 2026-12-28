@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import { sleep, until } from './lib/desktop-flow.mjs'
 import { uiFlow } from './lib/ui-flow.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 await uiFlow('organise electron', {
   'Garten/Obst.md': '# Obst\n\nEin Kirschbaum blüht im April.\n',
@@ -133,7 +134,7 @@ await uiFlow('organise electron', {
     ok('two notes moved together give one message', await toast('verschoben.').count() === 1, (await page.locator('.toast').allInnerTexts()).join(' | '))
     await entry('Garten').focus(); await page.keyboard.press('Control+z')
     await until(() => there('Beta.md', 'Gamma.md'), 'both back').catch(() => undefined)
-    ok('Ctrl+Z in the list puts both back', there('Beta.md', 'Gamma.md') && !there('Garten/Beta.md') && !there('Garten/Gamma.md'), fs.readdirSync(vault, { recursive: true }).join(' '))
+    ok('Ctrl+Z in the list puts both back', there('Beta.md', 'Gamma.md') && !there('Garten/Beta.md') && !there('Garten/Gamma.md'), vaultFiles(vault).join(' '))
     ok('no error on the way', await page.locator('.toast.error').count() === 0, (await page.locator('.toast.error').allInnerTexts()).join(' | '))
   })
 

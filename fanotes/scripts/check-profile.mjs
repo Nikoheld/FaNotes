@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { removeFolder, tempFolder } from './lib/temp-folder.cjs'
 
 // Unique username, public activity overview, settings switch, and the
 // /user/<name> page served by fanotes-site/server.mjs.
@@ -74,7 +74,7 @@ if (typeof globalThis.window === 'undefined') {
 }
 if (typeof globalThis.document === 'undefined') globalThis.document = globalThis.window.document
 
-const serverTemp = mkdtempSync(join(tmpdir(), 'fanotes-profile-server-'))
+const serverTemp = tempFolder('fanotes-profile-server-')
 const profileDir = join(serverTemp, 'profiles')
 const enrollmentPath = join(serverTemp, 'enrollment-token')
 mkdirSync(profileDir, { recursive: true })
@@ -833,17 +833,7 @@ try {
       chromium.once('exit', () => { clearTimeout(timer); resolve() })
     })
   }
-  if (chromiumProfile) {
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      try {
-        rmSync(chromiumProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-        break
-      } catch (error) {
-        if (attempt === 7) throw error
-        await wait(250)
-      }
-    }
-  }
+  if (chromiumProfile) removeFolder(chromiumProfile)
   if (siteServer && siteServer.exitCode === null) {
     siteServer.kill('SIGTERM')
     await new Promise((resolve) => {
@@ -851,7 +841,7 @@ try {
       siteServer.once('exit', () => { clearTimeout(timer); resolve() })
     })
   }
-  rmSync(serverTemp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  removeFolder(serverTemp)
   await vite.close()
 }
 
@@ -889,7 +879,7 @@ function createCdp(socket, errors) {
 async function openViewer(link, expected) {
   const errors = []
   try {
-    chromiumProfile = mkdtempSync(join(tmpdir(), 'fanotes-profile-chrome-'))
+    chromiumProfile = tempFolder('fanotes-profile-chrome-')
     chromium = spawn(chromiumPath, [
       '--headless=new',
       '--no-sandbox',

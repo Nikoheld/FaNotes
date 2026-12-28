@@ -23,6 +23,7 @@ import path from 'node:path'
 import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
 import { convertFixtureVault } from './lib/fanote-fixture.mjs'
 import { holdNoteWrite } from './lib/hold-note-write.mjs'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const require = createRequire(import.meta.url)
 const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
@@ -74,7 +75,7 @@ const writeNotes = (vault, names) => {
 const famdContent = (raw) => { const { markdown, payload } = parseFamd(raw.toString('utf8')); const { pageStats: _stats, ...rest } = payload ?? {}; return JSON.stringify([markdown, rest]) }
 const vaultContent = async (vault) => {
   const out = {}
-  for (const name of fs.readdirSync(vault, { recursive: true }).map(String).filter((file) => !file.startsWith('.') && /\.(?:md|famd|pdf|fanote)$/u.test(file)).sort()) {
+  for (const name of vaultFiles(vault).filter((file) => /\.(?:md|famd|pdf|fanote)$/u.test(file))) {
     const raw = fs.readFileSync(path.join(vault, name))
     if (!name.endsWith('.fanote')) { out[name] = name.endsWith('.famd') ? famdContent(raw) : raw.toString('base64'); continue }
     for (const [entry, bytes] of await (await store.readFanoteFile(path.join(vault, name))).archive.readAll()) {

@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { vaultFiles } from './lib/vault-files.mjs'
 
 const appRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const skip = (why) => { console.log(`note-popout-electron: skipped (${why})`); process.exit(77) }
@@ -136,7 +137,7 @@ const selectWord = async (where, word) => {
 }
 const highlighted = (where) => where.evaluate(() => [...document.querySelectorAll('.cm-content mark, .cm-content [class*="mark"], .cm-content [class*="highlight"]')].map((node) => node.textContent))
 const noConflictCopies = () => {
-  const extra = fs.readdirSync(profile.vault, { recursive: true }).filter((name) => /konflikt|conflict|kopie/iu.test(String(name)))
+  const extra = vaultFiles(profile.vault, { hidden: true, folders: true }).filter((name) => /konflikt|conflict|kopie/iu.test(name))
   assert.deepEqual(extra, [])
 }
 
