@@ -3501,6 +3501,9 @@ class NotePageView(context: Context) : FrameLayout(context) {
         return true
     }
 
+    /** The opening of a note whose content this page has (see FaNotesViewModel.shownPage). */
+    internal var shows: ShownPage? = null
+
     /** What takes the keys while nothing has the focus: the text in text mode, else the page. */
     fun keyField(): View = if (textMode) editor else this
 

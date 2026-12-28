@@ -662,6 +662,185 @@ class TabletPanelsTest {
         settle("both saved") { !model.unsaved.value && file("Eins.md").readText().startsWith("Einsabc") && file("Zwei.md").readText().startsWith("Zweid") }
     }
 
+    /** Reading a note for the page takes until [go]. */
+    private class SlowDisk : kotlinx.coroutines.CoroutineDispatcher() {
+        private val held = java.util.concurrent.CountDownLatch(1)
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) =
+            kotlinx.coroutines.Dispatchers.IO.dispatch(context) { held.await(20, java.util.concurrent.TimeUnit.SECONDS); block.run() }
+        fun go() = held.countDown()
+    }
+
+    private fun slowDisk() = SlowDisk().also { FaNotesViewModel.vaultIo = it }
+
+    /** A tap on a row, and then what Android does when a key ends the touch mode: the first button gets the focus. */
+    private fun tapInTheList(name: String) {
+        treeRow(name).let { tap(it.box.center.x, it.box.center.y, it.window) }
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        if (focusedView() == null) activity.window.decorView.restoreDefaultFocus()
+        idle(50)
+        assertNotNull("Android gave the focus to something", focusedView())
+    }
+
+    private fun threeNotes() {
+        for (name in listOf("Eins", "Zwei", "Drei")) put("$name.md", "$name\n")
+        start("Eins.md")
+        model.showText.value = true
+        idle(200)
+        nowhere()
+    }
+
+    private fun assertOnDisk(vararg texts: Pair<String, String>) {
+        settle("saved") { !model.unsaved.value }
+        rest()
+        for ((name, text) in texts) assertEquals(text, file("$name.md").readText().trim())
+    }
+
+    @Test
+    fun keysTypedWhileANoteOpensGoNowhereAndTheNextOnesIntoIt() {
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Zwei")
+        type("abc")
+        key(KeyEvent.KEYCODE_SPACE)
+        key(KeyEvent.KEYCODE_ENTER)
+        key(KeyEvent.KEYCODE_DEL)
+        assertTrue("space and enter do not press the menu button", model.showList.value)
+        assertEquals("the note before", "Eins", model.markdown.value)
+        disk.go()
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && !model.showList.value && page()?.shows === model.shownPage }
+        type("d")
+        key(KeyEvent.KEYCODE_SPACE)
+        type("e")
+        assertEquals("without a tap on the page", "Zweid e", model.markdown.value)
+        assertFalse("the menu button was not pressed", model.showList.value)
+        assertOnDisk("Eins" to "Eins", "Zwei" to "Zweid e", "Drei" to "Drei")
+    }
+
+    @Test
+    fun keysTypedWhileTheTextStillHasTheFocusStayOutOfTheNoteBefore() {
+        threeNotes()
+        type("x")
+        assertTrue(focusedView() is EditText)
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Zwei")
+        type("abc")
+        disk.go()
+        settle("Zwei open") { model.open.value?.path == "Zwei.md" && page()?.shows === model.shownPage }
+        type("d")
+        assertEquals("Zweid", model.markdown.value.replace("\n", "").let { if (it.startsWith("d")) it.drop(1) + "d" else it })
+        assertOnDisk("Eins" to "Einsx")
+    }
+
+    @Test
+    fun switchingFastOnlyTheLastChosenNoteGetsTheKeys() {
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Zwei")
+        type("ab")
+        tapInTheList("Drei")
+        type("cd")
+        disk.go()
+        settle("Drei open") { model.open.value?.path == "Drei.md" && page()?.shows === model.shownPage }
+        type("e")
+        assertEquals("Dreie", model.markdown.value)
+        assertOnDisk("Eins" to "Eins", "Zwei" to "Zwei", "Drei" to "Dreie")
+    }
+
+    @Test
+    fun theRestOfAWordForANoteThatDoesNotOpenStaysOutOfTheNoteBefore() {
+        file("Kaputt.fanote").apply { parentFile?.mkdirs() }.writeBytes(newMarkdownFanote("Kaputt", "# Kaputt\n".toByteArray(), FanoteGenerator("FaNotes", "2026.12.2", "android"), "2026-12-01T08:00:00.000Z"))
+        threeNotes()
+        showTree()
+        val disk = slowDisk()
+        tapInTheList("Kaputt")
+        type("ab")
+        assertTrue(file("Kaputt.fanote").delete())
+        disk.go()
+        settle("the failure") { model.openJob?.isCompleted == true && !model.anotherNoteOpens() }
+        assertEquals("Eins.md", model.open.value?.path)
+        model.setDrawerOpen(false)
+        idle(50)
+        type("cd")
+        assertEquals("Eins", model.markdown.value)
+        idle(1500)
+        type("e")
+        assertEquals("after a pause the shown note is meant", "Einse", model.markdown.value)
+    }
+
+    @Test
+    fun aKeyBeforeThePageHasTheNewTextReachesNoNote() {
+        threeNotes()
+        type("x")
+        openedBeforeThePageHears("Zwei.md") { type("a") }
+        settle("the page has Zwei") { page()?.shows === model.shownPage }
+        type("b")
+        assertEquals("Zweib".toSortedSet(), model.markdown.value.toSortedSet())
+        assertEquals(5, model.markdown.value.length)
+        assertOnDisk("Eins" to "Einsx")
+    }
+
+    @Test
+    fun keysTypedWhileANewNoteIsMadeStayOutOfTheNoteBefore() {
+        threeNotes()
+        type("x")
+        model.createNoteIn("")
+        type("abc")
+        settle("the new note") { model.open.value?.path.let { it != null && it != "Eins.md" } && page()?.shows === model.shownPage }
+        val before = model.markdown.value
+        type("d")
+        assertEquals("the letter is in the new note", before.length + 1, model.markdown.value.length)
+        assertOnDisk("Eins" to "Einsx")
+    }
+
+    @Test
+    fun aButtonReachedWithTabKeepsSpaceAndEnter() {
+        threeNotes()
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        key(KeyEvent.KEYCODE_TAB)
+        if (focusedView() == null) activity.window.decorView.restoreDefaultFocus()
+        assertNotNull(focusedView())
+        assertFalse("a button, not the text", focusedView() is EditText)
+        val button = focusedView()
+        type("a")
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue("the focus stays with the buttons", focusedView() === button)
+        assertEquals("Eins", model.markdown.value)
+        // A touch ends the walk through the buttons.
+        val now = SystemClock.uptimeMillis()
+        activity.pageKeys.touched(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 0f, 0f, 0))
+        if (focusedView() == null) activity.window.decorView.restoreDefaultFocus()
+        val had = "${focusedView()} editor ${focusedView()?.onCheckIsTextEditor()} on ${seen().filter { it.node.config.getOrNull(SemanticsProperties.Focused) == true }.map { it.says() }}"
+        type("b")
+        assertEquals("the focus was $had, is ${focusedView()}", "Einsb", model.markdown.value)
+    }
+
+    @Test
+    fun aNoteChosenForTheMainViewTakesTheKeysFromTheSplit() {
+        threeNotes()
+        model.loadSplit("Zwei.md")
+        settle("the split") { model.splitPath.value == "Zwei.md" && model.splitEditable.value }
+        idle(300)
+        tap("Text")
+        fun field() = under(activity.window.decorView).firstOrNull { it is SplitEditorView && it.isShown } as SplitEditorView?
+        settle("the split's text") { field()?.text.toString().trim() == "Zwei" }
+        field()!!.requestFocus()
+        type("a")
+        assertTrue("typed into the split", "a" in model.splitMarkdown.value)
+        val split = model.splitMarkdown.value
+        val disk = slowDisk()
+        model.openPath("Drei.md")
+        type("b")
+        disk.go()
+        settle("Drei open") { model.open.value?.path == "Drei.md" && page()?.shows === model.shownPage }
+        type("c")
+        assertEquals("Dreic", model.markdown.value)
+        assertEquals(split, model.splitMarkdown.value)
+        assertOnDisk("Eins" to "Eins")
+    }
+
     @Test
     fun onlyKeysForANoteGiveItTheFocus() {
         put("Eins.md", "Eins\n")

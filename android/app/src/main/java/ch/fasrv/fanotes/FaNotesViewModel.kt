@@ -739,6 +739,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var openGeneration = 0
+
+    /** The note the user chose last while it is read, with its [openGeneration]. A reload of the shown note is none. */
+    private var chosenNote: Pair<Int, String>? = null
+    /** New notes that are being made and open next. */
+    private var notesInTheMaking = 0
+    /** How often the user asked for a note. */
+    internal var notesAsked = 0
+        private set
+
+    /** Whether the main view still shows the note before the one the user asked for: what is typed now is not for it. */
+    internal fun anotherNoteOpens(): Boolean =
+        notesInTheMaking > 0 || chosenNote?.let { (generation, path) -> generation == openGeneration && path != shownPath() } == true
+
     /** From the change of the folder until its remembered tabs are read (see [switchVaultTo]). */
     private var adoptingFolder = false
 
@@ -860,6 +873,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val generation = ++openGeneration
+        chosenNote = if (replacesChangedFile || restoring) null else generation to path
+        if (chosenNote != null) notesAsked += 1
         val home = graph.vaultId
         val askedAt = android.os.SystemClock.elapsedRealtime()
         // From before the read until the editor shows the note: the conversion does not take its files in between.
@@ -883,7 +898,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (saves) if (open.value?.path == path) saveNow() else saveToLeave()
                 val leaving = open.value?.path
                 val revision = editRevision
-                val read = withContext(Dispatchers.IO) { hold.take(); readForPane(path, shown = leaving == path) }
+                val read = withContext(vaultIo) { hold.take(); readForPane(path, shown = leaving == path) }
                 val note = if (read.missing == null) sheetsStay(read.note) else read.note
                 if (generation != openGeneration) return@launch
                 if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
@@ -967,6 +982,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
             } finally {
                 hold.release()
+                if (chosenNote?.first == generation) chosenNote = null
                 stayWithKept()
             }
         }
@@ -2515,15 +2531,21 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun currentFolder(): String = parentFolderOf(open.value?.path.orEmpty())
 
+    /** [make] makes a note and opens it. */
+    private fun makeNote(make: suspend () -> Unit) {
+        notesInTheMaking += 1
+        viewModelScope.launch { try { make() } finally { notesInTheMaking -= 1 } }
+    }
+
     fun createNote(title: String, parent: String = "", onCreated: () -> Unit = {}) {
-        viewModelScope.launch {
+        makeNote {
             val path = try {
                 val paper = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).paper
                 withContext(Dispatchers.IO) { graph.store.createMarkdown(parent.trim('/'), title, paper = paper) }
             } catch (error: Exception) {
                 message.value = if (error is IllegalStateException) "Eine Notiz mit diesem Namen gibt es schon."
                 else ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht erstellt werden.")
-                return@launch
+                return@makeNote
             }
             onCreated()
             refreshTree()
@@ -2532,14 +2554,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun createNoteIn(parent: String) {
-        viewModelScope.launch {
+        makeNote {
             val folder = parent.trim('/')
             val path = try {
                 val paper = ch.fasrv.fanotes.desk.penSettings(deskSettings.value).paper
                 withContext(Dispatchers.IO) { graph.store.createUniqueMarkdown(folder, paper = paper) }
             } catch (error: Exception) {
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht erstellt werden.")
-                return@launch
+                return@makeNote
             }
             openCreatedFolder(folder)
             refreshTree()
