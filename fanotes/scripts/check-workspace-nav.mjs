@@ -254,7 +254,7 @@ try {
   assert.match(app, /InkPreviewLayer load=\{loadSplitInk\}/, 'the second pane paints the saved ink')
   // Each pane drives its own camera: zooming one sheet must not move the other.
   assert.match(app, /const splitPaperViewStore = useMemo<PaperViewStore>\(\(\) => createPaperViewStore\(\), \[\]\)/, 'the split pane owns a camera store')
-  assert.match(app, /viewKey=\{`split:\$\{splitTab\.path\}`\}\s+showHud=\{false\}\s+store=\{splitPaperViewStore\}/, 'the split PaperView is wired to its own store')
+  assert.match(app, /viewKey=\{`split:\$\{splitTab\.path\}`\}\s+noteName=\{`split:\$\{noteName\(splitTab\.path\)\}`\}\s+showHud=\{false\}\s+store=\{splitPaperViewStore\}/, 'the split PaperView is wired to its own store')
   assert.match(app, /globalShortcuts=\{!splitTab \|\| focusedPane === 'main'\}/, 'Ctrl+/- and the pinch go to the focused pane')
   assert.match(app, /globalShortcuts=\{focusedPane === 'split'\}/)
   assert.match(app, /for \(const store of \[sharedPaperViewStore, splitPaperViewStore\]\)/, 'a new zoom limit clamps both cameras')

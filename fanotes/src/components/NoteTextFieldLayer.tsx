@@ -82,6 +82,8 @@ type NoteTextFieldLayerProps = {
   layoutReady?: boolean
   /** Identifies the open note; the settled basis of one open never carries over to another note. */
   noteKey?: string
+  /** Where the note is now; `noteKey` stays the same when it is renamed. */
+  notePath?: string
   /** Key of the note's folded headings (lib/headingFolds.ts); each box keeps its own under it. */
   foldKey?: string
   /** The note has a handwriting page: the sheet is final once the ink board gave it that page. */
@@ -299,6 +301,7 @@ export function NoteTextFieldLayer({
   sidePages,
   layoutReady = true,
   noteKey,
+  notePath = noteKey,
   foldKey,
   readOnly = false,
   inkPage = false,
@@ -1156,7 +1159,7 @@ export function NoteTextFieldLayer({
                   id={field.id}
                   text={field.text}
                   settings={settings}
-                  notePath={noteKey ?? ''}
+                  notePath={notePath ?? ''}
                   historyKey={`${noteKey ?? ''}#${field.id}`}
                   foldKey={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
                   caret={entry?.id === field.id ? entry.caret : 'end'}
@@ -1218,7 +1221,7 @@ export function NoteTextFieldLayer({
                   text={field.text}
                   onToggleTask={(line) => toggleTask(field.id, line)}
                   onOpenLink={openLink}
-                  notePath={noteKey}
+                  notePath={notePath}
                   foldKey={foldKey ? boxHeadingFoldKey(foldKey, field.id) : undefined}
                   editing={editing}
                   vaultLinks={Boolean(onOpenLink)}

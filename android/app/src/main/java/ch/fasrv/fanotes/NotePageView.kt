@@ -2740,6 +2740,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         penKit.vertical = barPosition.vertical
         penKit.colors = penChromeColors(themeId, systemDark, dark, ink.accentColor)
         penButtons.clear()
+        keepOnBar.clear()
         widthDot = null
         builtPaper = paper
         builtFinger = fingerDraws
@@ -2790,6 +2791,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     private var moreButton: View? = null
     private var overflowViews: List<View> = emptyList()
+    /** Items that stay on a narrow bar while others move behind "Mehr": copy, colour and delete of a selection, and undo beside them. */
+    private val keepOnBar = HashSet<View>()
     private var fitWidth = -1
 
     /**
@@ -2810,14 +2813,15 @@ class NotePageView(context: Context) : FrameLayout(context) {
             tools.measure(spec, spec)
             return tools.measuredWidth
         }
-        var index = items.lastIndex
-        while (natural() > available && index >= 0) {
-            items[index].visibility = GONE
-            index--
+        // The actions of a selection go last: hidden behind "Mehr" they cost a second tap each time.
+        for (item in items.asReversed().sortedBy { it in keepOnBar }) {
+            if (natural() <= available) break
+            item.visibility = GONE
         }
         items.forEachIndexed { position, view ->
             if (!divider(view)) return@forEachIndexed
-            val before = items.take(position).any { !divider(it) && it.visibility == VISIBLE }
+            // Never two lines side by side when everything between them moved behind "Mehr".
+            val before = items.take(position).lastOrNull { it.visibility == VISIBLE }?.let { !divider(it) } == true
             val after = items.drop(position + 1).any { !divider(it) && it.visibility == VISIBLE }
             view.visibility = if (before && after) VISIBLE else GONE
         }
@@ -2873,7 +2877,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         toolButton("write", "pen-line", "Schreiben", tool == InkTool.PEN && !drawing && !stamping && !filling, "Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln") { activateWriting() }
         toolButton("draw", "brush", "Marker", tool == InkTool.PEN && drawing && !stamping && !filling, "Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio") { activateMarker() }
         toolButton("fill", "paint-bucket", "Füllen", filling, "Füllen: in eine geschlossene Fläche tippen, um sie mit dem aktuellen Stift oder Marker zu füllen") { toggleFillMode() }
-        toolButton("eraser", "eraser", "Radierer", tool == InkTool.ERASER, "Radierer: löscht den Buchstaben, den er wirklich berührt") { activatePenTool(InkTool.ERASER) }
+        toolButton("eraser", "eraser", "Radierer", tool == InkTool.ERASER, "Radierer: löscht den Buchstaben, den er wirklich berührt") {
+            // A second tap puts the pen or marker back in hand (as E and the pen button do on the desktop).
+            activatePenTool(if (tool == InkTool.ERASER) InkTool.PEN else InkTool.ERASER)
+        }
         toolButton("lasso", "lasso", "Lasso", tool == InkTool.LASSO, "Lasso: Handschrift frei umfahren und auswählen") { activatePenTool(InkTool.LASSO) }
         // Desktop order (toolbar registry, surface ink): write, marker, fill, eraser, lasso, figures, ruler; the rest lives in "Mehr".
         toolButton("figures", "shapes", "Figuren", ink.placingFigure != null || penCard.cardId == "figures" && penCards.figureTab != "graph", "Figurenbibliothek: Figur wählen und auf die Seite tippen") { toggleFigures("plane") }
@@ -2934,13 +2941,16 @@ class NotePageView(context: Context) : FrameLayout(context) {
             listOf("move" to "Verschieben", "copy" to "Kopieren", "recolor" to "Färben", "delete" to "Löschen").forEach { (action, label) ->
                 tools.addView(chip(label) {
                     val session = ink.session ?: return@chip
-                    if (session.commitLasso(action, java.time.Instant.now().toString(), style.color)) {
+                    // The copies stay selected, ready to be dragged to their place.
+                    val copied = action == "copy" && session.selection.isNotEmpty()
+                    if (copied) session.duplicateSelection(java.time.Instant.now().toString())
+                    if (copied || session.commitLasso(action, java.time.Instant.now().toString(), style.color)) {
                         ink.refresh()
                         ink.onChanged()
                         ink.onInkNotice(ch.fasrv.fanotes.ink.InkNotice("success", ch.fasrv.fanotes.ink.lassoActionNotice(action)))
                         ink.onSelection(session.selection.size)
                     }
-                })
+                }.also { if (action != "move") keepOnBar += it })
             }
             // Quarter turns about the middle of the selection (the round handle above it turns freely); one undo step each.
             listOf(Triple("rotate-ccw", "-90° drehen", -90.0), Triple("rotate-cw", "90° drehen", 90.0)).forEach { (icon, label, degrees) ->
@@ -2955,6 +2965,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                     }
                 }
             }
+            penButtons["undo"]?.let { keepOnBar += it }
         }
     }
 

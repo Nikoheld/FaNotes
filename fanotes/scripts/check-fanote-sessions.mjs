@@ -899,6 +899,152 @@ await test('an archive replaced while a busy rename is retried (Windows) is not 
   assert.deepEqual(await fsp.readdir(vault), ['Belegt.fanote'])
 })
 
+// ---- A part of the note that the list names is missing in the file ------------------------------------------------
+const history = require('../electron/fanote-history.cjs')
+const PART = 'assets/bild.png'
+const picture = utf8('PNG so gross wie es ist')
+/** Another program takes `without` out of the archive (`edits`: writes others anew); the list stays as it was. */
+const tamper = async (file, without, edits = {}) => {
+  const archive = await readArchive(file)
+  const entries = [{ name: 'mimetype', data: utf8(core.FANOTE_MIME_TYPE), method: 0 }, { name: 'manifest.json', data: utf8(core.canonicalJson(archive.manifest)), method: 8 }]
+  for (const name of archive.names) if (!without.includes(name)) entries.push({ name, data: edits[name] ?? await archive.read(name), method: core.isStoredByName(name) ? 0 : 8 })
+  await fsp.writeFile(file, core.writeZip(entries))
+}
+const withParts = async (extra = {}) => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Teil.fanote')
+  await makeArchive(file, { entries: { 'note.md': utf8('# Teil\n'), [PART]: picture } })
+  const where = { root: vault, relative: 'Teil.fanote' }
+  const sessions = manager(work, {
+    snapshotPrevious: (_file, bytes, manifest, options) => history.recordSnapshot({ ...where, bytes, manifest, ...options }),
+    findLost: (_file, name, sha256) => history.findEntry({ ...where, name, sha256 }),
+    ...extra,
+  })
+  const edit = async (value) => { await fsp.writeFile(sessions.entryPath(sessions.get(file), 'note.md'), value); await sessions.markEdited(file) }
+  const versions = async () => {
+    const folder = path.join(vault, '.fanotes', 'history')
+    const [name] = await fsp.readdir(folder).catch(() => [])
+    const ids = name ? (await fsp.readdir(path.join(folder, name))).filter((item) => item.endsWith('.fanote-snapshot')).sort().map((item) => item.replace('.fanote-snapshot', '')) : []
+    return Promise.all(ids.map((id) => history.readVersion(vault, name, id)))
+  }
+  return { vault, work, file, sessions, edit, versions }
+}
+
+await test('a part is missing in the file: opening, looking, a preview, closing and quitting write nothing', async () => {
+  let rendered = 0
+  const { file, work, sessions, versions } = await withParts({ renderPreview: async () => { rendered += 1; return utf8('%PDF-1.4 x') }, timings: { tickMs: 1_000_000, previewIdleMs: 0, previewRetryMs: 0 } })
+  await tamper(file, [PART])
+  const before = await fsp.readFile(file)
+  const session = await sessions.open(file)
+  assert.equal(text(await fsp.readFile(sessions.entryPath(session, 'note.md'))), '# Teil\n')
+  for (let round = 0; round < 3; round += 1) { await sessions.tick(); await new Promise((resolve) => setTimeout(resolve, 20)) }
+  assert.equal((await sessions.pack(file, { reason: 'sync' })).reason, 'incomplete')
+  // Typed and undone again: as if nothing had happened.
+  await fsp.writeFile(sessions.entryPath(session, 'note.md'), '# Teil\n')
+  await sessions.markEdited(file)
+  assert.equal((await sessions.pack(file)).reason, 'incomplete')
+  await sessions.packAll({ reason: 'quit' })
+  assert.equal(session.dirty, false)
+  assert.equal((await sessions.close(file)).closed, true)
+  assert.deepEqual(await fsp.readFile(file), before)
+  assert.equal(rendered, 0)
+  assert.equal((await versions()).length, 0)
+  await sessions.open(file)
+  sessions.stop()
+  await manager(work).recoverAll()
+  assert.deepEqual(await fsp.readFile(file), before)
+})
+
+await test('a part is missing and no version has it: an edit is saved, the version before it can be read', async () => {
+  const { file, sessions, edit, versions } = await withParts()
+  await tamper(file, [PART])
+  await sessions.open(file)
+  await edit('# Teil\n\nneu\n')
+  assert.equal((await sessions.pack(file)).written, true)
+  const archive = await readArchive(file)
+  await archive.readAll()
+  assert.deepEqual(archive.warnings, [])
+  assert.equal(await archive.readText('note.md'), '# Teil\n\nneu\n')
+  const [kept, ...others] = await versions()
+  assert.equal(others.length, 0)
+  assert.equal(text(kept.entries.get('note.md')), '# Teil\n')
+  assert.deepEqual(Object.keys(kept.manifest.entries), ['note.md'])
+  // From here on it is a note like any other.
+  assert.equal((await sessions.pack(file)).reason, 'unchanged')
+  sessions.stop()
+})
+
+await test('a part is missing and a kept version has it: it comes back with the first edit', async () => {
+  const { file, sessions, edit } = await withParts()
+  await sessions.open(file)
+  await edit('# Teil 2\n')
+  await sessions.pack(file, { reason: 'close' })
+  await sessions.close(file)
+  await tamper(file, [PART])
+  const session = await sessions.open(file)
+  await edit('# Teil 3\n')
+  assert.equal((await sessions.pack(file)).written, true)
+  const archive = await readArchive(file)
+  assert.equal(await archive.readText('note.md'), '# Teil 3\n')
+  assert.deepEqual(new Uint8Array(await archive.read(PART)), new Uint8Array(picture))
+  assert.deepEqual(new Uint8Array(await fsp.readFile(sessions.entryPath(session, PART))), new Uint8Array(picture))
+  await sessions.refreshDirty(session)
+  assert.equal(session.dirty, false)
+  sessions.stop()
+})
+
+for (const edited of [false, true]) await test(`a part goes missing while the note is open (${edited ? 'edited' : 'only looked at'}): the open copy still has it and puts it back`, async () => {
+  const { file, sessions, edit } = await withParts()
+  await sessions.open(file)
+  if (edited) await edit('# Teil 2\n')
+  await tamper(file, [PART])
+  assert.equal((await sessions.archiveChanged(file)).action, 'pending')
+  assert.equal((await sessions.pack(file)).written, true)
+  const archive = await readArchive(file)
+  await archive.readAll()
+  assert.deepEqual(archive.warnings, [])
+  assert.equal(await archive.readText('note.md'), edited ? '# Teil 2\n' : '# Teil\n')
+  assert.deepEqual(new Uint8Array(await archive.read(PART)), new Uint8Array(picture))
+  sessions.stop()
+})
+
+await test('text changed by another program inside the file, and a part missing: the version kept is that text', async () => {
+  const { file, sessions, edit, versions } = await withParts()
+  await tamper(file, [PART], { 'note.md': utf8('# von aussen\n') })
+  await sessions.open(file)
+  await edit('# hier\n')
+  assert.equal((await sessions.pack(file)).written, true)
+  assert.deepEqual((await versions()).map((kept) => text(kept.entries.get('note.md'))), ['# von aussen\n'])
+  sessions.stop()
+})
+
+await test('text changed by another program inside the file, nothing missing: the list is written anew once, and what was there can be read', async () => {
+  const { file, sessions, versions } = await withParts()
+  await tamper(file, [], { 'note.md': utf8('# von aussen\n') })
+  await sessions.open(file)
+  await sessions.tick()
+  const archive = await readArchive(file)
+  await archive.readAll()
+  assert.deepEqual(archive.warnings, [])
+  assert.equal(await archive.readText('note.md'), '# von aussen\n')
+  assert.deepEqual((await versions()).map((kept) => text(kept.entries.get('note.md'))), ['# von aussen\n'])
+  sessions.stop()
+})
+
+await test('only the preview is missing: it is made again as before', async () => {
+  const { file, sessions } = await withParts()
+  await sessions.open(file)
+  await fsp.appendFile(sessions.entryPath(sessions.get(file), 'note.md'), 'x')
+  await sessions.markEdited(file)
+  await sessions.pack(file)
+  await sessions.close(file)
+  await tamper(file, ['preview.pdf'])
+  await sessions.open(file)
+  await sessions.tick()
+  assert.ok((await readArchive(file)).has('preview.pdf'))
+  sessions.stop()
+})
+
 await test('hostile archive: a zip-slip entry never leaves the working copy', async () => {
   const { vault, work } = await fresh()
   const file = path.join(vault, 'Slip.fanote')

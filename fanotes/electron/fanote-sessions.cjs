@@ -281,6 +281,8 @@ class FanoteSessions {
    * @param {(info: object) => void} [options.onReloaded]  after a working copy was replaced from disk
    * @param {(info: object) => void} [options.onConflict]  after a conflict copy was written
    * @param {(session: object, contentHash: string) => Promise<Uint8Array|null>} [options.renderPreview]
+   * @param {(archivePath: string, name: string, sha256: string) => Promise<Uint8Array|null>} [options.findLost] a part of the
+   *   note that is missing in its file, from a kept version
    * @param {(archivePath: string, previousBytes: Uint8Array, manifest: object) => Promise<void>} [options.snapshotPrevious]
    * @param {(archivePath: string) => boolean} [options.isOpenInWindow]  a tab of the window shows this note
    * @param {(info: object) => void} [options.onReplaced]  another note took the place of an open one (see waitsForWindow)
@@ -301,6 +303,7 @@ class FanoteSessions {
     this.windowCall = typeof options.windowCall === 'function' ? options.windowCall : () => null
     this.renderPreview = options.renderPreview || null
     this.snapshotPrevious = options.snapshotPrevious || null
+    this.findLost = options.findLost || null
     this.copyStoredBytes = options.copyStoredBytes ?? COPY_STORED_BYTES
     /** Notes written since their last history snapshot because of the pace (see PACED_PACK_REASONS). */
     this.pacedSkips = new Set()
@@ -520,6 +523,8 @@ class FanoteSessions {
       // A rename keeps size, mtime and inode of every file, so the state taken here holds after the swap.
       const fileState = await walkFiles(stagedEntries)
       const manifest = archive.manifest
+      const lost = store.lostEntries(archive)
+      if (lost.length) this.log('fanote: parts of a note are missing in its file; it is not written until it is edited', { archivePath, lost })
       const session = {
         v: SESSION_VERSION,
         id: path.basename(directory),
@@ -541,8 +546,10 @@ class FanoteSessions {
           legacyExtension: manifest.legacyExtension,
           unknownKeys: archive.unknownKeys,
         },
-        // A hand edit inside an archive tool (hash-mismatch warnings) is taken as the content: pack once to fix it.
-        needsRewrite: archive.warnings.length > 0,
+        // A hand edit inside an archive tool (hash-mismatch warnings) is taken as the content: pack once to fix it. Not when a
+        // part of the note is missing (`lost`): the list is the only trace of it, and looking at a note does not take that away.
+        needsRewrite: archive.warnings.length > 0 && !lost.length,
+        incomplete: lost.length > 0,
         baseEntries,
         fileState: fileStateObject(fileState),
         // The files as unpacked, not synced: the only ones a power cut can damage (repairLeftover).
@@ -783,7 +790,7 @@ class FanoteSessions {
    * wrote last (size, time and inode) and an entry in it is big enough to be copied. Else null: everything is read.
    */
   async knownArchive(session) {
-    if (session.needsRewrite || !session.archiveIdentity || !session.unpacked) return null
+    if (session.needsRewrite || session.incomplete || !session.archiveIdentity || !session.unpacked) return null
     if (!Object.entries(session.unpacked).some(([name, file]) => core.isStoredByName(name) && file.size >= this.copyStoredBytes)) return null
     const known = await store.outlineOfKnown(session.archivePath, { identity: session.archiveIdentity, sha256: session.archiveSha256 }).catch(() => null)
     if (!known || known.archive.manifest.contentHash !== session.manifest.contentHash) return null
@@ -934,6 +941,29 @@ class FanoteSessions {
       }
     }
     const diskManifest = onDisk?.archive.manifest ?? null
+    // Another program took parts out of the file. What the working copy still has goes back in; the rest is looked for in the kept
+    // versions, but only once the note is edited: until then the file stays as it is, a sync or a backup can still bring it whole.
+    const lost = onDisk ? store.lostEntries(onDisk.archive) : []
+    if (lost.length) {
+      const inFile = await hashRecords(await onDisk.archive.readAll())
+      if (await core.fanoteContentHash(inFile) === contentHash) {
+        await this.afterPack(session, state, onDisk, diskManifest, new Map([...entries].filter(([name]) => name !== ENTRY.preview)), remoteTaken, working)
+        session.incomplete = true
+        return { written: false, contentHash, reason: 'incomplete' }
+      }
+      entries = new Map(entries)
+      remoteTaken = new Map(remoteTaken ?? [])
+      for (const name of lost) {
+        if (entries.has(name)) continue
+        const found = await Promise.resolve(this.findLost?.(archivePath, name, diskManifest.entries[name].sha256)).catch(() => null)
+        this.log('fanote: a part of a note was missing in its file', { archivePath, name, found: Boolean(found) })
+        if (!found) continue
+        entries.set(name, found)
+        remoteTaken.set(name, found)
+      }
+      records = await hashRecords(entries)
+      contentHash = await core.fanoteContentHash(records)
+    }
     const previousSource = diskManifest?.preview?.source ?? session.manifest.previewSource
     const contentChanged = !diskManifest || diskManifest.contentHash !== contentHash
 
@@ -954,7 +984,7 @@ class FanoteSessions {
     const stem = path.basename(archivePath, path.extname(archivePath))
     // The file name is the title in the app; the manifest title follows it at the next content change (4).
     const title = contentChanged ? stem : (diskManifest?.title ?? session.manifest.title ?? stem)
-    if (!force && !session.needsRewrite && diskManifest && !contentChanged
+    if (!force && !session.needsRewrite && !lost.length && diskManifest && !contentChanged
       && (diskManifest.preview?.source ?? null) === previewSource && diskManifest.title === title) {
       await this.afterPack(session, state, onDisk, diskManifest, entries, remoteTaken, working)
       return { written: false, contentHash, reason: 'unchanged' }
@@ -1004,6 +1034,7 @@ class FanoteSessions {
         : null,
     })
     session.needsRewrite = false
+    session.incomplete = false
     session.lastPackAt = this.now()
     await this.afterPack(session, state, written, manifest, entries, remoteTaken, working)
     this.onPacked({ archivePath, contentHash, previewFresh: previewInput === 'current', contentChanged, reason })
@@ -1210,6 +1241,7 @@ class FanoteSessions {
     const remoteHashes = await hashesOf(remote)
     const localHashes = await hashesOf(local)
     const names = new Set([...remote.keys(), ...local.keys(), ...Object.keys(session.baseEntries)])
+    const lost = new Set(store.lostEntries(onDisk.archive))
     const merged = new Map()
     const remoteTaken = new Map()
     for (const name of [...names].sort(core.compareEntryNames)) {
@@ -1224,6 +1256,9 @@ class FanoteSessions {
       }
       if (l === r) {
         if (l) merged.set(name, local.get(name))
+      } else if (l && lost.has(name)) {
+        // Missing there though the list names it: not removed by anybody who edited the note.
+        merged.set(name, local.get(name))
       } else if (l === base) {
         if (r) merged.set(name, remote.get(name))
         remoteTaken.set(name, r ? remote.get(name) : null)
@@ -1537,6 +1572,14 @@ class FanoteSessions {
     }
     if (await this.replacedByAnother(live, onDisk) && this.waitsForWindow(live, onDisk)) return { action: 'pending' }
     if (live.dirty) return { action: 'pending' }
+    if (store.lostEntries(onDisk.archive).some((name) => live.baseEntries[name])) {
+      // This copy still has what is missing in the file now: the next pack puts it back.
+      live.dirty = true
+      live.firstDirtyAt = this.now()
+      live.recordDue = true
+      await this.persist(live).catch(() => {})
+      return { action: 'pending' }
+    }
     try {
       await this.reloadLocked(live, onDisk)
     } catch (error) {
@@ -1673,7 +1716,7 @@ class FanoteSessions {
       return
     }
     state.clean += 1
-    const stale = session.manifest.previewSource !== session.manifest.contentHash
+    const stale = !session.incomplete && session.manifest.previewSource !== session.manifest.contentHash
     // Not awaited: a render takes up to 30 s, and the other notes are saved meanwhile.
     if (stale && this.renderPreview && !this.previewOf && !this.previewStuck.has(session) && now - session.lastEditAt >= this.timings.previewIdleMs
       && now - session.lastPreviewAttemptAt >= this.timings.previewRetryMs) {

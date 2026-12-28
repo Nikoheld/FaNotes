@@ -37,6 +37,7 @@ on:
       - 'fanotes/scripts/check-fanote-*.mjs'
       - 'fanotes/scripts/check-audit-sync.mjs'
       - 'fanotes/scripts/lib/old-format-vault.mjs'
+      - 'fanotes/scripts/lib/local-http.mjs'
       - 'fanotes/electron/exclusive-publish.cjs'
       - 'fanotes/scripts/build-fanote-icon.mjs'
       - 'fanotes/electron/protocol-handler.cjs'

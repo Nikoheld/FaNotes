@@ -27,8 +27,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { app, BrowserWindow, dialog, shell } = require('electron')
 
-// The main process does not reach the live host either, unless FANOTES_TEST_LIVE_HOST=1 (launch(…, { liveHost: true })).
-if (process.env.FANOTES_TEST_LIVE_HOST !== '1') require('./lib/no-live-host.cjs').blockLiveHost()
+// The main process does not reach the live host either, unless FANOTES_TEST_LIVE_HOST=1 (launch(…, { liveHost: true })), and never GitHub's API.
+require('./lib/no-live-host.cjs').blockLiveHost(process.env.FANOTES_TEST_LIVE_HOST === '1')
 
 // With FANOTES_TEST_INK_WRITES=1, `{ "read": ms }` in `ink-writes.json` (lib/slow-ink-writes.cjs) holds back each page of ink the
 // window asked for: it is read at once and handed over that much later. `{ "boxes": ms }` does it for the note's text boxes,

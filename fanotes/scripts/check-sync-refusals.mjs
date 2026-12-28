@@ -12,12 +12,12 @@
 //     upload, offline deletes are sent, notes changed elsewhere merge with their base; another account is held as before.
 // Real server module (fanotes-site/sync-api.mjs, temp data, 127.0.0.1), in-memory vaults, synthetic notes only.
 import assert from 'node:assert/strict'
-import { createServer as createHttpServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { listenLocal } from './lib/local-http.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 // The engine schedules with window.setTimeout; `timeScale` compresses its minutes into milliseconds where a step
@@ -67,17 +67,15 @@ const until = async (check, what) => { for (let i = 0; i < 1500; i += 1) { if (c
 
 const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-sync-refusals-'))
 process.env.FANOTES_SYNC_DIR = dataDirectory
-const PORT = 19_700 + Math.floor(Math.random() * 250)
-const ORIGIN = `http://127.0.0.1:${PORT}`
+const { httpServer, origin: ORIGIN } = await listenLocal()
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
-const httpServer = createHttpServer(async (request, response) => {
+httpServer.on('request', async (request, response) => {
   const url = new URL(request.url, 'http://localhost')
   if (await handleSyncRequest(request, response, url)) return
   response.writeHead(404)
   response.end()
 })
-await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'silent', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')

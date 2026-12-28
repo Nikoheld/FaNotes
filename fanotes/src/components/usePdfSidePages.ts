@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DrawingLibraryDocument } from '../types'
 import type { DrawingSavePayload, DrawingSaveResult } from './DrawingBoard'
-import { noteMoveTurn, writeNoteInk } from '../lib/noteMoves'
+import { noteMoveTurn, notePathNow, writeNoteInk } from '../lib/noteMoves'
 import { inkSaveNote } from '../lib/overlayInteract'
 import { inkJsonForRewrite } from '../lib/packedInk'
 import {
@@ -90,6 +90,8 @@ const parseDrawing = (document: DrawingLibraryDocument | null): Record<string, u
  */
 export function usePdfSidePages(options: {
   activePath: string | null
+  /** The same note under any path: a rename or a move leaves the board and its page as they are. */
+  activeNote: string | null
   isPdfActive: boolean
   /** The drawing session's key for the active note; a new key means the note's ink was read again. */
   sessionKey: number
@@ -100,7 +102,7 @@ export function usePdfSidePages(options: {
   saveDrawing: (payload: DrawingSavePayload, notePath?: string | null) => Promise<DrawingSaveResult>
   onError: (message: string) => void
 }) {
-  const { activePath, isPdfActive, sessionKey } = options
+  const { activePath, activeNote, isPdfActive, sessionKey } = options
   const available = pdfSidePagesAvailable()
   const [memory, setMemory] = useState<Record<string, true>>(() => (available ? readMemory() : {}))
   const shown = Boolean(available && isPdfActive && activePath && memory[activePath])
@@ -166,6 +168,7 @@ export function usePdfSidePages(options: {
   }, [flushOpenBoard, leaveContext])
 
   useEffect(() => {
+    const { activePath } = optionsRef.current
     if (!shown || !activePath) {
       loadTokenRef.current += 1
       leaveContext(activePath)
@@ -174,7 +177,7 @@ export function usePdfSidePages(options: {
       return
     }
     void reload(activePath)
-  }, [activePath, leaveContext, reload, sessionKey, shown])
+  }, [activeNote, leaveContext, reload, sessionKey, shown])
 
   // Merge once the companion is read and PdfNoteView laid the pairs out.
   useEffect(() => {
@@ -218,7 +221,9 @@ export function usePdfSidePages(options: {
   }, [activePath, layoutHandle, reload, shown, source])
 
   const onSaveDrawing = useCallback(async (payload: DrawingSavePayload, notePathOverride?: string | null): Promise<DrawingSaveResult> => {
-    const notePath = notePathOverride ?? inkSaveNote(payload.notePath, optionsRef.current.activePath)
+    const boardNote = notePathOverride ?? inkSaveNote(payload.notePath, optionsRef.current.activePath)
+    const turn = payload.noteTurn ?? noteMoveTurn()
+    const notePath = boardNote && notePathNow(boardNote, turn)
     const context = contextRef.current?.path === notePath ? contextRef.current : leftContextsRef.current.get(notePath ?? '')
     if (!context || notePath !== context.path) return optionsRef.current.saveDrawing(payload, notePathOverride)
     const drawing = JSON.parse(payload.drawingJson) as Record<string, unknown>
@@ -229,7 +234,7 @@ export function usePdfSidePages(options: {
       try {
         // No file until a side page has ink; once written, an emptied page set is written too.
         if (split.store.ink.length || context.fileExists) {
-          await writeNoteInk(context.path, payload.noteTurn ?? noteMoveTurn(), (path) => window.fanotes.writePdfSidePages!(path, serializePdfSidePages(split.store)))
+          await writeNoteInk(boardNote ?? context.path, turn, (path) => window.fanotes.writePdfSidePages!(path, serializePdfSidePages(split.store)))
           context.fileExists = true
         }
         context.lastSideFingerprint = split.sideFingerprint
@@ -247,6 +252,20 @@ export function usePdfSidePages(options: {
     context.lastPdfFingerprint = split.pdfFingerprint
     if (sideError) throw sideError
     return result
+  }, [])
+
+  const held = useRef<{ source: Source | null; board: PdfSideBoard | null }>({ source, board })
+  held.current = { source, board }
+  /** The open notes got new paths: everything known here goes along, in place, so that nothing is read or made again. */
+  const follow = useCallback((followPath: (path: string) => string) => {
+    for (const known of [held.current.source, held.current.board, layoutRef.current, contextRef.current, ...leftContextsRef.current.values()]) if (known?.path) known.path = followPath(known.path)
+    leftContextsRef.current = new Map([...leftContextsRef.current.values()].map((context) => [context.path, context]))
+    setMemory((current) => {
+      if (!Object.keys(current).some((path) => followPath(path) !== path)) return current
+      const next = Object.fromEntries(Object.keys(current).map((path) => [followPath(path), true])) as Record<string, true>
+      writeMemory(next)
+      return next
+    })
   }, [])
 
   const toggle = useCallback(async () => {
@@ -292,6 +311,7 @@ export function usePdfSidePages(options: {
     // The render right after a switch between two PDFs still has the previous one's board: it never shows on the next note.
     board: shown ? (board && board.path === activePath ? board : { path: activePath, key: 0, document: null }) : null,
     onSaveDrawing,
+    follow,
     toggle,
     onSideLayout,
     beforeSideRelayout,

@@ -537,7 +537,28 @@ const placeholderPreviewPdf = () => {
   return placeholderBytes
 }
 
+/**
+ * The entries a readable archive lists but does not hold: a program that is not FaNotes took them out (FaNotes writes the list
+ * anew with every change). `preview.pdf` does not count, it is made again.
+ */
+const lostEntries = (archive) => Object.keys(archive.manifest?.entries ?? {}).filter((name) => name !== 'preview.pdf' && !archive.names.includes(name))
+
+/** The manifest with the list of what the archive really holds. Reads every entry. */
+const matchingManifest = async (archive) => {
+  const listed = archive.manifest.entries
+  const entries = {}
+  let differs = lostEntries(archive).length > 0
+  for (const name of archive.names) {
+    const data = await archive.read(name)
+    entries[name] = { ...listed[name], sha256: await core.sha256Hex(data), size: data.length }
+    if (listed[name]?.sha256 !== entries[name].sha256 || listed[name].size !== data.length) differs = true
+  }
+  return differs ? { ...archive.manifest, entries, contentHash: await core.fanoteContentHash(entries) } : archive.manifest
+}
+
 module.exports = {
+  lostEntries,
+  matchingManifest,
   writtenBackKey,
   copyFanoteAsNewNote,
   MAX_ARCHIVE_BYTES,

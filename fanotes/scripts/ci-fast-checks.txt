@@ -19,6 +19,7 @@ check-bug-right-shrink.mjs
 check-bug-right-squish.mjs
 check-bug-text-shift.mjs
 check-bug-upper-third.mjs
+check-cache-stays-local.mjs
 check-calendar.mjs
 check-canvas-text-stay.mjs
 check-chrome-compact.mjs
@@ -158,6 +159,7 @@ check-subject-book-notes.mjs
 check-subject-book-page.mjs
 check-subject-book-view.mjs
 check-swiss-orthography.mjs
+check-tests-clean-up.mjs
 check-text-flicker.mjs
 check-text-stay-put.mjs
 check-text-to-handwriting.mjs
@@ -292,3 +294,4 @@ check-ink-width-choice.mjs
 check-list-names.mjs
 check-vault-watch.cjs
 check-connect-app.mjs
+check-local-check.mjs
