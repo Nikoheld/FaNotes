@@ -60,7 +60,7 @@ import kotlin.io.path.name
 private fun plainMarkdownBody(text: String): String =
     if (text.contains("fanotes-famd")) stripFamdPayload(text) else text.removeSuffix("\n").removeSuffix("\r")
 
-private fun famdHeaderStored(bytes: ByteArray) =
+internal fun famdHeaderStored(bytes: ByteArray) =
     ch.fasrv.fanotes.famd.lastIndexOf(bytes, ch.fasrv.fanotes.famd.V1_TOKEN_BYTES) >= 0 ||
         ch.fasrv.fanotes.famd.lastIndexOf(bytes, ch.fasrv.fanotes.famd.V2_TOKEN_BYTES) >= 0
 
@@ -389,6 +389,8 @@ const val INK_PENDING_MESSAGE = "This note's handwriting has not reached this de
 
 /** The message [NoteStore.save] throws for a note whose handwriting is too large to open here. */
 const val INK_TOO_LARGE_MESSAGE = "This note's handwriting is too large to open on this device. It was left unchanged."
+/** A PDF and a note share the name, and one of the files cannot be read: whose handwriting it is is not known. */
+const val FAMD_UNREADABLE_MESSAGE = "Die Dateien dieser Notiz lassen sich gerade nicht lesen. Nichts wurde geändert."
 
 /** Most text a note body may have before only its start is shown (the same cap as a sync document). */
 private const val NOTE_TEXT_HEAD_BYTES = 1024 * 1024
@@ -471,6 +473,8 @@ class NoteStore(
     private val afterMove: (work: () -> Unit) -> Unit = { it() },
     /** The vault around the working copy this store edits: its drawing records belong to the note as well ([InkCopies]). */
     vaultAround: VaultIo? = null,
+    /** Vault paths that are on their way here (a download that waits): whose `.famd` a shared name has is not known then. */
+    private val awaited: () -> Collection<String> = { emptyList() },
 ) {
     private val inkCopies = InkCopies(io, vaultAround)
 
@@ -1381,20 +1385,70 @@ class NoteStore(
     }
 
     /** The note or folder with all that goes along. The sync hears of all of it before the first file moves. */
-    private fun takeTo(path: String, next: String, folder: Boolean) = changes.leaving(goingWith(path, folder)) {
-        var gone = listOf(path)
-        changes.moving(normalize(path), normalize(next)) { if (folder) io.move(path, next) else gone = moveNoteFiles(path, next) }
-        reportGone(path, gone)
-        relocatePdfSide(path, next, folder)
-        relocateHistory(path, next, folder)
+    private fun takeTo(path: String, next: String, folder: Boolean) {
+        val leaves = if (folder) null else leaves(path, Leaving.MOVES).also(::keepFirst)
+        changes.leaving(goingWith(path, folder, leaves)) {
+            var gone = listOf(path)
+            changes.moving(normalize(path), normalize(next)) { if (leaves == null) io.move(path, next) else gone = moveNoteFiles(path, next, leaves) }
+            reportGone(gone)
+            relocatePdfSide(path, next, folder)
+            relocateHistory(path, next, folder, leaves?.famdStays == true)
+        }
     }
 
     /** What leaves its place with [path]; the histories of a folder's notes follow later and are told one by one. */
-    private fun goingWith(path: String, folder: Boolean, history: Boolean = true): List<String> {
-        val files = if (folder) listOf(path) else certainlyOf(path, listOf(path) + companionFiles(path).filter { io.exists(it) })
+    private fun goingWith(path: String, folder: Boolean, leaves: Leaves?, history: Boolean = true): List<String> {
+        val files = leaves?.ordered(path) ?: listOf(path)
         val side = listOfNotNull(pdfSidePath(path, folder)?.takeIf { io.exists(it) })
-        val histories = if (folder || !history) emptyList() else historyNames(path).map { historyDirectory(normalize(it)) }.filter { io.exists(it) }
+        val histories = if (folder || !history) emptyList()
+        else historyNames(path, leaves?.famdStays == true).map { historyDirectory(normalize(it)) }.filter { io.exists(it) }
         return (files + side + histories).map(::normalize).distinct()
+    }
+
+    /** What of the name of a note or PDF leaves with it (FANOTE_FORMAT.md 11.6). */
+    private class Leaves(
+        /** The other files that go along. */
+        val files: List<String>,
+        /**
+         * The name is shared with a PDF, or the `.famd` was made on one: the `.famd` moves before the file it goes with. A kill
+         * between the two then leaves it under a name of its own, never beside the one that must not show it.
+         */
+        val famdFirst: Boolean = false,
+        /** The `.famd` to keep as a conflict copy before anything changes. */
+        val keep: String? = null,
+        /** The `.famd` of the name stays where it is, and so does its history. */
+        val famdStays: Boolean = false,
+    ) {
+        fun ordered(path: String) = if (famdFirst) files + path else listOf(path) + files
+    }
+
+    private enum class Leaving { MOVES, REMOVED, COPIED }
+
+    /** Decided from the files as they are now, so right before the change. Throws where nothing may be done. */
+    private fun leaves(path: String, how: Leaving): Leaves {
+        fun usual() = Leaves(companionFiles(path).filter { io.exists(it) })
+        val normalized = normalize(path)
+        val extension = extensionOf(normalized)
+        if (extension !in NOTE_FAMILY_EXTENSIONS && extension != ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) return usual()
+        val name = famdName(io, normalized, awaited(), onlyAsked = true) ?: return usual()
+        val famd = name.famd
+        if (extension == ".pdf") {
+            if (name.goesWithPdf()) return Leaves(listOfNotNull(famd), famdFirst = true)
+            return Leaves(emptyList(), keep = famd?.takeIf { how == Leaving.MOVES && name.copyBeforePdfLeaves }, famdStays = true)
+        }
+        if (name.answer.unreadable) throw IllegalStateException(FAMD_UNREADABLE_MESSAGE)
+        val keep = famd?.takeIf { how != Leaving.COPIED && name.copyBeforeChange }
+        // The `.famd` itself: the text that has it goes along, as it did.
+        if (extension == FAMD_EXTENSION) {
+            val note = name.answer.note?.takeIf { name.answer.noteSide == FamdSide.NOTE && io.exists(it) }
+            return Leaves(listOfNotNull(note), keep = keep)
+        }
+        return if (famd != null && name.goesWithNote(normalized)) Leaves(listOf(famd), famdFirst = true, keep = keep)
+        else Leaves(emptyList(), famdStays = true)
+    }
+
+    private fun keepFirst(leaves: Leaves) {
+        leaves.keep?.let { onSaved(keepFamdCopy(io, it)) }
     }
 
     /** [next], or with the label of its kind when the archive at [path] is no list and would get the name of one. One nobody can read stays where it is. */
@@ -1438,7 +1492,7 @@ class NoteStore(
     }
 
     /** The older versions of a note follow it; those of an archive under its own path, and under the names its files have when it is open. */
-    private fun relocateHistory(from: String, to: String, folder: Boolean) {
+    private fun relocateHistory(from: String, to: String, folder: Boolean, famdStays: Boolean) {
         val moves = io.historyMoves
         if (folder) {
             val work = moves ?: HistoryMoves(io)
@@ -1446,7 +1500,7 @@ class NoteStore(
             if (moves == null) work.finish() else afterMove(work::finish)
             return
         }
-        for (name in historyNames(from)) {
+        for (name in historyNames(from, famdStays)) {
             val next = companionPath(fanoteStem(to), extensionOf(name))
             moves?.settle(name)
             moves?.settle(next)
@@ -1454,9 +1508,10 @@ class NoteStore(
         }
     }
 
-    private fun historyNames(path: String): List<String> =
-        if (extensionOf(path) == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) listOf(path) + listOf(".md", ".markdown", FAMD_EXTENSION).map { fanoteStem(path) + it }
-        else listOf(path) + companionFiles(path)
+    private fun historyNames(path: String, famdStays: Boolean = false): List<String> =
+        (if (extensionOf(path) == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) listOf(path) + listOf(".md", ".markdown", FAMD_EXTENSION).map { fanoteStem(path) + it }
+        else listOf(path) + companionFiles(path))
+            .filter { !famdStays || it == path || extensionOf(it) != FAMD_EXTENSION }
 
     /** Before a note or folder is trashed or deleted: its histories have to be under its path, where they are found when it comes back. */
     private fun settleHistory(path: String, folder: Boolean) {
@@ -1519,13 +1574,12 @@ class NoteStore(
     }
 
     /**
-     * Moves a note and its companions (the `.famd` with the ink, the `.md` prose) to the new name as one unit.
+     * Moves a note and the companions that go with it (the `.famd` with the ink, the `.md` prose) to the new name as one unit.
      * Every destination is checked before the first move, and a move that fails halfway puts the moved files back,
      * so a failure never leaves the ink behind under the old name while the prose has gone to the new one.
      */
-    private fun moveNoteFiles(path: String, next: String): List<String> {
-        val pairs = listOf(path to next) + companionFiles(path).filter { io.exists(it) }
-            .map { it to companionPath(next, extensionOf(it)) }
+    private fun moveNoteFiles(path: String, next: String, leaves: Leaves): List<String> {
+        val pairs = leaves.ordered(path).map { it to if (it == path) next else companionPath(fanoteStem(next), extensionOf(it)) }
         for ((_, to) in pairs) {
             if (io.exists(to)) throw IllegalArgumentException("An diesem Ort existiert bereits ein Eintrag mit diesem Namen.")
         }
@@ -1542,34 +1596,27 @@ class NoteStore(
         return done.map { it.first }
     }
 
-    /** Tells what went when [path] was moved, trashed or deleted. */
-    private fun reportGone(path: String, files: List<String>) {
-        val certain = certainlyOf(path, files)
-        if (certain.isNotEmpty()) changes.gone(certain.map(::normalize))
-    }
-
-    /**
-     * Those of [files] that surely belong to [path]. The `.famd` a text took along from beside a PDF of its name may hold the
-     * PDF's annotations: it is left out, so that the sync brings it back.
-     */
-    private fun certainlyOf(path: String, files: List<String>): List<String> {
-        val besidePdf = extensionOf(path) in setOf(".md", ".markdown") && runCatching { io.exists(companionPath(path, ".pdf")) }.getOrDefault(true)
-        return if (besidePdf) files.filter { extensionOf(it) != FAMD_EXTENSION } else files
+    /** Tells what really went when a note or folder was moved, trashed or deleted. */
+    private fun reportGone(files: List<String>) {
+        if (files.isNotEmpty()) changes.gone(files.map(::normalize))
     }
 
     fun delete(path: String) {
         fanote?.closeUnder(normalize(path))
         val folder = isDirectory(path)
         settleHistory(path, folder)
-        changes.leaving(goingWith(path, folder, history = false)) {
+        val leaves = if (folder) null else leaves(path, Leaving.REMOVED).also(::keepFirst)
+        changes.leaving(goingWith(path, folder, leaves, history = false)) {
             val gone = ArrayList<String>()
             changes.moving(normalize(path), null) {
-                io.delete(path)
-                gone += path
-                for (companion in companionFiles(path)) if (io.exists(companion)) { io.delete(companion); gone += companion }
+                for (file in leaves?.ordered(path) ?: listOf(path)) {
+                    if (file != path && !io.exists(file)) continue
+                    io.delete(file)
+                    gone += file
+                }
             }
             pdfSidePath(path, folder)?.takeIf { io.exists(it) }?.let { io.delete(it); gone += it }
-            reportGone(path, gone)
+            reportGone(gone)
         }
     }
 
@@ -1593,9 +1640,12 @@ class NoteStore(
         settleHistory(normalized, folder)
         val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
         val all = if (folder) io.walkFiles().map { it.path } else emptyList()
-        val files = if (folder) all.filter { it == normalized || it.startsWith("$normalized/") } else noteFiles(normalized)
+        val leaves = if (folder) null else leaves(normalized, Leaving.REMOVED)
+        val files = if (leaves == null) all.filter { it == normalized || it.startsWith("$normalized/") }
+        else leaves.ordered(normalized).distinct().filter { io.exists(it) }
         if (files.isEmpty() && (!folder || !io.exists(normalized))) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
         val assets = referencedAssets(files)
+        leaves?.let(::keepFirst)
         io.mkdir(bundle)
         try {
             writeTrashMeta(io, item, trashProof(normalized, folder, files, assets, all))
@@ -1606,7 +1656,7 @@ class NoteStore(
         // A failure half way (an asset that cannot move, a full disk for the index) puts every moved file back. The bundle
         // is deleted only when it holds nothing any more: a file that could not go back stays in the trash, listed there.
         // The share links are told only when the whole of it went: put back, it is still where they know it.
-        changes.leaving(goingWith(normalized, folder, history = false)) {
+        changes.leaving(goingWith(normalized, folder, leaves, history = false)) {
             val moved = ArrayList<Pair<String, String>>()
             changes.moving(normalized, null) {
                 val copied = ArrayList<String>()
@@ -1639,7 +1689,7 @@ class NoteStore(
                 }
             }
             // Not the histories: they stay where they are, for the note that comes back.
-            reportGone(normalized, moved.map { it.first })
+            reportGone(moved.map { it.first })
         }
         return item
     }
@@ -1713,7 +1763,9 @@ class NoteStore(
         if (!io.exists(normalized) && !io.exists(companionPath(normalized, FAMD_EXTENSION))) {
             throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
         }
-        val note = readNote(normalized)
+        // A `.famd` that is not this note's (11.3) is no part of the copy.
+        val textAlone = extensionOf(normalized) in setOf(".md", ".markdown") && leaves(normalized, Leaving.COPIED).famdStays
+        val note = if (textAlone) readTextAlone(normalized, now) else readNote(normalized)
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         if (note.kind == NoteKind.PDF) throw IllegalArgumentException(PDF_DUPLICATE_REFUSED)
         val parent = normalized.substringBeforeLast('/', "")
@@ -1751,6 +1803,24 @@ class NoteStore(
         return newPath
     }
 
+    /** The text note at [path] without the `.famd` of its name: its handwriting is what the record of its own ink line holds. */
+    private fun readTextAlone(path: String, now: String): OpenNote {
+        val bytes = io.read(path) ?: throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
+        val markdown = toLf(plainMarkdownBody(bytes.decodeToString()))
+        val title = titleOf(path)
+        val marker = noteInkId(markdown)
+        val page = when (val copy = marker?.let { inkCopies.pageFor(it, title, noteReadLimit()) }) {
+            is InkCopy.Page -> copy.document
+            InkCopy.TooLarge -> throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
+            InkCopy.Unreadable -> throw IllegalStateException(FAMD_UNREADABLE_MESSAGE)
+            InkCopy.None, null -> null
+        }
+        return OpenNote(
+            path, NoteKind.MARKDOWN, title, markdown, page ?: newInkDocument(title, "dots", now),
+            emptyFamdPayload(now), worksheetIdsFromMarkdown(markdown), marker ?: UUID.randomUUID().toString(),
+        )
+    }
+
     private fun duplicateLeaf(directory: String, title: String, extension: String): String {
         val preferred = duplicatePreferredStem(title)
         var stem = nextFreeLeaf(directory, preferred, extension)
@@ -1779,8 +1849,6 @@ class NoteStore(
             io.move(file, dest)
         }
     }
-
-    private fun noteFiles(path: String): List<String> = (listOf(path) + companionFiles(path)).distinct().filter { io.exists(it) }
 
     private fun referencedAssets(files: List<String>): List<String> {
         val found = linkedSetOf<String>()
