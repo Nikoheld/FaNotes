@@ -220,8 +220,23 @@ internal class SectionWork(
     private fun keepHeadsOnPage() {
         if (PDF_INK_LAYOUT_KEY in document.extras.fields) return
         val lowest = sections.maxOfOrNull { it.bodyTop } ?: return
-        val needed = ceil(lowest * height - 1e-6)
-        if (needed > height) setPageExtent(needed)
+        val px = lowest * height
+        // A head at the very end of the page is on it, also on a page whose height is no whole number.
+        if (px > height + 1e-3) setPageExtent(ceil(px - 1e-6))
+    }
+
+    /**
+     * Desktop `fitPageToInk`, which follows every section edit but titles and edges: the page ends no closer than
+     * [WRITE_MARGIN_Y] below the lowest stroke on it. It only grows. A fold shrinks the page by what it hid, and a long
+     * stroke that stayed (a margin line, a frame) would otherwise hang below the end, unseen and not to be rubbed out.
+     * Height only: a section edit moves no ink sideways. A PDF sheet (`ink.pdfLayout`) is left alone, as on the desktop.
+     */
+    private fun fitPageToInk() {
+        if (PDF_INK_LAYOUT_KEY in document.extras.fields) return
+        var lowest = 0.0
+        for (stroke in ink) if (!stroke.placed && stroke.bottom.isFinite()) lowest = max(lowest, stroke.bottom)
+        val target = lowest * height + WRITE_MARGIN_Y
+        if (target > height && height < WRITE_CAP_HEIGHT) setPageExtent(target)
     }
 
     // ── Queries (inkSections.ts) ──
@@ -795,7 +810,10 @@ internal class SectionWork(
         if (!changed) {
             return SectionEdit(document, emptyMap(), hiddenSectionPictureIds(document), changed = false, hiddenTextBoxes = hiddenSectionTextBoxIds(document))
         }
-        if (fit) keepHeadsOnPage()
+        if (fit) {
+            keepHeadsOnPage()
+            fitPageToInk()
+        }
         fun settle(list: List<WSection>) {
             for (section in list) {
                 val hidden = section.hidden ?: continue

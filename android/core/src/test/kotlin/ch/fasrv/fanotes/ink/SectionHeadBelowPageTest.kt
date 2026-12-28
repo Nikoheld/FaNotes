@@ -97,6 +97,27 @@ class SectionHeadBelowPageTest {
         assertEquals(listOf("a"), sectionsOf(folded).map { it.id })
     }
 
+    /** A page [height] with one open section whose head ends at [bodyTop], then folded: nothing to hide, so no shrink. */
+    private fun foldedAt(height: Double, bodyTop: Double): InkDocument {
+        val page = withSections(emptyDocument(height), listOf(InkSection("a", bodyTop - 72 / height, bodyTop)))
+        val folded = toggleSection(page, "a")
+        assertTrue(sectionsOf(folded).single().collapsed)
+        return folded
+    }
+
+    @Test
+    fun aHeadAtTheVeryEndOfAPageOfFractionalHeightDoesNotGrowIt() {
+        assertEquals(1273.4, foldedAt(1273.4, 1.0).sourceHeight)
+    }
+
+    @Test
+    fun aHeadOnAWholePxWithRoundingNoiseGetsNoPxMore() {
+        // A hair past the end of the page: it is on it.
+        assertEquals(1000.0, foldedAt(1000.0, 1.0 + 1e-13).sourceHeight)
+        // Below the end, on px 500 and a hair: the page ends at 500, not at 501.
+        assertEquals(500.0, foldedAt(400.0, (500 + 1e-10) / 400).sourceHeight)
+    }
+
     @Test
     fun aPdfSheetDoesNotGrowForAHead() {
         val blank = emptyDocument(1273.0).copy(strokes = listOf(stroke(0.2, 600.0, 1270.0, 1273.0)))

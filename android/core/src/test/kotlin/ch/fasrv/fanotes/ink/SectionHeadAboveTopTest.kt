@@ -162,11 +162,18 @@ class SectionHeadAboveTopTest {
         listOf(entry) + entries(((entry["hidden"] as? JsonValue.Obj)?.get("sections") as? JsonValue.Arr)?.items.orEmpty())
     }
 
-    /** No head is above the page, below its own body or below the end of the page, and every section is read again. */
+    /**
+     * No head is above the page, below its own body or below the end of the page, no stroke ends below it, and every
+     * section is read again.
+     */
     private fun assertReadable(document: InkDocument, context: String) {
         for (entry in entries(stored(document))) {
             val top = entry.number("top")
             assertTrue(top >= 0 && entry.number("bodyTop") > top && entry.number("bodyTop") <= 1.5, "$context: ${entry.stringify()}")
+        }
+        for (stroke in document.strokes) {
+            val px = stroke.points.maxOf { it.y } * document.sourceHeight
+            assertTrue(px <= document.sourceHeight + 1e-3, "$context: a stroke ends ${px - document.sourceHeight} px below the page")
         }
         for (entry in stored(document)) {
             val px = (entry as JsonValue.Obj).number("bodyTop") * document.sourceHeight
