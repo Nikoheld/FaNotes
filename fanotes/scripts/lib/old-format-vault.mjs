@@ -134,17 +134,25 @@ export const armFault = (fault) => {
   return counters
 }
 
+/** What the app puts into handwriting drawn on a PDF (docs/FANOTE_FORMAT.md 11.3, step 9). */
+export const PDF_LAYOUT = Object.freeze({ column: 700, top: 24, gap: 18, border: 1 })
 /**
- * Which note gets `Mix.famd` when several have that name: [files, the text in front of the handwriting, the owner]. The
- * same for the conversion, the importer and the tablet (FanoteMigrationCompanionTest.kt).
+ * Which note gets `Mix.famd` when several have that name: [files, the text in front of the handwriting, the owner, more of the
+ * handwriting, more of the `.famd`]. An owner of null: nobody can say (11.3), so `UNCLEAR_WAITS` stay as they are. The same for
+ * the conversion, the importer and the tablet (FanoteMigrationCompanionTest.kt).
  */
 export const FAMD_OWNERS = (() => {
   const [md, markdown, pdf] = [{ 'Mix.md': utf8('# Eins\n') }, { 'Mix.markdown': utf8('# Zwei\n') }, { 'Mix.pdf': fakePdf(900, 32) }]
+  const onPdf = { pdfLayout: PDF_LAYOUT }
   return [
     [{ ...md, ...markdown, ...pdf }, '# Eins\n', '.md'], [{ ...md, ...markdown, ...pdf }, '# Zwei\n', '.markdown'],
-    [{ ...md, ...markdown, ...pdf }, '# Drei\n', '.pdf'], [{ ...md, ...markdown, ...pdf }, '', '.pdf'],
+    [{ ...md, ...markdown, ...pdf }, '# Eins\n', '.md', onPdf],
+    [{ ...md, ...markdown, ...pdf }, '# Drei\n', null], [{ ...md, ...markdown, ...pdf }, '# Drei\n', null, onPdf],
+    [{ ...md, ...markdown, ...pdf }, '', '.pdf', onPdf], [{ ...md, ...markdown, ...pdf }, '', null],
     [{ ...md, ...markdown }, '# Zwei\n', '.markdown'], [{ ...md, ...markdown }, '', '.md'],
-    [{ 'Mix.md': utf8(''), ...pdf }, '', '.pdf'],
+    [{ 'Mix.md': utf8(''), ...pdf }, '', '.pdf', onPdf, { pdfFrame: 2 }], [{ 'Mix.md': utf8(''), ...pdf }, '', null, onPdf], [{ 'Mix.md': utf8(''), ...pdf }, '', null],
   ]
 })()
+/** The files that stay loose and byte for byte the same while nobody can say whose the handwriting is. */
+export const UNCLEAR_WAITS = ['Mix.famd', 'Mix.md', 'Mix.pdf']
 export const ownerOfNote = (note) => (note.kind === 'pdf' ? '.pdf' : note.manifest.legacyExtension ?? '.md')

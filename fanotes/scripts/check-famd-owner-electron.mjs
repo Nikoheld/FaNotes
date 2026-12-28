@@ -1,0 +1,246 @@
+// A PDF and a note with one name (docs/FANOTE_FORMAT.md 11.3 and 11.6) in the real app: whose `X.famd` is, is decided by what
+// the files hold, and everything that shows, writes, renames, moves, deletes or searches handwriting keeps to that answer.
+//   1. without a window: what each of the two is given to show, what a write is allowed to change, rename, move, delete, undo,
+//      history, statistics, search
+//   2. with the pen: write in the PDF and in the note, the refused stroke with its sentence and button, rename, delete,
+//      the conflict copy before the first stroke where nobody can say whose the file is
+// Real Electron under Xvfb, temp profile, made-up files. Needs `vite build` (dist/), xvfb-run, playwright-core.
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { plainPdf } from './lib/pdf-mark-fixtures.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, quit, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+
+const skip = (why) => { console.log(`famd-owner-electron: skipped (${why})`); process.exit(77) }
+if (process.env.FANOTES_SKIP_BROWSER === '1') skip('FANOTES_SKIP_BROWSER=1')
+if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()) skip('no xvfb-run')
+if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
+if (!fs.existsSync(electronBinary)) skip('no electron')
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
+
+const { parseFamd, serializeFamd, emptyFamdPayload } = createRequire(import.meta.url)('../electron/famd.cjs')
+const cases = JSON.parse(fs.readFileSync(path.join(root, 'scripts', 'fixtures', 'famd-owner-cases.json'), 'utf8'))
+const { ok, failed } = createReporter()
+const profile = createProfile('famd-owner-', { experimentalFanoteFormat: false, shapeSnapSensitivity: 0 })
+const inVault = (name) => path.join(profile.vault, name)
+const AT = '2026-11-01T08:00:00.000Z'
+const OLD = 3
+const strokes = (name) => Array.from({ length: OLD }, (_, n) => ({
+  id: `old-${name}-${n}`, color: '#1d3557', baseWidth: 3, pressureEnabled: true, brush: 'fineliner', purpose: 'handwriting',
+  points: Array.from({ length: 30 }, (_, k) => ({ x: 0.1 + k * 0.01, y: 0.6 + n * 0.04 + Math.sin(k / 3) * 0.004, t: k * 8, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })),
+}))
+const pdf = await plainPdf()
+const textOf = (name) => `# ${name}\n\nEigener Text von ${name}.\n`
+/** `whose`: what the `.famd` looks like. 'pdf' was drawn on the PDF, 'note' repeats the text of the note, 'unclear' says nothing. */
+const make = (name, whose) => {
+  fs.writeFileSync(inVault(`${name}.md`), textOf(name))
+  fs.writeFileSync(inVault(`${name}.pdf`), pdf)
+  const ink = { schemaVersion: 1, id: `ink-${name.toLowerCase()}`, title: name, paperStyle: 'blank', sourceWidth: 900, sourceHeight: 1270, createdAt: AT, updatedAt: AT, strokes: strokes(name), searchTranscript: `zauberwort${name.toLowerCase()}`, ...(whose === 'pdf' ? { pdfLayout: cases.payload.pdfLayout } : {}) }
+  const box = { id: `box-${name}`, page: 1, x: 0.1, y: 0.1, width: 0.3, fontSize: 16, text: `Feld von ${name}`, updatedAt: 5 }
+  fs.writeFileSync(inVault(`${name}.famd`), serializeFamd(whose === 'note' ? textOf(name) : '', { ...emptyFamdPayload(), updatedAt: AT, ink, textFields: [box], ...(whose === 'pdf' ? { pdfFrame: 2 } : {}) }))
+}
+// Without a window: one name per question, so no answer is made by the step before.
+for (const kind of ['zeigen', 'schreiben', 'umbenennen', 'verschieben', 'loeschen']) for (const whose of ['pdf', 'note', 'unclear']) make(`${kind}-${whose}`, whose)
+// With the pen.
+make('Papier', 'pdf')
+make('Heft', 'note')
+make('Weg', 'note')
+make('Offen', 'unclear')
+fs.mkdirSync(inVault('Ordner'))
+// A `.famd` that cannot be read now, with and without a PDF of the name.
+for (const name of ['Zu', 'ZuAllein']) { make(name, 'note'); fs.chmodSync(inVault(`${name}.famd`), 0o000) }
+fs.rmSync(inVault('ZuAllein.pdf'))
+
+const bytes = (name) => (fs.existsSync(inVault(name)) ? fs.readFileSync(inVault(name)) : null)
+const hash = (data) => (data ? createHash('sha256').update(data).digest('hex') : 'no file')
+const famdOf = (name) => { const data = bytes(name); return data ? parseFamd(data.toString('utf8')) : null }
+const ids = (name) => (famdOf(name)?.payload?.ink?.strokes ?? []).map((stroke) => stroke.id ?? '')
+const old = (name, of) => ids(name).filter((id) => id.startsWith(`old-${of}-`)).length
+const drawn = (name) => ids(name).filter((id) => !id.startsWith('old-')).length
+const copies = (name) => fs.readdirSync(profile.vault).filter((file) => file.startsWith(`${name} (Konflikt`))
+const originals = Object.fromEntries(fs.readdirSync(profile.vault).filter((name) => name.endsWith('.famd')).filter((name) => !name.startsWith('Zu')).map((name) => [name, fs.readFileSync(inVault(name))]))
+const untouched = (name, at = name) => hash(bytes(at)) === hash(originals[name])
+
+const app = launch(profile)
+let browser = null
+try {
+  const connected = await connect(app)
+  browser = connected.browser
+  const { page } = connected
+  await dismissNotices(page)
+  /** Calls the app's own interface; `{ error }` when it refuses. */
+  const call = (name, ...args) => page.evaluate(async ([method, list]) => { try { return { value: await window.fanotes[method](...list) } } catch (error) { return { error: String(error?.message ?? error) } } }, [name, args])
+  const strokesShown = async (note) => { const { value } = await call('readFamdInk', note); return value ? JSON.parse(value.drawingJson).strokes?.length ?? 0 : 0 }
+
+  // ---- 1. without a window -------------------------------------------------------------------------------------------
+  const FAMD_OF = { pdf: { note: 0, pdf: OLD }, note: { note: OLD, pdf: 0 }, unclear: { note: OLD, pdf: 0 } }
+  for (const whose of ['pdf', 'note', 'unclear']) {
+    const name = `zeigen-${whose}`
+    const shown = { note: await strokesShown(`${name}.md`), pdf: await strokesShown(`${name}.pdf`) }
+    ok(`show, ${whose}: the ink is shown with the one it belongs to`, JSON.stringify(shown) === JSON.stringify(FAMD_OF[whose]), JSON.stringify(shown))
+    const boxes = {}
+    for (const [side, extension] of [['note', 'md'], ['pdf', 'pdf']]) boxes[side] = ((await call('readNoteCompanion', `${name}.${extension}`)).value?.textFields ?? []).length
+    ok(`show, ${whose}: the text boxes too`, boxes.note === (whose === 'pdf' ? 0 : 1) && boxes.pdf === (whose === 'pdf' ? 1 : 0), JSON.stringify(boxes))
+    const hits = ((await call('search', `zauberwort${name}`)).value ?? []).map((hit) => hit.relativePath).filter((hit) => /\.(?:md|pdf)$/u.test(hit))
+    ok(`search, ${whose}: the reading is found in the one it belongs to`, hits.length > 0 && hits.every((hit) => hit === `${name}.${whose === 'pdf' ? 'pdf' : 'md'}`), hits.join())
+    ok(`history, ${whose}: looking changes nothing`, !(await call('listNoteHistory', `${name}.famd`)).error && untouched(`${name}.famd`))
+  }
+  for (const file of ['Zu.md', 'Zu.pdf', 'ZuAllein.md']) ok(`${file} beside handwriting nobody can read: an error, not "none"`, Boolean((await call('readNoteCompanion', file, true)).error))
+  const typed = await call('writeFile', 'Zu.md', `${textOf('Zu')}\nMehr.\n`)
+  ok('and its text can be saved', !typed.error && bytes('Zu.md').toString().includes('Mehr.'), typed.error)
+  for (const [operation, ...args] of [['renameEntry', 'Zu.md', 'Zu-neu.md'], ['trashEntry', 'Zu.md']]) ok(`${operation} waits`, Boolean((await call(operation, ...args)).error) && Boolean(bytes('Zu.md')))
+  for (const whose of ['pdf', 'note', 'unclear']) {
+    const name = `schreiben-${whose}`
+    const box = { id: 'new-box', page: 1, x: 0.2, y: 0.3, width: 0.3, fontSize: 16, text: 'Neu', updatedAt: 9 }
+    const [blocked, may] = whose === 'pdf' ? ['md', 'pdf'] : ['pdf', 'md']
+    const refused = await call('writeNoteTextFields', `${name}.${blocked}`, [box])
+    ok(`write, ${whose}: a box is not put into the file of the other one`, Boolean(refused.error) && untouched(`${name}.famd`), refused.error)
+    const saved = await call('writeFile', `${name}.md`, `${textOf(name)}\nMehr.\n`)
+    ok(`write, ${whose}: the text is saved`, !saved.error && bytes(`${name}.md`).toString().includes('Mehr.'), saved.error)
+    ok(`write, ${whose}: the text goes into the .famd only when it is the note's`, (famdOf(`${name}.famd`).markdown.includes('Mehr.')) === (whose === 'note') && old(`${name}.famd`, name) === OLD, famdOf(`${name}.famd`).markdown.slice(0, 80))
+    if (whose !== 'note') ok(`write, ${whose}: a text save leaves every byte of the .famd`, untouched(`${name}.famd`))
+    const own = await call('writeNoteTextFields', `${name}.${may}`, [box])
+    ok(`write, ${whose}: its own side may write`, !own.error && old(`${name}.famd`, name) === OLD, own.error)
+    const kept = copies(name)
+    ok(`write, ${whose}: a copy is kept first only where nobody can say`, whose === 'unclear' ? kept.length === 1 && hash(bytes(kept[0])) === hash(originals[`${name}.famd`]) : kept.length === 0, kept.join())
+  }
+  for (const [operation, target, run] of [
+    ['umbenennen', (name) => `${name}-neu`, (file, name) => call('renameEntry', file, `${name}-neu${path.extname(file)}`)],
+    ['verschieben', (name) => `Ordner/${name}`, (file) => call('moveEntry', file, 'Ordner')],
+    ['loeschen', () => null, (file) => call('trashEntry', file)],
+  ]) {
+    for (const whose of ['pdf', 'note', 'unclear']) {
+      const name = `${operation}-${whose}`
+      const done = await run(`${name}.pdf`, name)
+      const there = target(name)
+      ok(`${operation}, ${whose}: the PDF is gone from its place`, !done.error && !bytes(`${name}.pdf`), done.error)
+      if (whose === 'pdf') ok(`${operation}, ${whose}: its ink goes along`, !bytes(`${name}.famd`) && (there === null || old(`${there}.famd`, name) === OLD))
+      else ok(`${operation}, ${whose}: the ink stays with the note`, untouched(`${name}.famd`) && (there === null || !bytes(`${there}.famd`)), `${hash(bytes(`${name}.famd`)).slice(0, 8)}`)
+      ok(`${operation}, ${whose}: the note is as before`, bytes(`${name}.md`)?.toString() === textOf(name))
+      if (whose === 'unclear' && operation !== 'loeschen') ok(`${operation}, ${whose}: a copy was kept first`, copies(name).length === 1 && hash(bytes(copies(name)[0])) === hash(originals[`${name}.famd`]), copies(name).join())
+      if (operation === 'loeschen' && typeof done.value === 'string' && done.value) {
+        const back = await call('restoreTrashed', done.value)
+        ok(`undo, ${whose}: everything is back as it was`, !back.error && Boolean(bytes(`${name}.pdf`)) && untouched(`${name}.famd`), back.error)
+      } else if (operation === 'loeschen') ok(`undo, ${whose}: is offered`, false, JSON.stringify(done))
+    }
+  }
+
+  // ---- 2. with the pen -----------------------------------------------------------------------------------------------
+  const cdp = await page.context().newCDPSession(page)
+  const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: type === 'mouseReleased' ? 0 : 0.4 })
+  const row = (file) => page.locator(`.file-tree__entry-button[data-path=${JSON.stringify(file)}]`).first()
+  const shot = async (name) => { if (process.env.INK_SHOTS) await page.screenshot({ path: path.join(process.env.INK_SHOTS, `famd-owner-${name}.png`) }) }
+  let lane = 0
+  const open = async (file) => {
+    await row(file).waitFor({ timeout: 20_000 })
+    // One click: the list moves when the first of two opens the file.
+    await row(file).click()
+    await page.waitForFunction((title) => document.querySelector('.note-tab.active')?.textContent?.includes(title), path.basename(file).replace(/\.[^.]+$/u, ''), { timeout: 20_000 })
+    await sleep(1500)
+    if (file.endsWith('.pdf')) await page.waitForFunction(() => [...document.querySelectorAll('[data-pdf-page="1"] canvas')].some((canvas) => canvas.width > 0), null, { timeout: 30_000 })
+    if (!await page.locator('.lw-drawing-board.is-input-active').count()) await page.locator('button[aria-label="Stift"]').first().click()
+    await page.locator('.lw-drawing-board.is-input-active').first().waitFor({ timeout: 20_000 })
+    const write = page.locator('button[data-ink-tool="write"]').first()
+    if (await write.count()) await write.click()
+    await sleep(1500)
+  }
+  const stroke = async () => {
+    // Of the note on the screen: the canvas of a PDF reaches under the list of files.
+    const box = await page.locator('.unified-note-view').first().boundingBox()
+    const x = box.x + 160 + (lane % 4) * 120
+    const y = 330 + Math.floor(lane / 4) * 30
+    lane += 1
+    await pen('mousePressed', x, y)
+    for (let i = 1; i <= 10; i += 1) { await pen('mouseMoved', x + i * 8, y + (i % 2 ? 8 : 0)); await sleep(12) }
+    await pen('mouseReleased', x + 80, y)
+  }
+  const toasts = () => page.evaluate(() => [...document.querySelectorAll('[class*="toast"]')].map((node) => node.textContent).join(' | '))
+  /** One stroke that must reach `file`. */
+  const writes = async (what, file) => {
+    const before = drawn(file)
+    await stroke()
+    const there = await until(() => drawn(file) === before + 1, what, 20_000).then(() => true, () => false)
+    if (!there) await shot(what.replace(/\W+/gu, '-'))
+    ok(what, there, `${before} -> ${drawn(file)}; ${(await toasts()).slice(0, 160)}`)
+  }
+  /** One stroke that must not begin: a sentence instead, and not one byte of `file` changes. */
+  const refuses = async (what, file, sentence) => {
+    const before = hash(bytes(file))
+    await stroke()
+    const said = await until(async () => (await toasts()).includes(sentence), what, 6000).then(() => true, () => false)
+    const width = await page.evaluate(() => document.querySelector('.toast.is-why > span')?.getBoundingClientRect().width ?? 0)
+    ok(`${what}: once, and in lines one can read`, width > 220 && await page.locator('.toast.is-why').count() === 1, `${Math.round(width)} px`)
+    await sleep(3000)
+    ok(`${what}: says why`, said, (await toasts()).slice(0, 200))
+    ok(`${what}: nothing is written`, hash(bytes(file)) === before, `${drawn(file)} new strokes`)
+    await shot(what.replace(/\W+/gu, '-'))
+  }
+  const BUTTON = 'Dem PDF einen eigenen Namen geben'
+
+  // The handwriting is the PDF's.
+  await open('Papier.pdf')
+  await writes('PDF with its own ink: a stroke is saved with it', 'Papier.famd')
+  ok('PDF with its own ink: what was there is still there', old('Papier.famd', 'Papier') === OLD, old('Papier.famd', 'Papier'))
+  await open('Papier.md')
+  await refuses('the note beside it', 'Papier.famd', 'die Handschrift unter diesem Namen gehört zu ihm')
+  await row('Papier.pdf').click({ button: 'right' })
+  await page.locator('.file-tree__context-menu button', { hasText: 'Umbenennen' }).first().click()
+  await page.locator('.file-tree__rename-input').fill('Blatt')
+  await page.locator('.file-tree__rename-input').press('Enter')
+  await until(() => bytes('Blatt.pdf'), 'the PDF is renamed').catch(() => {})
+  await sleep(1500)
+  ok('the PDF renamed: its ink goes along, the note keeps its text', old('Blatt.famd', 'Papier') === OLD && drawn('Blatt.famd') === 1 && bytes('Papier.md')?.toString().includes('Eigener Text von Papier.'), fs.readdirSync(profile.vault).filter((name) => /^(?:Papier|Blatt)/u.test(name)).join())
+  await open('Papier.md')
+  await stroke()
+  await until(() => drawn('Papier.famd') === 1, 'own ink', 20_000).catch(() => {})
+  ok('the note may write now, into a file of its own', drawn('Papier.famd') === 1 && old('Papier.famd', 'Papier') === 0 && drawn('Blatt.famd') === 1, `${drawn('Papier.famd')} in the note, ${drawn('Blatt.famd')} on the PDF`)
+
+  // The handwriting is the note's.
+  await open('Heft.md')
+  await writes('note with its own ink: a stroke is saved with it', 'Heft.famd')
+  await open('Heft.pdf')
+  await refuses('the PDF beside it', 'Heft.famd', 'Darum lässt sich auf diesem PDF nicht schreiben')
+  const button = page.locator('button', { hasText: BUTTON }).first()
+  if (await button.count()) await button.click()
+  await until(() => bytes('Heft (PDF).pdf'), 'own name', 8000).catch(() => {})
+  await sleep(1500)
+  ok('the button gives the PDF its own name, and the ink stays with the note', Boolean(bytes('Heft (PDF).pdf')) && !bytes('Heft.pdf') && old('Heft.famd', 'Heft') === OLD && drawn('Heft.famd') === 1 && old('Heft (PDF).famd', 'Heft') === 0, fs.readdirSync(profile.vault).filter((name) => /^Heft/u.test(name)).join())
+  if (bytes('Heft (PDF).pdf')) {
+    await open('Heft (PDF).pdf')
+    await writes('the PDF takes the pen under its own name', 'Heft (PDF).famd')
+    ok('the note has none of it', drawn('Heft.famd') === 1 && old('Heft.famd', 'Heft') === OLD, drawn('Heft.famd'))
+  } else ok('the PDF takes the pen under its own name', false, 'it has none')
+
+  // The PDF is deleted beside a note with ink.
+  await row('Weg.pdf').click({ button: 'right' })
+  await page.locator('.file-tree__context-menu button', { hasText: 'In Papierkorb' }).first().click()
+  const confirm = page.locator('[role="alertdialog"] button, [role="dialog"] button').filter({ hasText: /Papierkorb|Löschen|Verschieben/u }).first()
+  if (await confirm.waitFor({ timeout: 1500 }).then(() => true, () => false)) await confirm.click()
+  await until(() => !bytes('Weg.pdf'), 'the PDF is deleted').catch(() => {})
+  await sleep(1500)
+  ok('the PDF deleted: the ink of the note is still there, byte for byte', !bytes('Weg.pdf') && untouched('Weg.famd'), hash(bytes('Weg.famd')).slice(0, 8))
+  ok('and the note shows it', await strokesShown('Weg.md') === OLD)
+
+  // Nobody can say.
+  await open('Offen.pdf')
+  await refuses('a PDF beside unclear ink', 'Offen.famd', 'Das PDF hat vielleicht Handschrift, die hier nicht angezeigt wird')
+  await open('Offen.md')
+  await writes('the note beside unclear ink goes on writing', 'Offen.famd')
+  await writes('and again', 'Offen.famd')
+  const kept = copies('Offen')
+  ok('what was there before is kept once, byte for byte', kept.length === 1 && hash(bytes(kept[0])) === hash(originals['Offen.famd']), kept.join())
+  ok('no stroke is lost', old('Offen.famd', 'Offen') === OLD && drawn('Offen.famd') === 2, `${old('Offen.famd', 'Offen')}+${drawn('Offen.famd')}`)
+
+  const before = Object.fromEntries(['Papier.famd', 'Blatt.famd', 'Heft.famd', 'Weg.famd', 'Offen.famd'].map((name) => [name, ids(name).join()]))
+  await quit(app, page)
+  ok('closing the app changes no ink', Object.entries(before).every(([name, list]) => ids(name).join() === list))
+} catch (error) {
+  ok('the check ran to its end', false, error?.stack ?? error)
+} finally {
+  await stop(app, browser)
+  profile.dispose()
+}
+console.log(failed() ? `famd-owner-electron: ${failed()} failed` : 'famd-owner-electron: ok')
+process.exit(failed() ? 1 : 0)

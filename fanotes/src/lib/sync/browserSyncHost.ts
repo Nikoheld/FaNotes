@@ -38,6 +38,8 @@ export type BrowserSyncVault = {
   putFileColors?: (colors: Map<string, string>) => Promise<void>
   readMeta: (key: string) => Promise<unknown>
   writeMeta: (key: string, value: unknown) => Promise<void>
+  /** Files still on their way whose name a PDF and a text note share (famdOwnerWeb.ts). */
+  setArriving?: (paths: readonly string[]) => void
   invalidateTree: () => void
 }
 
@@ -348,6 +350,11 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
     read,
     write,
     remove,
+    arriving: async (paths) => {
+      // Asked right away, and after a reload in the middle of a pull.
+      vault.setArriving?.(paths)
+      await vault.writeMeta('syncArriving', paths)
+    },
     readState: async (vaultId) => {
       const value = await vault.readMeta(`syncState:${vaultId}`)
       return typeof value === 'string' ? value : null

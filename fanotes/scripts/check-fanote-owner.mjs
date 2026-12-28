@@ -1,19 +1,23 @@
 // Whose X.famd is when a PDF and a text note have one name (docs/FANOTE_FORMAT.md 11.3): the shared cases of
 // scripts/fixtures/famd-owner-cases.json. Checks that the file is well formed and that every expected answer follows from
-// the rule as written there (`byRule`, a reference for the test, not app code). It only LISTS where today's
-// `companionOwnerOf` answers differently. The same in android/core: FamdOwnerCasesTest.kt. Synthetic data only.
+// the rule as written there (`byRule`, a reference for the test, not app code), and that the app gives the same answer:
+// the rule itself, the reader on real files, the conversion and the importer. The same in android/core: FamdOwnerCasesTest.kt. Synthetic data only.
 // Run: node scripts/check-fanote-owner.mjs
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { lstat, readdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { FAMD_OUTCOMES, famdFacts, famdOwner, ownerAsked, rowOf } from '../electron/famdOwner.mjs'
 import { fakePdf, T0, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
-const { companionOwnerOf, createImporter, waitsForPdf } = require('../electron/fanote-import.cjs')
+const { UNCLEAR, companionOwnerOf, createImporter, waitsForPdf } = require('../electron/fanote-import.cjs')
+const { createFamdOwners } = require('../electron/famd-owner.cjs')
 const famdFormat = require('../electron/famd.cjs')
+const store = require('../electron/fanote-store.cjs')
 
 const data = JSON.parse(readFileSync(new URL('./fixtures/famd-owner-cases.json', import.meta.url), 'utf8'))
 
@@ -131,7 +135,7 @@ test('every expected answer follows from the rule', () => {
   assert.deepEqual([...new Set(data.cases.map((entry) => entry.expect.outcome))].sort(), Object.keys(data.outcomes).sort())
 })
 
-// ── Today ────────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── The app ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const famdText = (famd) => {
   const { payload } = data
@@ -146,40 +150,110 @@ const famdText = (famd) => {
     ...(famd.pdfFrame ? { pdfFrame: famd.pdfFrame } : {}),
   })
 }
-
-/** What the conversion and the importer do today with these files: `note:<file>` or `pdf` (also: waits for its PDF). */
-const today = async (root, entry) => {
-  const archives = entry.notes.filter((note) => extensionOf(note.file) === '.fanote')
-  // A typed archive is made the way a user gets one: by importing its text.
-  for (const { file, text } of archives) await write(root, `${stemOf(file)}.md`, text)
-  if (archives.length) await createImporter({ appVersion: 'test', deviceName: 'Testgerät', now: () => T0 + 86_400_000, settleMs: 0 }).run(root, { exclude: [] })
-  const loose = ordered(entry.notes).filter((note) => extensionOf(note.file) !== '.fanote')
-  for (const { file, text } of loose) await write(root, file, text)
-  if (entry.pdf) await write(root, entry.pdf, fakePdf(64, 1))
-  const famd = famdName(entry)
-  await write(root, famd, famdText(entry.famd))
-  const mains = [...loose.map((note) => note.file), ...(entry.pdf ? [entry.pdf] : [])]
-  const loc = { physical: async (relative) => path.join(root, relative) }
-  const index = await companionOwnerOf(loc, mains, famd)
-  if (index < 0) return `note:${archives[0]?.file ?? famd}`
-  if (mains[index] === entry.pdf) return 'pdf'
-  return await waitsForPdf(loc, famd, mains[index]) ? 'pdf' : `note:${mains[index]}`
+const factsOf = (entry) => {
+  if (!entry.famd) return null
+  const text = famdText(entry.famd)
+  return { file: famdName(entry), ...famdFacts(famdFormat.stripFamdPayload(text), famdFormat.parseFamd(text, { unpack: false }).payload) }
 }
 
-test("where today's companionOwnerOf answers differently (listed, not a failure)", async (t) => {
-  const different = []
-  let compared = 0
+test('famdOwner gives every expected answer', () => {
+  assert.deepEqual(FAMD_OUTCOMES, data.outcomes)
   for (const entry of data.cases) {
-    // Today's function knows no transfer and no "unclear"; without a .famd there is nothing to own.
-    if (!entry.famd || entry.pending || entry.unreadable) continue
-    const root = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'famd-owner-'))
-    try {
-      const answer = await today(root, entry)
-      const expected = entry.expect.owner === 'note' ? `note:${entry.expect.note}` : entry.expect.owner
-      compared += 1
-      if (answer !== expected) different.push(`${entry.name}: today ${answer}, rule ${expected}`)
-    } finally { rmSync(root, { recursive: true, force: true }) }
+    const input = { ...entry, famd: factsOf(entry) }
+    assert.deepEqual(famdOwner(input), entry.expect, entry.name)
+    // Asked wherever a text note has the name of a PDF or of handwriting on one.
+    if (!ownerAsked(input)) assert.ok(['no-note', 'no-pdf'].includes(entry.expect.outcome), entry.name)
   }
-  t.diagnostic(`${different.length} of ${compared} comparable cases differ today`)
-  for (const line of different) t.diagnostic(line)
+})
+
+const filled = async (entry, run) => {
+  const root = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'famd-owner-'))
+  try {
+    const archives = entry.notes.filter((note) => extensionOf(note.file) === '.fanote')
+    // A typed archive is made the way a user gets one: by importing its text.
+    for (const { file, text } of archives) await write(root, `${stemOf(file)}.md`, text)
+    if (archives.length) await createImporter({ appVersion: 'test', deviceName: 'Testgerät', now: () => T0 + 86_400_000, settleMs: 0 }).run(root, { exclude: [] })
+    const loose = ordered(entry.notes).filter((note) => extensionOf(note.file) !== '.fanote')
+    for (const { file, text } of loose) await write(root, file, text)
+    if (entry.pdf) await write(root, entry.pdf, fakePdf(64, 1))
+    if (entry.famd) await write(root, famdName(entry), famdText(entry.famd))
+    return await run(root, loose, archives)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+}
+const failing = (name) => { throw Object.assign(new Error(`EIO: ${name}`), { code: 'EIO' }) }
+const readerOf = (root, entry) => {
+  const bad = (name) => (entry.unreadable ?? []).includes(name)
+  const at = (relative) => path.join(root, relative)
+  return createFamdOwners({
+    namesIn: async (dir) => (bad('.') ? failing('.') : readdir(at(dir))),
+    statOf: async (relative) => lstat(at(relative)).then((info) => info, (error) => { if (error.code === 'ENOENT') return null; throw error }),
+    readText: async (relative) => (bad(relative) ? failing(relative) : readFile(at(relative), 'utf8')),
+    readBytes: async (relative) => readFile(at(relative)),
+    archiveText: async (relative) => (await (await store.readFanoteFile(at(relative))).archive.readText('note.md')),
+    writeNew: async (relative, bytes) => writeFile(at(relative), bytes, { flag: 'wx' }),
+    pendingIn: () => entry.pending ?? [],
+  })
+}
+
+test('the desktop reader gives the same answers for files on a disk', async () => {
+  for (const entry of data.cases) await filled(entry, async (root, loose, archives) => {
+    const owners = readerOf(root, entry)
+    const input = { ...entry, famd: factsOf(entry) }
+    const asks = ownerAsked(input)
+    for (const file of [...loose.map((note) => note.file), ...archives.map((note) => `${stemOf(note.file)}.md`), ...(entry.pdf ? [entry.pdf, `${stemOf(entry.pdf)}.famd`] : [])]) {
+      const asked = await owners.ask(file)
+      if (!asks) { assert.equal(asked, null, `${entry.name}: ${file}`); continue }
+      assert.ok(asked, `${entry.name}: ${file} is asked`)
+      if (!(entry.unreadable ?? []).includes('.')) assert.deepEqual(asked.answer, entry.expect, `${entry.name}: ${file}`)
+      const own = archives.length && extensionOf(file) === '.md' ? archives[0].file : extensionOf(file) === '.famd' ? entry.pdf : file
+      if (!entry.unreadable) assert.deepEqual(asked.row, rowOf(entry.expect, input, own), `${entry.name}: ${file}`)
+      else assert.equal(asked.answer.outcome, 'unreadable', `${entry.name}: ${file}`)
+    }
+  })
+})
+
+test('the conflict copy: the same bytes under the name of their hash, once, and never over another file', async () => {
+  const entry = data.cases.find((item) => item.expect.outcome === 'unclear' && item.famd?.holds.includes('ink') && item.pdf && !item.pending)
+  await filled(entry, async (root, loose) => {
+    const owners = readerOf(root, entry)
+    const [{ file }] = loose
+    const before = await readFile(path.join(root, famdName(entry)))
+    const { createHash } = require('node:crypto')
+    const hash = createHash('sha256').update(before).digest('hex')
+    const short = `${stemOf(file)} (Konflikt ${hash.slice(0, 8)}).famd`
+    for (let round = 0; round < 2; round += 1) {
+      const plan = await owners.before('rename', file)
+      assert.equal(plan.follow, true)
+      assert.deepEqual((await readdir(root)).filter((name) => name.includes('(Konflikt')), [short])
+      assert.ok((await readFile(path.join(root, short))).equals(before))
+    }
+    await writeFile(path.join(root, short), 'something else')
+    assert.equal((await owners.before('move', entry.pdf)).follow, false)
+    assert.equal(await readFile(path.join(root, short), 'utf8'), 'something else')
+    assert.ok((await readFile(path.join(root, `${stemOf(file)} (Konflikt ${hash}).famd`))).equals(before))
+    // The PDF deleted: nothing is taken along and no copy is needed.
+    assert.equal((await owners.before('trash', entry.pdf)).follow, false)
+    assert.equal(await owners.pdfNameFor(entry.pdf), `${stemOf(entry.pdf)} (PDF).pdf`)
+    await writeFile(path.join(root, `${stemOf(entry.pdf).toUpperCase()} (pdf).famd`), 'x')
+    assert.equal(await owners.pdfNameFor(entry.pdf), `${stemOf(entry.pdf)} (PDF 2).pdf`)
+  })
+})
+
+/** What the conversion and the importer do with these files: `note:<file>`, `pdf` (also: waits for its PDF) or `unclear`. */
+test('the importer and the conversion decide the same', async () => {
+  for (const entry of data.cases) {
+    // A transfer and a file that cannot be read stop them before this question; without a .famd there is nothing to own.
+    if (!entry.famd || entry.pending || entry.unreadable) continue
+    const answer = await filled(entry, async (root, loose, archives) => {
+      const mains = [...loose.map((note) => note.file), ...(entry.pdf ? [entry.pdf] : [])]
+      const loc = { physical: async (relative) => path.join(root, relative) }
+      const famd = famdName(entry)
+      const index = await companionOwnerOf(loc, mains, famd)
+      if (index === UNCLEAR) return 'unclear'
+      if (index < 0) return `note:${archives[0]?.file ?? famd}`
+      if (mains[index] === entry.pdf) return 'pdf'
+      return await waitsForPdf(loc, famd, mains[index]) ? 'pdf' : `note:${mains[index]}`
+    })
+    assert.equal(answer, entry.expect.owner === 'note' ? `note:${entry.expect.note}` : entry.expect.owner, entry.name)
+  }
 })

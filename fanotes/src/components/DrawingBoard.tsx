@@ -516,6 +516,7 @@ import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
 import { hasSameCircle } from '../lib/compassCircle'
 import { detentRadiusMm } from '../lib/compassSnap'
+import { famdRefusalOf, inkRefused, refreshFamdOwner } from '../lib/famdOwnerGate'
 import {
   MM_PER_INCH,
   asCompassPose,
@@ -8383,6 +8384,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (event.cancelable) event.preventDefault()
       return traceInkDrop('held')
     }
+    // The handwriting under this name belongs to the PDF or the other note: not one stroke is started.
+    if (inkRefused(notePath)) {
+      if (event.cancelable) event.preventDefault()
+      return traceInkDrop('famd-owner')
+    }
     if (activePointerRef.current !== null) {
       if (activePointerRef.current === event.pointerId) return traceInkDrop('same-active-pointer')
       if (!shouldAllowNewInkPointer(inkSessionRef.current, event, now)) return traceInkDrop('cross-pointer')
@@ -8619,7 +8625,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // inputActive is a dependency: a board mounted inert (keyboard mode showing
   // saved ink) kept a handler that still saw inputActive=false after the pen
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
-  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
+  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeConversion, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStampStroke, commitStrokeToCanvas, endTapPointerSession, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, notePath, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, stampInk, syncInkWindow, tool, updateHistoryState])
 
   /** The tip moves on after the silence guard ended its stroke: that stroke goes on, or a new one starts here. Nothing is dropped. */
   const resumePausedInk = (event: ReactPointerEvent<HTMLElement>) => {
@@ -10897,6 +10903,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return !handedOverRef.current
   }, [])
 
+  useEffect(() => { void refreshFamdOwner(notePath) }, [notePath])
+
   const saveDrawing = useCallback((insertAfterSave: boolean, silent = false) => {
     // Every board save comes through here: autosave, unmount, retry, the
     // buttons, and the transcript pass. None may write a page that is still
@@ -10909,6 +10917,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     if (handedOverRef.current) return Promise.resolve()
     if (!inkPagePersists(strokesRef.current.length, inkRecordExists())) return Promise.resolve()
+    // Nothing the user did waits here, and the page belongs to another note or PDF of the name: there is nothing to write.
+    if (!inkEditedRef.current && famdRefusalOf(notePath)) {
+      setDirty(false)
+      return Promise.resolve()
+    }
     if (!silent) {
       queuedSaveCountRef.current += 1
       setIsSaving(true)
@@ -10975,7 +10988,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               kind: 'error',
               text: tooLarge
                 ? 'Diese Seite ist zu groß zum Speichern (über 32 MB Handschrift). Teile die Notiz auf; deine Änderungen bleiben geöffnet.'
-                : 'Handschrift konnte nicht automatisch gespeichert werden – neuer Versuch folgt.',
+                : famdRefusalOf(notePath)?.text ?? 'Handschrift konnte nicht automatisch gespeichert werden – neuer Versuch folgt.',
             })
             if (saveRetryTimerRef.current !== null) window.clearTimeout(saveRetryTimerRef.current)
             saveRetryTimerRef.current = window.setTimeout(() => {
@@ -10995,7 +11008,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const queued = saveQueueRef.current.catch(() => {}).then(run)
     saveQueueRef.current = queued
     return queued
-  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, mayWriteInk, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, takeTextOut, takeTitlesOut, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
+  }, [clear, drawingPayload, inkLoadBlocksSave, inkRecordExists, mayWriteInk, notePath, onDirtyChange, onInsertMarkdown, saveTextFirst, setDirty, takeTextOut, takeTitlesOut, settings.keepDrawingAfterInsert, title, waitForCanvasExport, writeInkPage])
 
   useEffect(() => {
     saveLatestRef.current = () => saveDrawing(false, true)

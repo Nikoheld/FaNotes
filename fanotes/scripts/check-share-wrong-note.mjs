@@ -37,6 +37,7 @@ if (!process.env.ONLY && !process.env.ONLY_LIST && !process.env.PART) {
 const require = createRequire(import.meta.url)
 const convert = require('../electron/fanote-convert.cjs')
 const famd = require('../electron/famd.cjs')
+const { createFamdOwners } = require('../electron/famd-owner.cjs')
 const { createImporter } = require('../electron/fanote-import.cjs')
 const layout = require('../electron/fanote-layout.cjs')
 const store = require('../electron/fanote-store.cjs')
@@ -3114,6 +3115,53 @@ try {
     await sync(id)
     ok('person: the note is back, the share goes on', (await got(id)).includes('Zellwand') && !problem(id), problem(id))
     end()
+  })
+
+  // Whose `X.famd` is while `X.md` and `X.pdf` lie side by side (docs/FANOTE_FORMAT.md 11.6): shared goes only what is the note's.
+  await scene('person, a PDF and a note of one name', async () => {
+    const famdText = (text, of, extra = {}) => famd.serializeFamd(text, { ...famd.emptyFamdPayload(), ink: { id: of, strokes: strokesOf(3), ...(extra.pdfFrame ? { pdfLayout: { pages: [] } } : {}) }, ...extra })
+    const { anna, ben, sync, give, end } = await pair()
+    await anna.vault.put('Bio/X.md', SHARED)
+    await anna.vault.put('Bio/X.pdf', '%PDF-1.4 made up')
+    await anna.vault.put('Bio/X.famd', famdText('', 'drawn-on-the-pdf', { pdfFrame: 2 }))
+    await anna.vault.put('Bio/Y.md', SHARED)
+    await anna.vault.put('Bio/Y.pdf', '%PDF-1.4 made up')
+    await anna.vault.put('Bio/Y.famd', famdText(SHARED, 'drawn-in-the-note'))
+    const owners = createFamdOwners({
+      namesIn: async (dir) => fsp.readdir(anna.vault.abs(dir)),
+      statOf: async (relative) => fsp.lstat(anna.vault.abs(relative)).then((info) => info, (error) => { if (error.code === 'ENOENT') return null; throw error }),
+      readText: async (relative) => fsp.readFile(anna.vault.abs(relative), 'utf8'),
+      readBytes: async (relative) => fsp.readFile(anna.vault.abs(relative)),
+      archiveText: async () => null,
+      writeNew: async () => { throw new Error('not here') },
+    })
+    let busy = false
+    window.fanotes.famdOwner = async (relative) => {
+      if (busy) throw new Error('EIO: the drive does not answer')
+      const asked = await owners.ask(relative)
+      return asked && { outcome: asked.answer.outcome, says: null, withFamd: asked.row.share.endsWith('with-famd'), pdfPath: asked.pdfPath }
+    }
+    const files = async (id) => {
+      const root = ben.shares.getState().shares.find((item) => item.id === id)?.localRoot
+      const names = (await fsp.readdir(ben.vault.abs(root)).catch(() => [])).sort()
+      return { names: names.join(), ink: (await Promise.all(names.filter((name) => name.endsWith('.famd')).map((name) => fsp.readFile(ben.vault.abs(`${root}/${name}`), 'utf8')))).join() }
+    }
+    try {
+      const x = await give('Bio/X.md')
+      ok('person, one name: the handwriting of the PDF is not shared with the note', (await files(x)).names === 'X.md', (await files(x)).names)
+      const y = await give('Bio/Y.md')
+      ok('person, one name: the handwriting of the note is', (await files(y)).names === 'Y.famd,Y.md' && (await files(y)).ink.includes('drawn-in-the-note'), (await files(y)).names)
+      // Nobody can look now: nothing is sent, and what is there stays.
+      busy = true
+      await anna.vault.put('Bio/Y.md', `${SHARED}Ribosom\n`, 4)
+      await sync(y)
+      ok('person, one name: without an answer nothing changes at the other person', (await files(y)).names === 'Y.famd,Y.md' && !(await fsp.readFile(ben.vault.abs(`${ben.shares.getState().shares.find((item) => item.id === y).localRoot}/Y.md`), 'utf8')).includes('Ribosom'))
+      busy = false
+      await anna.vault.put('Bio/Y.famd', famdText(`${SHARED}Ribosom\n`, 'drawn-in-the-note'), 3)
+      await sync(y)
+      ok('person, one name: it goes on with the answer', (await fsp.readFile(ben.vault.abs(`${ben.shares.getState().shares.find((item) => item.id === y).localRoot}/Y.md`), 'utf8')).includes('Ribosom'))
+      ok('person, one name: nothing was changed at home', (await fsp.readdir(anna.vault.abs('Bio'))).sort().join() === 'X.famd,X.md,X.pdf,Y.famd,Y.md,Y.pdf')
+    } finally { delete window.fanotes.famdOwner; end() }
   })
 
   await scene('person, alias', async () => {

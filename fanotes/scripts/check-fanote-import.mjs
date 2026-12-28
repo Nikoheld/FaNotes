@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { armFault, BOOKKEEPING, buildVault, fakePdf, FAMD_OWNERS, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, ownerOfNote, sha, snapshot, T0, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
+import { armFault, BOOKKEEPING, buildVault, fakePdf, FAMD_OWNERS, famdFor, FAULTS, ink, LEGACY_FAMILY, noise, ownerOfNote, PDF_LAYOUT, sha, snapshot, T0, UNCLEAR_WAITS, utf8, walkFiles, write } from './lib/old-format-vault.mjs'
 
 const require = createRequire(import.meta.url)
 const { createImporter, registerFanoteImportIpc, IMPORT_CHANNELS, vaultsInUse } = require('../electron/fanote-import.cjs')
@@ -131,7 +131,7 @@ await test('a second run changes nothing: no file, no new backup folder', async 
 
 await test('names depend only on the files: two devices with other names, clocks and file times get the same names and content', async () => {
   const files = {
-    'X.pdf': fakePdf(600, 1), 'X.md': '# X\n', 'X.markdown': '# X zwei\n', 'X.famd': famdFor('Notiz zum PDF', { ink: ink(2) }), 'X.story/story.json': '{"title":"X"}',
+    'X.pdf': fakePdf(600, 1), 'X.md': '# X\n', 'X.markdown': '# X zwei\n', 'X.famd': famdFor('', { ink: { ...ink(2), pdfLayout: PDF_LAYOUT } }), 'X.story/story.json': '{"title":"X"}',
     'Nur.pdf': fakePdf(500, 2), 'Nur.famd': famdFor('', { ink: ink(3) }), 'bio.md': 'klein\n', 'Bio.md': 'gross\n', [`Lang/${'ä'.repeat(123)}.md`]: 'lang\n', [`Lang/${'ä'.repeat(123)}.pdf`]: fakePdf(400, 5),
   }
   const first = await empty(files)
@@ -598,21 +598,34 @@ await test('who gets the .famd of several notes of one name: the rule of the con
     }
     return found
   }
-  for (const [files, text, owner] of FAMD_OWNERS) {
+  const untouched = async (root, before, label) => {
+    const after = await snapshot(root)
+    for (const file of UNCLEAR_WAITS) assert.equal(after[file], before[file], `${label}: ${file} stays`)
+  }
+  for (const [files, text, owner, inkMore = {}, more = {}] of FAMD_OWNERS) {
     const root = await empty()
-    for (const [relative, data] of Object.entries({ ...files, 'Mix.famd': famdFor(text, { ink: ink(33) }) })) await write(root, relative, data, 3)
+    for (const [relative, data] of Object.entries({ ...files, 'Mix.famd': famdFor(text, { ink: { ...ink(33), ...inkMore }, ...more }) })) await write(root, relative, data, 3)
+    const before = await snapshot(root)
     await importAll(root)
-    assert.deepEqual(await owners(root), [owner], `${Object.keys(files)} ${JSON.stringify(text)}`)
+    const label = `${Object.keys(files)} ${JSON.stringify(text)} ${Object.keys(inkMore)}`
+    assert.deepEqual(await owners(root), owner ? [owner] : [], label)
+    if (!owner) await untouched(root, before, label)
   }
   // Mix.fanote is the typed note already, its handwriting was written beside it, and a PDF of the name came.
   const withInk = '# Mix\n\n<!-- fanotes-ink:ink-mix -->\n'
-  for (const [text, id, owner] of [['# Mix\n', undefined, '.md'], ['# Mix, before\n', 'ink-mix', '.md'], ['', undefined, '.pdf']]) {
+  for (const [text, id, owner, inkMore = {}] of [['# Mix\n', undefined, '.md'], ['# Mix, before\n', 'ink-mix', '.md'], ['', undefined, '.pdf', { pdfLayout: PDF_LAYOUT }], ['', undefined, null]]) {
     const root = await empty()
     await write(root, 'Mix.md', utf8(id ? withInk : '# Mix\n'), 3)
     await importAll(root)
     await write(root, 'Mix.pdf', fakePdf(900, 36), 2)
-    await write(root, 'Mix.famd', famdFor(text, { ink: { ...ink(36), ...(id ? { id } : {}) } }), 2)
+    await write(root, 'Mix.famd', famdFor(text, { ink: { ...ink(36), ...inkMore, ...(id ? { id } : {}) } }), 2)
+    const before = await snapshot(root)
     await importAll(root)
+    if (!owner) {
+      assert.deepEqual(await owners(root), [], 'beside the archive, nobody can say')
+      await untouched(root, before, 'beside the archive')
+      continue
+    }
     assert.deepEqual(await owners(root), [owner], `beside the archive: ${JSON.stringify(text)}`)
     assert.deepEqual((await fsp.readdir(root)).filter((name) => name.startsWith('Mix')).length, 2)
   }
@@ -647,7 +660,7 @@ await test('only what belongs to the renamed note moves along: the .famd beside 
   const own = await empty({ 'X.md': 'x\n' })
   await importAll(own)
   await write(own, 'X.pdf', fakePdf(300, 1), 2)
-  await write(own, 'X.famd', utf8(famdFor('', { ink: ink(1) })), 2)
+  await write(own, 'X.famd', utf8(famdFor('', { ink: { ...ink(1), pdfLayout: PDF_LAYOUT } })), 2)
   await seed(own, ['X.famd', 'X.pdf'])
   await importAll(own, follow)
   assert.deepEqual(await kept(own, names), ['X (PDF).pdf', 'X (PDF).famd'])

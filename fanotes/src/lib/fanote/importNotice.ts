@@ -4,7 +4,7 @@ import type { FanoteImportLeft } from '../../types'
 import type { OldNotesImport } from './importClient'
 
 /** Why a note stays in the old format, in plain words. */
-export const leftReason = (reason: FanoteImportLeft['reason']): string => {
+export const leftReason = (reason: FanoteImportLeft['reason'], path = ''): string => {
   switch (reason) {
     case 'damaged': return uiText('Die Datei ist beschädigt.', 'The file is damaged.')
     case 'empty': return uiText('Die Notiz ist leer. Sie wird umgewandelt, sobald etwas darin steht.', 'The note is empty. It is converted once something is in it.')
@@ -13,6 +13,7 @@ export const leftReason = (reason: FanoteImportLeft['reason']): string => {
     case 'read-only': return uiText('Der Ordner ist schreibgeschützt.', 'The folder is read-only.')
     case 'unsupported-name': return uiText('Ein Dateiname darin ist nicht erlaubt.', 'It contains a file name that is not allowed.')
     case 'unclear': return uiText('Es ist unklar, ob diese Handschrift zur Notiz mit demselben Namen gehört. Unter einem neuen Namen wird sie umgewandelt.', 'It is unclear whether this handwriting belongs to the note with the same name. It is converted under a new name.')
+    case 'same-name': return uiFormat('„{p1}“: Notiz und PDF heissen gleich, und es ist nicht sicher, wem die Handschrift gehört. Nichts wurde geändert. Das PDF hat vielleicht Handschrift, die nicht angezeigt wird.', '“{p1}”: a note and a PDF have this name, and it is not certain which of the two the handwriting belongs to. Nothing was changed. The PDF may have handwriting that is not shown.', { p1: path.replace(/^.*\//u, '').replace(/\.[^.]+$/u, '') })
     default: return uiText('Die Datei lässt sich nicht lesen oder übernehmen.', 'The file cannot be read or converted.')
   }
 }

@@ -1107,8 +1107,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    moves, deletes, trashes, duplicates or shares it (`companionOwnerOf` and `foreignCompanion` in
    `electron/fanote-import.cjs`, `famdOwner` on Android, and the same in the web app). The answer is a text note, the PDF,
    or unclear. The PDF gets the file only on positive evidence; in doubt the text note keeps it. Cases as data:
-   `scripts/fixtures/famd-owner-cases.json`. **Not built yet:** today's code follows the older rule "the text it mirrors,
-   else the PDF, else the first text", and only where notes are converted or imported.
+   `scripts/fixtures/famd-owner-cases.json`. Desktop and web app: `electron/famdOwner.mjs` (the rule) and
+   `electron/famdOwners.mjs` (reading, conflict copy). **Not built yet on Android and in kanti-web:** they follow the older
+   rule "the text it mirrors, else the PDF, else the first text", and only where notes are converted or imported.
 
    - The name: same folder, same stem after NFC and lowercase. Its text notes: `X.md`, `X.markdown` and the typed archive
      `X.fanote` (its `note.md`).

@@ -26,9 +26,9 @@ const { ALIASES_PATH, UNREADABLE, assertReadable, catchUp, claimAlias, dropAlias
 // Everything that finds, reads and moves old-format files is shared with the importer, which stays when this file goes.
 const {
   BACKUP_INFO, BACKUP_ROOT, INTERNAL, JOURNAL_PATH, LINK_FALLBACK, MAIN_EXTENSIONS, SHARED_INBOX,
-  abs, arrivedFile, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, folderIdOf, giveUpUndo, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
+  abs, UNCLEAR, arrivedFile, companionOwnerOf, createLocator, createSecondListing, errorOf, exists, famdMirrorsMarkdown, fold, folderIdOf, giveUpUndo, hashFileStreaming, idOfFile, ifDamaged, importDetails, indexById, insideDir, isFileError,
   listDirFiles, markerIds, missingWhat, moveExclusive, newMigrationId, normalizePrefixes, pruneEmptyDirs, readJson, scanVault, sha256,
-  sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessMissing, vaultsInUse, waitsForPdf, worksheetsOfFamd, writableDir, writeJsonAtomic,
+  sidePagesOf, sleepTick, splitStem, statIfThere, statOf, storyFiles, temporaryBeside, underPrefix, unlessMissing, vaultsInUse, waitsForPdf, withArriving, worksheetsOfFamd, writableDir, writeJsonAtomic,
   listCopiesOf,
 } = require('./fanote-import.cjs')
 
@@ -82,6 +82,11 @@ const findFamilies = async (root, scan, claimed, loc) => {
   const skipped = []
   const loose = []
   const sameNames = createSecondListing(scan, loc)
+  // Names that differ only in case or Unicode form are one name (11.3): with a PDF, a text and handwriting among them that are not
+  // written alike, the importer decides, which knows such names.
+  const alike = new Map()
+  for (const g of groups.values()) alike.set(fold(`${g.dir}${g.stem}`), [...(alike.get(fold(`${g.dir}${g.stem}`)) ?? []), g])
+  const mixed = (list) => list.length > 1 && list.some((g) => g.famd) && list.some((g) => g.pdf) && list.some((g) => g.markdown.length)
   for (const key of [...groups.keys()].sort()) {
     const g = groups.get(key)
     g.markdown.sort((a, b) => (a.extension === '.md' ? -1 : b.extension === '.md' ? 1 : a.extension < b.extension ? -1 : 1))
@@ -91,9 +96,15 @@ const findFamilies = async (root, scan, claimed, loc) => {
     let companionOwner = -1
     let summary = null
     try {
+      if (scan.arriving?.has(fold(`${g.dir}${g.stem}`))) throw errorOf('EAGAIN', `${g.dir}${g.stem}: the sync is still bringing a file of this name`)
       const failed = all.find((file) => scan.unreadable.has(file.path))
       if (failed) throw errorOf(scan.unreadable.get(failed.path), `${scan.unreadable.get(failed.path)}: ${failed.path}`)
       if (g.famd) companionOwner = await companionOwnerOf(loc, mains.map((main) => main.file.path), g.famd.path, scan.archives)
+      if (companionOwner === UNCLEAR || mixed(alike.get(fold(`${g.dir}${g.stem}`)))) {
+        // A note and a PDF of one name, and nobody can say whose the handwriting is: nothing of the name is converted.
+        for (const file of all) skipped.push({ path: file.path, reason: 'same-name' })
+        continue
+      }
       if (mains[companionOwner]?.kind === 'markdown' && await waitsForPdf(loc, g.famd.path, mains[companionOwner].file.path)) {
         companionOwner = -1
         loose.push(g.famd)
@@ -232,6 +243,7 @@ const createConverter = (config = {}) => {
       return Number(info.bavail) * Number(info.bsize)
     }),
     log: config.log || (() => {}),
+    arriving: config.arriving || (() => []),
     onLinkedRepair: config.onLinkedRepair || null,
     knownSyncPaths: config.knownSyncPaths || null,
     previewBudgetMs: config.previewBudgetMs ?? PREVIEW_BUDGET_MS,
@@ -394,7 +406,7 @@ const createConverter = (config = {}) => {
     const scan = await scanVault(root, loc)
     if (scan.duplicates.length) cfg.log('fanote conversion: a name exists in two locations of a linked folder; the first location is used', { paths: scan.duplicates.slice(0, 50) })
     const exclude = normalizePrefixes(options.exclude)
-    const { notes: found, skipped: unread } = await findFamilies(root, scan, claimed, loc)
+    const { notes: found, skipped: unread } = await findFamilies(root, withArriving(scan, cfg.arriving(root)), claimed, loc)
     const skipped = unread.filter(({ path: relative }) => !underPrefix(relative, exclude))
     if (skipped.length) cfg.log('fanote conversion: notes with a file that cannot be read now wait', { paths: skipped.map((item) => item.path).slice(0, 50) })
     const notes = []
@@ -797,7 +809,7 @@ const createConverter = (config = {}) => {
     const claimed = new Set()
     for (const other of journal.items) if (!FINAL_STATES.has(other.state)) for (const relative of Object.keys(other.legacy)) claimed.add(relative)
     const scan = await scanVault(root, loc)
-    const { notes, skipped, loose } = await findFamilies(root, scan, claimed, loc)
+    const { notes, skipped, loose } = await findFamilies(root, withArriving(scan, cfg.arriving(root)), claimed, loc)
     const ids = new Set()
     // Notes nobody can read now may show any of them.
     if (skipped.length || scan.unreadable.size) ids.add('*')
@@ -1329,7 +1341,7 @@ const createConverter = (config = {}) => {
     const loc = await locatorFor(root)
     const scan = await scanVault(root, loc)
     const prefixes = normalizePrefixes(exclude)
-    const { notes } = await findFamilies(root, scan, claimed, loc)
+    const { notes } = await findFamilies(root, withArriving(scan, cfg.arriving(root)), claimed, loc)
     if (notes.length || claimed.size) await assertReadable(root)
     let bytes = 0
     let total = 0

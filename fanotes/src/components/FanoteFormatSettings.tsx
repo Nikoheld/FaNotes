@@ -20,7 +20,7 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
   const left = useSyncExternalStore(oldNotesImporter.subscribe, oldNotesImporter.getLeft, oldNotesImporter.getLeft)
   const look = [
     ...state.backups.flatMap((backup) => backup.conflicts ?? []).map((path) => ({ path: path.replace(/\.fanote$/iu, ''), text: uiText('Alte Fassung einer Notiz, die es schon gibt. Vergleiche beide und lösche die Fassung, die du nicht brauchst.', 'Old version of a note that already exists. Compare the two and delete the version you do not need.') })),
-    ...left.filter((note) => note.reason !== 'empty').map((note) => ({ path: note.path, text: uiFormat('Bleibt im alten Format. {p1}', 'Stays in the old format. {p1}', { p1: leftReason(note.reason) }) })),
+    ...left.filter((note) => note.reason !== 'empty').map((note) => ({ path: note.path, text: note.reason === 'same-name' ? leftReason(note.reason, note.path) : uiFormat('Bleibt im alten Format. {p1}', 'Stays in the old format. {p1}', { p1: leftReason(note.reason) }) })),
   ]
   const empty = left.filter((note) => note.reason === 'empty')
   const [armed, setArmed] = useState<string | null>(null)

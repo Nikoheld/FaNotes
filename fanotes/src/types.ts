@@ -1119,6 +1119,10 @@ export type FaNotesApi = {
   trashEntry: (relativePath: string, vaultId?: string) => Promise<string | null | void>
   /** Desktop only: the other files that the last rename, move or trash of this path really took along; null when there was none. */
   filesGoneWith?: (relativePath: string) => Promise<string[] | null>
+  /** A note or PDF whose name the other kind has too: null when it has its handwriting for itself (docs/FANOTE_FORMAT.md 11.6). */
+  famdOwner?: (relativePath: string) => Promise<FamdOwnerInfo | null>
+  /** The name for "Give the PDF its own name": `X (PDF).pdf`, or the next free one. The rename takes `X.famd` along only when it is the PDF's. */
+  pdfOwnName?: (pdfPath: string) => Promise<string | null>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
   /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
@@ -1483,6 +1487,8 @@ export type SyncHostApi = {
   vaultMark?: (expectedVaultId?: string) => Promise<string>
   /** True when a kept state other than `exceptId` has `name` as a key: a share that was synced in another vault as well. Desktop only. */
   otherStateNames?: (name: string, exceptId: string) => Promise<boolean>
+  /** The files still on their way whose name a PDF and a text note share: until they came, nobody says whose `X.famd` is. The whole list each time. */
+  arriving?: (paths: string[], vaultId: string) => Promise<void>
   readState: (vaultId: string) => Promise<string | null>
   writeState: (vaultId: string, json: string | null) => Promise<void>
   /** `slot` names a separate secret file ('device-keys'); the default slot holds the account session. */
@@ -1567,8 +1573,18 @@ export type FanoteConvertHostApi = {
   exportLegacy: (archivePath: string) => Promise<{ canceled: true } | { directory: string; written: string[]; skipped: string[] } | FanoteConvertError>
 }
 
+/** What a note or PDF may do with the `.famd` of its name. `says`: why nothing can be written there, null when it can. */
+export type FamdOwnerInfo = {
+  outcome: 'note' | 'pdf' | 'pdf-not-here' | 'unclear' | 'pending-claimed' | 'unreadable'
+  says: 'maybe-hidden' | 'name-taken' | 'pdf-has-name' | 'note-has-name' | 'pdf-not-here' | 'unreadable' | null
+  /** The handwriting goes along with this note or PDF (sharing, duplicating). */
+  withFamd: boolean
+  /** The PDF of the name, when it is here: the one the button gives its own name. */
+  pdfPath: string | null
+}
+
 /** An old-format note that stays as it is, and why. */
-export type FanoteImportLeft = { path: string; reason: 'damaged' | 'empty' | 'incomplete' | 'unreadable' | 'too-large' | 'read-only' | 'unsupported-name' | 'no-name' | 'failed' | 'busy' | 'changed' | 'locked' | 'offline' | 'converted-back' | 'unclear' }
+export type FanoteImportLeft = { path: string; reason: 'damaged' | 'empty' | 'incomplete' | 'unreadable' | 'too-large' | 'read-only' | 'unsupported-name' | 'no-name' | 'failed' | 'busy' | 'changed' | 'locked' | 'offline' | 'converted-back' | 'unclear' | 'same-name' }
 export type FanoteImportResult = {
   imported: number
   /** Of `imported`, those that stand beside their note as a "Konflikt" archive. */

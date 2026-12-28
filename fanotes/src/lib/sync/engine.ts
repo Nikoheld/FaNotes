@@ -94,6 +94,7 @@ import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
   isKdfDowngrade, isValidKdf, KDF_DOWNGRADE_MESSAGE, KDF_ITERATIONS, newKdf, shouldUpgradeKdf, parseKdfMemory, rememberedKdf, rememberKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
+import { openNames } from './arriving'
 
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
 
@@ -2261,6 +2262,9 @@ export class SyncEngine {
     this.vaultSecretBase64 = null
     this.state = null
     this.forgetFanoteView()
+    // Nothing is on its way any more.
+    this.comingPaths.clear()
+    await this.tellArriving(false).catch(() => undefined)
     this.uploadRefusals.clear()
     this.datesLookedAt.clear()
     // The pause belonged to this session. Whoever signs in next starts with an open gate.
@@ -2977,6 +2981,8 @@ export class SyncEngine {
     this.scanCache = null
     this.stopRequested = false
     if (!this.vaultSyncOn()) {
+      this.comingPaths.clear()
+      await this.tellArriving(false).catch(() => undefined)
       // Cloud sync is off: the account stays signed in (sharing needs it), but no vault file leaves or enters this device through it.
       this.setState({ status: 'idle', error: null, progress: null, pausedUntil: null, pendingLocal: 0, vaultSync: false })
       this.schedule(AUTO_INTERVAL_MS)
@@ -3079,6 +3085,41 @@ export class SyncEngine {
     }
   }
 
+  /** Entry id -> path of what the pull still has to bring or remove, for the names a PDF and a text note share (arriving.ts). */
+  private readonly comingPaths = new Map<string, string>()
+  private toldArriving = ''
+  private arrivingTurn: Promise<void> = Promise.resolve()
+
+  /** One after the other, each with the list of that moment: several files arrive at once, and an older list must not be the last one kept. */
+  private tellArriving(all = true): Promise<void> {
+    const turn = this.arrivingTurn.then(async () => {
+      if (!this.host?.arriving || !this.vaultId) return
+      const list = all && this.state ? openNames(this.comingPaths.values(), Object.keys(this.state.files)) : []
+      const told = JSON.stringify([this.vaultId, list])
+      if (told === this.toldArriving) return
+      // Without this list the app would decide whose handwriting it is on half of the files: a failure ends the pull.
+      this.toldArriving = ''
+      await this.host.arriving(list, this.vaultId)
+      this.toldArriving = told
+    })
+    this.arrivingTurn = turn.catch(() => undefined)
+    return turn
+  }
+
+  /** Before the first file is written: where the pull will bring files of a name that a PDF and a text note share. */
+  private async announceArriving(pending: readonly SyncRemoteEntry[], idIndex: ReadonlyMap<string, string>) {
+    if (!this.host?.arriving || !this.keys || !this.state) return
+    this.comingPaths.clear()
+    for (const entry of pending) {
+      const known = idIndex.get(entry.id)
+      if (known && (this.state.files[known]?.revision ?? -1) >= entry.revision) continue
+      const path = entry.deleted ? known : entry.meta ? await decryptMeta(this.keys, entry.id, entry.meta).then((meta) => meta.path, () => known) : known
+      if (path && this.acceptsPath(path)) this.comingPaths.set(entry.id, path)
+      if (known && known !== path) this.comingPaths.set(`${entry.id}\0old`, known)
+    }
+    await this.tellArriving()
+  }
+
   private async pull(): Promise<number> {
     if (!this.session || !this.host || !this.state || !this.keys) return 0
     this.followExcludedFolders()
@@ -3121,7 +3162,11 @@ export class SyncEngine {
         throw error
       }
     }
-    if (!pending.length) return 0
+    if (!pending.length) {
+      this.comingPaths.clear()
+      await this.tellArriving()
+      return 0
+    }
     // Small files first: a note or a sheet does not wait behind a video. The order does not matter to the cursor (it
     // stops before the first entry that is still open) nor to renames (both halves ran side by side before, too).
     const big = (entry: SyncRemoteEntry) => !entry.deleted && Number(entry.size) > SMALL_FILE_BYTES
@@ -3129,6 +3174,7 @@ export class SyncEngine {
     const bigBytes = pending.reduce((sum, entry) => sum + (big(entry) ? Number(entry.size) : 0), 0)
     this.setState({ progress: { phase: 'pull', done: 0, total: pending.length } })
     const idIndex = new Map(Object.entries(this.state.files).map(([path, base]) => [base.id, path]))
+    await this.announceArriving(pending, idIndex)
     // A `.fanote` that is open keeps its edits in a working copy; the host packs the settled ones into the archive when
     // it scans. Looked at before that, the archive reads as "unchanged here" and the server's version replaces it; the
     // pack that follows finds both sides changed and keeps a conflict copy for edits that merge. Scan first.
@@ -3184,6 +3230,10 @@ export class SyncEngine {
         else this.forgetSkip(entry.id)
         if (path && !unreadable) this.unreadableLogged.delete(path)
         unfinished.delete(entry)
+        if (result !== 'deferred' && result !== 'skipped' && this.comingPaths.delete(entry.id)) {
+          this.comingPaths.delete(`${entry.id}\0old`)
+          await this.tellArriving()
+        }
         done += 1
         this.setState({ progress: { phase: 'pull', done, total: pending.length } })
       }))
