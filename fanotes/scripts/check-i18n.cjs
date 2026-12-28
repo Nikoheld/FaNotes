@@ -264,7 +264,7 @@ void (async () => {
     }
     const manifest = await cdp.send('Page.getAppManifest')
     if (manifest.errors?.length) throw new Error(`English PWA manifest is invalid: ${JSON.stringify(manifest)}`)
-    console.log(`English localization passed: onboarding, workspace, settings, search, menus, pen and drawing tools, text-to-handwriting, all GlyphenWerk views, AI, metadata, and PWA manifest. Screenshots: ${screenshots}`)
+    console.log(`English localization passed: onboarding, workspace, settings, search, menus, pen and drawing tools, text-to-handwriting, all GlyphenWerk views, AI, metadata, and PWA manifest.${process.env.KEEP_TEMP === '1' ? ` Screenshots: ${screenshots}` : ''}`)
   } finally {
     socket?.close()
     chromium.kill('SIGTERM')
