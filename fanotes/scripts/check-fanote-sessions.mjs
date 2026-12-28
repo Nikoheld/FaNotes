@@ -1773,6 +1773,30 @@ await test('two notes are closed at the same time: no working copy is left behin
   sessions.stop()
 })
 
+/** The next `mkdir` that makes `name` finds it there, and another note removes it before `mkdir` has looked at it: ENOENT, as Node says it. */
+const removedWithinMkdir = async (name, action) => {
+  const files = require('node:fs/promises')
+  const { mkdir } = files
+  let times = 0
+  files.mkdir = async (target, options) => {
+    if (!times && String(target).split(path.sep).includes(name)) { times += 1; throw Object.assign(new Error(`ENOENT: no such file or directory, mkdir '${target}'`), { code: 'ENOENT' }) }
+    return mkdir(target, options)
+  }
+  try { return await action() } finally { files.mkdir = mkdir; assert.equal(times, 1, `${name} was removed once`) }
+}
+
+await test('the folder for old or new working copies goes away within mkdir: a note is closed, opened and reloaded all the same', async () => {
+  const { work, file, other, sessions } = await twoOpen()
+  assert.deepEqual(await removedWithinMkdir('.trash', () => sessions.close(file)), { closed: true })
+  assert.deepEqual(await fsp.readdir(work), [path.basename(sessions.get(other).directory)])
+  const again = await removedWithinMkdir('.staging', () => sessions.open(file))
+  assert.equal(await fsp.readFile(sessions.entryPath(again, 'note.md'), 'utf8'), 'alt')
+  await makeArchive(file, { entries: { 'note.md': utf8('vom Tablet') } })
+  assert.deepEqual(await removedWithinMkdir('.trash', () => sessions.archiveChanged(file)), { action: 'reloaded' })
+  assert.equal(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.md'), 'utf8'), 'vom Tablet')
+  sessions.stop()
+})
+
 await test('a working copy that is gone already is not waited for', async () => {
   const { sessions, session } = await twoOpen()
   await fsp.rm(session.directory, { recursive: true })
