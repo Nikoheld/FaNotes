@@ -1,3 +1,5 @@
+import type { DrawingSavePayload } from '../components/DrawingBoard'
+
 // Parts of a window that keep unsaved work of their own (the open story, the ink of a subject book) register here, so
 // that closing the window saves them too and knows when that failed.
 
@@ -8,6 +10,8 @@ export type CloseSaver = {
   save: () => Promise<boolean>
   /** Story files that are not on disk, complete, for the recovery store. */
   stories?: () => Array<{ path: string; content: string }>
+  /** A page of handwriting that is not on disk. */
+  ink?: () => { path: string; page: DrawingSavePayload } | null
 }
 
 const savers = new Set<CloseSaver>()
@@ -32,4 +36,8 @@ export const runCloseSavers = async (): Promise<{ failed: Array<{ path: string; 
 
 export const unsavedStoryFiles = () => [...savers].flatMap((saver) => {
   try { return saver.stories?.() ?? [] } catch { return [] }
+})
+
+export const unsavedInkPages = () => [...savers].flatMap((saver) => {
+  try { return saver.ink?.() ?? [] } catch { return [] }
 })
